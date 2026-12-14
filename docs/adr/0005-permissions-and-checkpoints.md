@@ -2,6 +2,8 @@
 
 - Status: accepted
 - Date: 2026-12-14
+- Amended by: [ADR-0006](0006-run-level-file-snapshots.md) (checkpoint
+  mechanism) and [ADR-0007](0007-approval-rules.md) (approval rules)
 
 ## Context
 

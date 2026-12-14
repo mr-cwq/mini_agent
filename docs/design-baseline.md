@@ -56,8 +56,9 @@ packages/tools           -> @mini-agent/tools: built-in tools
 - Deferred: `web_fetch`/`web_search`, `apply_patch`, LSP diagnostics, interactive commands.
 - Read-only tool calls in one assistant message run concurrently (max 4);
   write and shell calls run serially.
-- Oversized output is truncated; full output goes to a temp file and the model
-  receives head, tail, and the path.
+- Oversized output is truncated; full shell output is retained on disk for 7
+  days with a 100 MB cap, after redacting known secret values, and the model
+  receives head, tail, and the paths.
 - On Windows, `shell` uses Git Bash; working directory is jailed, timeouts and
   output caps apply, and no TTY is provided.
 
@@ -65,13 +66,19 @@ packages/tools           -> @mini-agent/tools: built-in tools
 
 - Modes: `plan` (read-only), `ask` (writes/commands require approval), `auto`
   (automatic, checkpoint first).
-- Approval scopes: once, session, project-persistent, deny.
+- Approval scopes: once, session, workspace-persistent, deny. Rules match an
+  exact workspace path (shared by file tools), an exact command, or one tool,
+  and persist locally in `.mini-agent/permissions.json`.
 - Non-interactive runs must specify the mode explicitly; default is `plan`.
 - All paths are realpath-normalized; paths escaping the workspace (including
   symlink escapes) are rejected.
 - Child processes get a filtered environment; known secrets are redacted from output.
-- Patch checkpoints under `.mini-agent/checkpoints/` with a restore command, so
-  the user's git history is never rewritten.
+- One run-level file-snapshot checkpoint before the first state-changing call
+  under `.mini-agent/checkpoints/`; it honors the root `.gitignore` and excludes
+  secret-like files and oversized files. `auto` fails closed if a complete
+  snapshot cannot be taken. Restore returns the whole workspace to the
+  checkpoint and takes a safety checkpoint first, so the user's git history is
+  never rewritten.
 - Catastrophic-command deny list is defense in depth, not a sandbox claim.
 
 ## 6. Multi-agent model
@@ -98,11 +105,13 @@ packages/tools           -> @mini-agent/tools: built-in tools
 
 - Ink TUI plus `-p/--print` headless mode and `--output-format text|json|stream-json`.
 - Slash commands: `/help /model /permissions /compact /resume`.
+- Approval dialogs default to deny; `Esc` denies and `Ctrl+C` denies during
+  approval or cancels the run during streaming.
 - Ctrl+C aborts the current tool but keeps the session.
 - Configuration layers: global `~/.config/mini-agent/config.json` < project
   `.mini-agent/config.json` < `MINI_AGENT_*` environment variables < CLI flags.
-- Model profiles and role mapping (`orchestrator`, `subagent`, `compact`,
-  `reviewer`) point at `main` or `cheap` profiles.
+- Model profiles and role mapping (`orchestrator`, `subagent`, `compact`) point
+  at `main` or `cheap` profiles. A reviewer is a subagent type, not a model role.
 - Secrets come from environment variables or the OS keychain, never config files.
 
 ## 9. Testing and CI

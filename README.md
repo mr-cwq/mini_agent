@@ -21,7 +21,8 @@ packages/tools           built-in filesystem and search tools
 ```
 
 Design decisions are recorded in [`docs/adr/`](docs/adr/) and summarized in
-[`docs/design-baseline.md`](docs/design-baseline.md).
+[`docs/design-baseline.md`](docs/design-baseline.md). Terminology is defined in
+[`GLOSSARY.md`](GLOSSARY.md).
 
 ## Requirements
 

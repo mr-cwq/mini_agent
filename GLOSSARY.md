@@ -1,0 +1,199 @@
+# mini-agent
+
+A coding agent that works inside a workspace under an explicit permission policy.
+This context fixes the vocabulary used in code, issues, and design documents.
+
+## Agency and runs
+
+**Agent**:
+An actor that repeatedly asks a model what to do next and executes the resulting
+tool calls until a terminal outcome.
+_Avoid_: assistant, bot, worker
+
+**Orchestrator**:
+The top-level agent that owns the user conversation and may delegate bounded work
+to subagents.
+_Avoid_: main agent, controller
+
+**Subagent**:
+An agent with a fresh context and a restricted tool set, spawned to complete one
+bounded task.
+_Avoid_: child agent, helper, worker
+
+**Delegation**:
+The orchestrator handing a bounded task to a subagent.
+_Avoid_: handoff, spawn
+
+**Step**:
+One model response together with the tool calls it requests and their results.
+_Avoid_: turn, iteration
+
+**Run**:
+The execution of the agent loop from one user prompt until a terminal outcome.
+_Avoid_: conversation, request, turn
+
+**Terminal outcome**:
+The condition that ends a run: completion, step limit, cancellation, budget
+exhaustion, or an unrecoverable error.
+_Avoid_: done reason, exit status
+
+**Session**:
+A persisted agent conversation that can contain one or more runs.
+_Avoid_: transcript, log, history
+
+**Resume**:
+Starting a new run in an existing session, using that session's prior messages as
+context.
+_Avoid_: replay, continue
+
+**Headless run**:
+A run with no human available to approve actions, which therefore requires an
+explicit permission mode.
+_Avoid_: batch run, non-interactive run
+
+**Prompt**:
+The user's request that starts a run.
+_Avoid_: query, input
+
+**Todo list**:
+The agent's ordered list of intended work items and their statuses.
+_Avoid_: task list (the task tool delegates to subagents), plan (that is a
+permission mode or a planner's output)
+
+## Context
+
+**Context**:
+The system prompt and message history presented to the model for one step.
+_Avoid_: prompt (the user request), memory
+
+**Context budget**:
+The token allowance for a step's context before compaction or a terminal outcome.
+_Avoid_: context window (the model's hard maximum)
+
+**Compaction**:
+Replacing older context with a structured summary when the context budget is
+nearly exhausted.
+_Avoid_: summarization (the summary is the artifact), truncation (that applies to
+tool output)
+
+**Project instructions**:
+Standing guidance committed in the workspace and loaded at the start of every run.
+_Avoid_: memory, rules, config
+
+**Learned memory**:
+Knowledge the agent records for its own future runs. Deferred beyond v1.
+_Avoid_: memory (unqualified)
+
+**Repo map**:
+A compact structural overview of the workspace used to decide what to read next.
+_Avoid_: index, symbol table
+
+## Models
+
+**Provider**:
+An adapter that connects the agent to a model API and normalizes its streaming
+output.
+_Avoid_: backend, vendor, client
+
+**Model**:
+The language model that generates responses for a step.
+_Avoid_: LLM, provider
+
+**Model profile**:
+A named way to reach a model: provider, endpoint, model name, and credential
+reference.
+_Avoid_: model config, endpoint
+
+**Model role**:
+The named responsibility that selects a model profile: orchestrator, subagent, or
+compact.
+_Avoid_: reviewer as a model role (reviewer is a subagent type)
+
+## Tools
+
+**Tool**:
+A capability the model can invoke, described by a name, purpose, and input schema.
+_Avoid_: function, capability, command
+
+**Tool call**:
+A model's request to invoke one tool with specific arguments.
+_Avoid_: invocation, action
+
+**Tool result**:
+The outcome of a tool call returned to the model, marked as an error when the call
+failed.
+_Avoid_: output, response
+
+**Read-only tool**:
+A tool that observes the workspace without changing it, and is allowed in every
+permission mode.
+_Avoid_: safe tool
+
+**State-changing tool**:
+A tool that writes to the workspace or runs a command, and is gated by the
+permission mode.
+_Avoid_: write tool (shell changes state without writing), mutating tool
+
+## Safety and permissions
+
+**Workspace**:
+The directory tree the agent may operate in.
+_Avoid_: project, repo, sandbox, cwd
+
+**Workspace jail**:
+The enforcement that every file path resolves inside the workspace, including
+through symlinks. It is not an OS sandbox.
+_Avoid_: sandbox, chroot
+
+**Permission mode**:
+The policy that decides which tool calls may run without a human: plan (read-only),
+ask (state changes need approval), or auto (state changes run after a checkpoint).
+_Avoid_: safety level, approval mode
+
+**Approval**:
+A human decision to allow one state-changing tool call once, for the session,
+persistently for the workspace, or not at all.
+_Avoid_: consent, confirmation
+
+**Approval rule**:
+A remembered decision that lets a matching state-changing tool call run without
+prompting again. A rule matches an exact workspace path, an exact command, or
+one tool.
+_Avoid_: permission rule, allowlist
+
+**Checkpoint**:
+A file snapshot of the workspace taken before a run's first state-changing
+operation, so the run can be undone.
+_Avoid_: snapshot, backup, patch
+
+**Deny list**:
+A list of catastrophic commands rejected regardless of permission mode; defense in
+depth, not a sandbox.
+_Avoid_: blocklist, blacklist
+
+## Subagent types
+
+**Subagent type**:
+A template for a subagent that fixes its prompt and tool set.
+_Avoid_: agent kind, role
+
+**Explore**:
+A read-only subagent type that searches the workspace and reports findings.
+_Avoid_: search agent
+
+**Reviewer**:
+A read-only subagent type that inspects code or changes for defects.
+_Avoid_: critic, auditor
+
+**Planner**:
+A read-only subagent type that produces an implementation plan.
+_Avoid_: architect, designer
+
+**Implementer**:
+A writable subagent type that carries out a delegated task in the workspace.
+_Avoid_: coder, worker
+
+**Subagent result**:
+The structured summary a subagent returns: findings, files it touched, and
+recommended next steps.
+_Avoid_: output, response
