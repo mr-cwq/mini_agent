@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { appendFile, mkdir } from "node:fs/promises";
 import path from "node:path";
+import type { ApprovalResolution } from "./approval.js";
 import type { DoneReason } from "./events.js";
-import type { Message, Usage } from "./types.js";
+import type { Message, TodoItem, Usage } from "./types.js";
 
 export interface SessionMeta {
   model: string;
@@ -61,6 +62,21 @@ export class SessionRecorder {
 
   recordUsage(usage: Usage): Promise<void> {
     return this.append({ type: "usage", usage });
+  }
+
+  recordTodoUpdate(todos: TodoItem[]): Promise<void> {
+    return this.append({ type: "todo", todos });
+  }
+
+  recordApproval(resolution: ApprovalResolution): Promise<void> {
+    return this.append({
+      type: "approval",
+      toolName: resolution.request.toolName,
+      callId: resolution.request.callId,
+      outcome: resolution.outcome,
+      ...(resolution.outcome === "allowed" ? { scope: resolution.scope } : {}),
+      preview: resolution.request.preview,
+    });
   }
 
   close(reason: DoneReason | "error", error?: string): Promise<void> {

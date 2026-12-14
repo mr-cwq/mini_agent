@@ -2,12 +2,17 @@
 import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
+import { createInterface } from "node:readline/promises";
 import {
   type AgentEvent,
   type AgentRunResult,
+  ApprovalRuleStore,
+  type Approver,
   buildSystemPrompt,
   ConfigError,
+  countInProgress,
   createPermissionPolicy,
+  describeApprovalPreview,
   loadConfig,
   resolveApiKey,
   resolveModelProfile,
@@ -15,7 +20,7 @@ import {
   SessionRecorder,
 } from "@mini-agent/core";
 import { OpenAICompatibleProvider } from "@mini-agent/providers";
-import { createReadOnlyTools } from "@mini-agent/tools";
+import { createBuiltinTools } from "@mini-agent/tools";
 import { Command } from "commander";
 
 const require = createRequire(import.meta.url);
@@ -109,8 +114,20 @@ async function main(): Promise<void> {
       })
     : undefined;
 
+  const approvalRules = await ApprovalRuleStore.load(
+    path.join(cwd, ".mini-agent", "permissions.json"),
+  );
+  for (const warning of approvalRules.warnings) {
+    process.stderr.write(`[warning] ${warning}\n`);
+  }
+
   const renderer = createRenderer(outputFormat);
   const controller = new AbortController();
+  const approver = createTerminalApprover(controller.signal);
+  const pendingWrites: Promise<void>[] = [];
+  const record = (write: Promise<void>): void => {
+    pendingWrites.push(write);
+  };
   const onSigint = (): void => {
     controller.abort(new Error("Interrupted by user"));
   };
@@ -121,11 +138,13 @@ async function main(): Promise<void> {
       provider,
       model: profile.model,
       system,
-      tools: createReadOnlyTools(),
+      tools: createBuiltinTools(),
       permissions,
       workspaceRoot: cwd,
       signal: controller.signal,
       maxSteps: config.maxSteps,
+      approvalRules,
+      ...(approver ? { approver } : {}),
       ...(profile.temperature !== undefined
         ? { temperature: profile.temperature }
         : {}),
@@ -136,15 +155,22 @@ async function main(): Promise<void> {
       ...(recorder
         ? {
             onMessage: (message) => {
-              void recorder.recordMessage(message);
+              record(recorder.recordMessage(message));
             },
             onUsage: (usage) => {
-              void recorder.recordUsage(usage);
+              record(recorder.recordUsage(usage));
+            },
+            onApprovalResolved: (resolution) => {
+              record(recorder.recordApproval(resolution));
+            },
+            onTodoUpdated: (todos) => {
+              record(recorder.recordTodoUpdate(todos));
             },
           }
         : {}),
     });
 
+    await Promise.allSettled(pendingWrites);
     await recorder?.close(result.reason);
     renderer.finish(result, recorder?.path);
     process.exitCode =
@@ -154,6 +180,7 @@ async function main(): Promise<void> {
           ? 130
           : 2;
   } catch (error) {
+    await Promise.allSettled(pendingWrites);
     await recorder?.close("error", errorMessage(error)).catch(() => undefined);
     renderer.error(error);
     process.exitCode = 1;
@@ -235,6 +262,23 @@ function createRenderer(format: OutputFormat): Renderer {
           );
           break;
         }
+        case "approval_resolved": {
+          const scope =
+            event.resolution.outcome === "allowed"
+              ? ` (${event.resolution.scope})`
+              : "";
+          process.stderr.write(
+            `[approval] ${event.resolution.outcome}${scope}\n`,
+          );
+          break;
+        }
+        case "todo_updated": {
+          const inProgress = countInProgress(event.todos);
+          process.stderr.write(
+            `[todo] ${event.todos.length} item(s) · ${inProgress} in progress\n`,
+          );
+          break;
+        }
         case "error": {
           process.stderr.write(`\n[error] ${errorMessage(event.error)}\n`);
           break;
@@ -257,6 +301,48 @@ function createRenderer(format: OutputFormat): Renderer {
     },
     error(error) {
       process.stderr.write(`[error] ${errorMessage(error)}\n`);
+    },
+  };
+}
+
+function createTerminalApprover(signal: AbortSignal): Approver | undefined {
+  if (!process.stdin.isTTY) {
+    return undefined;
+  }
+
+  return {
+    async request(request) {
+      const readline = createInterface({
+        input: process.stdin,
+        output: process.stderr,
+      });
+
+      try {
+        process.stderr.write(
+          `\n[approval] ${request.toolName}\n${describeApprovalPreview(request)}\n`,
+        );
+        const answer = (
+          await readline.question(
+            "[o] once  [s] session  [w] workspace  [d] deny (default: deny): ",
+            { signal },
+          )
+        )
+          .trim()
+          .toLowerCase();
+
+        if (answer === "o") {
+          return { scope: "once" };
+        }
+        if (answer === "s") {
+          return { scope: "session" };
+        }
+        if (answer === "w") {
+          return { scope: "workspace" };
+        }
+        return { scope: "deny" };
+      } finally {
+        readline.close();
+      }
     },
   };
 }

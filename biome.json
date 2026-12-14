@@ -6,7 +6,8 @@
       "!**/dist",
       "!**/node_modules",
       "!**/coverage",
-      "!**/.mini-agent"
+      "!**/.mini-agent",
+      "!**/.changeset"
     ]
   },
   "formatter": {

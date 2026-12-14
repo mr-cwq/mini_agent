@@ -1,11 +1,13 @@
 import type { z } from "zod";
 import { z as zod } from "zod";
+import type { ApprovalPreview } from "./approval.js";
 import type { PermissionPolicy } from "./permissions.js";
-import type { ToolDefinition } from "./types.js";
+import type { TodoItem, ToolDefinition } from "./types.js";
 
 export interface ToolResult {
   content: string;
   isError?: boolean;
+  todos?: TodoItem[];
 }
 
 export interface ToolContext {
@@ -14,11 +16,23 @@ export interface ToolContext {
   permissions: PermissionPolicy;
 }
 
+export interface ApprovalPreviewContext {
+  workspaceRoot: string;
+}
+
 export interface Tool {
   name: string;
   description: string;
   schema: z.ZodType;
+  /**
+   * True when the tool does not change the workspace. Such tools are allowed in
+   * every permission mode and never prompt for approval.
+   */
   readOnly: boolean;
+  preview?(
+    args: unknown,
+    context: ApprovalPreviewContext,
+  ): ApprovalPreview | Promise<ApprovalPreview>;
   execute(args: unknown, context: ToolContext): Promise<ToolResult>;
 }
 

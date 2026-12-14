@@ -68,6 +68,11 @@ Then run:
 DEEPSEEK_API_KEY=... mini-agent -p "Explain the structure of this repository" --permission-mode plan
 ```
 
+Use `--permission-mode ask` to approve state-changing calls interactively. Runs
+without a TTY have no approver, so state-changing calls are denied. In auto mode,
+state-changing calls are refused until checkpoint support lands; read-only runs
+still work.
+
 Configuration layers, from lowest to highest precedence:
 
 1. `~/.config/mini-agent/config.json`
@@ -91,8 +96,9 @@ mini-agent -p <prompt> [options]
   --max-steps <n>            maximum agent steps
 ```
 
-Interactive mode, write tools, approval UI, and subagents arrive in later
-milestones.
+M2 is in progress: `write_file` and `todo_write` are available, and `ask` mode
+prompts for approval in a terminal. Shell, checkpoints, the Ink TUI, and
+subagents arrive in later tickets.
 
 ## Roadmap
 

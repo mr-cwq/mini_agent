@@ -1,3 +1,5 @@
+export * from "./approval.js";
+export * from "./approval-rules.js";
 export * from "./config.js";
 export * from "./errors.js";
 export * from "./events.js";
@@ -6,5 +8,6 @@ export * from "./permissions.js";
 export * from "./prompts.js";
 export * from "./provider.js";
 export * from "./session.js";
+export * from "./todo.js";
 export * from "./tool.js";
 export * from "./types.js";

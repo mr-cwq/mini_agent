@@ -38,7 +38,8 @@ packages/tools           -> @mini-agent/tools: built-in tools
 - Internal model is provider-independent: `Message { role, parts }` where parts
   are text, tool call, or tool result.
 - Normalized event stream: `text_delta`, `tool_call_*`, `tool_result`, `usage`,
-  `error`, `compaction`, `subagent_event`, `done`.
+  `approval_requested`, `approval_resolved`, `todo_updated`, `error`,
+  `compaction`, `subagent_event`, `done`.
 - `LLMProvider.stream(request): AsyncIterable<ProviderEvent>` is the only model entry point.
 - Termination: no tool calls, `max_steps` (default 50), user cancellation,
   budget exhaustion, unrecoverable provider error.
