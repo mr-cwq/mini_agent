@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+.mini-agent/
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*
+!.env.example

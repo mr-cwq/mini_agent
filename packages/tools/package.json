@@ -1,0 +1,28 @@
+{
+  "name": "@mini-agent/tools",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Built-in tools for mini-agent.",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=26"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    }
+  },
+  "scripts": {
+    "build": "tsdown --dts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@mini-agent/core": "workspace:*",
+    "fast-glob": "^3.3.3",
+    "zod": "^4.6.7"
+  }
+}

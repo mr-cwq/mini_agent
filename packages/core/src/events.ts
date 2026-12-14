@@ -1,0 +1,37 @@
+import type { Usage } from "./types.js";
+
+export type DoneReason = "completed" | "max_steps" | "cancelled";
+
+export type ProviderEvent =
+  | { type: "text_delta"; text: string }
+  | {
+      type: "tool_call_delta";
+      index: number;
+      id?: string;
+      name?: string;
+      argumentsDelta?: string;
+    }
+  | {
+      type: "tool_call_end";
+      index: number;
+      id: string;
+      name: string;
+      arguments: string;
+    }
+  | { type: "usage"; usage: Usage }
+  | { type: "done"; finishReason: string | null };
+
+export type AgentEvent =
+  | { type: "text_delta"; text: string }
+  | { type: "tool_call_start"; id: string; name: string }
+  | { type: "tool_call_end"; id: string; name: string; arguments: string }
+  | {
+      type: "tool_result";
+      toolCallId: string;
+      name: string;
+      content: string;
+      isError: boolean;
+    }
+  | { type: "usage"; usage: Usage }
+  | { type: "error"; error: Error }
+  | { type: "done"; reason: DoneReason };

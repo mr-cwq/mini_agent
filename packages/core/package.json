@@ -1,0 +1,27 @@
+{
+  "name": "@mini-agent/core",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Agent loop, context, permissions, tool registry, and orchestration for mini-agent.",
+  "license": "MIT",
+  "files": [
+    "dist",
+    "prompts"
+  ],
+  "engines": {
+    "node": ">=26"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    }
+  },
+  "scripts": {
+    "build": "tsdown --dts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

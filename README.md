@@ -1,0 +1,107 @@
+# mini-agent
+
+A production-grade, from-scratch multi-agent coding agent.
+
+> **Status: experimental (M1).** The API and command-line surface are unstable.
+> Do not use this in unattended production workflows yet.
+
+## Why
+
+Coding agents are one of the most interesting applications of LLMs: they combine a
+tool loop, context management, permissions, and orchestration. mini-agent builds
+those pieces in the open as a long-term, maintainable project.
+
+## Architecture
+
+```
+apps/cli                 mini-agent, the user-facing binary
+packages/core            agent loop, context, permissions, tool registry, subagents
+packages/providers       LLM provider interface, OpenAI-compatible adapter, fake provider
+packages/tools           built-in filesystem and search tools
+```
+
+Design decisions are recorded in [`docs/adr/`](docs/adr/) and summarized in
+[`docs/design-baseline.md`](docs/design-baseline.md).
+
+## Requirements
+
+- Node.js >= 26
+- pnpm >= 12
+- ripgrep (`rg`) on `PATH` is used by the `grep` tool when available; otherwise a
+  built-in scanner is used
+- Windows: Git Bash on `PATH` (required by the shell tool in M2)
+
+## Development
+
+```bash
+pnpm install
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+## Quick start (M1)
+
+Create `.mini-agent/config.json` in your project:
+
+```json
+{
+  "models": {
+    "main": {
+      "provider": "openai-compatible",
+      "baseURL": "https://api.deepseek.com",
+      "model": "deepseek-chat",
+      "apiKeyEnv": "DEEPSEEK_API_KEY"
+    }
+  },
+  "roles": {
+    "orchestrator": "main"
+  },
+  "permissions": "plan"
+}
+```
+
+Then run:
+
+```bash
+DEEPSEEK_API_KEY=... mini-agent -p "Explain the structure of this repository" --permission-mode plan
+```
+
+Configuration layers, from lowest to highest precedence:
+
+1. `~/.config/mini-agent/config.json`
+2. `<project>/.mini-agent/config.json`
+3. Environment variables (`MINI_AGENT_*`)
+4. CLI flags
+
+Secrets are read from the environment variable named by `apiKeyEnv`, never from
+config files.
+
+## CLI
+
+```
+mini-agent -p <prompt> [options]
+
+  --permission-mode <mode>   plan | ask | auto (default: plan)
+  --model <profile>          model profile name (default: orchestrator role)
+  --output-format <format>   text | json | stream-json
+  --session-dir <dir>        session transcript directory
+  --no-session               disable session persistence
+  --max-steps <n>            maximum agent steps
+```
+
+Interactive mode, write tools, approval UI, and subagents arrive in later
+milestones.
+
+## Roadmap
+
+| Milestone | Scope                                                             |
+| --------- | ----------------------------------------------------------------- |
+| M1        | Read-only loop: providers, read tools, headless CLI, sessions, CI |
+| M2        | Write tools, permission approval UI, checkpoints, basic TUI       |
+| M3        | Subagents, context compaction, `--resume`, slash commands         |
+| M4        | Evaluation suite, 0.1 release, docs, cross-platform hardening     |
+
+## License
+
+MIT

@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["node"],
+    "paths": {
+      "@mini-agent/core": ["./packages/core/src/index.ts"],
+      "@mini-agent/providers": ["./packages/providers/src/index.ts"],
+      "@mini-agent/tools": ["./packages/tools/src/index.ts"]
+    }
+  }
+}

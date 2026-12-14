@@ -1,0 +1,204 @@
+import { FakeProvider } from "@mini-agent/providers";
+import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import type { AgentEvent } from "./events.js";
+import { type AgentOptions, runAgent } from "./loop.js";
+import { createPermissionPolicy } from "./permissions.js";
+import type { Tool } from "./tool.js";
+
+const echoSchema = z.object({ value: z.string() });
+
+const echoTool: Tool = {
+  name: "echo",
+  description: "Echo a value.",
+  schema: echoSchema,
+  readOnly: true,
+  async execute(args) {
+    const { value } = echoSchema.parse(args);
+    return { content: `echo:${value}` };
+  },
+};
+
+const writeTool: Tool = {
+  name: "write_file",
+  description: "Write a file.",
+  schema: z.object({ path: z.string() }),
+  readOnly: false,
+  async execute() {
+    return { content: "written" };
+  },
+};
+
+const explodeTool: Tool = {
+  name: "explode",
+  description: "Always fails.",
+  schema: z.object({}),
+  readOnly: true,
+  async execute() {
+    throw new Error("boom");
+  },
+};
+
+function makeOptions(
+  provider: FakeProvider,
+  tools: Tool[],
+  overrides: Partial<AgentOptions> = {},
+): AgentOptions {
+  return {
+    provider,
+    model: "test-model",
+    tools,
+    permissions: createPermissionPolicy("plan"),
+    workspaceRoot: process.cwd(),
+    maxAttempts: 3,
+    retryBaseDelayMs: 0,
+    ...overrides,
+  };
+}
+
+describe("runAgent", () => {
+  it("pairs tool calls with results across multiple turns", async () => {
+    const provider = new FakeProvider([
+      {
+        toolCalls: [{ id: "call_1", name: "echo", arguments: { value: "hi" } }],
+        usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
+      },
+      {
+        text: "done",
+        usage: { inputTokens: 8, outputTokens: 3, totalTokens: 11 },
+      },
+    ]);
+    const events: AgentEvent[] = [];
+
+    const result = await runAgent(
+      "go",
+      makeOptions(provider, [echoTool], {
+        onEvent: (event) => events.push(event),
+      }),
+    );
+
+    expect(result.reason).toBe("completed");
+    expect(result.usage.totalTokens).toBe(18);
+
+    const toolMessage = result.messages.find(
+      (message) => message.role === "tool",
+    );
+    expect(toolMessage?.parts[0]).toMatchObject({
+      type: "tool_result",
+      toolCallId: "call_1",
+      content: "echo:hi",
+      isError: false,
+    });
+
+    const lastMessage = result.messages.at(-1);
+    expect(lastMessage?.role).toBe("assistant");
+    expect(lastMessage?.parts[0]).toEqual({ type: "text", text: "done" });
+
+    expect(
+      events.some(
+        (event) => event.type === "tool_result" && event.content === "echo:hi",
+      ),
+    ).toBe(true);
+    expect(provider.requests).toHaveLength(2);
+  });
+
+  it("feeds tool failures back to the model", async () => {
+    const provider = new FakeProvider([
+      { toolCalls: [{ id: "call_1", name: "explode", arguments: {} }] },
+      { text: "recovered" },
+    ]);
+
+    const result = await runAgent("go", makeOptions(provider, [explodeTool]));
+
+    expect(result.reason).toBe("completed");
+    const toolPart = result.messages.find((message) => message.role === "tool")
+      ?.parts[0];
+    expect(toolPart).toMatchObject({ type: "tool_result", isError: true });
+    expect((toolPart as { content: string }).content).toContain("boom");
+  });
+
+  it("returns an error result for malformed tool arguments", async () => {
+    const provider = new FakeProvider([
+      {
+        toolCalls: [{ id: "call_1", name: "echo", arguments: "{not-json" }],
+      },
+      { text: "done" },
+    ]);
+
+    const result = await runAgent("go", makeOptions(provider, [echoTool]));
+
+    const toolPart = result.messages.find((message) => message.role === "tool")
+      ?.parts[0];
+    expect(toolPart).toMatchObject({ type: "tool_result", isError: true });
+    expect((toolPart as { content: string }).content).toContain("Invalid JSON");
+  });
+
+  it("stops at maxSteps", async () => {
+    const provider = new FakeProvider([
+      {
+        toolCalls: [{ id: "call_1", name: "echo", arguments: { value: "a" } }],
+      },
+      {
+        toolCalls: [{ id: "call_2", name: "echo", arguments: { value: "b" } }],
+      },
+    ]);
+
+    const result = await runAgent(
+      "go",
+      makeOptions(provider, [echoTool], { maxSteps: 2 }),
+    );
+
+    expect(result.reason).toBe("max_steps");
+    expect(provider.requests).toHaveLength(2);
+  });
+
+  it("retries retryable provider errors before any output", async () => {
+    const provider = new FakeProvider([
+      { error: { message: "rate limited", retryable: true } },
+      { text: "after retry" },
+    ]);
+
+    const result = await runAgent("go", makeOptions(provider, []));
+
+    expect(result.reason).toBe("completed");
+    expect(provider.requests).toHaveLength(2);
+    expect(result.messages.at(-1)?.parts[0]).toEqual({
+      type: "text",
+      text: "after retry",
+    });
+  });
+
+  it("blocks writable tools in plan mode", async () => {
+    const provider = new FakeProvider([
+      {
+        toolCalls: [
+          { id: "call_1", name: "write_file", arguments: { path: "x" } },
+        ],
+      },
+      { text: "done" },
+    ]);
+
+    const result = await runAgent("go", makeOptions(provider, [writeTool]));
+
+    const toolPart = result.messages.find((message) => message.role === "tool")
+      ?.parts[0];
+    expect(toolPart).toMatchObject({ type: "tool_result", isError: true });
+    expect((toolPart as { content: string }).content).toMatch(/plan mode/);
+  });
+
+  it("cancels cleanly when the signal aborts", async () => {
+    const provider = new FakeProvider([{ text: "late", delayMs: 10_000 }]);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25);
+
+    try {
+      const result = await runAgent(
+        "go",
+        makeOptions(provider, [], { signal: controller.signal }),
+      );
+      expect(result.reason).toBe("cancelled");
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+});

@@ -1,0 +1,223 @@
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
+import { z } from "zod";
+import { ConfigError } from "./errors.js";
+import type { PermissionMode } from "./permissions.js";
+
+export const modelProfileSchema = z.object({
+  provider: z.literal("openai-compatible").default("openai-compatible"),
+  baseURL: z.string().url(),
+  model: z.string().min(1),
+  apiKeyEnv: z.string().min(1).default("MINI_AGENT_API_KEY"),
+  headers: z.record(z.string(), z.string()).optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  maxOutputTokens: z.number().int().positive().optional(),
+});
+
+export type ModelProfile = z.infer<typeof modelProfileSchema>;
+
+export const configSchema = z.object({
+  models: z.record(z.string(), modelProfileSchema).default({}),
+  roles: z.record(z.string(), z.string()).default({}),
+  maxSteps: z.number().int().positive().default(50),
+  permissions: z.enum(["plan", "ask", "auto"]).default("plan"),
+});
+
+export type MiniAgentConfig = z.infer<typeof configSchema>;
+
+export interface ConfigOverrides {
+  permissionMode?: PermissionMode;
+  maxSteps?: number;
+}
+
+export interface LoadConfigOptions {
+  cwd: string;
+  env?: Record<string, string | undefined>;
+  globalConfigPath?: string;
+  projectConfigPath?: string;
+  overrides?: ConfigOverrides;
+}
+
+export interface LoadedConfig {
+  config: MiniAgentConfig;
+  sources: string[];
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function formatIssues(error: z.ZodError): string {
+  return error.issues
+    .map((issue) => {
+      const issuePath = issue.path.join(".");
+      return `${issuePath === "" ? "(root)" : issuePath}: ${issue.message}`;
+    })
+    .join("; ");
+}
+
+async function readConfigFile(
+  filePath: string,
+): Promise<Record<string, unknown>> {
+  let raw: string;
+  try {
+    raw = await readFile(filePath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return {};
+    }
+    throw new ConfigError(
+      `Failed to read config at ${filePath}: ${(error as Error).message}`,
+    );
+  }
+
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      throw new Error("configuration must be a JSON object");
+    }
+    return value as Record<string, unknown>;
+  } catch (error) {
+    throw new ConfigError(
+      `Invalid JSON in ${filePath}: ${(error as Error).message}`,
+    );
+  }
+}
+
+function mergeConfig(
+  base: Record<string, unknown>,
+  next: Record<string, unknown>,
+): Record<string, unknown> {
+  const models = { ...asRecord(base.models) };
+  for (const [name, profile] of Object.entries(asRecord(next.models))) {
+    models[name] = { ...asRecord(models[name]), ...asRecord(profile) };
+  }
+
+  return {
+    ...base,
+    ...next,
+    models,
+    roles: { ...asRecord(base.roles), ...asRecord(next.roles) },
+  };
+}
+
+function applyEnvironment(
+  raw: Record<string, unknown>,
+  env: Record<string, string | undefined>,
+): Record<string, unknown> {
+  const merged = structuredClone(raw) as Record<string, unknown>;
+
+  if (env.MINI_AGENT_PERMISSION_MODE) {
+    merged.permissions = env.MINI_AGENT_PERMISSION_MODE;
+  }
+
+  if (env.MINI_AGENT_MAX_STEPS) {
+    merged.maxSteps = Number(env.MINI_AGENT_MAX_STEPS);
+  }
+
+  const baseURL = env.MINI_AGENT_BASE_URL;
+  const model = env.MINI_AGENT_MODEL;
+  const apiKeyEnv = env.MINI_AGENT_API_KEY_ENV;
+  if (baseURL || model || apiKeyEnv) {
+    const models = asRecord(merged.models);
+    models.main = {
+      ...asRecord(models.main),
+      ...(baseURL ? { baseURL } : {}),
+      ...(model ? { model } : {}),
+      ...(apiKeyEnv ? { apiKeyEnv } : {}),
+    };
+    merged.models = models;
+  }
+
+  return merged;
+}
+
+export async function loadConfig(
+  options: LoadConfigOptions,
+): Promise<LoadedConfig> {
+  const env = options.env ?? process.env;
+  const globalPath =
+    options.globalConfigPath ??
+    path.join(homedir(), ".config", "mini-agent", "config.json");
+  const projectPath =
+    options.projectConfigPath ??
+    path.join(options.cwd, ".mini-agent", "config.json");
+
+  const sources: string[] = [];
+  let raw: Record<string, unknown> = {};
+
+  for (const filePath of [globalPath, projectPath]) {
+    const file = await readConfigFile(filePath);
+    if (Object.keys(file).length > 0) {
+      sources.push(filePath);
+    }
+    raw = mergeConfig(raw, file);
+  }
+
+  raw = applyEnvironment(raw, env);
+
+  if (options.overrides?.permissionMode !== undefined) {
+    raw.permissions = options.overrides.permissionMode;
+  }
+  if (options.overrides?.maxSteps !== undefined) {
+    raw.maxSteps = options.overrides.maxSteps;
+  }
+
+  const parsed = configSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ConfigError(
+      `Invalid configuration: ${formatIssues(parsed.error)}`,
+    );
+  }
+
+  return { config: parsed.data, sources };
+}
+
+export interface ResolvedModelProfile {
+  profileName: string;
+  profile: ModelProfile;
+}
+
+export function resolveModelProfile(
+  config: MiniAgentConfig,
+  requestedProfile?: string,
+): ResolvedModelProfile {
+  const configuredNames = Object.keys(config.models);
+  const profileName =
+    requestedProfile ??
+    config.roles.orchestrator ??
+    (config.models.main ? "main" : configuredNames[0]);
+
+  if (profileName === undefined) {
+    throw new ConfigError(
+      "No model profiles are configured. Add a models.main entry or set MINI_AGENT_BASE_URL and MINI_AGENT_MODEL.",
+    );
+  }
+
+  const profile = config.models[profileName];
+  if (!profile) {
+    const available =
+      configuredNames.length > 0 ? configuredNames.join(", ") : "(none)";
+    throw new ConfigError(
+      `Unknown model profile "${profileName}". Available profiles: ${available}.`,
+    );
+  }
+
+  return { profileName, profile };
+}
+
+export function resolveApiKey(
+  profile: ModelProfile,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const value = env[profile.apiKeyEnv];
+  if (!value) {
+    throw new ConfigError(
+      `Environment variable "${profile.apiKeyEnv}" is not set.`,
+    );
+  }
+  return value;
+}

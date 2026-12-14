@@ -1,0 +1,377 @@
+import {
+  type LLMProvider,
+  type Message,
+  ProviderError,
+  type ProviderEvent,
+  type ProviderRequest,
+  type ToolDefinition,
+  type Usage,
+} from "@mini-agent/core";
+
+export interface OpenAICompatibleProviderOptions {
+  baseURL: string;
+  apiKey: string;
+  headers?: Record<string, string>;
+  fetchImpl?: typeof fetch;
+  name?: string;
+}
+
+interface ChatCompletionChunk {
+  choices?: Array<{
+    delta?: {
+      content?: string | null;
+      tool_calls?: Array<{
+        index?: number;
+        id?: string;
+        function?: { name?: string; arguments?: string };
+      }>;
+    };
+    finish_reason?: string | null;
+  }>;
+  usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+  } | null;
+}
+
+interface OpenAIToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
+
+type OpenAIMessage =
+  | { role: "system"; content: string }
+  | { role: "user"; content: string }
+  | {
+      role: "assistant";
+      content: string | null;
+      tool_calls?: OpenAIToolCall[];
+    }
+  | { role: "tool"; tool_call_id: string; content: string };
+
+export class OpenAICompatibleProvider implements LLMProvider {
+  readonly name: string;
+  private readonly endpoint: string;
+  private readonly headers: Record<string, string>;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(options: OpenAICompatibleProviderOptions) {
+    this.name = options.name ?? "openai-compatible";
+    this.endpoint = `${options.baseURL.replace(/\/+$/, "")}/chat/completions`;
+    this.headers = {
+      "content-type": "application/json",
+      authorization: `Bearer ${options.apiKey}`,
+      ...options.headers,
+    };
+    this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  async *stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(this.endpoint, {
+        method: "POST",
+        headers: this.headers,
+        body: JSON.stringify(buildRequestBody(request)),
+        signal: request.signal,
+      });
+    } catch (error) {
+      if (isAbortError(error)) {
+        throw error;
+      }
+      throw new ProviderError(
+        `Request to ${this.endpoint} failed: ${messageOf(error)}`,
+        { retryable: true, cause: error },
+      );
+    }
+
+    if (!response.ok) {
+      const details = truncate(await safeReadText(response), 2_000);
+      throw new ProviderError(
+        `Provider returned ${response.status} ${response.statusText}: ${details}`,
+        {
+          status: response.status,
+          retryable: response.status === 429 || response.status >= 500,
+          retryAfterMs: parseRetryAfter(response.headers.get("retry-after")),
+        },
+      );
+    }
+
+    if (!response.body) {
+      throw new ProviderError("Provider returned an empty response body.", {
+        retryable: true,
+      });
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const pending = new Map<
+      number,
+      { id?: string; name?: string; arguments: string }
+    >();
+
+    let buffer = "";
+    let finishReason: string | null = null;
+    let finished = false;
+
+    try {
+      while (!finished) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+
+        buffer += decoder.decode(value, { stream: true });
+        let newlineIndex = buffer.indexOf("\n");
+
+        while (newlineIndex !== -1) {
+          const line = buffer.slice(0, newlineIndex).trimEnd();
+          buffer = buffer.slice(newlineIndex + 1);
+          newlineIndex = buffer.indexOf("\n");
+
+          if (line === "" || line.startsWith(":")) {
+            continue;
+          }
+          if (!line.startsWith("data:")) {
+            continue;
+          }
+
+          const data = line.slice(5).trim();
+          if (data === "[DONE]") {
+            finished = true;
+            break;
+          }
+
+          let chunk: ChatCompletionChunk;
+          try {
+            chunk = JSON.parse(data) as ChatCompletionChunk;
+          } catch {
+            continue;
+          }
+
+          const reason = chunk.choices?.find(
+            (choice) => choice.finish_reason,
+          )?.finish_reason;
+          if (reason) {
+            finishReason = reason;
+          }
+
+          for (const event of handleChunk(chunk, pending)) {
+            yield event;
+          }
+
+          if (chunk.usage) {
+            yield { type: "usage", usage: normalizeUsage(chunk.usage) };
+          }
+        }
+      }
+    } catch (error) {
+      if (isAbortError(error)) {
+        throw error;
+      }
+      throw new ProviderError(`Provider stream failed: ${messageOf(error)}`, {
+        retryable: false,
+        cause: error,
+      });
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+
+    const ordered = [...pending.entries()].sort(([a], [b]) => a - b);
+    for (const [index, entry] of ordered) {
+      yield {
+        type: "tool_call_end",
+        index,
+        id: entry.id ?? `call_${index}`,
+        name: entry.name ?? "",
+        arguments: entry.arguments,
+      };
+    }
+
+    yield { type: "done", finishReason };
+  }
+}
+
+function buildRequestBody(request: ProviderRequest): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    model: request.model,
+    messages: toOpenAIMessages(request.system, request.messages),
+    stream: true,
+  };
+
+  if (request.tools.length > 0) {
+    body.tools = toOpenAITools(request.tools);
+  }
+  if (request.temperature !== undefined) {
+    body.temperature = request.temperature;
+  }
+  if (request.maxOutputTokens !== undefined) {
+    body.max_tokens = request.maxOutputTokens;
+  }
+
+  return body;
+}
+
+function toOpenAIMessages(
+  system: string | undefined,
+  messages: Message[],
+): OpenAIMessage[] {
+  const output: OpenAIMessage[] = [];
+
+  if (system) {
+    output.push({ role: "system", content: system });
+  }
+
+  for (const message of messages) {
+    if (message.role === "tool") {
+      for (const part of message.parts) {
+        if (part.type === "tool_result") {
+          output.push({
+            role: "tool",
+            tool_call_id: part.toolCallId,
+            content: part.content,
+          });
+        }
+      }
+      continue;
+    }
+
+    const text = message.parts
+      .filter((part) => part.type === "text")
+      .map((part) => part.text)
+      .join("");
+
+    if (message.role === "user") {
+      output.push({ role: "user", content: text });
+      continue;
+    }
+
+    const toolCalls: OpenAIToolCall[] = message.parts
+      .filter((part) => part.type === "tool_call")
+      .map((part) => ({
+        id: part.id,
+        type: "function",
+        function: { name: part.name, arguments: part.arguments },
+      }));
+
+    if (toolCalls.length > 0) {
+      output.push({
+        role: "assistant",
+        content: text === "" ? null : text,
+        tool_calls: toolCalls,
+      });
+    } else {
+      output.push({ role: "assistant", content: text });
+    }
+  }
+
+  return output;
+}
+
+function toOpenAITools(tools: ToolDefinition[]): unknown[] {
+  return tools.map((tool) => ({
+    type: "function",
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+    },
+  }));
+}
+
+function handleChunk(
+  chunk: ChatCompletionChunk,
+  pending: Map<number, { id?: string; name?: string; arguments: string }>,
+): ProviderEvent[] {
+  const events: ProviderEvent[] = [];
+
+  for (const choice of chunk.choices ?? []) {
+    const delta = choice.delta;
+    if (!delta) {
+      continue;
+    }
+
+    if (delta.content) {
+      events.push({ type: "text_delta", text: delta.content });
+    }
+
+    for (const toolCall of delta.tool_calls ?? []) {
+      const index = toolCall.index ?? 0;
+      const entry = pending.get(index) ?? { arguments: "" };
+      const argumentsDelta = toolCall.function?.arguments;
+
+      if (toolCall.id) {
+        entry.id = toolCall.id;
+      }
+      if (toolCall.function?.name) {
+        entry.name = toolCall.function.name;
+      }
+      if (argumentsDelta) {
+        entry.arguments += argumentsDelta;
+      }
+      pending.set(index, entry);
+
+      events.push({
+        type: "tool_call_delta",
+        index,
+        ...(toolCall.id ? { id: toolCall.id } : {}),
+        ...(toolCall.function?.name ? { name: toolCall.function.name } : {}),
+        ...(argumentsDelta ? { argumentsDelta } : {}),
+      });
+    }
+  }
+
+  return events;
+}
+
+function normalizeUsage(
+  usage: NonNullable<ChatCompletionChunk["usage"]>,
+): Usage {
+  const inputTokens = usage.prompt_tokens ?? 0;
+  const outputTokens = usage.completion_tokens ?? 0;
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens: usage.total_tokens ?? inputTokens + outputTokens,
+  };
+}
+
+async function safeReadText(response: Response): Promise<string> {
+  try {
+    return await response.text();
+  } catch {
+    return "";
+  }
+}
+
+function parseRetryAfter(value: string | null): number | undefined {
+  if (!value) {
+    return undefined;
+  }
+
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) {
+    return Math.max(0, seconds * 1_000);
+  }
+
+  const date = Date.parse(value);
+  if (!Number.isNaN(date)) {
+    return Math.max(0, date - Date.now());
+  }
+
+  return undefined;
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function truncate(value: string, limit: number): string {
+  return value.length <= limit ? value : `${value.slice(0, limit)}…`;
+}

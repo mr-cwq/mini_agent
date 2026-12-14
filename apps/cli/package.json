@@ -1,0 +1,32 @@
+{
+  "name": "mini-agent",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "A multi-agent coding agent CLI.",
+  "license": "MIT",
+  "bin": {
+    "mini-agent": "./dist/index.mjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=26"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    }
+  },
+  "scripts": {
+    "build": "tsdown --dts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@mini-agent/core": "workspace:*",
+    "@mini-agent/providers": "workspace:*",
+    "@mini-agent/tools": "workspace:*",
+    "commander": "^15.1.0"
+  }
+}

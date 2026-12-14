@@ -1,0 +1,517 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import { ProviderError } from "./errors.js";
+import type { AgentEvent } from "./events.js";
+import type { PermissionPolicy } from "./permissions.js";
+import type { LLMProvider, ProviderRequest } from "./provider.js";
+import {
+  parseToolArguments,
+  type Tool,
+  type ToolContext,
+  toToolDefinition,
+} from "./tool.js";
+import type {
+  ContentPart,
+  Message,
+  ToolCallPart,
+  ToolDefinition,
+  ToolResultPart,
+  Usage,
+} from "./types.js";
+
+const DEFAULT_MAX_STEPS = 50;
+const DEFAULT_MAX_ATTEMPTS = 3;
+const DEFAULT_RETRY_BASE_DELAY_MS = 500;
+const MAX_CONCURRENT_READ_ONLY_TOOLS = 4;
+const MAX_TOOL_RESULT_CHARS = 100_000;
+
+export interface AgentOptions {
+  provider: LLMProvider;
+  model: string;
+  tools: Tool[];
+  permissions: PermissionPolicy;
+  workspaceRoot: string;
+  system?: string;
+  maxSteps?: number;
+  signal?: AbortSignal;
+  temperature?: number;
+  maxOutputTokens?: number;
+  onEvent?: (event: AgentEvent) => void;
+  onMessage?: (message: Message) => void;
+  onUsage?: (usage: Usage) => void;
+  maxAttempts?: number;
+  retryBaseDelayMs?: number;
+}
+
+export interface AgentRunResult {
+  messages: Message[];
+  reason: "completed" | "max_steps" | "cancelled";
+  usage: Usage;
+}
+
+interface StreamState {
+  emitted: boolean;
+}
+
+interface ToolCallEntry {
+  index: number;
+  call: ToolCallPart;
+  tool: Tool;
+}
+
+export async function runAgent(
+  prompt: string,
+  options: AgentOptions,
+): Promise<AgentRunResult> {
+  const maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
+  const maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
+  const retryBaseDelayMs =
+    options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
+
+  const messages: Message[] = [];
+  let usage = emptyUsage();
+
+  const emit = (event: AgentEvent): void => {
+    options.onEvent?.(event);
+  };
+  const append = (message: Message): void => {
+    messages.push(message);
+    options.onMessage?.(message);
+  };
+
+  append({ role: "user", parts: [{ type: "text", text: prompt }] });
+
+  const toolDefinitions = options.tools.map(toToolDefinition);
+  const toolsByName = new Map(options.tools.map((tool) => [tool.name, tool]));
+
+  try {
+    for (let step = 0; step < maxSteps; step += 1) {
+      throwIfAborted(options.signal);
+
+      const state: StreamState = { emitted: false };
+      let outcome: { message: Message; usage: Usage } | undefined;
+      let attempt = 0;
+
+      while (!outcome) {
+        try {
+          outcome = await streamOnce(
+            options,
+            messages,
+            toolDefinitions,
+            emit,
+            state,
+          );
+        } catch (error) {
+          attempt += 1;
+          const canRetry =
+            attempt < maxAttempts &&
+            !state.emitted &&
+            !options.signal?.aborted &&
+            isRetryable(error);
+
+          if (!canRetry) {
+            throw error;
+          }
+
+          await sleep(
+            retryDelay(error, attempt, retryBaseDelayMs),
+            undefined,
+            options.signal ? { signal: options.signal } : {},
+          );
+        }
+      }
+
+      usage = addUsage(usage, outcome.usage);
+      emit({ type: "usage", usage: outcome.usage });
+      options.onUsage?.(outcome.usage);
+      append(outcome.message);
+
+      const toolCalls = outcome.message.parts.filter(
+        (part): part is ToolCallPart => part.type === "tool_call",
+      );
+
+      if (toolCalls.length === 0) {
+        emit({ type: "done", reason: "completed" });
+        return { messages, reason: "completed", usage };
+      }
+
+      const toolResults = await executeToolCalls(
+        toolCalls,
+        toolsByName,
+        options,
+        emit,
+      );
+      append({ role: "tool", parts: toolResults });
+    }
+
+    emit({ type: "done", reason: "max_steps" });
+    return { messages, reason: "max_steps", usage };
+  } catch (error) {
+    if (options.signal?.aborted || isAbortError(error)) {
+      emit({ type: "done", reason: "cancelled" });
+      return { messages, reason: "cancelled", usage };
+    }
+
+    emit({
+      type: "error",
+      error: error instanceof Error ? error : new Error(String(error)),
+    });
+    throw error;
+  }
+}
+
+async function streamOnce(
+  options: AgentOptions,
+  messages: Message[],
+  toolDefinitions: ToolDefinition[],
+  emit: (event: AgentEvent) => void,
+  state: StreamState,
+): Promise<{ message: Message; usage: Usage }> {
+  const emitEvent = (event: AgentEvent): void => {
+    state.emitted = true;
+    emit(event);
+  };
+
+  const pending = new Map<
+    number,
+    { id?: string; name?: string; arguments: string }
+  >();
+  const completed = new Map<number, ToolCallPart>();
+  const started = new Set<number>();
+
+  const startIfPossible = (index: number, id?: string, name?: string): void => {
+    if (started.has(index) || !id || !name) {
+      return;
+    }
+    started.add(index);
+    emitEvent({ type: "tool_call_start", id, name });
+  };
+
+  const request: ProviderRequest = {
+    model: options.model,
+    messages,
+    tools: toolDefinitions,
+    system: options.system,
+    temperature: options.temperature,
+    maxOutputTokens: options.maxOutputTokens,
+    signal: options.signal,
+  };
+
+  let text = "";
+  let usage = emptyUsage();
+
+  for await (const event of options.provider.stream(request)) {
+    switch (event.type) {
+      case "text_delta": {
+        text += event.text;
+        emitEvent({ type: "text_delta", text: event.text });
+        break;
+      }
+      case "tool_call_delta": {
+        const entry = pending.get(event.index) ?? { arguments: "" };
+        if (event.id) {
+          entry.id = event.id;
+        }
+        if (event.name) {
+          entry.name = event.name;
+        }
+        if (event.argumentsDelta) {
+          entry.arguments += event.argumentsDelta;
+        }
+        pending.set(event.index, entry);
+        startIfPossible(event.index, entry.id, entry.name);
+        break;
+      }
+      case "tool_call_end": {
+        const call: ToolCallPart = {
+          type: "tool_call",
+          id: event.id,
+          name: event.name,
+          arguments: event.arguments,
+        };
+        completed.set(event.index, call);
+        pending.delete(event.index);
+        startIfPossible(event.index, event.id, event.name);
+        emitEvent({
+          type: "tool_call_end",
+          id: event.id,
+          name: event.name,
+          arguments: event.arguments,
+        });
+        break;
+      }
+      case "usage": {
+        usage = event.usage;
+        break;
+      }
+      case "done": {
+        break;
+      }
+    }
+  }
+
+  for (const [index, entry] of pending) {
+    if (completed.has(index)) {
+      continue;
+    }
+    const id = entry.id ?? `call_${index}`;
+    const name = entry.name ?? "";
+    const call: ToolCallPart = {
+      type: "tool_call",
+      id,
+      name,
+      arguments: entry.arguments,
+    };
+    completed.set(index, call);
+    startIfPossible(index, id, name);
+    emitEvent({ type: "tool_call_end", id, name, arguments: entry.arguments });
+  }
+
+  if (
+    usage.totalTokens === 0 &&
+    (usage.inputTokens > 0 || usage.outputTokens > 0)
+  ) {
+    usage = {
+      ...usage,
+      totalTokens: usage.inputTokens + usage.outputTokens,
+    };
+  }
+  if (usage.totalTokens === 0) {
+    usage = estimateUsage(messages, text);
+  }
+
+  const parts: ContentPart[] = [];
+  if (text !== "") {
+    parts.push({ type: "text", text });
+  }
+  for (const index of [...completed.keys()].sort((a, b) => a - b)) {
+    const call = completed.get(index);
+    if (call) {
+      parts.push(call);
+    }
+  }
+
+  return { message: { role: "assistant", parts }, usage };
+}
+
+async function executeToolCalls(
+  calls: ToolCallPart[],
+  toolsByName: Map<string, Tool>,
+  options: AgentOptions,
+  emit: (event: AgentEvent) => void,
+): Promise<ToolResultPart[]> {
+  const results: Array<ToolResultPart | undefined> = new Array(calls.length);
+  const readOnlyEntries: ToolCallEntry[] = [];
+  const serialEntries: ToolCallEntry[] = [];
+  const signal = options.signal ?? new AbortController().signal;
+
+  calls.forEach((call, index) => {
+    const tool = toolsByName.get(call.name);
+    if (!tool) {
+      results[index] = finishResult(
+        call,
+        `Unknown tool: ${call.name}`,
+        true,
+        emit,
+      );
+      return;
+    }
+
+    const decision = options.permissions.canUse(tool);
+    if (!decision.allowed) {
+      results[index] = finishResult(
+        call,
+        decision.reason ?? `Tool "${call.name}" is not permitted.`,
+        true,
+        emit,
+      );
+      return;
+    }
+
+    const entry: ToolCallEntry = { index, call, tool };
+    if (tool.readOnly) {
+      readOnlyEntries.push(entry);
+    } else {
+      serialEntries.push(entry);
+    }
+  });
+
+  await runConcurrently(
+    readOnlyEntries,
+    MAX_CONCURRENT_READ_ONLY_TOOLS,
+    async (entry) => {
+      results[entry.index] = await executeOne(entry, options, signal, emit);
+    },
+  );
+
+  for (const entry of serialEntries) {
+    results[entry.index] = await executeOne(entry, options, signal, emit);
+  }
+
+  return results.map((result, index) => {
+    if (result) {
+      return result;
+    }
+    return finishResult(
+      calls[index] as ToolCallPart,
+      "Tool execution produced no result.",
+      true,
+      emit,
+    );
+  });
+}
+
+async function executeOne(
+  entry: ToolCallEntry,
+  options: AgentOptions,
+  signal: AbortSignal,
+  emit: (event: AgentEvent) => void,
+): Promise<ToolResultPart> {
+  throwIfAborted(signal);
+
+  const parsed = parseToolArguments(entry.tool, entry.call.arguments);
+  if (!parsed.ok) {
+    return finishResult(entry.call, parsed.error, true, emit);
+  }
+
+  const context: ToolContext = {
+    workspaceRoot: options.workspaceRoot,
+    signal,
+    permissions: options.permissions,
+  };
+
+  try {
+    const result = await entry.tool.execute(parsed.value, context);
+    return finishResult(
+      entry.call,
+      truncateToolResult(result.content),
+      result.isError ?? false,
+      emit,
+    );
+  } catch (error) {
+    if (isAbortError(error) || signal.aborted) {
+      throw error;
+    }
+    return finishResult(
+      entry.call,
+      `Tool "${entry.tool.name}" failed: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      true,
+      emit,
+    );
+  }
+}
+
+function finishResult(
+  call: ToolCallPart,
+  content: string,
+  isError: boolean,
+  emit: (event: AgentEvent) => void,
+): ToolResultPart {
+  emit({
+    type: "tool_result",
+    toolCallId: call.id,
+    name: call.name,
+    content,
+    isError,
+  });
+  return { type: "tool_result", toolCallId: call.id, content, isError };
+}
+
+async function runConcurrently<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  let nextIndex = 0;
+  const workerCount = Math.min(limit, items.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const current = nextIndex;
+      nextIndex += 1;
+      if (current >= items.length) {
+        return;
+      }
+      await worker(items[current] as T);
+    }
+  });
+  await Promise.all(workers);
+}
+
+function truncateToolResult(content: string): string {
+  if (content.length <= MAX_TOOL_RESULT_CHARS) {
+    return content;
+  }
+  const removed = content.length - MAX_TOOL_RESULT_CHARS;
+  return `${content.slice(0, MAX_TOOL_RESULT_CHARS)}\n… [truncated ${removed} characters]`;
+}
+
+function emptyUsage(): Usage {
+  return { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+}
+
+function addUsage(a: Usage, b: Usage): Usage {
+  return {
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    totalTokens: a.totalTokens + b.totalTokens,
+  };
+}
+
+function estimateUsage(messages: Message[], output: string): Usage {
+  const input = messages
+    .map((message) =>
+      message.parts
+        .map((part) => {
+          if (part.type === "text") {
+            return part.text;
+          }
+          if (part.type === "tool_call") {
+            return `${part.name} ${part.arguments}`;
+          }
+          return part.content;
+        })
+        .join("\n"),
+    )
+    .join("\n");
+
+  const inputTokens = Math.ceil(input.length / 4);
+  const outputTokens = Math.ceil(output.length / 4);
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens: inputTokens + outputTokens,
+  };
+}
+
+function isRetryable(error: unknown): boolean {
+  return error instanceof ProviderError && error.retryable;
+}
+
+function retryDelay(
+  error: unknown,
+  attempt: number,
+  baseDelay: number,
+): number {
+  if (error instanceof ProviderError && error.retryAfterMs !== undefined) {
+    return error.retryAfterMs;
+  }
+  const exponential = baseDelay * 2 ** (attempt - 1);
+  const jitter = Math.floor(Math.random() * baseDelay);
+  return Math.min(10_000, exponential + jitter);
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) {
+    return;
+  }
+  const reason = signal.reason;
+  if (reason instanceof Error) {
+    throw reason;
+  }
+  throw new DOMException("The operation was aborted.", "AbortError");
+}
