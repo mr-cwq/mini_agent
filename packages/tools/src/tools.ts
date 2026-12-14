@@ -1,4 +1,5 @@
 import type { Tool } from "@mini-agent/core";
+import { editFileTool } from "./edit-file.js";
 import { globTool } from "./glob.js";
 import { grepTool } from "./grep.js";
 import { listDirTool } from "./list-dir.js";
@@ -11,5 +12,5 @@ export function createReadOnlyTools(): Tool[] {
 }
 
 export function createBuiltinTools(): Tool[] {
-  return [...createReadOnlyTools(), writeFileTool, todoWriteTool];
+  return [...createReadOnlyTools(), writeFileTool, editFileTool, todoWriteTool];
 }

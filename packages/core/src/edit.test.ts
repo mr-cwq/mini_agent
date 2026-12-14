@@ -1,0 +1,207 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { FakeProvider } from "@mini-agent/providers";
+import { editFileTool } from "@mini-agent/tools";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ApprovalRequest, Approver } from "./approval.js";
+import { ApprovalRuleStore } from "./approval-rules.js";
+import { runAgent } from "./loop.js";
+import { createPermissionPolicy } from "./permissions.js";
+
+let workspace: string;
+
+beforeEach(async () => {
+  workspace = await mkdtemp(path.join(tmpdir(), "mini-agent-edit-"));
+});
+
+afterEach(async () => {
+  await rm(workspace, { recursive: true, force: true });
+});
+
+interface EditInput {
+  oldText: string;
+  newText: string;
+  replaceAll?: boolean;
+}
+
+async function runEdits(
+  edits: EditInput[],
+  options: {
+    approver?: Approver;
+    rules?: ApprovalRuleStore;
+  } = {},
+): Promise<{
+  content: string;
+  isError: boolean;
+}> {
+  const provider = new FakeProvider([
+    {
+      toolCalls: [
+        {
+          id: "call_1",
+          name: "edit_file",
+          arguments: { path: "file.txt", edits },
+        },
+      ],
+    },
+    { text: "done" },
+  ]);
+
+  const result = await runAgent("edit", {
+    provider,
+    model: "test-model",
+    tools: [editFileTool],
+    permissions: createPermissionPolicy("ask"),
+    workspaceRoot: workspace,
+    ...(options.approver ? { approver: options.approver } : {}),
+    ...(options.rules ? { approvalRules: options.rules } : {}),
+  });
+
+  const part = result.messages.find((message) => message.role === "tool")
+    ?.parts[0] as { content: string; isError: boolean } | undefined;
+
+  return { content: part?.content ?? "", isError: part?.isError ?? false };
+}
+
+describe("edit_file", () => {
+  it("applies multiple exact edits and shows a diff", async () => {
+    await writeFile(path.join(workspace, "file.txt"), "alpha\nbeta\n", "utf8");
+    const requests: ApprovalRequest[] = [];
+    const approver: Approver = {
+      async request(request) {
+        requests.push(request);
+        return { scope: "once" };
+      },
+    };
+
+    const result = await runEdits(
+      [
+        { oldText: "alpha", newText: "ALPHA" },
+        { oldText: "beta", newText: "BETA" },
+      ],
+      { approver },
+    );
+
+    expect(result.isError).toBe(false);
+    await expect(
+      readFile(path.join(workspace, "file.txt"), "utf8"),
+    ).resolves.toBe("ALPHA\nBETA\n");
+    expect(result.content).toContain("-alpha");
+    expect(result.content).toContain("+ALPHA");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.preview).toMatchObject({ kind: "file" });
+    const preview = requests[0]?.preview as { diff?: string } | undefined;
+    expect(preview?.diff ?? "").toContain("-alpha");
+  });
+
+  it("rejects an ambiguous edit without prompting or writing", async () => {
+    await writeFile(path.join(workspace, "file.txt"), "x x", "utf8");
+    let requests = 0;
+    const approver: Approver = {
+      async request() {
+        requests += 1;
+        return { scope: "once" };
+      },
+    };
+
+    const result = await runEdits([{ oldText: "x", newText: "y" }], {
+      approver,
+    });
+
+    expect(requests).toBe(0);
+    expect(result.isError).toBe(true);
+    expect(result.content).toMatch(/ambiguous/i);
+    await expect(
+      readFile(path.join(workspace, "file.txt"), "utf8"),
+    ).resolves.toBe("x x");
+  });
+
+  it("replaces every occurrence when replaceAll is set", async () => {
+    await writeFile(path.join(workspace, "file.txt"), "x x", "utf8");
+
+    const result = await runEdits(
+      [{ oldText: "x", newText: "y", replaceAll: true }],
+      {
+        approver: {
+          async request() {
+            return { scope: "once" };
+          },
+        },
+      },
+    );
+
+    expect(result.isError).toBe(false);
+    await expect(
+      readFile(path.join(workspace, "file.txt"), "utf8"),
+    ).resolves.toBe("y y");
+  });
+
+  it("leaves the file untouched when any edit fails", async () => {
+    await writeFile(path.join(workspace, "file.txt"), "a b", "utf8");
+    let requests = 0;
+
+    const result = await runEdits(
+      [
+        { oldText: "a", newText: "A" },
+        { oldText: "missing", newText: "M" },
+      ],
+      {
+        approver: {
+          async request() {
+            requests += 1;
+            return { scope: "once" };
+          },
+        },
+      },
+    );
+
+    expect(requests).toBe(0);
+    expect(result.isError).toBe(true);
+    expect(result.content).toMatch(/not found/i);
+    await expect(
+      readFile(path.join(workspace, "file.txt"), "utf8"),
+    ).resolves.toBe("a b");
+  });
+
+  it("preserves CRLF line endings", async () => {
+    await writeFile(path.join(workspace, "file.txt"), "one\r\ntwo\r\n", "utf8");
+
+    await runEdits([{ oldText: "one\r\n", newText: "ONE\r\n" }], {
+      approver: {
+        async request() {
+          return { scope: "once" };
+        },
+      },
+    });
+
+    await expect(
+      readFile(path.join(workspace, "file.txt"), "utf8"),
+    ).resolves.toBe("ONE\r\ntwo\r\n");
+  });
+
+  it("uses a shared path rule for write and edit", async () => {
+    await writeFile(path.join(workspace, "file.txt"), "old", "utf8");
+    const rules = await ApprovalRuleStore.load(
+      path.join(workspace, ".mini-agent", "permissions.json"),
+    );
+    await rules.addWorkspaceRule({ match: "path", value: "file.txt" });
+
+    let requests = 0;
+    const result = await runEdits([{ oldText: "old", newText: "new" }], {
+      rules,
+      approver: {
+        async request() {
+          requests += 1;
+          return { scope: "deny" };
+        },
+      },
+    });
+
+    expect(requests).toBe(0);
+    expect(result.isError).toBe(false);
+    await expect(
+      readFile(path.join(workspace, "file.txt"), "utf8"),
+    ).resolves.toBe("new");
+  });
+});
