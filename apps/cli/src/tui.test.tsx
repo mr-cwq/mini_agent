@@ -1,0 +1,104 @@
+import type { ApprovalRequest, TodoItem, Usage } from "@mini-agent/core";
+import { render } from "ink-testing-library";
+import { describe, expect, it } from "vitest";
+import {
+  ApprovalDialog,
+  approvalDecisionForKey,
+  StatusBar,
+  TodoPanel,
+  Transcript,
+} from "./tui.js";
+
+describe("approvalDecisionForKey", () => {
+  it("maps keys to approval scopes and defaults to deny", () => {
+    expect(approvalDecisionForKey("a")).toEqual({ scope: "once" });
+    expect(approvalDecisionForKey("s")).toEqual({ scope: "session" });
+    expect(approvalDecisionForKey("p")).toEqual({ scope: "workspace" });
+    expect(approvalDecisionForKey("d")).toEqual({ scope: "deny" });
+    expect(approvalDecisionForKey("x")).toBeUndefined();
+  });
+});
+
+describe("ApprovalDialog", () => {
+  it("shows the tool, diff, and default deny", () => {
+    const request: ApprovalRequest = {
+      toolName: "edit_file",
+      callId: "call_1",
+      preview: {
+        kind: "file",
+        path: "src/a.ts",
+        diff: "--- before\n+++ after\n-old\n+new",
+      },
+    };
+
+    const frame = render(<ApprovalDialog request={request} />).lastFrame();
+
+    expect(frame).toContain("Approval required: edit_file");
+    expect(frame).toContain("src/a.ts");
+    expect(frame).toContain("+new");
+    expect(frame).toContain("default: deny");
+  });
+});
+
+describe("StatusBar", () => {
+  it("shows profile, mode, tokens, cost, and session", () => {
+    const usage: Usage = {
+      inputTokens: 1_000,
+      outputTokens: 500,
+      totalTokens: 1_500,
+    };
+
+    const frame = render(
+      <StatusBar
+        profileName="main"
+        mode="ask"
+        usage={usage}
+        sessionId="abcdef123456"
+        status="ready"
+        pricing={{
+          inputPerMillion: 1,
+          outputPerMillion: 2,
+          currency: "USD",
+        }}
+      />,
+    ).lastFrame();
+
+    expect(frame).toContain("main · ask · in 1000 out 500");
+    expect(frame).toContain("0.0020 USD");
+    expect(frame).toContain("session abcdef12");
+  });
+});
+
+describe("Transcript", () => {
+  it("renders user, assistant, and tool entries", () => {
+    const frame = render(
+      <Transcript
+        entries={[
+          { id: 1, kind: "user", text: "hi" },
+          { id: 2, kind: "assistant", text: "hello" },
+          { id: 3, kind: "tool", text: "▸ shell" },
+        ]}
+      />,
+    ).lastFrame();
+
+    expect(frame).toContain("you › hi");
+    expect(frame).toContain("hello");
+    expect(frame).toContain("▸ shell");
+  });
+});
+
+describe("TodoPanel", () => {
+  it("renders todo statuses", () => {
+    const todos: TodoItem[] = [
+      { content: "done", status: "completed" },
+      { content: "working", status: "in_progress" },
+      { content: "later", status: "pending" },
+    ];
+
+    const frame = render(<TodoPanel todos={todos} />).lastFrame();
+
+    expect(frame).toContain("✓ done");
+    expect(frame).toContain("◐ working");
+    expect(frame).toContain("○ later");
+  });
+});

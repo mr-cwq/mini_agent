@@ -83,6 +83,19 @@ Configuration layers, from lowest to highest precedence:
 Secrets are read from the environment variable named by `apiKeyEnv`, never from
 config files.
 
+Model profiles may also include optional `pricing` fields
+(`inputPerMillion`, `outputPerMillion`, `currency`) to show cost in the TUI
+status bar.
+
+## Interactive TUI
+
+Run `mini-agent` with no `-p` in a terminal to start the Ink TUI:
+
+- streaming transcript, one-line tool summaries, and a todo panel
+- approval dialog with the diff or command, defaulting to deny
+- status bar with profile, permission mode, tokens, optional cost, and session id
+- `Ctrl+C` cancels the current run and keeps the session; `Ctrl+D` exits
+
 ## CLI
 
 ```
@@ -96,9 +109,9 @@ mini-agent -p <prompt> [options]
   --max-steps <n>            maximum agent steps
 ```
 
-M2 is in progress: `write_file`, `todo_write`, approvals, and run checkpoints
-are available. Shell, `edit_file`, the Ink TUI, and subagents arrive in later
-tickets.
+M2 is complete: `write_file`, `edit_file`, `shell`, `todo_write`, approvals,
+run checkpoints, and the interactive TUI are available. M3 adds subagents,
+context compaction, `--resume`, and slash commands.
 
 ### Restoring a checkpoint
 
