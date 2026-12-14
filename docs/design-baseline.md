@@ -57,9 +57,9 @@ packages/tools           -> @mini-agent/tools: built-in tools
 - Deferred: `web_fetch`/`web_search`, `apply_patch`, LSP diagnostics, interactive commands.
 - Read-only tool calls in one assistant message run concurrently (max 4);
   write and shell calls run serially.
-- Oversized output is truncated; full shell output is retained on disk for 7
-  days with a 100 MB cap, after redacting known secret values, and the model
-  receives head, tail, and the paths.
+- Oversized output is truncated; shell output is retained on disk up to 10 MB
+  per stream, pruned after 7 days or 100 MB total, after redacting known secret
+  values. The model receives head, tail, and the paths.
 - On Windows, `shell` uses Git Bash; working directory is jailed, timeouts and
   output caps apply, and no TTY is provided.
 

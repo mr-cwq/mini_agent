@@ -6,6 +6,7 @@ export type ApprovalPreview =
       path: string;
       bytes?: number;
       contentPreview?: string;
+      diff?: string;
     }
   | { kind: "command"; command: string; cwd: string; timeoutMs: number }
   | { kind: "tool"; summary: string };
@@ -40,7 +41,11 @@ export function describeApprovalPreview(request: ApprovalRequest): string {
     case "file": {
       const size =
         preview.bytes !== undefined ? ` (${preview.bytes} bytes)` : "";
-      const body = preview.contentPreview ? `\n${preview.contentPreview}` : "";
+      const body = preview.diff
+        ? `\n${preview.diff}`
+        : preview.contentPreview
+          ? `\n${preview.contentPreview}`
+          : "";
       return `file: ${preview.path}${size}${body}`;
     }
     case "command": {

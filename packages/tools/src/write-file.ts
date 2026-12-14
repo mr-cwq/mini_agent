@@ -1,19 +1,11 @@
-import { randomUUID } from "node:crypto";
-import {
-  chmod,
-  mkdir,
-  realpath,
-  rename,
-  stat,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 import type { ApprovalPreview, Tool } from "@mini-agent/core";
 import { z } from "zod";
+import { writeTextAtomically } from "./atomic-write.js";
+import { MAX_TEXT_FILE_BYTES } from "./limits.js";
+import { normalizeWorkspacePath } from "./paths.js";
 import { resolveInsideWorkspace } from "./safe-path.js";
-
-const MAX_BYTES = 2 * 1024 * 1024;
 
 const schema = z.object({
   path: z.string().min(1).describe("Workspace-relative file path"),
@@ -57,9 +49,9 @@ export const writeFileTool: Tool = {
     }
 
     const bytes = Buffer.byteLength(parsed.content, "utf8");
-    if (bytes > MAX_BYTES) {
+    if (bytes > MAX_TEXT_FILE_BYTES) {
       return {
-        content: `Refusing to write ${bytes} bytes; the limit is ${MAX_BYTES}.`,
+        content: `Refusing to write ${bytes} bytes; the limit is ${MAX_TEXT_FILE_BYTES}.`,
         isError: true,
       };
     }
@@ -68,26 +60,7 @@ export const writeFileTool: Tool = {
       context.workspaceRoot,
       parsed.path,
     );
-    await mkdir(path.dirname(absolutePath), { recursive: true });
-
-    const temporaryPath = path.join(
-      path.dirname(absolutePath),
-      `.${path.basename(absolutePath)}.${randomUUID()}.tmp`,
-    );
-
-    try {
-      await writeFile(temporaryPath, parsed.content, "utf8");
-      try {
-        const existing = await stat(absolutePath);
-        await chmod(temporaryPath, existing.mode);
-      } catch {
-        // New file: keep the default mode.
-      }
-      await rename(temporaryPath, absolutePath);
-    } catch (error) {
-      await unlink(temporaryPath).catch(() => undefined);
-      throw error;
-    }
+    await writeTextAtomically(absolutePath, parsed.content);
 
     const workspaceRoot = await realpath(context.workspaceRoot);
     const display = normalizeWorkspacePath(
@@ -96,7 +69,3 @@ export const writeFileTool: Tool = {
     return { content: `Wrote ${display} (${bytes} bytes).` };
   },
 };
-
-function normalizeWorkspacePath(value: string): string {
-  return path.normalize(value).split(path.sep).join("/");
-}

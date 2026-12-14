@@ -13,6 +13,13 @@ export const modelProfileSchema = z.object({
   headers: z.record(z.string(), z.string()).optional(),
   temperature: z.number().min(0).max(2).optional(),
   maxOutputTokens: z.number().int().positive().optional(),
+  pricing: z
+    .object({
+      inputPerMillion: z.number().nonnegative(),
+      outputPerMillion: z.number().nonnegative(),
+      currency: z.string().min(1),
+    })
+    .optional(),
 });
 
 export type ModelProfile = z.infer<typeof modelProfileSchema>;

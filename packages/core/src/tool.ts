@@ -14,6 +14,8 @@ export interface ToolContext {
   workspaceRoot: string;
   signal: AbortSignal;
   permissions: PermissionPolicy;
+  sessionId?: string;
+  toolCallId?: string;
 }
 
 export interface ApprovalPreviewContext {

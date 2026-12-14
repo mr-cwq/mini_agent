@@ -1,30 +1,21 @@
 #!/usr/bin/env node
 import { createRequire } from "node:module";
-import path from "node:path";
 import process from "node:process";
 import { createInterface } from "node:readline/promises";
 import {
   type AgentEvent,
   type AgentRunResult,
-  ApprovalRuleStore,
   type Approver,
   acquireRunLock,
-  buildSystemPrompt,
   CheckpointManager,
   ConfigError,
   countInProgress,
-  createPermissionPolicy,
   describeApprovalPreview,
-  ensurePrivateDirectory,
-  loadConfig,
-  resolveApiKey,
-  resolveModelProfile,
-  runAgent,
-  SessionRecorder,
+  errorMessage,
 } from "@mini-agent/core";
-import { OpenAICompatibleProvider } from "@mini-agent/providers";
-import { createBuiltinTools } from "@mini-agent/tools";
 import { Command } from "commander";
+import { loadRuntime, runWithRuntime } from "./runtime.js";
+import { startTui } from "./tui.js";
 
 const require = createRequire(import.meta.url);
 const pkg = require("../package.json") as { version: string };
@@ -83,77 +74,62 @@ program
 
 async function main(): Promise<void> {
   const options = program.opts<CliOptions>();
-
-  if (!options.print) {
-    process.stderr.write(
-      "Interactive mode is not available yet (M2). Use -p/--print <prompt>.\n",
-    );
-    process.exitCode = 2;
-    return;
-  }
-
   const permissionMode = parsePermissionMode(options.permissionMode);
   const outputFormat = parseOutputFormat(options.outputFormat);
   const cwd = process.cwd();
-  await ensurePrivateDirectory(path.join(cwd, ".mini-agent"));
 
-  const { config } = await loadConfig({
-    cwd,
-    env: process.env,
-    overrides: {
+  if (!options.print) {
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      process.stderr.write(
+        "Interactive mode requires a TTY. Use -p/--print <prompt>.\n",
+      );
+      process.exitCode = 2;
+      return;
+    }
+
+    const runtime = await loadRuntime({
+      cwd,
       ...(permissionMode ? { permissionMode } : {}),
       ...(options.maxSteps !== undefined ? { maxSteps: options.maxSteps } : {}),
-    },
+      ...(options.model ? { modelProfile: options.model } : {}),
+      ...(options.sessionDir ? { sessionDir: options.sessionDir } : {}),
+      persistSession: options.session,
+    });
+    for (const warning of runtime.warnings) {
+      process.stderr.write(`[warning] ${warning}\n`);
+    }
+
+    await startTui(runtime);
+    return;
+  }
+
+  const runtime = await loadRuntime({
+    cwd,
+    ...(permissionMode ? { permissionMode } : {}),
+    ...(options.maxSteps !== undefined ? { maxSteps: options.maxSteps } : {}),
+    ...(options.model ? { modelProfile: options.model } : {}),
+    ...(options.sessionDir ? { sessionDir: options.sessionDir } : {}),
+    persistSession: options.session,
   });
-
-  const { profileName, profile } = resolveModelProfile(config, options.model);
-  const apiKey = resolveApiKey(profile, process.env);
-
-  const provider = new OpenAICompatibleProvider({
-    baseURL: profile.baseURL,
-    apiKey,
-    ...(profile.headers ? { headers: profile.headers } : {}),
-  });
-
-  const permissions = createPermissionPolicy({ mode: config.permissions });
-  const system = await buildSystemPrompt({
-    workspaceRoot: cwd,
-    permissionMode: config.permissions,
-  });
-
-  const sessionDirectory = options.sessionDir
-    ? path.resolve(cwd, options.sessionDir)
-    : path.join(cwd, ".mini-agent", "sessions");
-
-  const recorder = options.session
-    ? await SessionRecorder.create(sessionDirectory, {
-        model: profile.model,
-        profile: profileName,
-        permissionMode: config.permissions,
-        workspaceRoot: cwd,
-        cwd,
-      })
-    : undefined;
-
-  const approvalRules = await ApprovalRuleStore.load(
-    path.join(cwd, ".mini-agent", "permissions.json"),
-  );
-  for (const warning of approvalRules.warnings) {
+  for (const warning of runtime.warnings) {
     process.stderr.write(`[warning] ${warning}\n`);
   }
 
   const renderer = createRenderer(outputFormat);
   const controller = new AbortController();
   const approver = createTerminalApprover(controller.signal);
-  const checkpoints = new CheckpointManager({ workspaceRoot: cwd });
   const runLock =
-    config.permissions === "plan" ? undefined : await acquireRunLock(cwd);
+    runtime.config.permissions === "plan"
+      ? undefined
+      : await acquireRunLock(runtime.cwd);
   if (runLock?.warning) {
     process.stderr.write(`[warning] ${runLock.warning}\n`);
   }
   const pendingWrites: Promise<void>[] = [];
-  const record = (write: Promise<void>): void => {
-    pendingWrites.push(write);
+  const record = (write: Promise<void> | undefined): void => {
+    if (write) {
+      pendingWrites.push(write);
+    }
   };
   const onSigint = (): void => {
     controller.abort(new Error("Interrupted by user"));
@@ -161,49 +137,34 @@ async function main(): Promise<void> {
   process.once("SIGINT", onSigint);
 
   try {
-    const result = await runAgent(options.print, {
-      provider,
-      model: profile.model,
-      system,
-      tools: createBuiltinTools(),
-      permissions,
-      workspaceRoot: cwd,
+    const result = await runWithRuntime(runtime, options.print, {
       signal: controller.signal,
-      maxSteps: config.maxSteps,
-      approvalRules,
-      checkpoint: checkpoints,
       ...(approver ? { approver } : {}),
-      ...(profile.temperature !== undefined
-        ? { temperature: profile.temperature }
-        : {}),
-      ...(profile.maxOutputTokens !== undefined
-        ? { maxOutputTokens: profile.maxOutputTokens }
-        : {}),
       onEvent: (event) => renderer.event(event),
-      ...(recorder
+      ...(runtime.recorder
         ? {
             onMessage: (message) => {
-              record(recorder.recordMessage(message));
+              record(runtime.recorder?.recordMessage(message));
             },
             onUsage: (usage) => {
-              record(recorder.recordUsage(usage));
+              record(runtime.recorder?.recordUsage(usage));
             },
             onApprovalResolved: (resolution) => {
-              record(recorder.recordApproval(resolution));
+              record(runtime.recorder?.recordApproval(resolution));
             },
             onTodoUpdated: (todos) => {
-              record(recorder.recordTodoUpdate(todos));
+              record(runtime.recorder?.recordTodoUpdate(todos));
             },
             onCheckpointCreated: (outcome) => {
-              record(recorder.recordCheckpoint(outcome));
+              record(runtime.recorder?.recordCheckpoint(outcome));
             },
           }
         : {}),
     });
 
     await Promise.allSettled(pendingWrites);
-    await recorder?.close(result.reason);
-    renderer.finish(result, recorder?.path);
+    await runtime.recorder?.close(result.reason);
+    renderer.finish(result, runtime.recorder?.path);
     process.exitCode =
       result.reason === "completed"
         ? 0
@@ -212,7 +173,9 @@ async function main(): Promise<void> {
           : 2;
   } catch (error) {
     await Promise.allSettled(pendingWrites);
-    await recorder?.close("error", errorMessage(error)).catch(() => undefined);
+    await runtime.recorder
+      ?.close("error", errorMessage(error))
+      .catch(() => undefined);
     renderer.error(error);
     process.exitCode = 1;
   } finally {
@@ -477,10 +440,6 @@ function parsePositiveInteger(value: string): number {
 function firstLine(value: string): string {
   const line = value.split(/\r?\n/, 1)[0] ?? "";
   return line.length > 120 ? `${line.slice(0, 117)}...` : line;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 program.parseAsync().catch((error) => {

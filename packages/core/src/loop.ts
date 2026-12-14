@@ -39,6 +39,7 @@ export interface AgentOptions {
   tools: Tool[];
   permissions: PermissionPolicy;
   workspaceRoot: string;
+  sessionId?: string;
   system?: string;
   maxSteps?: number;
   signal?: AbortSignal;
@@ -543,6 +544,8 @@ async function executeOne(
     workspaceRoot: options.workspaceRoot,
     signal,
     permissions: options.permissions,
+    sessionId: options.sessionId,
+    toolCallId: entry.call.id,
   };
 
   try {
