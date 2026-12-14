@@ -23,7 +23,7 @@ import {
   SessionRecorder,
 } from "@mini-agent/core";
 import { OpenAICompatibleProvider } from "@mini-agent/providers";
-import { createBuiltinTools } from "@mini-agent/tools";
+import { createBuiltinTools, pruneToolOutput } from "@mini-agent/tools";
 import { Command } from "commander";
 
 const require = createRequire(import.meta.url);
@@ -96,6 +96,7 @@ async function main(): Promise<void> {
   const outputFormat = parseOutputFormat(options.outputFormat);
   const cwd = process.cwd();
   await ensurePrivateDirectory(path.join(cwd, ".mini-agent"));
+  await pruneToolOutput(cwd).catch(() => undefined);
 
   const { config } = await loadConfig({
     cwd,
@@ -168,6 +169,7 @@ async function main(): Promise<void> {
       tools: createBuiltinTools(),
       permissions,
       workspaceRoot: cwd,
+      sessionId: recorder?.id,
       signal: controller.signal,
       maxSteps: config.maxSteps,
       approvalRules,

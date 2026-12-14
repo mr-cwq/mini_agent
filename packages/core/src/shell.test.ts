@@ -1,0 +1,192 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { FakeProvider } from "@mini-agent/providers";
+import { shellTool } from "@mini-agent/tools";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Approver } from "./approval.js";
+import { ApprovalRuleStore } from "./approval-rules.js";
+import { runAgent } from "./loop.js";
+import { createPermissionPolicy } from "./permissions.js";
+
+let workspace: string;
+
+beforeEach(async () => {
+  workspace = await mkdtemp(path.join(tmpdir(), "mini-agent-shell-"));
+});
+
+afterEach(async () => {
+  await rm(workspace, { recursive: true, force: true });
+});
+
+async function runShell(
+  command: string,
+  options: {
+    approver?: Approver;
+    rules?: ApprovalRuleStore;
+    timeoutMs?: number;
+    cwd?: string;
+  } = {},
+): Promise<{ content: string; isError: boolean }> {
+  const provider = new FakeProvider([
+    {
+      toolCalls: [
+        {
+          id: "call_1",
+          name: "shell",
+          arguments: {
+            command,
+            ...(options.timeoutMs !== undefined
+              ? { timeoutMs: options.timeoutMs }
+              : {}),
+            ...(options.cwd ? { cwd: options.cwd } : {}),
+          },
+        },
+      ],
+    },
+    { text: "done" },
+  ]);
+
+  const result = await runAgent("run", {
+    provider,
+    model: "test-model",
+    tools: [shellTool],
+    permissions: createPermissionPolicy("ask"),
+    workspaceRoot: workspace,
+    sessionId: "test-session",
+    approver: options.approver ?? {
+      async request() {
+        return { scope: "once" };
+      },
+    },
+    ...(options.rules ? { approvalRules: options.rules } : {}),
+  });
+
+  const part = result.messages.find((message) => message.role === "tool")
+    ?.parts[0] as { content: string; isError: boolean } | undefined;
+
+  return { content: part?.content ?? "", isError: part?.isError ?? false };
+}
+
+describe("shell", () => {
+  it("runs a command and writes full output logs", async () => {
+    const result = await runShell("echo hello");
+
+    expect(result.isError).toBe(false);
+    expect(result.content).toContain("hello");
+
+    const log = await readFile(
+      path.join(
+        workspace,
+        ".mini-agent",
+        "tool-output",
+        "test-session",
+        "call_1.out.log",
+      ),
+      "utf8",
+    );
+    expect(log).toContain("hello");
+  });
+
+  it("reports a non-zero exit as an error with the code", async () => {
+    const result = await runShell("exit 3");
+
+    expect(result.isError).toBe(true);
+    expect(result.content).toMatch(/exit code: 3/);
+  });
+
+  it("blocks deny-listed commands without prompting", async () => {
+    let requests = 0;
+
+    const result = await runShell("sudo ls", {
+      approver: {
+        async request() {
+          requests += 1;
+          return { scope: "once" };
+        },
+      },
+    });
+
+    expect(requests).toBe(0);
+    expect(result.isError).toBe(true);
+    expect(result.content).toMatch(/deny list/i);
+  });
+
+  it("filters sensitive environment variables and redacts their values", async () => {
+    process.env.TEST_SECRET_TOKEN = "supersecret";
+    try {
+      const filtered = await runShell('printf "%s" "$TEST_SECRET_TOKEN"');
+      expect(filtered.content).not.toContain("supersecret");
+
+      const echoed = await runShell("echo supersecret");
+      expect(echoed.content).toContain("[REDACTED]");
+      expect(echoed.content).not.toContain("supersecret");
+
+      const log = await readFile(
+        path.join(
+          workspace,
+          ".mini-agent",
+          "tool-output",
+          "test-session",
+          "call_1.out.log",
+        ),
+        "utf8",
+      );
+      expect(log).toContain("[REDACTED]");
+      expect(log).not.toContain("supersecret");
+    } finally {
+      delete process.env.TEST_SECRET_TOKEN;
+    }
+  });
+
+  it("times out and kills the command", async () => {
+    const started = Date.now();
+    const result = await runShell("sleep 5", { timeoutMs: 100 });
+
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(result.isError).toBe(true);
+    expect(result.content).toMatch(/timed out/i);
+  });
+
+  it("rejects a cwd outside the workspace without prompting", async () => {
+    let requests = 0;
+    const result = await runShell("pwd", {
+      cwd: "../",
+      approver: {
+        async request() {
+          requests += 1;
+          return { scope: "once" };
+        },
+      },
+    });
+
+    expect(requests).toBe(0);
+    expect(result.isError).toBe(true);
+    expect(result.content).toMatch(/escapes the workspace/i);
+  });
+
+  it("suppresses the prompt for an exact command rule", async () => {
+    const rules = await ApprovalRuleStore.load(
+      path.join(workspace, ".mini-agent", "permissions.json"),
+    );
+    await rules.addWorkspaceRule({
+      match: "command",
+      value: "echo ruled",
+    });
+    let requests = 0;
+
+    const result = await runShell("echo ruled", {
+      rules,
+      approver: {
+        async request() {
+          requests += 1;
+          return { scope: "deny" };
+        },
+      },
+    });
+
+    expect(requests).toBe(0);
+    expect(result.isError).toBe(false);
+    expect(result.content).toContain("ruled");
+  });
+});
