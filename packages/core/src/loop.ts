@@ -6,6 +6,7 @@ import type {
   Approver,
 } from "./approval.js";
 import { type ApprovalRuleStore, ruleForRequest } from "./approval-rules.js";
+import { CheckpointError, type CheckpointOutcome } from "./checkpoint.js";
 import { ProviderError } from "./errors.js";
 import type { AgentEvent } from "./events.js";
 import type { PermissionPolicy } from "./permissions.js";
@@ -52,11 +53,12 @@ export interface AgentOptions {
   approver?: Approver;
   approvalRules?: ApprovalRuleStore;
   onApprovalResolved?: (resolution: ApprovalResolution) => void;
+  onCheckpointCreated?: (outcome: CheckpointOutcome) => void;
   checkpoint?: RunCheckpoint;
 }
 
 export interface RunCheckpoint {
-  ensure(): Promise<void>;
+  ensure(): Promise<CheckpointOutcome>;
 }
 
 export interface AgentRunResult {
@@ -417,8 +419,17 @@ async function executeToolCalls(
     }
 
     if (options.checkpoint && !runState.checkpointEnsured) {
-      await options.checkpoint.ensure();
+      const outcome = await options.checkpoint.ensure();
       runState.checkpointEnsured = true;
+      emit({ type: "checkpoint_created", outcome });
+      options.onCheckpointCreated?.(outcome);
+
+      if (!outcome.complete && options.permissions.mode === "auto") {
+        throw new CheckpointError(
+          outcome.reason ??
+            "Checkpoint is incomplete; refusing to continue in auto mode.",
+        );
+      }
     }
 
     results[entry.index] = await executeOne(entry, options, signal, emit);

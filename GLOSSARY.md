@@ -145,6 +145,11 @@ The enforcement that every file path resolves inside the workspace, including
 through symlinks. It is not an OS sandbox.
 _Avoid_: sandbox, chroot
 
+**Run lock**:
+A workspace-local marker that identifies a live run and blocks restore while
+that run may still mutate the workspace.
+_Avoid_: mutex, session lock
+
 **Permission mode**:
 The policy that decides which tool calls may run without a human: plan (read-only),
 ask (state changes need approval), or auto (state changes run after a checkpoint).

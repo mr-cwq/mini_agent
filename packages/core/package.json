@@ -22,6 +22,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "ignore": "^7.0.17",
     "zod": "^4.6.7"
   }
 }

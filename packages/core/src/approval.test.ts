@@ -536,6 +536,12 @@ describe("runAgent approval pipeline", () => {
       checkpoint: {
         async ensure() {
           ensures += 1;
+          return {
+            checkpointId: "cp_test",
+            complete: true,
+            fileCount: 0,
+            bytes: 0,
+          };
         },
       },
     });
