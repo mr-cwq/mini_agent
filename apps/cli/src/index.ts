@@ -15,6 +15,7 @@ import {
   countInProgress,
   createPermissionPolicy,
   describeApprovalPreview,
+  ensurePrivateDirectory,
   loadConfig,
   resolveApiKey,
   resolveModelProfile,
@@ -94,6 +95,7 @@ async function main(): Promise<void> {
   const permissionMode = parsePermissionMode(options.permissionMode);
   const outputFormat = parseOutputFormat(options.outputFormat);
   const cwd = process.cwd();
+  await ensurePrivateDirectory(path.join(cwd, ".mini-agent"));
 
   const { config } = await loadConfig({
     cwd,
@@ -144,8 +146,9 @@ async function main(): Promise<void> {
   const controller = new AbortController();
   const approver = createTerminalApprover(controller.signal);
   const checkpoints = new CheckpointManager({ workspaceRoot: cwd });
-  const runLock = await acquireRunLock(cwd);
-  if (runLock.warning) {
+  const runLock =
+    config.permissions === "plan" ? undefined : await acquireRunLock(cwd);
+  if (runLock?.warning) {
     process.stderr.write(`[warning] ${runLock.warning}\n`);
   }
   const pendingWrites: Promise<void>[] = [];
@@ -168,11 +171,7 @@ async function main(): Promise<void> {
       signal: controller.signal,
       maxSteps: config.maxSteps,
       approvalRules,
-      checkpoint: {
-        async ensure() {
-          return checkpoints.create();
-        },
-      },
+      checkpoint: checkpoints,
       ...(approver ? { approver } : {}),
       ...(profile.temperature !== undefined
         ? { temperature: profile.temperature }
@@ -217,7 +216,7 @@ async function main(): Promise<void> {
     renderer.error(error);
     process.exitCode = 1;
   } finally {
-    await runLock.release();
+    await runLock?.release();
     process.removeListener("SIGINT", onSigint);
   }
 }

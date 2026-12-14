@@ -5,6 +5,7 @@ import {
   readFile,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -40,7 +41,7 @@ describe("CheckpointManager", () => {
     await writeFile(path.join(workspace, ".gitignore"), "ignored.txt\n");
 
     const manager = checkpointManager({ maxFileBytes: 20 });
-    const snapshot = await manager.create();
+    const snapshot = await manager.createCheckpoint();
     expect(snapshot.complete).toBe(true);
     expect(snapshot.checkpointId).toBeTruthy();
 
@@ -83,7 +84,9 @@ describe("CheckpointManager", () => {
     await writeFile(path.join(workspace, "a.txt"), "a");
     await writeFile(path.join(workspace, "b.txt"), "b");
 
-    const snapshot = await checkpointManager({ maxFiles: 1 }).create();
+    const snapshot = await checkpointManager({
+      maxFiles: 1,
+    }).createCheckpoint();
 
     expect(snapshot.complete).toBe(false);
     expect(snapshot.checkpointId).toBeUndefined();
@@ -93,7 +96,9 @@ describe("CheckpointManager", () => {
     await writeFile(path.join(workspace, "a.txt"), "aaaa");
     await writeFile(path.join(workspace, "b.txt"), "bbbb");
 
-    const snapshot = await checkpointManager({ maxBytes: 6 }).create();
+    const snapshot = await checkpointManager({
+      maxBytes: 6,
+    }).createCheckpoint();
 
     expect(snapshot.complete).toBe(false);
     expect(snapshot.checkpointId).toBeUndefined();
@@ -103,7 +108,7 @@ describe("CheckpointManager", () => {
     await writeFile(path.join(workspace, "a.txt"), "one");
     await writeFile(path.join(workspace, "b.txt"), "one");
     const manager = checkpointManager();
-    const snapshot = await manager.create();
+    const snapshot = await manager.createCheckpoint();
 
     await writeFile(path.join(workspace, "a.txt"), "two");
     await rm(path.join(workspace, "b.txt"));
@@ -128,7 +133,7 @@ describe("CheckpointManager", () => {
   it("refuses to restore while a live run lock exists", async () => {
     await writeFile(path.join(workspace, "a.txt"), "one");
     const manager = checkpointManager();
-    const snapshot = await manager.create();
+    const snapshot = await manager.createCheckpoint();
 
     await mkdir(path.join(workspace, ".mini-agent"), { recursive: true });
     await writeFile(
@@ -144,7 +149,7 @@ describe("CheckpointManager", () => {
   it("ignores a stale run lock with a warning", async () => {
     await writeFile(path.join(workspace, "a.txt"), "one");
     const manager = checkpointManager();
-    const snapshot = await manager.create();
+    const snapshot = await manager.createCheckpoint();
 
     await mkdir(path.join(workspace, ".mini-agent"), { recursive: true });
     await writeFile(
@@ -157,6 +162,102 @@ describe("CheckpointManager", () => {
     expect(result.warnings.join("\n")).toMatch(/stale/i);
   });
 
+  it("does not let .gitignore negations re-include fixed exclusions", async () => {
+    await writeFile(
+      path.join(workspace, ".gitignore"),
+      "!.env\n!node_modules/\n",
+    );
+    await writeFile(path.join(workspace, ".env"), "secret");
+    await mkdir(path.join(workspace, "node_modules"));
+    await writeFile(path.join(workspace, "node_modules", "x.js"), "one");
+
+    const manager = checkpointManager();
+    const snapshot = await manager.createCheckpoint();
+    expect(snapshot.complete).toBe(true);
+
+    await writeFile(path.join(workspace, ".env"), "changed");
+    await writeFile(path.join(workspace, "node_modules", "x.js"), "two");
+    await manager.restore(snapshot.checkpointId as string);
+
+    await expect(readFile(path.join(workspace, ".env"), "utf8")).resolves.toBe(
+      "changed",
+    );
+    await expect(
+      readFile(path.join(workspace, "node_modules", "x.js"), "utf8"),
+    ).resolves.toBe("two");
+  });
+
+  it("refuses to restore when the run lock is unreadable", async () => {
+    await writeFile(path.join(workspace, "a.txt"), "one");
+    const manager = checkpointManager();
+    const snapshot = await manager.createCheckpoint();
+
+    await mkdir(path.join(workspace, ".mini-agent"), { recursive: true });
+    await writeFile(
+      path.join(workspace, ".mini-agent", "run.lock"),
+      "{not json",
+    );
+
+    await expect(
+      manager.restore(snapshot.checkpointId as string),
+    ).rejects.toThrow(/run lock/i);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "creates .mini-agent with mode 0700",
+    async () => {
+      await writeFile(path.join(workspace, "a.txt"), "one");
+      await checkpointManager().createCheckpoint();
+
+      const info = await stat(path.join(workspace, ".mini-agent"));
+      expect(info.mode & 0o777).toBe(0o700);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refuses to restore through a symlink that escapes the workspace",
+    async () => {
+      await mkdir(path.join(workspace, "sub"));
+      await writeFile(path.join(workspace, "sub", "file.txt"), "one");
+
+      const manager = checkpointManager();
+      const snapshot = await manager.createCheckpoint();
+      const outside = await mkdtemp(path.join(tmpdir(), "mini-agent-outside-"));
+
+      try {
+        await rm(path.join(workspace, "sub"), {
+          recursive: true,
+          force: true,
+        });
+        await symlink(outside, path.join(workspace, "sub"), "dir");
+
+        await expect(
+          manager.restore(snapshot.checkpointId as string),
+        ).rejects.toThrow(/escapes the workspace/i);
+      } finally {
+        await rm(outside, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "restores a changed mode even when content is unchanged",
+    async () => {
+      const script = path.join(workspace, "run.sh");
+      await writeFile(script, "#!/bin/sh\n");
+      await chmod(script, 0o755);
+
+      const manager = checkpointManager();
+      const snapshot = await manager.createCheckpoint();
+      await chmod(script, 0o644);
+
+      const result = await manager.restore(snapshot.checkpointId as string);
+
+      expect(result).toMatchObject({ restored: 1, unchanged: 0 });
+      expect((await stat(script)).mode & 0o777).toBe(0o755);
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "restores file modes and directories",
     async () => {
@@ -166,7 +267,7 @@ describe("CheckpointManager", () => {
       await chmod(script, 0o755);
 
       const manager = checkpointManager();
-      const snapshot = await manager.create();
+      const snapshot = await manager.createCheckpoint();
 
       await chmod(script, 0o644);
       await rm(path.join(workspace, "bin"), { recursive: true });

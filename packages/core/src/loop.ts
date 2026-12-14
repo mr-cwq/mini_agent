@@ -58,7 +58,7 @@ export interface AgentOptions {
 }
 
 export interface RunCheckpoint {
-  ensure(): Promise<CheckpointOutcome>;
+  createCheckpoint(): Promise<CheckpointOutcome>;
 }
 
 export interface AgentRunResult {
@@ -419,7 +419,7 @@ async function executeToolCalls(
     }
 
     if (options.checkpoint && !runState.checkpointEnsured) {
-      const outcome = await options.checkpoint.ensure();
+      const outcome = await options.checkpoint.createCheckpoint();
       runState.checkpointEnsured = true;
       emit({ type: "checkpoint_created", outcome });
       options.onCheckpointCreated?.(outcome);

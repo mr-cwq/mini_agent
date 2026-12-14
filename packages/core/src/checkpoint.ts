@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Stats } from "node:fs";
 import {
   chmod,
   copyFile,
@@ -15,6 +16,9 @@ import path from "node:path";
 import ignore from "ignore";
 import { z } from "zod";
 import { MiniAgentError } from "./errors.js";
+import { ensurePrivateDirectory } from "./private-dir.js";
+import { inspectRunLock } from "./run-lock.js";
+import { resolveInsideWorkspace } from "./workspace-path.js";
 
 const DEFAULT_MAX_BYTES = 50 * 1024 * 1024;
 const DEFAULT_MAX_FILES = 20_000;
@@ -40,7 +44,6 @@ export class CheckpointError extends MiniAgentError {}
 
 export interface CheckpointOptions {
   workspaceRoot: string;
-  checkpointRoot?: string;
   maxBytes?: number;
   maxFiles?: number;
   maxFileBytes?: number;
@@ -96,6 +99,21 @@ const manifestSchema = z.object({
 
 type IgnoreMatcher = ReturnType<typeof ignore>;
 
+interface Matchers {
+  fixed: IgnoreMatcher;
+  user: IgnoreMatcher;
+}
+
+interface WalkVisitor {
+  onDirectory?(relativePath: string): void;
+  onOversizedFile?(relativePath: string): void;
+  onFile(
+    absolutePath: string,
+    relativePath: string,
+    info: Stats,
+  ): Promise<boolean>;
+}
+
 interface WalkState {
   files: ManifestFile[];
   directories: string[];
@@ -114,22 +132,26 @@ export class CheckpointManager {
 
   constructor(options: CheckpointOptions) {
     this.workspaceRoot = path.resolve(options.workspaceRoot);
-    this.checkpointRoot =
-      options.checkpointRoot ??
-      path.join(this.workspaceRoot, ".mini-agent", "checkpoints");
+    this.checkpointRoot = path.join(
+      this.workspaceRoot,
+      ".mini-agent",
+      "checkpoints",
+    );
     this.maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
     this.maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES;
     this.maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
   }
 
-  async create(): Promise<CheckpointOutcome> {
+  async createCheckpoint(): Promise<CheckpointOutcome> {
     const id = `cp_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
-    await mkdir(this.checkpointRoot, { recursive: true, mode: 0o700 });
+    await ensurePrivateDirectory(path.dirname(this.checkpointRoot));
+    await ensurePrivateDirectory(this.checkpointRoot);
+
     const temporary = path.join(this.checkpointRoot, `.tmp-${randomUUID()}`);
     const filesDirectory = path.join(temporary, "files");
     await mkdir(filesDirectory, { recursive: true, mode: 0o700 });
 
-    const matcher = await this.buildIgnoreMatcher();
+    const matchers = await this.buildMatchers();
     const state: WalkState = {
       files: [],
       directories: [],
@@ -138,20 +160,47 @@ export class CheckpointManager {
       incomplete: false,
     };
 
+    let completed: boolean;
     try {
-      await this.walkFiles(
-        matcher,
-        this.workspaceRoot,
-        "",
-        filesDirectory,
-        state,
-      );
+      completed = await this.walkWorkspace(matchers, {
+        onDirectory: (relativePath) => {
+          state.directories.push(relativePath);
+        },
+        onOversizedFile: (relativePath) => {
+          state.excludedFiles.push(relativePath);
+        },
+        onFile: async (absolutePath, relativePath, info) => {
+          if (state.files.length >= this.maxFiles) {
+            state.incomplete = true;
+            state.reason = `Checkpoint exceeded ${this.maxFiles} files.`;
+            return false;
+          }
+          if (state.bytes + info.size > this.maxBytes) {
+            state.incomplete = true;
+            state.reason = `Checkpoint exceeded ${this.maxBytes} bytes.`;
+            return false;
+          }
+
+          const target = path.join(filesDirectory, ...relativePath.split("/"));
+          await mkdir(path.dirname(target), { recursive: true });
+          await copyFile(absolutePath, target);
+          await chmod(target, info.mode);
+
+          state.files.push({
+            path: relativePath,
+            size: info.size,
+            mode: info.mode,
+          });
+          state.bytes += info.size;
+          return true;
+        },
+      });
     } catch (error) {
       await rm(temporary, { recursive: true, force: true });
       throw error;
     }
 
-    if (state.incomplete) {
+    if (!completed || state.incomplete) {
       await rm(temporary, { recursive: true, force: true });
       return {
         complete: false,
@@ -198,16 +247,22 @@ export class CheckpointManager {
         `Refusing to restore while an active run holds the lock (pid ${lock.pid}).`,
       );
     }
+    if (lock.unreadable) {
+      throw new CheckpointError(
+        `Refusing to restore because ${lock.warning ?? "the run lock is unreadable."}`,
+      );
+    }
     if (lock.warning) {
       warnings.push(lock.warning);
     }
 
     const checkpointDirectory = path.join(this.checkpointRoot, checkpointId);
     const manifest = await readManifest(checkpointDirectory, checkpointId);
-    const matcher = await this.buildIgnoreMatcher();
-    const snapshotPaths = new Set(manifest.files.map((file) => file.path));
+    const matchers = await this.buildMatchers();
+    const fileByPath = new Map(manifest.files.map((file) => [file.path, file]));
+    const snapshotPaths = new Set(fileByPath.keys());
     const excludedPaths = new Set(manifest.excludedFiles);
-    const currentPaths = await this.collectCurrentPaths(matcher);
+    const currentPaths = await this.collectCurrentPaths(matchers);
 
     const restored: string[] = [];
     const unchanged: string[] = [];
@@ -218,7 +273,10 @@ export class CheckpointManager {
         "files",
         ...file.path.split("/"),
       );
-      const target = safeJoin(this.workspaceRoot, file.path);
+      const target = await resolveInsideWorkspace(
+        this.workspaceRoot,
+        file.path,
+      );
       if (await filesEqual(source, target)) {
         unchanged.push(file.path);
       } else {
@@ -240,7 +298,7 @@ export class CheckpointManager {
       };
     }
 
-    const safety = await this.create();
+    const safety = await this.createCheckpoint();
     if (!safety.complete || !safety.checkpointId) {
       throw new CheckpointError(
         `Cannot restore: the safety checkpoint failed (${safety.reason ?? "incomplete"}).`,
@@ -251,34 +309,41 @@ export class CheckpointManager {
       (a, b) => a.length - b.length,
     );
     for (const directory of directories) {
-      await mkdir(safeJoin(this.workspaceRoot, directory), {
-        recursive: true,
-      });
+      const target = await resolveInsideWorkspace(
+        this.workspaceRoot,
+        directory,
+      );
+      await mkdir(target, { recursive: true });
     }
 
     for (const relativePath of restored) {
+      const file = fileByPath.get(relativePath);
+      if (!file) {
+        continue;
+      }
+
       const source = path.join(
         checkpointDirectory,
         "files",
         ...relativePath.split("/"),
       );
-      const target = safeJoin(this.workspaceRoot, relativePath);
-      const file = manifest.files.find((entry) => entry.path === relativePath);
+      const target = await resolveInsideWorkspace(
+        this.workspaceRoot,
+        relativePath,
+      );
       await mkdir(path.dirname(target), { recursive: true });
       const temporary = path.join(
         path.dirname(target),
         `.${path.basename(target)}.${randomUUID()}.tmp`,
       );
       await copyFile(source, temporary);
-      if (file) {
-        await chmod(temporary, file.mode);
-      }
+      await chmod(temporary, file.mode);
       await rename(temporary, target);
     }
 
     for (const relativePath of deleted) {
-      await unlink(safeJoin(this.workspaceRoot, relativePath)).catch(
-        () => undefined,
+      await removeFile(
+        await resolveInsideWorkspace(this.workspaceRoot, relativePath),
       );
     }
 
@@ -291,65 +356,75 @@ export class CheckpointManager {
     };
   }
 
-  private async buildIgnoreMatcher(): Promise<IgnoreMatcher> {
-    const matcher = ignore().add(FIXED_IGNORES);
+  private async buildMatchers(): Promise<Matchers> {
+    const fixed = ignore().add(FIXED_IGNORES);
+    const user = ignore();
+
     try {
       const gitignore = await readFile(
         path.join(this.workspaceRoot, ".gitignore"),
         "utf8",
       );
-      matcher.add(gitignore);
+      user.add(gitignore);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         throw error;
       }
     }
-    return matcher;
+
+    return { fixed, user };
   }
 
   private isIgnored(
-    matcher: IgnoreMatcher,
+    matchers: Matchers,
     relativePath: string,
     isDirectory: boolean,
   ): boolean {
-    return matcher.ignores(isDirectory ? `${relativePath}/` : relativePath);
+    const candidate = isDirectory ? `${relativePath}/` : relativePath;
+    return (
+      matchers.fixed.ignores(candidate) || matchers.user.ignores(candidate)
+    );
   }
 
-  private async walkFiles(
-    matcher: IgnoreMatcher,
+  private async walkWorkspace(
+    matchers: Matchers,
+    visitor: WalkVisitor,
+  ): Promise<boolean> {
+    return this.walkDirectory(this.workspaceRoot, "", matchers, visitor);
+  }
+
+  private async walkDirectory(
     absoluteDirectory: string,
     relativeDirectory: string,
-    filesDirectory: string,
-    state: WalkState,
-  ): Promise<void> {
+    matchers: Matchers,
+    visitor: WalkVisitor,
+  ): Promise<boolean> {
     const entries = await readdir(absoluteDirectory, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
 
     for (const entry of entries) {
-      if (state.incomplete) {
-        return;
-      }
-
       const relativePath =
         relativeDirectory === ""
           ? entry.name
           : `${relativeDirectory}/${entry.name}`;
 
-      if (this.isIgnored(matcher, relativePath, entry.isDirectory())) {
+      if (this.isIgnored(matchers, relativePath, entry.isDirectory())) {
         continue;
       }
 
       const absolutePath = path.join(absoluteDirectory, entry.name);
 
       if (entry.isDirectory()) {
-        state.directories.push(relativePath);
-        await this.walkFiles(
-          matcher,
+        visitor.onDirectory?.(relativePath);
+        const keepGoing = await this.walkDirectory(
           absolutePath,
           relativePath,
-          filesDirectory,
-          state,
+          matchers,
+          visitor,
         );
+        if (!keepGoing) {
+          return false;
+        }
         continue;
       }
 
@@ -359,171 +434,29 @@ export class CheckpointManager {
 
       const info = await stat(absolutePath);
       if (info.size > this.maxFileBytes) {
-        state.excludedFiles.push(relativePath);
+        visitor.onOversizedFile?.(relativePath);
         continue;
       }
-      if (state.files.length >= this.maxFiles) {
-        state.incomplete = true;
-        state.reason = `Checkpoint exceeded ${this.maxFiles} files.`;
-        return;
-      }
-      if (state.bytes + info.size > this.maxBytes) {
-        state.incomplete = true;
-        state.reason = `Checkpoint exceeded ${this.maxBytes} bytes.`;
-        return;
-      }
 
-      const target = path.join(filesDirectory, ...relativePath.split("/"));
-      await mkdir(path.dirname(target), { recursive: true });
-      await copyFile(absolutePath, target);
-      await chmod(target, info.mode);
-
-      state.files.push({
-        path: relativePath,
-        size: info.size,
-        mode: info.mode,
-      });
-      state.bytes += info.size;
+      const keepGoing = await visitor.onFile(absolutePath, relativePath, info);
+      if (!keepGoing) {
+        return false;
+      }
     }
+
+    return true;
   }
 
-  private async collectCurrentPaths(
-    matcher: IgnoreMatcher,
-  ): Promise<Set<string>> {
+  private async collectCurrentPaths(matchers: Matchers): Promise<Set<string>> {
     const paths = new Set<string>();
-
-    const walk = async (
-      absoluteDirectory: string,
-      relativeDirectory: string,
-    ): Promise<void> => {
-      const entries = await readdir(absoluteDirectory, {
-        withFileTypes: true,
-      });
-
-      for (const entry of entries) {
-        const relativePath =
-          relativeDirectory === ""
-            ? entry.name
-            : `${relativeDirectory}/${entry.name}`;
-
-        if (this.isIgnored(matcher, relativePath, entry.isDirectory())) {
-          continue;
-        }
-
-        const absolutePath = path.join(absoluteDirectory, entry.name);
-
-        if (entry.isDirectory()) {
-          await walk(absolutePath, relativePath);
-          continue;
-        }
-        if (!entry.isFile()) {
-          continue;
-        }
-
-        const info = await stat(absolutePath);
-        if (info.size > this.maxFileBytes) {
-          continue;
-        }
+    await this.walkWorkspace(matchers, {
+      onFile: async (_absolutePath, relativePath) => {
         paths.add(relativePath);
-      }
-    };
-
-    await walk(this.workspaceRoot, "");
+        return true;
+      },
+    });
     return paths;
   }
-}
-
-export interface RunLockInspection {
-  live: boolean;
-  stale: boolean;
-  pid?: number;
-  warning?: string;
-}
-
-export interface RunLock {
-  release(): Promise<void>;
-  warning?: string;
-}
-
-export async function inspectRunLock(
-  workspaceRoot: string,
-): Promise<RunLockInspection> {
-  const lockPath = path.join(workspaceRoot, ".mini-agent", "run.lock");
-
-  let raw: string;
-  try {
-    raw = await readFile(lockPath, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return { live: false, stale: false };
-    }
-    return {
-      live: false,
-      stale: false,
-      warning: `Could not read ${lockPath}: ${messageOf(error)}`,
-    };
-  }
-
-  let parsed: { pid?: unknown; startedAt?: unknown };
-  try {
-    parsed = JSON.parse(raw) as { pid?: unknown; startedAt?: unknown };
-  } catch {
-    return {
-      live: false,
-      stale: false,
-      warning: `Ignoring unreadable run lock at ${lockPath}.`,
-    };
-  }
-
-  if (
-    typeof parsed.pid !== "number" ||
-    !Number.isInteger(parsed.pid) ||
-    parsed.pid <= 0
-  ) {
-    return {
-      live: false,
-      stale: false,
-      warning: `Ignoring run lock without a valid process id at ${lockPath}.`,
-    };
-  }
-
-  if (isProcessAlive(parsed.pid)) {
-    return { live: true, stale: false, pid: parsed.pid };
-  }
-
-  return {
-    live: false,
-    stale: true,
-    pid: parsed.pid,
-    warning: `Ignoring stale run lock from pid ${parsed.pid}.`,
-  };
-}
-
-export async function acquireRunLock(workspaceRoot: string): Promise<RunLock> {
-  const inspection = await inspectRunLock(workspaceRoot);
-  if (inspection.live) {
-    throw new CheckpointError(
-      `A run is already active (pid ${inspection.pid}).`,
-    );
-  }
-
-  const lockPath = path.join(workspaceRoot, ".mini-agent", "run.lock");
-  await mkdir(path.dirname(lockPath), { recursive: true, mode: 0o700 });
-  await writeFile(
-    lockPath,
-    `${JSON.stringify({
-      pid: process.pid,
-      startedAt: new Date().toISOString(),
-    })}\n`,
-    { encoding: "utf8", mode: 0o600 },
-  );
-
-  return {
-    ...(inspection.warning ? { warning: inspection.warning } : {}),
-    async release() {
-      await unlink(lockPath).catch(() => undefined);
-    },
-  };
 }
 
 async function readManifest(
@@ -559,27 +492,16 @@ async function readManifest(
   return manifest.data;
 }
 
-function safeJoin(workspaceRoot: string, relativePath: string): string {
-  const target = path.resolve(workspaceRoot, ...relativePath.split("/"));
-  const relative = path.relative(workspaceRoot, target);
-
-  if (
-    relative === ".." ||
-    relative.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(relative)
-  ) {
-    throw new CheckpointError(
-      `Checkpoint path escapes the workspace: ${relativePath}`,
-    );
-  }
-
-  return target;
-}
-
 async function filesEqual(left: string, right: string): Promise<boolean> {
   try {
     const [leftInfo, rightInfo] = await Promise.all([stat(left), stat(right)]);
     if (leftInfo.size !== rightInfo.size) {
+      return false;
+    }
+    if (
+      process.platform !== "win32" &&
+      (leftInfo.mode & 0o777) !== (rightInfo.mode & 0o777)
+    ) {
       return false;
     }
     const [leftContent, rightContent] = await Promise.all([
@@ -592,12 +514,16 @@ async function filesEqual(left: string, right: string): Promise<boolean> {
   }
 }
 
-function isProcessAlive(pid: number): boolean {
+async function removeFile(target: string): Promise<void> {
   try {
-    process.kill(pid, 0);
-    return true;
+    await unlink(target);
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EPERM" && code !== "EACCES") {
+      throw error;
+    }
+    await chmod(target, 0o666).catch(() => undefined);
+    await unlink(target);
   }
 }
 

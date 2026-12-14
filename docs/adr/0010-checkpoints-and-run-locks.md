@@ -15,10 +15,16 @@ event to the agent event stream is a protocol change.
 - Add a `checkpoint_created` event carrying the checkpoint outcome: id when
   complete, a completeness flag, a reason when incomplete, and file/byte counts.
 - Session transcripts record checkpoint outcomes.
-- A run holds a **run lock** at `.mini-agent/run.lock` containing its process id
-  for the duration of the run. Restore refuses while the lock's process is
-  alive. A lock whose process is gone is stale: restore ignores it with a
-  warning and replaces it when the next run starts.
+- The CLI holds a **run lock** at `.mini-agent/run.lock` containing its process
+  id for the duration of a mutating run (`ask` or `auto`). Plan runs are
+  read-only and do not lock. The lock is acquired with exclusive file creation,
+  so two runs cannot overwrite each other's lock. Restore refuses while the
+  lock's process is alive. A lock whose process is gone is stale: restore
+  ignores it with a warning, and the next run replaces it. An unreadable or
+  invalid lock blocks restore; a new run replaces it with a warning.
+- Excluding gitignored, secret-like, and oversized files is deliberate and does
+  not make a snapshot incomplete; only exceeding the file or byte cap does.
+  Negations in the root `.gitignore` cannot re-include a fixed exclusion.
 - `auto` mode fails closed when the checkpoint is incomplete; `ask` mode
   continues with the incomplete outcome recorded and displayed.
 - Restore takes a safety checkpoint first and aborts if that checkpoint is

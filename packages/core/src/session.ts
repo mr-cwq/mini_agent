@@ -72,9 +72,7 @@ export class SessionRecorder {
   recordCheckpoint(outcome: CheckpointOutcome): Promise<void> {
     return this.append({
       type: "checkpoint",
-      checkpointId: outcome.checkpointId,
-      complete: outcome.complete,
-      ...(outcome.reason ? { reason: outcome.reason } : {}),
+      ...outcome,
     });
   }
 

@@ -58,7 +58,7 @@ describe("runAgent checkpoints", () => {
       permissions: createPermissionPolicy("auto"),
       workspaceRoot: workspace,
       checkpoint: {
-        async ensure() {
+        async createCheckpoint() {
           ensures += 1;
           return completeOutcome;
         },
@@ -113,7 +113,7 @@ describe("runAgent checkpoints", () => {
       permissions: createPermissionPolicy("auto"),
       workspaceRoot: workspace,
       checkpoint: {
-        async ensure() {
+        async createCheckpoint() {
           ensures += 1;
           return completeOutcome;
         },
@@ -149,7 +149,7 @@ describe("runAgent checkpoints", () => {
         permissions: createPermissionPolicy("auto"),
         workspaceRoot: workspace,
         checkpoint: {
-          async ensure() {
+          async createCheckpoint() {
             return {
               complete: false,
               reason: "Checkpoint exceeded 1 files.",
@@ -193,7 +193,7 @@ describe("runAgent checkpoints", () => {
         },
       },
       checkpoint: {
-        async ensure() {
+        async createCheckpoint() {
           return {
             complete: false,
             reason: "Checkpoint exceeded 1 files.",
@@ -246,7 +246,7 @@ describe("runAgent checkpoints", () => {
       permissions: createPermissionPolicy("auto"),
       workspaceRoot: workspace,
       checkpoint: {
-        async ensure() {
+        async createCheckpoint() {
           return completeOutcome;
         },
       },
@@ -267,6 +267,10 @@ describe("runAgent checkpoints", () => {
 
     expect(
       records.find((record) => record.type === "checkpoint"),
-    ).toMatchObject({ checkpointId: "cp_test" });
+    ).toMatchObject({
+      checkpointId: "cp_test",
+      fileCount: 1,
+      bytes: 3,
+    });
   });
 });
