@@ -69,9 +69,9 @@ DEEPSEEK_API_KEY=... mini-agent -p "Explain the structure of this repository" --
 ```
 
 Use `--permission-mode ask` to approve state-changing calls interactively. Runs
-without a TTY have no approver, so state-changing calls are denied. In auto mode,
-state-changing calls are refused until checkpoint support lands; read-only runs
-still work.
+without a TTY have no approver, so state-changing calls are denied. `auto` mode
+creates a run-level checkpoint before the first state-changing call and refuses
+to continue if that checkpoint is incomplete.
 
 Configuration layers, from lowest to highest precedence:
 
@@ -96,9 +96,22 @@ mini-agent -p <prompt> [options]
   --max-steps <n>            maximum agent steps
 ```
 
-M2 is in progress: `write_file` and `todo_write` are available, and `ask` mode
-prompts for approval in a terminal. Shell, checkpoints, the Ink TUI, and
-subagents arrive in later tickets.
+M2 is in progress: `write_file`, `todo_write`, approvals, and run checkpoints
+are available. Shell, `edit_file`, the Ink TUI, and subagents arrive in later
+tickets.
+
+### Restoring a checkpoint
+
+Checkpoint ids appear in `[checkpoint] ...` output and in the session transcript.
+
+```bash
+mini-agent restore <checkpoint-id> --dry-run
+mini-agent restore <checkpoint-id>
+```
+
+Restore takes a safety checkpoint first, refuses while a run is active, and
+restores the workspace to the run's starting files. Gitignored, secret-like, and
+oversized files are not restored; headless restore requires `--force`.
 
 ## Roadmap
 

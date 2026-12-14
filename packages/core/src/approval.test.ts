@@ -534,8 +534,14 @@ describe("runAgent approval pipeline", () => {
       permissions: createPermissionPolicy("auto"),
       workspaceRoot: workspace,
       checkpoint: {
-        async ensure() {
+        async createCheckpoint() {
           ensures += 1;
+          return {
+            checkpointId: "cp_test",
+            complete: true,
+            fileCount: 0,
+            bytes: 0,
+          };
         },
       },
     });

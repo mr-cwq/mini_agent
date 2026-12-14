@@ -1,4 +1,5 @@
 import type { ApprovalRequest, ApprovalResolution } from "./approval.js";
+import type { CheckpointOutcome } from "./checkpoint.js";
 import type { TodoItem, Usage } from "./types.js";
 
 export type DoneReason = "completed" | "max_steps" | "cancelled";
@@ -35,6 +36,7 @@ export type AgentEvent =
     }
   | { type: "usage"; usage: Usage }
   | { type: "todo_updated"; todos: TodoItem[] }
+  | { type: "checkpoint_created"; outcome: CheckpointOutcome }
   | { type: "approval_requested"; request: ApprovalRequest }
   | { type: "approval_resolved"; resolution: ApprovalResolution }
   | { type: "error"; error: Error }

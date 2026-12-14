@@ -8,11 +8,14 @@ import {
   type AgentRunResult,
   ApprovalRuleStore,
   type Approver,
+  acquireRunLock,
   buildSystemPrompt,
+  CheckpointManager,
   ConfigError,
   countInProgress,
   createPermissionPolicy,
   describeApprovalPreview,
+  ensurePrivateDirectory,
   loadConfig,
   resolveApiKey,
   resolveModelProfile,
@@ -58,8 +61,25 @@ const program = new Command()
   .option("--output-format <format>", "text | json | stream-json", "text")
   .option("--session-dir <dir>", "session transcript directory")
   .option("--no-session", "disable session persistence")
-  .option("--max-steps <n>", "maximum agent steps", parsePositiveInteger)
-  .parse();
+  .option("--max-steps <n>", "maximum agent steps", parsePositiveInteger);
+
+program.action(async () => {
+  await main();
+});
+
+program
+  .command("restore <checkpointId>")
+  .description("Restore the workspace to a checkpoint")
+  .option("--dry-run", "show the changes without applying them")
+  .option("--force", "restore without interactive confirmation")
+  .action(
+    async (
+      checkpointId: string,
+      restoreOptions: { dryRun?: boolean; force?: boolean },
+    ) => {
+      await restoreCommand(checkpointId, restoreOptions);
+    },
+  );
 
 async function main(): Promise<void> {
   const options = program.opts<CliOptions>();
@@ -75,6 +95,7 @@ async function main(): Promise<void> {
   const permissionMode = parsePermissionMode(options.permissionMode);
   const outputFormat = parseOutputFormat(options.outputFormat);
   const cwd = process.cwd();
+  await ensurePrivateDirectory(path.join(cwd, ".mini-agent"));
 
   const { config } = await loadConfig({
     cwd,
@@ -124,6 +145,12 @@ async function main(): Promise<void> {
   const renderer = createRenderer(outputFormat);
   const controller = new AbortController();
   const approver = createTerminalApprover(controller.signal);
+  const checkpoints = new CheckpointManager({ workspaceRoot: cwd });
+  const runLock =
+    config.permissions === "plan" ? undefined : await acquireRunLock(cwd);
+  if (runLock?.warning) {
+    process.stderr.write(`[warning] ${runLock.warning}\n`);
+  }
   const pendingWrites: Promise<void>[] = [];
   const record = (write: Promise<void>): void => {
     pendingWrites.push(write);
@@ -144,6 +171,7 @@ async function main(): Promise<void> {
       signal: controller.signal,
       maxSteps: config.maxSteps,
       approvalRules,
+      checkpoint: checkpoints,
       ...(approver ? { approver } : {}),
       ...(profile.temperature !== undefined
         ? { temperature: profile.temperature }
@@ -166,6 +194,9 @@ async function main(): Promise<void> {
             onTodoUpdated: (todos) => {
               record(recorder.recordTodoUpdate(todos));
             },
+            onCheckpointCreated: (outcome) => {
+              record(recorder.recordCheckpoint(outcome));
+            },
           }
         : {}),
     });
@@ -185,6 +216,7 @@ async function main(): Promise<void> {
     renderer.error(error);
     process.exitCode = 1;
   } finally {
+    await runLock?.release();
     process.removeListener("SIGINT", onSigint);
   }
 }
@@ -279,6 +311,15 @@ function createRenderer(format: OutputFormat): Renderer {
           );
           break;
         }
+        case "checkpoint_created": {
+          const outcome = event.outcome;
+          process.stderr.write(
+            outcome.complete
+              ? `[checkpoint] ${outcome.checkpointId ?? "created"}\n`
+              : `[checkpoint] incomplete — ${outcome.reason ?? "unknown reason"}\n`,
+          );
+          break;
+        }
         case "error": {
           process.stderr.write(`\n[error] ${errorMessage(event.error)}\n`);
           break;
@@ -303,6 +344,61 @@ function createRenderer(format: OutputFormat): Renderer {
       process.stderr.write(`[error] ${errorMessage(error)}\n`);
     },
   };
+}
+
+async function restoreCommand(
+  checkpointId: string,
+  options: { dryRun?: boolean; force?: boolean },
+): Promise<void> {
+  const cwd = process.cwd();
+  const checkpoints = new CheckpointManager({ workspaceRoot: cwd });
+
+  const preview = await checkpoints.restore(checkpointId, { dryRun: true });
+  for (const warning of preview.warnings) {
+    process.stderr.write(`[warning] ${warning}\n`);
+  }
+  process.stderr.write(
+    `[restore] ${checkpointId}: ${preview.restored} restored, ${preview.deleted} deleted, ${preview.unchanged} unchanged\n`,
+  );
+
+  if (options.dryRun) {
+    return;
+  }
+
+  if (!options.force) {
+    if (!process.stdin.isTTY) {
+      throw new ConfigError(
+        "Refusing to restore without --force in a non-interactive terminal.",
+      );
+    }
+
+    const readline = createInterface({
+      input: process.stdin,
+      output: process.stderr,
+    });
+    try {
+      const answer = (
+        await readline.question(`Restore checkpoint ${checkpointId}? [y/N]: `)
+      )
+        .trim()
+        .toLowerCase();
+      if (answer !== "y" && answer !== "yes") {
+        process.stderr.write("[restore] cancelled\n");
+        process.exitCode = 130;
+        return;
+      }
+    } finally {
+      readline.close();
+    }
+  }
+
+  const result = await checkpoints.restore(checkpointId);
+  for (const warning of result.warnings) {
+    process.stderr.write(`[warning] ${warning}\n`);
+  }
+  process.stderr.write(
+    `[restore] done: ${result.restored} restored, ${result.deleted} deleted, ${result.unchanged} unchanged; safety=${result.safetyCheckpointId ?? "none"}\n`,
+  );
 }
 
 function createTerminalApprover(signal: AbortSignal): Approver | undefined {
@@ -387,7 +483,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-main().catch((error) => {
+program.parseAsync().catch((error) => {
   process.stderr.write(`mini-agent: ${errorMessage(error)}\n`);
   process.exitCode = 1;
 });

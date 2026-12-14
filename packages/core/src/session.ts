@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { ApprovalResolution } from "./approval.js";
+import type { CheckpointOutcome } from "./checkpoint.js";
 import type { DoneReason } from "./events.js";
 import type { Message, TodoItem, Usage } from "./types.js";
 
@@ -66,6 +67,13 @@ export class SessionRecorder {
 
   recordTodoUpdate(todos: TodoItem[]): Promise<void> {
     return this.append({ type: "todo", todos });
+  }
+
+  recordCheckpoint(outcome: CheckpointOutcome): Promise<void> {
+    return this.append({
+      type: "checkpoint",
+      ...outcome,
+    });
   }
 
   recordApproval(resolution: ApprovalResolution): Promise<void> {
