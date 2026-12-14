@@ -1,4 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import type { ApprovalRequest, ApprovalScope, Approver } from "./approval.js";
+import { type ApprovalRuleStore, ruleForRequest } from "./approval-rules.js";
 import { ProviderError } from "./errors.js";
 import type { AgentEvent } from "./events.js";
 import type { PermissionPolicy } from "./permissions.js";
@@ -12,6 +14,7 @@ import {
 import type {
   ContentPart,
   Message,
+  TodoItem,
   ToolCallPart,
   ToolDefinition,
   ToolResultPart,
@@ -38,8 +41,22 @@ export interface AgentOptions {
   onEvent?: (event: AgentEvent) => void;
   onMessage?: (message: Message) => void;
   onUsage?: (usage: Usage) => void;
+  onTodoUpdated?: (todos: TodoItem[]) => void;
   maxAttempts?: number;
   retryBaseDelayMs?: number;
+  approver?: Approver;
+  approvalRules?: ApprovalRuleStore;
+  onApprovalResolved?: (resolution: ApprovalResolution) => void;
+  checkpoint?: RunCheckpoint;
+}
+
+export interface ApprovalResolution {
+  request: ApprovalRequest;
+  scope: ApprovalScope | "rule";
+}
+
+export interface RunCheckpoint {
+  ensure(): Promise<void>;
 }
 
 export interface AgentRunResult {
@@ -56,6 +73,20 @@ interface ToolCallEntry {
   index: number;
   call: ToolCallPart;
   tool: Tool;
+}
+
+interface PreparedCall extends ToolCallEntry {
+  args: unknown;
+  approval: "allow" | "needs_approval";
+}
+
+interface ApprovalOutcome {
+  allowed: boolean;
+  reason?: string;
+}
+
+interface RunState {
+  checkpointEnsured: boolean;
 }
 
 export async function runAgent(
@@ -82,6 +113,7 @@ export async function runAgent(
 
   const toolDefinitions = options.tools.map(toToolDefinition);
   const toolsByName = new Map(options.tools.map((tool) => [tool.name, tool]));
+  const runState: RunState = { checkpointEnsured: false };
 
   try {
     for (let step = 0; step < maxSteps; step += 1) {
@@ -139,6 +171,7 @@ export async function runAgent(
         toolsByName,
         options,
         emit,
+        runState,
       );
       append({ role: "tool", parts: toolResults });
     }
@@ -298,10 +331,11 @@ async function executeToolCalls(
   toolsByName: Map<string, Tool>,
   options: AgentOptions,
   emit: (event: AgentEvent) => void,
+  runState: RunState,
 ): Promise<ToolResultPart[]> {
   const results: Array<ToolResultPart | undefined> = new Array(calls.length);
-  const readOnlyEntries: ToolCallEntry[] = [];
-  const serialEntries: ToolCallEntry[] = [];
+  const readOnlyEntries: PreparedCall[] = [];
+  const serialEntries: PreparedCall[] = [];
   const signal = options.signal ?? new AbortController().signal;
 
   calls.forEach((call, index) => {
@@ -316,8 +350,14 @@ async function executeToolCalls(
       return;
     }
 
-    const decision = options.permissions.canUse(tool);
-    if (!decision.allowed) {
+    const parsed = parseToolArguments(tool, call.arguments);
+    if (!parsed.ok) {
+      results[index] = finishResult(call, parsed.error, true, emit);
+      return;
+    }
+
+    const decision = options.permissions.evaluate(tool);
+    if (decision.outcome === "deny") {
       results[index] = finishResult(
         call,
         decision.reason ?? `Tool "${call.name}" is not permitted.`,
@@ -327,8 +367,15 @@ async function executeToolCalls(
       return;
     }
 
-    const entry: ToolCallEntry = { index, call, tool };
-    if (tool.readOnly) {
+    const entry: PreparedCall = {
+      index,
+      call,
+      tool,
+      args: parsed.value,
+      approval: decision.outcome,
+    };
+
+    if (tool.readOnly && decision.outcome === "allow") {
       readOnlyEntries.push(entry);
     } else {
       serialEntries.push(entry);
@@ -344,6 +391,36 @@ async function executeToolCalls(
   );
 
   for (const entry of serialEntries) {
+    throwIfAborted(signal);
+
+    if (entry.approval === "needs_approval") {
+      const approval = await resolveApproval(entry, options, emit);
+      if (!approval.allowed) {
+        results[entry.index] = finishResult(
+          entry.call,
+          approval.reason ?? `Approval denied for "${entry.tool.name}".`,
+          true,
+          emit,
+        );
+        continue;
+      }
+    }
+
+    if (options.permissions.mode === "auto" && !options.checkpoint) {
+      results[entry.index] = finishResult(
+        entry.call,
+        `Tool "${entry.tool.name}" cannot run in auto mode because checkpoint support is not available.`,
+        true,
+        emit,
+      );
+      continue;
+    }
+
+    if (options.checkpoint && !runState.checkpointEnsured) {
+      await options.checkpoint.ensure();
+      runState.checkpointEnsured = true;
+    }
+
     results[entry.index] = await executeOne(entry, options, signal, emit);
   }
 
@@ -360,18 +437,80 @@ async function executeToolCalls(
   });
 }
 
+async function resolveApproval(
+  entry: PreparedCall,
+  options: AgentOptions,
+  emit: (event: AgentEvent) => void,
+): Promise<ApprovalOutcome> {
+  const request = buildApprovalRequest(entry, options);
+
+  if (options.approvalRules?.matches(request)) {
+    recordApproval(options, emit, request, "rule");
+    return { allowed: true };
+  }
+
+  if (!options.approver) {
+    recordApproval(options, emit, request, "deny");
+    return {
+      allowed: false,
+      reason: `Tool "${entry.tool.name}" requires approval, but no approval handler is configured.`,
+    };
+  }
+
+  emit({ type: "approval_requested", request });
+  const decision = await options.approver.request(request);
+
+  if (decision.scope === "deny") {
+    recordApproval(options, emit, request, "deny");
+    return { allowed: false, reason: `User denied "${entry.tool.name}".` };
+  }
+
+  const rule = ruleForRequest(request);
+  if (decision.scope === "session") {
+    options.approvalRules?.addSessionRule(rule);
+  }
+  if (decision.scope === "workspace") {
+    await options.approvalRules?.addWorkspaceRule(rule);
+  }
+
+  recordApproval(options, emit, request, decision.scope);
+  return { allowed: true };
+}
+
+function recordApproval(
+  options: AgentOptions,
+  emit: (event: AgentEvent) => void,
+  request: ApprovalRequest,
+  scope: ApprovalScope | "rule",
+): void {
+  emit({ type: "approval_resolved", request, scope });
+  options.onApprovalResolved?.({ request, scope });
+}
+
+function buildApprovalRequest(
+  entry: PreparedCall,
+  options: AgentOptions,
+): ApprovalRequest {
+  const preview = entry.tool.preview
+    ? entry.tool.preview(entry.args, {
+        workspaceRoot: options.workspaceRoot,
+      })
+    : ({ kind: "tool", summary: entry.tool.name } as const);
+
+  return {
+    toolName: entry.tool.name,
+    callId: entry.call.id,
+    preview,
+  };
+}
+
 async function executeOne(
-  entry: ToolCallEntry,
+  entry: PreparedCall,
   options: AgentOptions,
   signal: AbortSignal,
   emit: (event: AgentEvent) => void,
 ): Promise<ToolResultPart> {
   throwIfAborted(signal);
-
-  const parsed = parseToolArguments(entry.tool, entry.call.arguments);
-  if (!parsed.ok) {
-    return finishResult(entry.call, parsed.error, true, emit);
-  }
 
   const context: ToolContext = {
     workspaceRoot: options.workspaceRoot,
@@ -380,7 +519,11 @@ async function executeOne(
   };
 
   try {
-    const result = await entry.tool.execute(parsed.value, context);
+    const result = await entry.tool.execute(entry.args, context);
+    if (result.todos) {
+      emit({ type: "todo_updated", todos: result.todos });
+      options.onTodoUpdated?.(result.todos);
+    }
     return finishResult(
       entry.call,
       truncateToolResult(result.content),

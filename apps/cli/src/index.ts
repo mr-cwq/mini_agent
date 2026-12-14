@@ -2,9 +2,13 @@
 import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
+import { createInterface } from "node:readline/promises";
 import {
   type AgentEvent,
   type AgentRunResult,
+  type ApprovalRequest,
+  ApprovalRuleStore,
+  type Approver,
   buildSystemPrompt,
   ConfigError,
   createPermissionPolicy,
@@ -15,7 +19,7 @@ import {
   SessionRecorder,
 } from "@mini-agent/core";
 import { OpenAICompatibleProvider } from "@mini-agent/providers";
-import { createReadOnlyTools } from "@mini-agent/tools";
+import { createBuiltinTools } from "@mini-agent/tools";
 import { Command } from "commander";
 
 const require = createRequire(import.meta.url);
@@ -80,6 +84,14 @@ async function main(): Promise<void> {
     },
   });
 
+  if (config.permissions === "auto") {
+    process.stderr.write(
+      "Auto mode requires checkpoint support, which is not available yet. Use ask or plan.\n",
+    );
+    process.exitCode = 2;
+    return;
+  }
+
   const { profileName, profile } = resolveModelProfile(config, options.model);
   const apiKey = resolveApiKey(profile, process.env);
 
@@ -109,8 +121,16 @@ async function main(): Promise<void> {
       })
     : undefined;
 
+  const approvalRules = await ApprovalRuleStore.load(
+    path.join(cwd, ".mini-agent", "permissions.json"),
+  );
+  for (const warning of approvalRules.warnings) {
+    process.stderr.write(`[warning] ${warning}\n`);
+  }
+
   const renderer = createRenderer(outputFormat);
   const controller = new AbortController();
+  const approver = createTerminalApprover(controller.signal);
   const onSigint = (): void => {
     controller.abort(new Error("Interrupted by user"));
   };
@@ -121,11 +141,13 @@ async function main(): Promise<void> {
       provider,
       model: profile.model,
       system,
-      tools: createReadOnlyTools(),
+      tools: createBuiltinTools(),
       permissions,
       workspaceRoot: cwd,
       signal: controller.signal,
       maxSteps: config.maxSteps,
+      approvalRules,
+      ...(approver ? { approver } : {}),
       ...(profile.temperature !== undefined
         ? { temperature: profile.temperature }
         : {}),
@@ -140,6 +162,12 @@ async function main(): Promise<void> {
             },
             onUsage: (usage) => {
               void recorder.recordUsage(usage);
+            },
+            onApprovalResolved: (resolution) => {
+              void recorder.recordApproval(resolution);
+            },
+            onTodoUpdated: (todos) => {
+              void recorder.recordTodoUpdate(todos);
             },
           }
         : {}),
@@ -235,6 +263,19 @@ function createRenderer(format: OutputFormat): Renderer {
           );
           break;
         }
+        case "approval_resolved": {
+          process.stderr.write(`[approval] ${event.scope}\n`);
+          break;
+        }
+        case "todo_updated": {
+          const inProgress = event.todos.filter(
+            (todo) => todo.status === "in_progress",
+          ).length;
+          process.stderr.write(
+            `[todo] ${event.todos.length} item(s) · ${inProgress} in progress\n`,
+          );
+          break;
+        }
         case "error": {
           process.stderr.write(`\n[error] ${errorMessage(event.error)}\n`);
           break;
@@ -259,6 +300,62 @@ function createRenderer(format: OutputFormat): Renderer {
       process.stderr.write(`[error] ${errorMessage(error)}\n`);
     },
   };
+}
+
+function createTerminalApprover(signal: AbortSignal): Approver | undefined {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    return undefined;
+  }
+
+  return {
+    async request(request) {
+      const readline = createInterface({
+        input: process.stdin,
+        output: process.stderr,
+      });
+
+      try {
+        process.stderr.write(
+          `\n[approval] ${request.toolName}\n${describePreview(request)}\n`,
+        );
+        const answer = (
+          await readline.question(
+            "[o] once  [s] session  [w] workspace  [d] deny (default: deny): ",
+            { signal },
+          )
+        )
+          .trim()
+          .toLowerCase();
+
+        if (answer === "o") {
+          return { scope: "once" };
+        }
+        if (answer === "s") {
+          return { scope: "session" };
+        }
+        if (answer === "w") {
+          return { scope: "workspace" };
+        }
+        return { scope: "deny" };
+      } finally {
+        readline.close();
+      }
+    },
+  };
+}
+
+function describePreview(request: ApprovalRequest): string {
+  switch (request.preview.kind) {
+    case "file": {
+      return `file: ${request.preview.path}`;
+    }
+    case "command": {
+      return `command: ${request.preview.command}\ncwd: ${request.preview.cwd}\ntimeout: ${request.preview.timeoutMs}ms`;
+    }
+    case "tool": {
+      return request.preview.summary;
+    }
+  }
 }
 
 function parsePermissionMode(
