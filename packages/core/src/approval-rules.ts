@@ -72,14 +72,6 @@ export class ApprovalRuleStore {
     await this.save();
   }
 
-  get workspaceRuleCount(): number {
-    return this.workspaceRules.length;
-  }
-
-  get sessionRuleCount(): number {
-    return this.sessionRules.length;
-  }
-
   private async save(): Promise<void> {
     if (!this.filePath) {
       return;
@@ -99,37 +91,30 @@ export class ApprovalRuleStore {
   }
 }
 
+interface ApprovalTarget {
+  match: ApprovalRule["match"];
+  value: string;
+}
+
 export function ruleForRequest(request: ApprovalRequest): ApprovalRule {
-  switch (request.preview.kind) {
-    case "file": {
-      return { match: "path", value: request.preview.path };
-    }
-    case "command": {
-      return { match: "command", value: request.preview.command.trim() };
-    }
-    case "tool": {
-      return { match: "tool", value: request.toolName };
-    }
+  return targetOf(request);
+}
+
+function targetOf(request: ApprovalRequest): ApprovalTarget {
+  const preview = request.preview;
+
+  if (preview.kind === "file") {
+    return { match: "path", value: preview.path };
   }
+  if (preview.kind === "command") {
+    return { match: "command", value: preview.command.trim() };
+  }
+  return { match: "tool", value: request.toolName };
 }
 
 function matchesRule(rule: ApprovalRule, request: ApprovalRequest): boolean {
-  switch (rule.match) {
-    case "path": {
-      return (
-        request.preview.kind === "file" && request.preview.path === rule.value
-      );
-    }
-    case "command": {
-      return (
-        request.preview.kind === "command" &&
-        request.preview.command.trim() === rule.value
-      );
-    }
-    case "tool": {
-      return request.toolName === rule.value;
-    }
-  }
+  const target = targetOf(request);
+  return target.match === rule.match && target.value === rule.value;
 }
 
 function addUnique(rules: ApprovalRule[], rule: ApprovalRule): void {

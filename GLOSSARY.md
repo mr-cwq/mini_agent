@@ -125,8 +125,8 @@ failed.
 _Avoid_: output, response
 
 **Read-only tool**:
-A tool that observes the workspace without changing it, and is allowed in every
-permission mode.
+A tool that does not change the workspace, and is allowed in every permission
+mode.
 _Avoid_: safe tool
 
 **State-changing tool**:

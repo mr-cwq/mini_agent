@@ -69,8 +69,9 @@ DEEPSEEK_API_KEY=... mini-agent -p "Explain the structure of this repository" --
 ```
 
 Use `--permission-mode ask` to approve state-changing calls interactively. Runs
-without a TTY have no approver, so state-changing calls are denied. Auto mode is
-blocked until checkpoint support lands.
+without a TTY have no approver, so state-changing calls are denied. In auto mode,
+state-changing calls are refused until checkpoint support lands; read-only runs
+still work.
 
 Configuration layers, from lowest to highest precedence:
 

@@ -1,4 +1,4 @@
-import type { ApprovalRequest, ApprovalScope } from "./approval.js";
+import type { ApprovalRequest, ApprovalResolution } from "./approval.js";
 import type { TodoItem, Usage } from "./types.js";
 
 export type DoneReason = "completed" | "max_steps" | "cancelled";
@@ -36,10 +36,6 @@ export type AgentEvent =
   | { type: "usage"; usage: Usage }
   | { type: "todo_updated"; todos: TodoItem[] }
   | { type: "approval_requested"; request: ApprovalRequest }
-  | {
-      type: "approval_resolved";
-      request: ApprovalRequest;
-      scope: ApprovalScope | "rule";
-    }
+  | { type: "approval_resolved"; resolution: ApprovalResolution }
   | { type: "error"; error: Error }
   | { type: "done"; reason: DoneReason };

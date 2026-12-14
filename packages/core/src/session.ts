@@ -1,14 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { appendFile, mkdir } from "node:fs/promises";
 import path from "node:path";
-import type { ApprovalRequest, ApprovalScope } from "./approval.js";
+import type { ApprovalResolution } from "./approval.js";
 import type { DoneReason } from "./events.js";
 import type { Message, TodoItem, Usage } from "./types.js";
-
-export interface ApprovalRecord {
-  request: ApprovalRequest;
-  scope: ApprovalScope | "rule";
-}
 
 export interface SessionMeta {
   model: string;
@@ -73,13 +68,14 @@ export class SessionRecorder {
     return this.append({ type: "todo", todos });
   }
 
-  recordApproval(record: ApprovalRecord): Promise<void> {
+  recordApproval(resolution: ApprovalResolution): Promise<void> {
     return this.append({
       type: "approval",
-      toolName: record.request.toolName,
-      callId: record.request.callId,
-      scope: record.scope,
-      preview: record.request.preview,
+      toolName: resolution.request.toolName,
+      callId: resolution.request.callId,
+      outcome: resolution.outcome,
+      ...(resolution.outcome === "allowed" ? { scope: resolution.scope } : {}),
+      preview: resolution.request.preview,
     });
   }
 

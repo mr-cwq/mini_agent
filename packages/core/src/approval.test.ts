@@ -2,13 +2,14 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { FakeProvider } from "@mini-agent/providers";
-import { readFileTool, writeFileTool } from "@mini-agent/tools";
+import { readFileTool, todoWriteTool, writeFileTool } from "@mini-agent/tools";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ApprovalRequest, Approver } from "./approval.js";
 import { ApprovalRuleStore } from "./approval-rules.js";
 import type { AgentEvent } from "./events.js";
 import { runAgent } from "./loop.js";
 import { createPermissionPolicy } from "./permissions.js";
+import { SessionRecorder } from "./session.js";
 
 let workspace: string;
 
@@ -104,7 +105,10 @@ describe("runAgent approval pipeline", () => {
     );
     expect(
       events.some(
-        (event) => event.type === "approval_resolved" && event.scope === "once",
+        (event) =>
+          event.type === "approval_resolved" &&
+          event.resolution.outcome === "allowed" &&
+          event.resolution.scope === "once",
       ),
     ).toBe(true);
   });
@@ -496,9 +500,270 @@ describe("runAgent approval pipeline", () => {
           return { scope: "once" };
         },
       },
-      onApprovalResolved: (resolution) => scopes.push(resolution.scope),
+      onApprovalResolved: (resolution) => {
+        scopes.push(
+          resolution.outcome === "allowed"
+            ? resolution.scope
+            : resolution.outcome,
+        );
+      },
     });
 
     expect(scopes).toEqual(["once"]);
+  });
+
+  it("runs writes in auto mode when a checkpoint is available", async () => {
+    let ensures = 0;
+    const provider = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_1",
+            name: "write_file",
+            arguments: { path: "auto-ok.txt", content: "ok" },
+          },
+        ],
+      },
+      { text: "done" },
+    ]);
+
+    const result = await runAgent("write", {
+      provider,
+      model: "test-model",
+      tools: [writeFileTool],
+      permissions: createPermissionPolicy("auto"),
+      workspaceRoot: workspace,
+      checkpoint: {
+        async ensure() {
+          ensures += 1;
+        },
+      },
+    });
+
+    expect(result.reason).toBe("completed");
+    expect(ensures).toBe(1);
+    await expect(
+      readFile(path.join(workspace, "auto-ok.txt"), "utf8"),
+    ).resolves.toBe("ok");
+  });
+
+  it("does not prompt when the preview path escapes the workspace", async () => {
+    let requests = 0;
+    const provider = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_1",
+            name: "write_file",
+            arguments: { path: "../escape.txt", content: "no" },
+          },
+        ],
+      },
+      { text: "done" },
+    ]);
+
+    const result = await runAgent("write", {
+      provider,
+      model: "test-model",
+      tools: [writeFileTool],
+      permissions: createPermissionPolicy("ask"),
+      workspaceRoot: workspace,
+      approver: {
+        async request() {
+          requests += 1;
+          return { scope: "once" };
+        },
+      },
+    });
+
+    expect(requests).toBe(0);
+    const toolPart = result.messages.find((message) => message.role === "tool")
+      ?.parts[0] as { content: string; isError: boolean } | undefined;
+    expect(toolPart?.isError).toBe(true);
+    expect(toolPart?.content).toMatch(/escapes the workspace/i);
+  });
+
+  it("ignores an unknown rule-file version and asks again", async () => {
+    const rulesPath = path.join(workspace, ".mini-agent", "permissions.json");
+    await mkdir(path.dirname(rulesPath), { recursive: true });
+    await writeFile(
+      rulesPath,
+      JSON.stringify({ version: 2, rules: [] }),
+      "utf8",
+    );
+
+    const rules = await ApprovalRuleStore.load(rulesPath);
+    expect(rules.warnings).toHaveLength(1);
+
+    let requests = 0;
+    const provider = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_1",
+            name: "write_file",
+            arguments: { path: "v2.txt", content: "ok" },
+          },
+        ],
+      },
+      { text: "done" },
+    ]);
+
+    await runAgent("write", {
+      provider,
+      model: "test-model",
+      tools: [writeFileTool],
+      permissions: createPermissionPolicy("ask"),
+      workspaceRoot: workspace,
+      approver: {
+        async request() {
+          requests += 1;
+          return { scope: "once" };
+        },
+      },
+      approvalRules: rules,
+    });
+
+    expect(requests).toBe(1);
+    await expect(
+      readFile(path.join(workspace, "v2.txt"), "utf8"),
+    ).resolves.toBe("ok");
+  });
+
+  it("deduplicates workspace rules", async () => {
+    const rulesPath = path.join(workspace, ".mini-agent", "permissions.json");
+    const rules = await ApprovalRuleStore.load(rulesPath);
+    const rule = { match: "path" as const, value: "dup.txt" };
+
+    await rules.addWorkspaceRule(rule);
+    await rules.addWorkspaceRule(rule);
+
+    const saved = JSON.parse(await readFile(rulesPath, "utf8")) as {
+      rules: unknown[];
+    };
+    expect(saved.rules).toHaveLength(1);
+  });
+
+  it("degrades session scope to once when no rule store exists", async () => {
+    let requests = 0;
+    const provider = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_1",
+            name: "write_file",
+            arguments: { path: "no-store.txt", content: "one" },
+          },
+          {
+            id: "call_2",
+            name: "write_file",
+            arguments: { path: "no-store.txt", content: "two" },
+          },
+        ],
+      },
+      { text: "done" },
+    ]);
+
+    await runAgent("write twice", {
+      provider,
+      model: "test-model",
+      tools: [writeFileTool],
+      permissions: createPermissionPolicy("ask"),
+      workspaceRoot: workspace,
+      approver: {
+        async request() {
+          requests += 1;
+          return { scope: "session" };
+        },
+      },
+    });
+
+    expect(requests).toBe(2);
+    await expect(
+      readFile(path.join(workspace, "no-store.txt"), "utf8"),
+    ).resolves.toBe("two");
+  });
+
+  it("records approvals and todos before closing the session", async () => {
+    const recorder = await SessionRecorder.create(
+      path.join(workspace, ".mini-agent", "sessions"),
+      {
+        model: "test-model",
+        profile: "main",
+        permissionMode: "ask",
+        workspaceRoot: workspace,
+        cwd: workspace,
+      },
+    );
+    const writes: Promise<void>[] = [];
+    const provider = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_1",
+            name: "write_file",
+            arguments: { path: "record.txt", content: "ok" },
+          },
+          {
+            id: "call_2",
+            name: "todo_write",
+            arguments: {
+              todos: [{ content: "done", status: "completed" }],
+            },
+          },
+        ],
+      },
+      { text: "done" },
+    ]);
+
+    const result = await runAgent("record", {
+      provider,
+      model: "test-model",
+      tools: [writeFileTool, todoWriteTool],
+      permissions: createPermissionPolicy("ask"),
+      workspaceRoot: workspace,
+      approver: {
+        async request() {
+          return { scope: "once" };
+        },
+      },
+      onMessage: (message) => {
+        writes.push(recorder.recordMessage(message));
+      },
+      onUsage: (usage) => {
+        writes.push(recorder.recordUsage(usage));
+      },
+      onApprovalResolved: (resolution) => {
+        writes.push(recorder.recordApproval(resolution));
+      },
+      onTodoUpdated: (todos) => {
+        writes.push(recorder.recordTodoUpdate(todos));
+      },
+    });
+
+    await Promise.all(writes);
+    await recorder.close(result.reason);
+
+    const records = (await readFile(recorder.path, "utf8"))
+      .trim()
+      .split(/\r?\n/)
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            type: string;
+            outcome?: string;
+            scope?: string;
+            todos?: unknown[];
+          },
+      );
+
+    expect(records.find((record) => record.type === "approval")).toMatchObject({
+      outcome: "allowed",
+      scope: "once",
+    });
+    expect(records.find((record) => record.type === "todo")?.todos).toEqual([
+      { content: "done", status: "completed" },
+    ]);
+    expect(records.at(-1)?.type).toBe("session_end");
   });
 });

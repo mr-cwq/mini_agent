@@ -6,12 +6,13 @@ import { createInterface } from "node:readline/promises";
 import {
   type AgentEvent,
   type AgentRunResult,
-  type ApprovalRequest,
   ApprovalRuleStore,
   type Approver,
   buildSystemPrompt,
   ConfigError,
+  countInProgress,
   createPermissionPolicy,
+  describeApprovalPreview,
   loadConfig,
   resolveApiKey,
   resolveModelProfile,
@@ -84,14 +85,6 @@ async function main(): Promise<void> {
     },
   });
 
-  if (config.permissions === "auto") {
-    process.stderr.write(
-      "Auto mode requires checkpoint support, which is not available yet. Use ask or plan.\n",
-    );
-    process.exitCode = 2;
-    return;
-  }
-
   const { profileName, profile } = resolveModelProfile(config, options.model);
   const apiKey = resolveApiKey(profile, process.env);
 
@@ -131,6 +124,10 @@ async function main(): Promise<void> {
   const renderer = createRenderer(outputFormat);
   const controller = new AbortController();
   const approver = createTerminalApprover(controller.signal);
+  const pendingWrites: Promise<void>[] = [];
+  const record = (write: Promise<void>): void => {
+    pendingWrites.push(write);
+  };
   const onSigint = (): void => {
     controller.abort(new Error("Interrupted by user"));
   };
@@ -158,21 +155,22 @@ async function main(): Promise<void> {
       ...(recorder
         ? {
             onMessage: (message) => {
-              void recorder.recordMessage(message);
+              record(recorder.recordMessage(message));
             },
             onUsage: (usage) => {
-              void recorder.recordUsage(usage);
+              record(recorder.recordUsage(usage));
             },
             onApprovalResolved: (resolution) => {
-              void recorder.recordApproval(resolution);
+              record(recorder.recordApproval(resolution));
             },
             onTodoUpdated: (todos) => {
-              void recorder.recordTodoUpdate(todos);
+              record(recorder.recordTodoUpdate(todos));
             },
           }
         : {}),
     });
 
+    await Promise.allSettled(pendingWrites);
     await recorder?.close(result.reason);
     renderer.finish(result, recorder?.path);
     process.exitCode =
@@ -182,6 +180,7 @@ async function main(): Promise<void> {
           ? 130
           : 2;
   } catch (error) {
+    await Promise.allSettled(pendingWrites);
     await recorder?.close("error", errorMessage(error)).catch(() => undefined);
     renderer.error(error);
     process.exitCode = 1;
@@ -264,13 +263,17 @@ function createRenderer(format: OutputFormat): Renderer {
           break;
         }
         case "approval_resolved": {
-          process.stderr.write(`[approval] ${event.scope}\n`);
+          const scope =
+            event.resolution.outcome === "allowed"
+              ? ` (${event.resolution.scope})`
+              : "";
+          process.stderr.write(
+            `[approval] ${event.resolution.outcome}${scope}\n`,
+          );
           break;
         }
         case "todo_updated": {
-          const inProgress = event.todos.filter(
-            (todo) => todo.status === "in_progress",
-          ).length;
+          const inProgress = countInProgress(event.todos);
           process.stderr.write(
             `[todo] ${event.todos.length} item(s) · ${inProgress} in progress\n`,
           );
@@ -303,7 +306,7 @@ function createRenderer(format: OutputFormat): Renderer {
 }
 
 function createTerminalApprover(signal: AbortSignal): Approver | undefined {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+  if (!process.stdin.isTTY) {
     return undefined;
   }
 
@@ -316,7 +319,7 @@ function createTerminalApprover(signal: AbortSignal): Approver | undefined {
 
       try {
         process.stderr.write(
-          `\n[approval] ${request.toolName}\n${describePreview(request)}\n`,
+          `\n[approval] ${request.toolName}\n${describeApprovalPreview(request)}\n`,
         );
         const answer = (
           await readline.question(
@@ -342,20 +345,6 @@ function createTerminalApprover(signal: AbortSignal): Approver | undefined {
       }
     },
   };
-}
-
-function describePreview(request: ApprovalRequest): string {
-  switch (request.preview.kind) {
-    case "file": {
-      return `file: ${request.preview.path}`;
-    }
-    case "command": {
-      return `command: ${request.preview.command}\ncwd: ${request.preview.cwd}\ntimeout: ${request.preview.timeoutMs}ms`;
-    }
-    case "tool": {
-      return request.preview.summary;
-    }
-  }
 }
 
 function parsePermissionMode(

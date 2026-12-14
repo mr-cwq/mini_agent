@@ -24,8 +24,15 @@ export interface Tool {
   name: string;
   description: string;
   schema: z.ZodType;
+  /**
+   * True when the tool does not change the workspace. Such tools are allowed in
+   * every permission mode and never prompt for approval.
+   */
   readOnly: boolean;
-  preview?(args: unknown, context: ApprovalPreviewContext): ApprovalPreview;
+  preview?(
+    args: unknown,
+    context: ApprovalPreviewContext,
+  ): ApprovalPreview | Promise<ApprovalPreview>;
   execute(args: unknown, context: ToolContext): Promise<ToolResult>;
 }
 

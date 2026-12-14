@@ -1,5 +1,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { ApprovalRequest, ApprovalScope, Approver } from "./approval.js";
+import type {
+  ApprovalRequest,
+  ApprovalResolution,
+  ApprovalScope,
+  Approver,
+} from "./approval.js";
 import { type ApprovalRuleStore, ruleForRequest } from "./approval-rules.js";
 import { ProviderError } from "./errors.js";
 import type { AgentEvent } from "./events.js";
@@ -48,11 +53,6 @@ export interface AgentOptions {
   approvalRules?: ApprovalRuleStore;
   onApprovalResolved?: (resolution: ApprovalResolution) => void;
   checkpoint?: RunCheckpoint;
-}
-
-export interface ApprovalResolution {
-  request: ApprovalRequest;
-  scope: ApprovalScope | "rule";
 }
 
 export interface RunCheckpoint {
@@ -442,15 +442,25 @@ async function resolveApproval(
   options: AgentOptions,
   emit: (event: AgentEvent) => void,
 ): Promise<ApprovalOutcome> {
-  const request = buildApprovalRequest(entry, options);
+  let request: ApprovalRequest;
+  try {
+    request = await buildApprovalRequest(entry, options);
+  } catch (error) {
+    return {
+      allowed: false,
+      reason: `Cannot prepare approval for "${entry.tool.name}": ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    };
+  }
 
   if (options.approvalRules?.matches(request)) {
-    recordApproval(options, emit, request, "rule");
+    recordApproval(options, emit, { request, outcome: "allowed-by-rule" });
     return { allowed: true };
   }
 
   if (!options.approver) {
-    recordApproval(options, emit, request, "deny");
+    recordApproval(options, emit, { request, outcome: "denied" });
     return {
       allowed: false,
       reason: `Tool "${entry.tool.name}" requires approval, but no approval handler is configured.`,
@@ -461,38 +471,44 @@ async function resolveApproval(
   const decision = await options.approver.request(request);
 
   if (decision.scope === "deny") {
-    recordApproval(options, emit, request, "deny");
+    recordApproval(options, emit, { request, outcome: "denied" });
     return { allowed: false, reason: `User denied "${entry.tool.name}".` };
   }
 
-  const rule = ruleForRequest(request);
-  if (decision.scope === "session") {
-    options.approvalRules?.addSessionRule(rule);
-  }
-  if (decision.scope === "workspace") {
-    await options.approvalRules?.addWorkspaceRule(rule);
+  let scope: Exclude<ApprovalScope, "deny"> = decision.scope;
+  if (scope !== "once" && !options.approvalRules) {
+    scope = "once";
   }
 
-  recordApproval(options, emit, request, decision.scope);
+  if (options.approvalRules) {
+    const rule = ruleForRequest(request);
+    if (scope === "session") {
+      options.approvalRules.addSessionRule(rule);
+    }
+    if (scope === "workspace") {
+      await options.approvalRules.addWorkspaceRule(rule);
+    }
+  }
+
+  recordApproval(options, emit, { request, outcome: "allowed", scope });
   return { allowed: true };
 }
 
 function recordApproval(
   options: AgentOptions,
   emit: (event: AgentEvent) => void,
-  request: ApprovalRequest,
-  scope: ApprovalScope | "rule",
+  resolution: ApprovalResolution,
 ): void {
-  emit({ type: "approval_resolved", request, scope });
-  options.onApprovalResolved?.({ request, scope });
+  emit({ type: "approval_resolved", resolution });
+  options.onApprovalResolved?.(resolution);
 }
 
-function buildApprovalRequest(
+async function buildApprovalRequest(
   entry: PreparedCall,
   options: AgentOptions,
-): ApprovalRequest {
+): Promise<ApprovalRequest> {
   const preview = entry.tool.preview
-    ? entry.tool.preview(entry.args, {
+    ? await entry.tool.preview(entry.args, {
         workspaceRoot: options.workspaceRoot,
       })
     : ({ kind: "tool", summary: entry.tool.name } as const);

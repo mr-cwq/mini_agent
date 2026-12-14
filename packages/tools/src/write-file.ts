@@ -26,14 +26,24 @@ export const writeFileTool: Tool = {
     "Create or overwrite a UTF-8 text file atomically. Creates parent directories.",
   schema,
   readOnly: false,
-  preview(args, context): ApprovalPreview {
+  async preview(args, context): Promise<ApprovalPreview> {
     const parsed = schema.parse(args);
-    const absolutePath = path.resolve(context.workspaceRoot, parsed.path);
+    const absolutePath = await resolveInsideWorkspace(
+      context.workspaceRoot,
+      parsed.path,
+    );
+    const workspaceRoot = await realpath(context.workspaceRoot);
+    const bytes = Buffer.byteLength(parsed.content, "utf8");
+    const contentPreview =
+      parsed.content.length > 400
+        ? `${parsed.content.slice(0, 400)}…`
+        : parsed.content;
+
     return {
       kind: "file",
-      path: normalizeWorkspacePath(
-        path.relative(context.workspaceRoot, absolutePath),
-      ),
+      path: normalizeWorkspacePath(path.relative(workspaceRoot, absolutePath)),
+      bytes,
+      contentPreview,
     };
   },
   async execute(args, context) {
