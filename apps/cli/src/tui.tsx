@@ -4,18 +4,20 @@ import {
   type ApprovalDecision,
   type ApprovalRequest,
   type Approver,
+  acquireRunLock,
   describeApprovalPreview,
-  runAgent,
+  errorMessage,
+  type ModelProfile,
+  type PermissionMode,
   type TodoItem,
   type Usage,
 } from "@mini-agent/core";
-import { createBuiltinTools } from "@mini-agent/tools";
 import { Box, render, Static, Text, useApp, useInput } from "ink";
 import type React from "react";
 import { useRef, useState } from "react";
-import type { Runtime } from "./runtime.js";
+import { type Runtime, runWithRuntime } from "./runtime.js";
 
-interface Entry {
+interface TranscriptEntry {
   id: number;
   kind: "user" | "assistant" | "tool" | "system";
   text: string;
@@ -64,7 +66,7 @@ export function approvalDecisionForKey(
 
 function App({ runtime }: { runtime: Runtime }): React.ReactElement {
   const { exit } = useApp();
-  const [entries, setEntries] = useState<Entry[]>([]);
+  const [entries, setEntries] = useState<TranscriptEntry[]>([]);
   const [input, setInput] = useState("");
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number | null>(null);
@@ -83,8 +85,9 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
   const exitingRef = useRef(false);
   const pendingWrites = useRef<Promise<void>[]>([]);
   const lastReason = useRef<AgentRunResult["reason"]>("completed");
+  const runDone = useRef<Promise<void> | null>(null);
 
-  const append = (kind: Entry["kind"], text: string): void => {
+  const append = (kind: TranscriptEntry["kind"], text: string): void => {
     setEntries((previous) => [
       ...previous,
       { id: nextId.current++, kind, text },
@@ -154,7 +157,7 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
         break;
       }
       case "error": {
-        append("system", `error: ${messageOf(event.error)}`);
+        append("system", `error: ${errorMessage(event.error)}`);
         break;
       }
       case "done": {
@@ -195,9 +198,9 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
     }
     abortRef.current?.abort(new Error("Interrupted by user"));
 
+    await runDone.current?.catch(() => undefined);
     await Promise.allSettled(pendingWrites.current);
     await runtime.recorder?.close(lastReason.current).catch(() => undefined);
-    await runtime.release();
     exit();
   };
 
@@ -206,6 +209,11 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
     if (prompt === "" || runningRef.current) {
       return;
     }
+
+    let finishRun!: () => void;
+    runDone.current = new Promise<void>((resolve) => {
+      finishRun = resolve;
+    });
 
     runningRef.current = true;
     setRunning(true);
@@ -218,6 +226,7 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
 
     const controller = new AbortController();
     abortRef.current = controller;
+    let runLock: Awaited<ReturnType<typeof acquireRunLock>> | undefined;
 
     const approver: Approver = {
       request: (request) =>
@@ -228,25 +237,17 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
     };
 
     try {
-      const result = await runAgent(prompt, {
-        provider: runtime.provider,
-        model: runtime.profile.model,
-        system: runtime.system,
-        tools: createBuiltinTools(),
-        permissions: runtime.permissions,
-        workspaceRoot: runtime.cwd,
-        sessionId: runtime.recorder?.id,
+      runLock =
+        runtime.config.permissions === "plan"
+          ? undefined
+          : await acquireRunLock(runtime.cwd);
+      if (runLock?.warning) {
+        append("system", runLock.warning);
+      }
+
+      const result = await runWithRuntime(runtime, prompt, {
         signal: controller.signal,
-        maxSteps: runtime.config.maxSteps,
-        approvalRules: runtime.approvalRules,
-        checkpoint: runtime.checkpoints,
         approver,
-        ...(runtime.profile.temperature !== undefined
-          ? { temperature: runtime.profile.temperature }
-          : {}),
-        ...(runtime.profile.maxOutputTokens !== undefined
-          ? { maxOutputTokens: runtime.profile.maxOutputTokens }
-          : {}),
         onEvent: handleEvent,
         ...(runtime.recorder
           ? {
@@ -273,9 +274,10 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
       setStatus(result.reason);
     } catch (error) {
       lastReason.current = "cancelled";
-      append("system", `run failed: ${messageOf(error)}`);
+      append("system", `run failed: ${errorMessage(error)}`);
       setStatus("error");
     } finally {
+      await runLock?.release();
       runningRef.current = false;
       setRunning(false);
       abortRef.current = null;
@@ -284,6 +286,8 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
         approvalResolver.current = null;
         setApproval(null);
       }
+      finishRun();
+      runDone.current = null;
     }
   };
 
@@ -311,7 +315,7 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
     }
 
     if (approval) {
-      if ((key.ctrl && inputCharacter === "c") || key.escape) {
+      if ((key.ctrl && inputCharacter === "c") || key.escape || key.return) {
         resolveApproval({ scope: "deny" });
         return;
       }
@@ -326,7 +330,7 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
       if (runningRef.current) {
         cancelRun();
       } else {
-        void shutdown();
+        setInput("");
       }
       return;
     }
@@ -387,7 +391,7 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
 export function Transcript({
   entries,
 }: {
-  entries: Entry[];
+  entries: TranscriptEntry[];
 }): React.ReactElement {
   const last = entries.at(-1);
   const completed = last ? entries.slice(0, -1) : entries;
@@ -402,7 +406,11 @@ export function Transcript({
   );
 }
 
-function TranscriptLine({ entry }: { entry: Entry }): React.ReactElement {
+function TranscriptLine({
+  entry,
+}: {
+  entry: TranscriptEntry;
+}): React.ReactElement {
   switch (entry.kind) {
     case "user": {
       return <Text color="cyan">you › {entry.text}</Text>;
@@ -477,15 +485,11 @@ export function StatusBar({
   pricing,
 }: {
   profileName: string;
-  mode: string;
+  mode: PermissionMode;
   usage: Usage;
   sessionId?: string;
   status: string;
-  pricing?: {
-    inputPerMillion: number;
-    outputPerMillion: number;
-    currency: string;
-  };
+  pricing?: ModelProfile["pricing"];
 }): React.ReactElement {
   const cost = pricing
     ? ` · ${(
@@ -524,8 +528,4 @@ function todoIcon(status: TodoItem["status"]): string {
 function firstLine(value: string): string {
   const line = value.split(/\r?\n/, 1)[0] ?? "";
   return line.length > 120 ? `${line.slice(0, 117)}...` : line;
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

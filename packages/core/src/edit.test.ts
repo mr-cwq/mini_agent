@@ -167,7 +167,7 @@ describe("edit_file", () => {
   it("preserves CRLF line endings", async () => {
     await writeFile(path.join(workspace, "file.txt"), "one\r\ntwo\r\n", "utf8");
 
-    await runEdits([{ oldText: "one\r\n", newText: "ONE\r\n" }], {
+    await runEdits([{ oldText: "one\n", newText: "ONE\n" }], {
       approver: {
         async request() {
           return { scope: "once" };
@@ -178,6 +178,44 @@ describe("edit_file", () => {
     await expect(
       readFile(path.join(workspace, "file.txt"), "utf8"),
     ).resolves.toBe("ONE\r\ntwo\r\n");
+  });
+
+  it("treats replacement text literally", async () => {
+    await writeFile(path.join(workspace, "file.txt"), "foo", "utf8");
+
+    const result = await runEdits([{ oldText: "foo", newText: "$&$&" }], {
+      approver: {
+        async request() {
+          return { scope: "once" };
+        },
+      },
+    });
+
+    expect(result.isError).toBe(false);
+    await expect(
+      readFile(path.join(workspace, "file.txt"), "utf8"),
+    ).resolves.toBe("$&$&");
+  });
+
+  it("detects overlapping matches as ambiguous", async () => {
+    await writeFile(path.join(workspace, "file.txt"), "aaa", "utf8");
+    let requests = 0;
+
+    const result = await runEdits([{ oldText: "aa", newText: "X" }], {
+      approver: {
+        async request() {
+          requests += 1;
+          return { scope: "once" };
+        },
+      },
+    });
+
+    expect(requests).toBe(0);
+    expect(result.isError).toBe(true);
+    expect(result.content).toMatch(/ambiguous/i);
+    await expect(
+      readFile(path.join(workspace, "file.txt"), "utf8"),
+    ).resolves.toBe("aaa");
   });
 
   it("uses a shared path rule for write and edit", async () => {

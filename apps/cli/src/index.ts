@@ -6,15 +6,15 @@ import {
   type AgentEvent,
   type AgentRunResult,
   type Approver,
+  acquireRunLock,
   CheckpointManager,
   ConfigError,
   countInProgress,
   describeApprovalPreview,
-  runAgent,
+  errorMessage,
 } from "@mini-agent/core";
-import { createBuiltinTools } from "@mini-agent/tools";
 import { Command } from "commander";
-import { loadRuntime } from "./runtime.js";
+import { loadRuntime, runWithRuntime } from "./runtime.js";
 import { startTui } from "./tui.js";
 
 const require = createRequire(import.meta.url);
@@ -118,9 +118,18 @@ async function main(): Promise<void> {
   const renderer = createRenderer(outputFormat);
   const controller = new AbortController();
   const approver = createTerminalApprover(controller.signal);
+  const runLock =
+    runtime.config.permissions === "plan"
+      ? undefined
+      : await acquireRunLock(runtime.cwd);
+  if (runLock?.warning) {
+    process.stderr.write(`[warning] ${runLock.warning}\n`);
+  }
   const pendingWrites: Promise<void>[] = [];
-  const record = (write: Promise<void>): void => {
-    pendingWrites.push(write);
+  const record = (write: Promise<void> | undefined): void => {
+    if (write) {
+      pendingWrites.push(write);
+    }
   };
   const onSigint = (): void => {
     controller.abort(new Error("Interrupted by user"));
@@ -128,52 +137,26 @@ async function main(): Promise<void> {
   process.once("SIGINT", onSigint);
 
   try {
-    const result = await runAgent(options.print, {
-      provider: runtime.provider,
-      model: runtime.profile.model,
-      system: runtime.system,
-      tools: createBuiltinTools(),
-      permissions: runtime.permissions,
-      workspaceRoot: runtime.cwd,
-      sessionId: runtime.recorder?.id,
+    const result = await runWithRuntime(runtime, options.print, {
       signal: controller.signal,
-      maxSteps: runtime.config.maxSteps,
-      approvalRules: runtime.approvalRules,
-      checkpoint: runtime.checkpoints,
       ...(approver ? { approver } : {}),
-      ...(runtime.profile.temperature !== undefined
-        ? { temperature: runtime.profile.temperature }
-        : {}),
-      ...(runtime.profile.maxOutputTokens !== undefined
-        ? { maxOutputTokens: runtime.profile.maxOutputTokens }
-        : {}),
       onEvent: (event) => renderer.event(event),
       ...(runtime.recorder
         ? {
             onMessage: (message) => {
-              record(
-                runtime.recorder?.recordMessage(message) ?? Promise.resolve(),
-              );
+              record(runtime.recorder?.recordMessage(message));
             },
             onUsage: (usage) => {
-              record(runtime.recorder?.recordUsage(usage) ?? Promise.resolve());
+              record(runtime.recorder?.recordUsage(usage));
             },
             onApprovalResolved: (resolution) => {
-              record(
-                runtime.recorder?.recordApproval(resolution) ??
-                  Promise.resolve(),
-              );
+              record(runtime.recorder?.recordApproval(resolution));
             },
             onTodoUpdated: (todos) => {
-              record(
-                runtime.recorder?.recordTodoUpdate(todos) ?? Promise.resolve(),
-              );
+              record(runtime.recorder?.recordTodoUpdate(todos));
             },
             onCheckpointCreated: (outcome) => {
-              record(
-                runtime.recorder?.recordCheckpoint(outcome) ??
-                  Promise.resolve(),
-              );
+              record(runtime.recorder?.recordCheckpoint(outcome));
             },
           }
         : {}),
@@ -196,7 +179,7 @@ async function main(): Promise<void> {
     renderer.error(error);
     process.exitCode = 1;
   } finally {
-    await runtime.release();
+    await runLock?.release();
     process.removeListener("SIGINT", onSigint);
   }
 }
@@ -457,10 +440,6 @@ function parsePositiveInteger(value: string): number {
 function firstLine(value: string): string {
   const line = value.split(/\r?\n/, 1)[0] ?? "";
   return line.length > 120 ? `${line.slice(0, 117)}...` : line;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 program.parseAsync().catch((error) => {

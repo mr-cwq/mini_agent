@@ -7,6 +7,7 @@ import process from "node:process";
 import {
   type ApprovalPreview,
   ensurePrivateDirectory,
+  errorMessage,
   type Tool,
   type ToolContext,
 } from "@mini-agent/core";
@@ -21,12 +22,9 @@ const MAX_RESULT_CHARS = 100_000;
 const SENSITIVE_NAME = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i;
 
 const DENY_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
+  { pattern: /\b(sudo|pkexec)\b/, label: "privilege escalation" },
   {
-    pattern: /(^|[;&|]\s*)(sudo|pkexec)(\s|$)/,
-    label: "privilege escalation",
-  },
-  {
-    pattern: /\brm\s+(-[a-zA-Z]*[rRfF][a-zA-Z]*\s+)*(\/|\/\*)(\s|$)/,
+    pattern: /\brm\s[^;&|]*\s(?:\/|\/\*)(?:\s|$)/,
     label: "recursive root deletion",
   },
   { pattern: /\bmkfs(\.\w+)?\b/, label: "filesystem creation" },
@@ -61,6 +59,7 @@ interface CommandResult {
   stderr: string;
   code: number | null;
   timedOut: boolean;
+  aborted: boolean;
   stdoutTruncated: boolean;
   stderrTruncated: boolean;
 }
@@ -140,7 +139,7 @@ export const shellTool: Tool = {
         throw error;
       }
       return {
-        content: `Failed to run the command: ${messageOf(error)}`,
+        content: `Failed to run the command: ${errorMessage(error)}`,
         isError: true,
       };
     }
@@ -148,6 +147,10 @@ export const shellTool: Tool = {
     const stdout = redact(result.stdout);
     const stderr = redact(result.stderr);
     const logs = await writeOutputLogs(context, stdout, stderr);
+
+    if (result.aborted) {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }
 
     const parts: string[] = [];
     if (stdout !== "") {
@@ -231,9 +234,7 @@ function sensitiveValues(): string[] {
   return Object.entries(process.env)
     .filter(
       ([name, value]) =>
-        SENSITIVE_NAME.test(name) &&
-        typeof value === "string" &&
-        value.length >= 4,
+        SENSITIVE_NAME.test(name) && typeof value === "string" && value !== "",
     )
     .map(([, value]) => value as string)
     .sort((a, b) => b.length - a.length);
@@ -301,16 +302,12 @@ function executeCommand(
       settled = true;
       cleanup();
 
-      if (signal.aborted) {
-        reject(new DOMException("The operation was aborted.", "AbortError"));
-        return;
-      }
-
       resolve({
         stdout: stdout.toString(),
         stderr: stderr.toString(),
         code,
         timedOut,
+        aborted: signal.aborted,
         stdoutTruncated: stdout.truncated,
         stderrTruncated: stderr.truncated,
       });
@@ -370,7 +367,7 @@ async function writeOutputLogs(
       },
     };
   } catch (error) {
-    return { error: messageOf(error) };
+    return { error: errorMessage(error) };
   }
 }
 
@@ -391,8 +388,4 @@ function headTail(value: string, limit: number): string {
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

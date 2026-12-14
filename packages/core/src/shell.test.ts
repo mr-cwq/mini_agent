@@ -26,6 +26,7 @@ async function runShell(
     rules?: ApprovalRuleStore;
     timeoutMs?: number;
     cwd?: string;
+    signal?: AbortSignal;
   } = {},
 ): Promise<{ content: string; isError: boolean }> {
   const provider = new FakeProvider([
@@ -54,6 +55,7 @@ async function runShell(
     permissions: createPermissionPolicy("ask"),
     workspaceRoot: workspace,
     sessionId: "test-session",
+    ...(options.signal ? { signal: options.signal } : {}),
     approver: options.approver ?? {
       async request() {
         return { scope: "once" };
@@ -112,6 +114,25 @@ describe("shell", () => {
     expect(result.content).toMatch(/deny list/i);
   });
 
+  it("blocks canonical root deletion and nested privilege escalation", async () => {
+    for (const command of [
+      "rm -rf --no-preserve-root /",
+      "rm -rf -- /",
+      "bash -c 'sudo ls'",
+      "echo $(pkexec ls)",
+    ]) {
+      const result = await runShell(command, {
+        approver: {
+          async request() {
+            throw new Error("should not prompt");
+          },
+        },
+      });
+      expect(result.isError).toBe(true);
+      expect(result.content).toMatch(/deny list/i);
+    }
+  });
+
   it("filters sensitive environment variables and redacts their values", async () => {
     process.env.TEST_SECRET_TOKEN = "supersecret";
     try {
@@ -137,6 +158,38 @@ describe("shell", () => {
     } finally {
       delete process.env.TEST_SECRET_TOKEN;
     }
+  });
+
+  it("redacts short secret values", async () => {
+    process.env.TEST_TOKEN = "abc";
+    try {
+      const result = await runShell("echo abc");
+      expect(result.content).not.toContain("abc");
+      expect(result.content).toContain("[REDACTED]");
+    } finally {
+      delete process.env.TEST_TOKEN;
+    }
+  });
+
+  it("logs output before a cancellation", async () => {
+    const controller = new AbortController();
+    const run = runShell("printf before; sleep 5", {
+      signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(), 200);
+    await run;
+
+    const log = await readFile(
+      path.join(
+        workspace,
+        ".mini-agent",
+        "tool-output",
+        "test-session",
+        "call_1.out.log",
+      ),
+      "utf8",
+    );
+    expect(log).toContain("before");
   });
 
   it("times out and kills the command", async () => {

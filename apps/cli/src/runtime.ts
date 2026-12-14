@@ -1,25 +1,32 @@
 import path from "node:path";
 import process from "node:process";
 import {
+  type AgentEvent,
+  type AgentRunResult,
+  type ApprovalResolution,
   ApprovalRuleStore,
-  acquireRunLock,
+  type Approver,
   buildSystemPrompt,
   CheckpointManager,
+  type CheckpointOutcome,
   createPermissionPolicy,
   ensurePrivateDirectory,
   type LLMProvider,
   loadConfig,
+  type Message,
   type MiniAgentConfig,
   type ModelProfile,
   type PermissionMode,
   type PermissionPolicy,
-  type RunLock,
   resolveApiKey,
   resolveModelProfile,
+  runAgent,
   SessionRecorder,
+  type TodoItem,
+  type Usage,
 } from "@mini-agent/core";
 import { OpenAICompatibleProvider } from "@mini-agent/providers";
-import { pruneToolOutput } from "@mini-agent/tools";
+import { createBuiltinTools, pruneToolOutput } from "@mini-agent/tools";
 
 export interface RuntimeOptions {
   cwd: string;
@@ -42,7 +49,17 @@ export interface Runtime {
   checkpoints: CheckpointManager;
   recorder?: SessionRecorder;
   warnings: string[];
-  release(): Promise<void>;
+}
+
+export interface RunHooks {
+  signal: AbortSignal;
+  approver?: Approver;
+  onEvent?: (event: AgentEvent) => void;
+  onMessage?: (message: Message) => void;
+  onUsage?: (usage: Usage) => void;
+  onApprovalResolved?: (resolution: ApprovalResolution) => void;
+  onTodoUpdated?: (todos: TodoItem[]) => void;
+  onCheckpointCreated?: (outcome: CheckpointOutcome) => void;
 }
 
 export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
@@ -101,14 +118,6 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
 
   const checkpoints = new CheckpointManager({ workspaceRoot: cwd });
 
-  const runLock: RunLock | undefined =
-    config.permissions === "plan" ? undefined : await acquireRunLock(cwd);
-
-  const warnings = [...approvalRules.warnings];
-  if (runLock?.warning) {
-    warnings.push(runLock.warning);
-  }
-
   return {
     cwd,
     config,
@@ -120,9 +129,43 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     approvalRules,
     checkpoints,
     recorder,
-    warnings,
-    async release() {
-      await runLock?.release();
-    },
+    warnings: [...approvalRules.warnings],
   };
+}
+
+export async function runWithRuntime(
+  runtime: Runtime,
+  prompt: string,
+  hooks: RunHooks,
+): Promise<AgentRunResult> {
+  return runAgent(prompt, {
+    provider: runtime.provider,
+    model: runtime.profile.model,
+    system: runtime.system,
+    tools: createBuiltinTools(),
+    permissions: runtime.permissions,
+    workspaceRoot: runtime.cwd,
+    sessionId: runtime.recorder?.id,
+    signal: hooks.signal,
+    maxSteps: runtime.config.maxSteps,
+    approvalRules: runtime.approvalRules,
+    checkpoint: runtime.checkpoints,
+    ...(hooks.approver ? { approver: hooks.approver } : {}),
+    ...(runtime.profile.temperature !== undefined
+      ? { temperature: runtime.profile.temperature }
+      : {}),
+    ...(runtime.profile.maxOutputTokens !== undefined
+      ? { maxOutputTokens: runtime.profile.maxOutputTokens }
+      : {}),
+    ...(hooks.onEvent ? { onEvent: hooks.onEvent } : {}),
+    ...(hooks.onMessage ? { onMessage: hooks.onMessage } : {}),
+    ...(hooks.onUsage ? { onUsage: hooks.onUsage } : {}),
+    ...(hooks.onApprovalResolved
+      ? { onApprovalResolved: hooks.onApprovalResolved }
+      : {}),
+    ...(hooks.onTodoUpdated ? { onTodoUpdated: hooks.onTodoUpdated } : {}),
+    ...(hooks.onCheckpointCreated
+      ? { onCheckpointCreated: hooks.onCheckpointCreated }
+      : {}),
+  });
 }

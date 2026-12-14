@@ -27,9 +27,21 @@ const schema = z.object({
 });
 
 type Edit = z.infer<typeof editSchema>;
+type ParsedEdit = z.infer<typeof schema>;
 
 type AppliedEdits =
   { ok: true; content: string } | { ok: false; error: string };
+
+interface PreparedEdit {
+  absolutePath: string;
+  displayPath: string;
+  original: string;
+  applied: string;
+  diff: string;
+}
+
+type PrepareResult =
+  { ok: true; prepared: PreparedEdit } | { ok: false; error: string };
 
 export const editFileTool: Tool = {
   name: "edit_file",
@@ -38,42 +50,24 @@ export const editFileTool: Tool = {
   schema,
   readOnly: false,
   async preview(args, context): Promise<ApprovalPreview> {
-    const parsed = schema.parse(args);
-    const absolutePath = await resolveInsideWorkspace(
-      context.workspaceRoot,
-      parsed.path,
-    );
-    const original = await readTextFile(absolutePath);
-    const applied = applyEdits(original, parsed.edits);
-    if (!applied.ok) {
-      throw new Error(applied.error);
+    const prepared = await prepareEdit(schema.parse(args), context);
+    if (!prepared.ok) {
+      throw new Error(prepared.error);
     }
-
-    const workspaceRoot = await realpath(context.workspaceRoot);
-    const display = normalizeWorkspacePath(
-      path.relative(workspaceRoot, absolutePath),
-    );
-    const diff = buildDiff(display, original, applied.content);
 
     return {
       kind: "file",
-      path: display,
-      diff: truncate(diff, MAX_APPROVAL_DIFF_CHARS),
+      path: prepared.prepared.displayPath,
+      diff: truncate(prepared.prepared.diff, MAX_APPROVAL_DIFF_CHARS),
     };
   },
   async execute(args, context) {
-    const parsed = schema.parse(args);
-    const absolutePath = await resolveInsideWorkspace(
-      context.workspaceRoot,
-      parsed.path,
-    );
-    const original = await readTextFile(absolutePath);
-    const applied = applyEdits(original, parsed.edits);
-    if (!applied.ok) {
-      return { content: applied.error, isError: true };
+    const prepared = await prepareEdit(schema.parse(args), context);
+    if (!prepared.ok) {
+      return { content: prepared.error, isError: true };
     }
 
-    const bytes = Buffer.byteLength(applied.content, "utf8");
+    const bytes = Buffer.byteLength(prepared.prepared.applied, "utf8");
     if (bytes > MAX_TEXT_FILE_BYTES) {
       return {
         content: `Refusing to write ${bytes} bytes; the limit is ${MAX_TEXT_FILE_BYTES}.`,
@@ -81,29 +75,60 @@ export const editFileTool: Tool = {
       };
     }
 
-    await writeTextAtomically(absolutePath, applied.content);
-
-    const workspaceRoot = await realpath(context.workspaceRoot);
-    const display = normalizeWorkspacePath(
-      path.relative(workspaceRoot, absolutePath),
-    );
-    const diff = truncate(
-      buildDiff(display, original, applied.content),
-      MAX_TOOL_DIFF_CHARS,
+    await writeTextAtomically(
+      prepared.prepared.absolutePath,
+      prepared.prepared.applied,
     );
 
     return {
-      content: `Applied ${parsed.edits.length} edit(s) to ${display}.\n\n${diff}`,
+      content: `Applied ${schema.parse(args).edits.length} edit(s) to ${prepared.prepared.displayPath}.\n\n${truncate(
+        prepared.prepared.diff,
+        MAX_TOOL_DIFF_CHARS,
+      )}`,
     };
   },
 };
 
+async function prepareEdit(
+  parsed: ParsedEdit,
+  context: { workspaceRoot: string },
+): Promise<PrepareResult> {
+  const absolutePath = await resolveInsideWorkspace(
+    context.workspaceRoot,
+    parsed.path,
+  );
+  const original = await readTextFile(absolutePath);
+  const applied = applyEdits(original, parsed.edits);
+  if (!applied.ok) {
+    return { ok: false, error: applied.error };
+  }
+
+  const workspaceRoot = await realpath(context.workspaceRoot);
+  const displayPath = normalizeWorkspacePath(
+    path.relative(workspaceRoot, absolutePath),
+  );
+
+  return {
+    ok: true,
+    prepared: {
+      absolutePath,
+      displayPath,
+      original,
+      applied: applied.content,
+      diff: buildDiff(displayPath, original, applied.content),
+    },
+  };
+}
+
 function applyEdits(content: string, edits: Edit[]): AppliedEdits {
+  const eol = content.includes("\r\n") ? "\r\n" : "\n";
   let current = content;
 
   for (let index = 0; index < edits.length; index += 1) {
     const edit = edits[index] as Edit;
-    const occurrences = countOccurrences(current, edit.oldText);
+    const oldText = normalizeLineEndings(edit.oldText, eol);
+    const newText = normalizeLineEndings(edit.newText, eol);
+    const occurrences = countOccurrences(current, oldText);
 
     if (occurrences === 0) {
       return {
@@ -118,16 +143,33 @@ function applyEdits(content: string, edits: Edit[]): AppliedEdits {
       };
     }
 
+    const first = current.indexOf(oldText);
     current = edit.replaceAll
-      ? current.split(edit.oldText).join(edit.newText)
-      : current.replace(edit.oldText, edit.newText);
+      ? current.split(oldText).join(newText)
+      : `${current.slice(0, first)}${newText}${current.slice(first + oldText.length)}`;
   }
 
   return { ok: true, content: current };
 }
 
 function countOccurrences(content: string, text: string): number {
-  return content.split(text).length - 1;
+  let count = 0;
+  let index = 0;
+
+  while (true) {
+    const found = content.indexOf(text, index);
+    if (found === -1) {
+      return count;
+    }
+    count += 1;
+    index = found + 1;
+  }
+}
+
+function normalizeLineEndings(value: string, eol: "\r\n" | "\n"): string {
+  return eol === "\r\n"
+    ? value.replace(/\r?\n/g, "\r\n")
+    : value.replace(/\r\n/g, "\n");
 }
 
 async function readTextFile(absolutePath: string): Promise<string> {
