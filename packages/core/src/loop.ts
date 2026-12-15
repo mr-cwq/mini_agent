@@ -100,10 +100,6 @@ interface ApprovalOutcome {
   reason?: string;
 }
 
-interface RunState {
-  checkpointEnsured: boolean;
-}
-
 /**
  * Memoizes the run's checkpoint so the orchestrator and every subagent share
  * one snapshot. The creator owns the creation event and callback.
@@ -169,7 +165,6 @@ export async function runAgent(
 
   const toolDefinitions = options.tools.map(toToolDefinition);
   const toolsByName = new Map(options.tools.map((tool) => [tool.name, tool]));
-  const runState: RunState = { checkpointEnsured: false };
 
   try {
     for (let step = 0; step < maxSteps; step += 1) {
@@ -260,7 +255,6 @@ export async function runAgent(
         toolsByName,
         options,
         emit,
-        runState,
         checkpoint,
         delegations,
       );
@@ -433,7 +427,6 @@ async function executeToolCalls(
   toolsByName: Map<string, Tool>,
   options: AgentOptions,
   emit: (event: AgentEvent) => void,
-  runState: RunState,
   checkpoint: RunCheckpoint | undefined,
   delegations: DelegationScheduler,
 ): Promise<ToolBatchOutcome> {
@@ -530,9 +523,8 @@ async function executeToolCalls(
       continue;
     }
 
-    if (checkpoint && !runState.checkpointEnsured) {
+    if (checkpoint) {
       const outcome = await checkpoint.createCheckpoint();
-      runState.checkpointEnsured = true;
 
       if (!outcome.complete && options.permissions.mode === "auto") {
         throw new CheckpointError(
@@ -684,6 +676,9 @@ async function executeOne(
     emit,
     ...(options.approvalRules ? { approvalRules: options.approvalRules } : {}),
     ...(options.approver ? { approver: options.approver } : {}),
+    ...(options.onApprovalResolved
+      ? { onApprovalResolved: options.onApprovalResolved }
+      : {}),
     ...(checkpoint ? { checkpoint } : {}),
     delegationScheduler: delegations,
     ...(options.compaction ? { compaction: options.compaction } : {}),

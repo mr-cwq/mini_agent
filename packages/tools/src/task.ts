@@ -4,6 +4,7 @@ import {
   buildSubagentPrompt,
   DEFAULT_SUBAGENT_MAX_TOKENS,
   DEFAULT_SUBAGENT_TIMEOUT_MS,
+  type DelegationKind,
   emptyUsage,
   type Message,
   runAgent,
@@ -12,6 +13,7 @@ import {
   type SubagentResult,
   type SubagentTaskResult,
   SubagentTranscript,
+  type SubagentType,
   type Tool,
   type Usage,
 } from "@mini-agent/core";
@@ -38,6 +40,16 @@ const MAX_PROGRESS_CHARS = 160;
 const REMINDER_PROMPT =
   "You have not called submit_result. Call submit_result now with the best summary and findings you can provide; do not continue investigating.";
 
+const SUBAGENT_BEHAVIOR: Record<
+  SubagentType,
+  { kind: DelegationKind; tools: () => Tool[] }
+> = {
+  explore: { kind: "read-only", tools: createReadOnlyTools },
+  reviewer: { kind: "read-only", tools: createReadOnlyTools },
+  planner: { kind: "read-only", tools: createReadOnlyTools },
+  implementer: { kind: "exclusive", tools: createImplementerTools },
+};
+
 export const taskTool: Tool = {
   name: "task",
   description:
@@ -58,6 +70,7 @@ export const taskTool: Tool = {
       };
     }
 
+    const behavior = SUBAGENT_BEHAVIOR[parsed.type];
     const sessionId = context.sessionId;
     const toolCallId = context.toolCallId ?? "delegation";
     const submission: { result?: SubagentResult } = {};
@@ -86,6 +99,44 @@ export const taskTool: Tool = {
       });
     };
 
+    const recordedMessages: Message[] = [];
+    const budget: { exceededBy?: SubagentBudgetKind; usage: Usage } = {
+      usage: emptyUsage(),
+    };
+
+    const cancelledEnvelope = (): SubagentTaskResult => ({
+      status: "cancelled",
+      error: "Subagent cancelled because the parent run was cancelled.",
+      ...(transcriptPath !== undefined ? { transcriptPath } : {}),
+    });
+
+    const errorEnvelope = (error: unknown): SubagentTaskResult => ({
+      status: "error",
+      error: `Subagent failed: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      ...(transcriptPath !== undefined ? { transcriptPath } : {}),
+    });
+
+    const finish = async (envelope: SubagentTaskResult) => {
+      if (transcript) {
+        await transcript.recordResult(envelope);
+        await transcript.flush();
+      }
+      emitProgress(
+        envelope.status === "completed" ? "completed" : "error",
+        envelope.status === "completed"
+          ? envelope.summary
+          : envelope.status === "budget_exceeded"
+            ? `Subagent ${budget.exceededBy ?? "resource"} budget exceeded.`
+            : envelope.error,
+      );
+      return {
+        content: JSON.stringify(envelope),
+        ...(envelope.status === "completed" ? {} : { isError: true }),
+      };
+    };
+
     const executeDelegation = async () => {
       emitProgress("started", parsed.prompt);
 
@@ -95,16 +146,12 @@ export const taskTool: Tool = {
         host.subagentBudget?.timeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS;
       const startedAt = Date.now();
       const controller = new AbortController();
-      const recordedMessages: Message[] = [];
-      const budget: { kind?: SubagentBudgetKind; usage: Usage } = {
-        usage: emptyUsage(),
-      };
 
       const abortForBudget = (kind: SubagentBudgetKind): void => {
-        if (budget.kind !== undefined) {
+        if (budget.exceededBy !== undefined) {
           return;
         }
-        budget.kind = kind;
+        budget.exceededBy = kind;
         controller.abort(new Error(`Subagent ${kind} budget exceeded.`));
       };
       const onParentAbort = (): void => controller.abort(host.signal.reason);
@@ -119,7 +166,7 @@ export const taskTool: Tool = {
         if (transcript) {
           void transcript.recordUsage(usage);
         }
-        if (budget.kind !== undefined || host.signal.aborted) {
+        if (budget.exceededBy !== undefined || host.signal.aborted) {
           return;
         }
         if (Date.now() - startedAt >= timeoutMs) {
@@ -142,10 +189,10 @@ export const taskTool: Tool = {
             }
           }
         }
-        const kind = budget.kind ?? "time";
+        const exceededBy = budget.exceededBy ?? "time";
         const summary =
           texts.at(-1) ??
-          `Subagent exceeded its ${kind === "tokens" ? "token" : "time"} budget before submitting a result.`;
+          `Subagent exceeded its ${exceededBy === "tokens" ? "token" : "time"} budget before submitting a result.`;
         return { summary, findings: texts.slice(0, -1) };
       };
 
@@ -156,39 +203,6 @@ export const taskTool: Tool = {
           summary: partial.summary,
           findings: partial.findings,
           ...(transcriptPath !== undefined ? { transcriptPath } : {}),
-        };
-      };
-
-      const cancelledEnvelope = (): SubagentTaskResult => ({
-        status: "cancelled",
-        error: "Subagent cancelled because the parent run was cancelled.",
-        ...(transcriptPath !== undefined ? { transcriptPath } : {}),
-      });
-
-      const errorEnvelope = (error: unknown): SubagentTaskResult => ({
-        status: "error",
-        error: `Subagent failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-        ...(transcriptPath !== undefined ? { transcriptPath } : {}),
-      });
-
-      const finish = async (envelope: SubagentTaskResult) => {
-        if (transcript) {
-          await transcript.recordResult(envelope);
-          await transcript.flush();
-        }
-        emitProgress(
-          envelope.status === "completed" ? "completed" : "error",
-          envelope.status === "completed"
-            ? envelope.summary
-            : envelope.status === "budget_exceeded"
-              ? `Subagent ${budget.kind ?? "resource"} budget exceeded.`
-              : envelope.error,
-        );
-        return {
-          content: JSON.stringify(envelope),
-          ...(envelope.status === "completed" ? {} : { isError: true }),
         };
       };
 
@@ -208,9 +222,7 @@ export const taskTool: Tool = {
             model: host.subagentModel ?? host.model,
             system,
             tools: [
-              ...(parsed.type === "implementer"
-                ? createImplementerTools()
-                : createReadOnlyTools()),
+              ...behavior.tools(),
               createSubmitResultTool((result) => {
                 submission.result = result;
               }),
@@ -233,6 +245,9 @@ export const taskTool: Tool = {
               ? { approvalRules: host.approvalRules }
               : {}),
             ...(host.approver ? { approver: host.approver } : {}),
+            ...(host.onApprovalResolved
+              ? { onApprovalResolved: host.onApprovalResolved }
+              : {}),
             ...(host.checkpoint ? { checkpoint: host.checkpoint } : {}),
             ...(host.compaction ? { compaction: host.compaction } : {}),
             ...(host.maxAttempts !== undefined
@@ -268,7 +283,7 @@ export const taskTool: Tool = {
         if (
           submission.result === undefined &&
           !host.signal.aborted &&
-          budget.kind === undefined
+          budget.exceededBy === undefined
         ) {
           if (result.reason === "cancelled") {
             return await finish(
@@ -284,7 +299,7 @@ export const taskTool: Tool = {
 
         const envelope: SubagentTaskResult = host.signal.aborted
           ? cancelledEnvelope()
-          : budget.kind !== undefined
+          : budget.exceededBy !== undefined
             ? budgetEnvelope()
             : submission.result !== undefined
               ? {
@@ -309,7 +324,7 @@ export const taskTool: Tool = {
       } catch (error) {
         const envelope: SubagentTaskResult = host.signal.aborted
           ? cancelledEnvelope()
-          : budget.kind !== undefined
+          : budget.exceededBy !== undefined
             ? budgetEnvelope()
             : errorEnvelope(error);
         return await finish(envelope);
@@ -319,11 +334,17 @@ export const taskTool: Tool = {
       }
     };
 
-    const kind: "read-only" | "exclusive" =
-      parsed.type === "implementer" ? "exclusive" : "read-only";
-    return host.delegationScheduler
-      ? await host.delegationScheduler.run(kind, executeDelegation, host.signal)
-      : await executeDelegation();
+    try {
+      return await host.delegationScheduler.run(
+        behavior.kind,
+        executeDelegation,
+        host.signal,
+      );
+    } catch (error) {
+      return await finish(
+        host.signal.aborted ? cancelledEnvelope() : errorEnvelope(error),
+      );
+    }
   },
 };
 

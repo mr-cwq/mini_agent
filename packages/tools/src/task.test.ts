@@ -11,10 +11,12 @@ import path from "node:path";
 import {
   type AgentEvent,
   type ApprovalRequest,
+  type ApprovalResolution,
   ApprovalRuleStore,
   CheckpointManager,
   type CheckpointOutcome,
   createPermissionPolicy,
+  DelegationScheduler,
   type LLMProvider,
   type Message,
   type ProviderEvent,
@@ -889,6 +891,7 @@ describe("task tool", () => {
       },
     ]);
     const approvals: ApprovalRequest[] = [];
+    const resolutions: ApprovalResolution[] = [];
     const test = harness(parent, subagent);
 
     const result = await runAgent(
@@ -901,6 +904,7 @@ describe("task tool", () => {
             return { scope: "once" };
           },
         },
+        onApprovalResolved: (resolution) => resolutions.push(resolution),
       }),
     );
 
@@ -931,6 +935,14 @@ describe("task tool", () => {
     expect(approvals[0]).toMatchObject({
       toolName: "write_file",
       subagent: { type: "implementer", taskCallId: "call_task" },
+    });
+    expect(resolutions).toHaveLength(1);
+    expect(resolutions[0]).toMatchObject({
+      outcome: "allowed",
+      request: {
+        toolName: "write_file",
+        subagent: { type: "implementer", taskCallId: "call_task" },
+      },
     });
 
     const taskResult = toolResultFor(result.messages, "call_task");
@@ -1221,6 +1233,67 @@ describe("task tool", () => {
     expect(result.reason).toBe("completed");
     expect(probe.maxImplementer).toBe(1);
     expect(probe.overlap).toBe(false);
+  });
+
+  it("returns a cancelled envelope when the parent aborts a queued delegation", async () => {
+    const scheduler = new DelegationScheduler();
+    let releaseBlocker!: () => void;
+    const blocker = scheduler.run("exclusive", async () => {
+      await new Promise<void>((resolve) => {
+        releaseBlocker = resolve;
+      });
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const controller = new AbortController();
+    const events: AgentEvent[] = [];
+    const pending = taskTool.execute(
+      { type: "implementer", prompt: "Write something." },
+      {
+        workspaceRoot: workspace,
+        signal: controller.signal,
+        permissions: createPermissionPolicy("plan"),
+        sessionId: "session_queued",
+        toolCallId: "call_queued",
+        delegation: {
+          provider: new FakeProvider([]),
+          model: "test-model",
+          permissions: createPermissionPolicy("plan"),
+          signal: controller.signal,
+          emit: (event) => events.push(event),
+          delegationScheduler: scheduler,
+        },
+      },
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    controller.abort(new Error("parent cancelled"));
+    const result = await pending;
+
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content)).toMatchObject({
+      status: "cancelled",
+      error: "Subagent cancelled because the parent run was cancelled.",
+    });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "subagent_event",
+        phase: "error",
+      }),
+    );
+
+    const transcript = await readTranscript("session_queued", "call_queued");
+    expect(transcript.map((record) => record.type)).toEqual([
+      "subagent_start",
+      "subagent_result",
+    ]);
+    expect(transcript.at(-1)).toMatchObject({
+      type: "subagent_result",
+      result: { status: "cancelled" },
+    });
+
+    releaseBlocker();
+    await blocker;
   });
 
   it("applies the shared budget envelope to a planner delegation", async () => {

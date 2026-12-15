@@ -224,6 +224,16 @@ _Avoid_: architect, designer
 A writable subagent type that carries out a delegated task in the workspace.
 _Avoid_: coder, worker
 
+**Read-only delegation**:
+A delegation whose subagent cannot change source content. Up to three run in
+parallel.
+_Avoid_: parallel agent
+
+**Exclusive delegation**:
+A delegation that may change source content. It waits for active read-only
+delegations and blocks new ones until it finishes.
+_Avoid_: writer lock, mutex
+
 **Subagent budget**:
 The token and time allowance for one subagent, after which it stops and returns
 a partial result.

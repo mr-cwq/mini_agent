@@ -765,6 +765,8 @@ export function ApprovalDialog({
 }: {
   request: ApprovalRequest;
 }): React.ReactElement {
+  const attribution = describeApprovalAttribution(request);
+
   return (
     <Box
       flexDirection="column"
@@ -776,9 +778,7 @@ export function ApprovalDialog({
       <Text color="yellow" bold>
         Approval required: {request.toolName}
       </Text>
-      {describeApprovalAttribution(request) ? (
-        <Text color="gray">{describeApprovalAttribution(request)}</Text>
-      ) : null}
+      {attribution ? <Text color="gray">{attribution}</Text> : null}
       <Text>{describeApprovalPreview(request)}</Text>
       <Text color="gray">
         [a] once [s] session [p] workspace [d]/Esc deny (default: deny)
