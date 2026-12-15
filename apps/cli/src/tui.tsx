@@ -283,7 +283,7 @@ export function App({
       });
 
       if (result.kind === "command") {
-        if (result.contextReplaced) {
+        if (result.rebuildTranscript) {
           const nextEntries = transcriptEntriesFromMessages(
             session.context().messages,
           );

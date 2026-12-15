@@ -360,7 +360,7 @@ describe("interactive Session resume", () => {
     expect(listed.handled).toBe(true);
     expect(listed.messages[0]).toContain("Recent sessions:");
     expect(listed.messages[0]).toContain(store.id.slice(0, 8));
-    expect(listed.contextReplaced).toBeUndefined();
+    expect(listed.rebuildTranscript).toBeUndefined();
   });
 
   it("loads a session by id, replaces the context, and rebinds the recorder", async () => {
@@ -389,7 +389,7 @@ describe("interactive Session resume", () => {
     expect(resumed.messages[0]).toBe(
       `resumed session ${loadedStore.id.slice(0, 8)} (2 message(s)).`,
     );
-    expect(resumed.contextReplaced).toBe(true);
+    expect(resumed.rebuildTranscript).toBe(true);
     expect(session.context().messages).toEqual([
       textMessage("user", "prior prompt"),
       textMessage("assistant", "prior answer"),
@@ -439,7 +439,7 @@ describe("interactive Session resume", () => {
       command('/resume "my sessions/prior.jsonl"'),
     );
 
-    expect(resumed.contextReplaced).toBe(true);
+    expect(resumed.rebuildTranscript).toBe(true);
     expect(runtime.sessionStore?.path).toBe(spacedPath);
     expect(session.context().messages).toEqual([
       textMessage("user", "prior prompt"),
@@ -472,9 +472,31 @@ describe("interactive Session resume", () => {
 
     expect(resumed.messages[0]).toContain("resume:");
     expect(resumed.messages[0]).toContain("mismatch");
-    expect(resumed.contextReplaced).toBeUndefined();
+    expect(resumed.rebuildTranscript).toBeUndefined();
     expect(session.context()).toBe(before);
     expect(session.snapshot().sessionId).toBe(currentStore.id);
+    expect(runtime.sessionStore?.id).toBe(currentStore.id);
+  });
+
+  it("refuses a profile mismatch and changes nothing", async () => {
+    const currentStore = await createStore();
+    const mismatchedStore = await createStore({ profile: "cheap" });
+    await mismatchedStore.recordMessage(textMessage("user", "should not load"));
+
+    const runtime = await createRuntime({
+      provider: new FakeProvider([]),
+      sessionStore: currentStore,
+    });
+    const session = createInteractiveSession({ runtime });
+    const before = session.context();
+
+    const resumed = await session.executeCommand(
+      command(`/resume ${mismatchedStore.id}`),
+    );
+
+    expect(resumed.messages[0]).toContain("resume:");
+    expect(resumed.messages[0]).toContain("mismatch");
+    expect(session.context()).toBe(before);
     expect(runtime.sessionStore?.id).toBe(currentStore.id);
   });
 
@@ -497,7 +519,7 @@ describe("interactive Session resume", () => {
 
     expect(resumed.messages[0]).toContain("resume:");
     expect(resumed.messages[0]).toContain("workspace");
-    expect(resumed.contextReplaced).toBeUndefined();
+    expect(resumed.rebuildTranscript).toBeUndefined();
     expect(session.snapshot().sessionId).toBe(currentStore.id);
     expect(runtime.sessionStore?.id).toBe(currentStore.id);
   });
@@ -595,7 +617,7 @@ describe("interactive Session compaction", () => {
     const result = await session.executeCommand(command("/compact"));
 
     expect(result.messages).toEqual(["compact: nothing to compact."]);
-    expect(result.contextReplaced).toBeUndefined();
+    expect(result.rebuildTranscript).toBeUndefined();
     expect(compactProvider.requests).toHaveLength(0);
     expect(session.context().messages).toEqual([
       textMessage("user", "only one"),

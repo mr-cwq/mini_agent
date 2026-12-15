@@ -1,12 +1,17 @@
 import type { ApprovalResolution, Approver } from "./approval.js";
 import type { ApprovalRuleStore } from "./approval-rules.js";
+import type { CheckpointOutcome } from "./checkpoint.js";
 import type { Compaction } from "./compaction.js";
 import type { DelegationScheduler } from "./delegation.js";
 import type { AgentEvent } from "./events.js";
 import type { PermissionPolicy } from "./permissions.js";
 import type { LLMProvider } from "./provider.js";
 import type { SubagentBudget } from "./subagent.js";
-import type { RunCheckpoint } from "./tool.js";
+
+/** The Run's single checkpoint, created on first state change. */
+export interface RunCheckpoint {
+  createCheckpoint(): Promise<CheckpointOutcome>;
+}
 
 /**
  * Configuration and dependencies shared by a parent Run and every child Run it

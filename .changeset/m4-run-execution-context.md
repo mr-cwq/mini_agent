@@ -4,8 +4,8 @@
 "mini-agent": minor
 ---
 
-Share one Run execution context with delegated tools. `runAgent` now takes a
-`RunExecutionContext` for provider and model selection, subagent
+Share one Run execution context with delegated tools. `AgentOptions` now carries
+a `RunExecutionContext` for provider and model selection, subagent
 provider/model/budget, permissions, workspace root, approval rules and approver,
 checkpoint, compaction, retries, step and output limits, and temperature; each
 Run supplies only its signal, tools, session id, messages, system prompt,

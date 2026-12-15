@@ -1,9 +1,7 @@
 import type { z } from "zod";
 import { z as zod } from "zod";
 import type { ApprovalPreview } from "./approval.js";
-import type { CheckpointOutcome } from "./checkpoint.js";
 import type { DelegationContext } from "./execution-context.js";
-import type { PermissionPolicy } from "./permissions.js";
 import type { TodoItem, ToolDefinition } from "./types.js";
 
 export interface ToolResult {
@@ -17,14 +15,9 @@ export interface ToolResult {
   terminal?: boolean;
 }
 
-export interface RunCheckpoint {
-  createCheckpoint(): Promise<CheckpointOutcome>;
-}
-
 export interface ToolContext {
   workspaceRoot: string;
   signal: AbortSignal;
-  permissions: PermissionPolicy;
   sessionId?: string;
   toolCallId?: string;
   delegation?: DelegationContext;

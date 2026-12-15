@@ -6,10 +6,12 @@ import { shellTool } from "@mini-agent/tools";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ApprovalRequest, Approver } from "./approval.js";
 import { ApprovalRuleStore } from "./approval-rules.js";
-import type { RunExecutionContext } from "./execution-context.js";
+import type {
+  RunCheckpoint,
+  RunExecutionContext,
+} from "./execution-context.js";
 import { type AgentOptions, runAgent as runAgentCore } from "./loop.js";
 import { createPermissionPolicy } from "./permissions.js";
-import type { RunCheckpoint } from "./tool.js";
 
 type FlatAgentOptions = RunExecutionContext & Omit<AgentOptions, "execution">;
 

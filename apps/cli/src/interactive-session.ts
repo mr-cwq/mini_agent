@@ -107,11 +107,9 @@ export interface CommandResult {
   ignored: boolean;
   /** System transcript lines produced by the command. */
   messages: string[];
-  /** True when the command replaced the Session context, such as `/resume`. */
-  contextReplaced?: boolean;
+  /** True when the adapter should rebuild the visible transcript. */
+  rebuildTranscript?: boolean;
 }
-
-export interface SubmitOptions extends InteractiveRunView {}
 
 export type SubmitResult =
   | { kind: "ignored" }
@@ -119,7 +117,7 @@ export type SubmitResult =
       kind: "command";
       command: SlashCommand;
       messages: string[];
-      contextReplaced: boolean;
+      rebuildTranscript: boolean;
     }
   | { kind: "run"; prompt: string; result: AgentRunResult };
 
@@ -133,7 +131,7 @@ export interface InteractiveSession {
   snapshot(): SessionSnapshot;
   subscribe(listener: (snapshot: SessionSnapshot) => void): () => void;
   context(): SessionContext;
-  submit(input: string, options: SubmitOptions): Promise<SubmitResult>;
+  submit(input: string, options: InteractiveRunView): Promise<SubmitResult>;
   run(prompt: string, view: InteractiveRunView): Promise<AgentRunResult>;
   executeCommand(command: SlashCommand): Promise<CommandResult>;
   flush(): Promise<void>;
@@ -204,7 +202,10 @@ class CliInteractiveSession implements InteractiveSession {
     return this.contextState;
   }
 
-  async submit(input: string, options: SubmitOptions): Promise<SubmitResult> {
+  async submit(
+    input: string,
+    options: InteractiveRunView,
+  ): Promise<SubmitResult> {
     const prompt = input.trim();
     if (prompt === "" || this.running || this.commandBusy) {
       return { kind: "ignored" };
@@ -218,7 +219,7 @@ class CliInteractiveSession implements InteractiveSession {
             kind: "command",
             command,
             messages: result.messages,
-            contextReplaced: result.contextReplaced === true,
+            rebuildTranscript: result.rebuildTranscript === true,
           }
         : { kind: "ignored" };
     }
@@ -378,6 +379,7 @@ class CliInteractiveSession implements InteractiveSession {
         system: nextSystem,
       };
       this.runtime.initialSystem = nextSystem;
+      this.runtime.initialMessages = loaded.messages;
       this.runtime.sessionStore = loaded.store;
       this.sessionIdState = loaded.id;
       this.usageState = loaded.usage;
@@ -385,7 +387,7 @@ class CliInteractiveSession implements InteractiveSession {
       return {
         handled: true,
         ignored: false,
-        contextReplaced: true,
+        rebuildTranscript: true,
         messages: [
           `resumed session ${loaded.id.slice(0, 8)} (${loaded.messages.length} message(s)).`,
           ...loaded.warnings.map((warning) => `resume warning: ${warning}`),

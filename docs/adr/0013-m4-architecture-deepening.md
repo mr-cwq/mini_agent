@@ -2,10 +2,10 @@
 
 - Status: accepted
 - Date: 2026-12-15
-- Implementation: prepared tool calls (#29), one CLI Run recording interface
-  (#30), one Session reader (#31), and one workspace walker (#32) ship in M4.
-  Interactive Session extraction (#33, #34), the Delegation runner (#35), and
-  the shared Run execution context (#36) complete the program.
+- Implementation: all six M4 slices ship: prepared tool calls (#29), one CLI
+  Run recording interface (#30), one Session reader (#31), one workspace walker
+  (#32), the interactive Session (#33, #34), the Delegation runner (#35), and
+  the shared Run execution context (#36).
 
 ## Context
 
@@ -71,8 +71,9 @@ that change interfaces or protocols; the remaining slices preserve behavior.
 - `AgentOptions` composes that context with the values that belong to one Run
   alone: tools, signal, session id, initial messages, system prompt, callbacks,
   and approval attribution.
-- The Delegation runner builds a child Run from the same execution context,
-  adding only the child signal and per-delegation attribution. The mirrored
+- The Delegation runner derives a child execution context from the shared one:
+  the subagent provider and model when configured, the reminder step limit when
+  needed, and the child signal plus per-delegation attribution. The mirrored
   delegation host is removed, so adding a Run dependency changes one interface.
 
 ### Workspace walker

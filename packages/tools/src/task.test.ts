@@ -1345,7 +1345,6 @@ describe("task tool", () => {
       {
         workspaceRoot: workspace,
         signal: controller.signal,
-        permissions: createPermissionPolicy("plan"),
         sessionId: "session_queued",
         toolCallId: "call_queued",
         delegation: {

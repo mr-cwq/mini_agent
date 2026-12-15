@@ -14,13 +14,13 @@ import { ProviderError } from "./errors.js";
 import type { AgentEvent, CompactionEvent } from "./events.js";
 import type {
   DelegationContext,
+  RunCheckpoint,
   RunExecutionContext,
 } from "./execution-context.js";
 import type { ProviderRequest } from "./provider.js";
 import {
   type PreparedToolCall,
   parseToolArguments,
-  type RunCheckpoint,
   type Tool,
   type ToolContext,
   type ToolResult,
@@ -694,7 +694,6 @@ function createToolContext(
   return {
     workspaceRoot: execution.workspaceRoot,
     signal,
-    permissions: execution.permissions,
     sessionId: options.sessionId,
     toolCallId: entry.call.id,
     delegation,
