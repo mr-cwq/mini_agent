@@ -42,6 +42,8 @@ export interface AgentOptions {
   model: string;
   subagentProvider?: LLMProvider;
   subagentModel?: string;
+  subagentMaxTokens?: number;
+  subagentTimeoutMs?: number;
   tools: Tool[];
   permissions: PermissionPolicy;
   workspaceRoot: string;
@@ -629,6 +631,12 @@ async function executeOne(
       : {}),
     ...(options.maxOutputTokens !== undefined
       ? { maxOutputTokens: options.maxOutputTokens }
+      : {}),
+    ...(options.subagentMaxTokens !== undefined
+      ? { subagentMaxTokens: options.subagentMaxTokens }
+      : {}),
+    ...(options.subagentTimeoutMs !== undefined
+      ? { subagentTimeoutMs: options.subagentTimeoutMs }
       : {}),
   };
 

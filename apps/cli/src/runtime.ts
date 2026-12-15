@@ -264,6 +264,8 @@ export async function runWithRuntime(
         : {}),
       signal: hooks.signal,
       maxSteps: runtime.config.maxSteps,
+      subagentMaxTokens: runtime.config.subagents.maxTokens,
+      subagentTimeoutMs: runtime.config.subagents.timeoutMs,
       approvalRules: runtime.approvalRules,
       checkpoint: runtime.checkpoints,
       ...(runtime.compaction ? { compaction: runtime.compaction } : {}),

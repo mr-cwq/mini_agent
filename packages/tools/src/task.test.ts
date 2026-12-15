@@ -73,7 +73,10 @@ function harness(
   };
 }
 
-function options(test: Harness) {
+function options(
+  test: Harness,
+  overrides: Partial<Parameters<typeof runAgent>[1]> = {},
+) {
   return {
     provider: test.provider,
     model: "test-model",
@@ -84,6 +87,7 @@ function options(test: Harness) {
     sessionId: "session_1",
     onEvent: (event: AgentEvent) => test.events.push(event),
     onMessage: (message: Message) => test.messages.push(message),
+    ...overrides,
   };
 }
 
@@ -307,7 +311,7 @@ describe("task tool", () => {
     );
   });
 
-  it("returns a structured error when the subagent never submits a result", async () => {
+  it("reminds once when the subagent never submits a result, then errors", async () => {
     const parent = new FakeProvider([
       {
         toolCalls: [
@@ -320,13 +324,28 @@ describe("task tool", () => {
       },
       { text: "parent done" },
     ]);
-    const subagent = new FakeProvider([{ text: "I found nothing." }]);
+    const subagent = new FakeProvider([
+      { text: "I found nothing." },
+      { text: "Still nothing to report." },
+    ]);
     const test = harness(parent, subagent);
 
     const result = await runAgent("delegate", options(test));
 
     expect(result.reason).toBe("completed");
-    expect(subagent.requests).toHaveLength(1);
+    expect(subagent.requests).toHaveLength(2);
+
+    const reminderMessages = subagent.requests[1]?.messages ?? [];
+    expect(reminderMessages.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+    ]);
+    const reminder = reminderMessages[2]?.parts[0];
+    expect(reminder?.type === "text" ? reminder.text : "").toContain(
+      "submit_result",
+    );
+
     const taskResult = toolResultFor(result.messages, "call_task");
     expect(taskResult).toMatchObject({ isError: true });
     const envelope = JSON.parse(taskResult?.content ?? "{}");
@@ -335,9 +354,246 @@ describe("task tool", () => {
       transcriptPath: ".mini-agent/subagents/session_1/call_task.jsonl",
     });
     expect(envelope.error).toContain("submit_result");
-    await expect(
-      readTranscript("session_1", "call_task"),
-    ).resolves.toBeTruthy();
+
+    const transcript = await readTranscript("session_1", "call_task");
+    expect(transcript.map((record) => record.type)).toEqual([
+      "subagent_start",
+      "message",
+      "usage",
+      "message",
+      "message",
+      "usage",
+      "message",
+      "subagent_result",
+    ]);
+    expect(transcript[4]).toMatchObject({
+      type: "message",
+      message: {
+        role: "user",
+        parts: [
+          { type: "text", text: expect.stringContaining("submit_result") },
+        ],
+      },
+    });
+    expect(transcript.at(-1)).toMatchObject({
+      type: "subagent_result",
+      result: { status: "error" },
+    });
+  });
+
+  it("completes when the subagent submits after the one reminder", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_task",
+            name: "task",
+            arguments: { type: "explore", prompt: "Look around." },
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([
+      { text: "I am still working." },
+      {
+        toolCalls: [
+          {
+            id: "call_submit",
+            name: "submit_result",
+            arguments: {
+              summary: "Found it after the reminder.",
+              findings: ["src/a.ts contains the needle"],
+            },
+          },
+        ],
+      },
+    ]);
+    const test = harness(parent, subagent);
+
+    const result = await runAgent("delegate", options(test));
+
+    expect(result.reason).toBe("completed");
+    expect(subagent.requests).toHaveLength(2);
+    const taskResult = toolResultFor(result.messages, "call_task");
+    expect(taskResult).toMatchObject({ isError: false });
+    const envelope = JSON.parse(taskResult?.content ?? "{}");
+    expect(envelope).toMatchObject({
+      status: "completed",
+      summary: "Found it after the reminder.",
+      findings: ["src/a.ts contains the needle"],
+    });
+  });
+
+  it("stops a subagent that exceeds its token budget and returns a partial result", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_task",
+            name: "task",
+            arguments: { type: "explore", prompt: "Look around." },
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([
+      {
+        text: "Partial finding before the budget ran out.",
+        usage: { inputTokens: 90, outputTokens: 60, totalTokens: 150 },
+      },
+    ]);
+    const test = harness(parent, subagent);
+
+    const result = await runAgent(
+      "delegate",
+      options(test, { subagentMaxTokens: 100, subagentTimeoutMs: 10_000 }),
+    );
+
+    expect(result.reason).toBe("completed");
+    expect(subagent.requests).toHaveLength(1);
+    const taskResult = toolResultFor(result.messages, "call_task");
+    expect(taskResult).toMatchObject({ isError: true });
+    const envelope = JSON.parse(taskResult?.content ?? "{}");
+    expect(envelope).toMatchObject({
+      status: "budget_exceeded",
+      summary: "Partial finding before the budget ran out.",
+      findings: [],
+      transcriptPath: ".mini-agent/subagents/session_1/call_task.jsonl",
+    });
+
+    const transcript = await readTranscript("session_1", "call_task");
+    expect(transcript.some((record) => record.type === "usage")).toBe(true);
+    expect(transcript.at(-1)).toMatchObject({
+      type: "subagent_result",
+      result: { status: "budget_exceeded" },
+    });
+  });
+
+  it("stops a subagent that exceeds its wall-clock budget", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_task",
+            name: "task",
+            arguments: { type: "explore", prompt: "Look around." },
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([
+      { text: "This response arrives too late.", delayMs: 5_000 },
+    ]);
+    const test = harness(parent, subagent);
+
+    const result = await runAgent(
+      "delegate",
+      options(test, { subagentMaxTokens: 100_000, subagentTimeoutMs: 50 }),
+    );
+
+    expect(result.reason).toBe("completed");
+    expect(subagent.requests).toHaveLength(1);
+    const taskResult = toolResultFor(result.messages, "call_task");
+    expect(taskResult).toMatchObject({ isError: true });
+    const envelope = JSON.parse(taskResult?.content ?? "{}");
+    expect(envelope).toMatchObject({
+      status: "budget_exceeded",
+      findings: [],
+      transcriptPath: ".mini-agent/subagents/session_1/call_task.jsonl",
+    });
+    expect(envelope.summary).toContain("time budget");
+
+    const transcript = await readTranscript("session_1", "call_task");
+    expect(transcript.at(-1)).toMatchObject({
+      type: "subagent_result",
+      result: { status: "budget_exceeded" },
+    });
+  });
+
+  it("returns an error envelope when the subagent throws", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_task",
+            name: "task",
+            arguments: { type: "explore", prompt: "Look around." },
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([
+      { error: { message: "subagent exploded", retryable: false } },
+    ]);
+    const test = harness(parent, subagent);
+
+    const result = await runAgent("delegate", options(test));
+
+    expect(result.reason).toBe("completed");
+    const taskResult = toolResultFor(result.messages, "call_task");
+    expect(taskResult).toMatchObject({ isError: true });
+    const envelope = JSON.parse(taskResult?.content ?? "{}");
+    expect(envelope).toMatchObject({
+      status: "error",
+      transcriptPath: ".mini-agent/subagents/session_1/call_task.jsonl",
+    });
+    expect(envelope.error).toContain("subagent exploded");
+
+    const transcript = await readTranscript("session_1", "call_task");
+    expect(transcript.at(-1)).toMatchObject({
+      type: "subagent_result",
+      result: { status: "error" },
+    });
+  });
+
+  it("cancels the subagent when the parent run is cancelled", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_task",
+            name: "task",
+            arguments: { type: "explore", prompt: "Look around." },
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([
+      { text: "This response should be cancelled.", delayMs: 5_000 },
+    ]);
+    const test = harness(parent, subagent);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 50);
+
+    try {
+      const result = await runAgent(
+        "delegate",
+        options(test, { signal: controller.signal }),
+      );
+
+      expect(result.reason).toBe("cancelled");
+      expect(subagent.requests).toHaveLength(1);
+      const taskResult = toolResultFor(result.messages, "call_task");
+      const envelope = JSON.parse(taskResult?.content ?? "{}");
+      expect(envelope).toMatchObject({
+        status: "cancelled",
+        transcriptPath: ".mini-agent/subagents/session_1/call_task.jsonl",
+      });
+      expect(envelope.error).toContain("cancel");
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const transcript = await readTranscript("session_1", "call_task");
+    expect(transcript.at(-1)).toMatchObject({
+      type: "subagent_result",
+      result: { status: "cancelled" },
+    });
   });
 
   it("does not write a transcript when session persistence is disabled", async () => {

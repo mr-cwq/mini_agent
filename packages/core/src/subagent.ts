@@ -10,6 +10,9 @@ export const SUBAGENT_TYPES = ["explore"] as const;
 
 export type SubagentType = (typeof SUBAGENT_TYPES)[number];
 
+export const DEFAULT_SUBAGENT_MAX_TOKENS = 100_000;
+export const DEFAULT_SUBAGENT_TIMEOUT_MS = 600_000;
+
 export const subagentResultSchema = z.object({
   summary: z.string().min(1).describe("One-paragraph answer to the task"),
   findings: z
@@ -27,8 +30,17 @@ export const subagentResultSchema = z.object({
 
 export type SubagentResult = z.infer<typeof subagentResultSchema>;
 
+export type SubagentBudgetKind = "tokens" | "time";
+
 export type SubagentTaskResult =
   | ({ status: "completed"; transcriptPath?: string } & SubagentResult)
+  | {
+      status: "budget_exceeded";
+      summary: string;
+      findings: string[];
+      transcriptPath?: string;
+    }
+  | { status: "cancelled"; error: string; transcriptPath?: string }
   | { status: "error"; error: string; transcriptPath?: string };
 
 export interface SubagentPromptOptions {

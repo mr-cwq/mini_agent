@@ -123,6 +123,58 @@ describe("loadConfig", () => {
     expect(config.compaction).toEqual({ threshold: 0.8, keepMessages: 6 });
   });
 
+  it("defaults and layers subagent budgets", async () => {
+    const defaults = await loadConfig({
+      cwd: root,
+      env: {},
+      globalConfigPath: path.join(root, "missing-global.json"),
+      projectConfigPath: path.join(root, "missing-project.json"),
+    });
+    expect(defaults.config.subagents).toEqual({
+      maxTokens: 100_000,
+      timeoutMs: 600_000,
+    });
+
+    const globalPath = path.join(root, "global.json");
+    const projectPath = path.join(root, "project.json");
+    await writeFile(
+      globalPath,
+      JSON.stringify({ subagents: { maxTokens: 50_000 } }),
+    );
+    await writeFile(
+      projectPath,
+      JSON.stringify({ subagents: { timeoutMs: 120_000 } }),
+    );
+
+    const layered = await loadConfig({
+      cwd: root,
+      env: { MINI_AGENT_SUBAGENT_MAX_TOKENS: "25000" },
+      globalConfigPath: globalPath,
+      projectConfigPath: projectPath,
+    });
+    expect(layered.config.subagents).toEqual({
+      maxTokens: 25_000,
+      timeoutMs: 120_000,
+    });
+  });
+
+  it("rejects invalid subagent budgets", async () => {
+    const projectPath = path.join(root, "project.json");
+    await writeFile(
+      projectPath,
+      JSON.stringify({ subagents: { maxTokens: 0, timeoutMs: -1 } }),
+    );
+
+    await expect(
+      loadConfig({
+        cwd: root,
+        env: {},
+        globalConfigPath: path.join(root, "missing-global.json"),
+        projectConfigPath: projectPath,
+      }),
+    ).rejects.toThrow(ConfigError);
+  });
+
   it("rejects invalid context windows and compaction settings", async () => {
     const projectPath = path.join(root, "project.json");
     await writeFile(
@@ -215,6 +267,7 @@ describe("resolveCompactionProfile", () => {
       maxSteps: 10,
       permissions: "plan" as const,
       compaction: { threshold: 0.8, keepMessages: 6 },
+      subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
     };
   }
 
@@ -265,6 +318,7 @@ describe("resolveSubagentProfile", () => {
       maxSteps: 10,
       permissions: "plan" as const,
       compaction: { threshold: 0.8, keepMessages: 6 },
+      subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
     };
   }
 

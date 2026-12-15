@@ -45,6 +45,8 @@ export interface DelegationHost {
   retryBaseDelayMs?: number;
   temperature?: number;
   maxOutputTokens?: number;
+  subagentMaxTokens?: number;
+  subagentTimeoutMs?: number;
 }
 
 export interface ToolContext {

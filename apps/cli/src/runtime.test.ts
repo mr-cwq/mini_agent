@@ -7,9 +7,12 @@ import {
   CheckpointManager,
   Compaction,
   createPermissionPolicy,
+  type LLMProvider,
   type Message,
   type MiniAgentConfig,
   type ModelProfile,
+  type ProviderEvent,
+  type ProviderRequest,
   SessionStore,
 } from "@mini-agent/core";
 import { FakeProvider } from "@mini-agent/providers";
@@ -22,6 +25,7 @@ const config: MiniAgentConfig = {
   maxSteps: 5,
   permissions: "ask",
   compaction: { threshold: 0.8, keepMessages: 6 },
+  subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
 };
 
 const profile: ModelProfile = {
@@ -30,6 +34,23 @@ const profile: ModelProfile = {
   model: "test-model",
   apiKeyEnv: "TEST_KEY",
 };
+
+/** Routes orchestrator requests (which expose `task`) away from subagents. */
+class RoutedProvider implements LLMProvider {
+  readonly name = "routed";
+
+  constructor(
+    readonly parent: FakeProvider,
+    readonly subagent: FakeProvider,
+  ) {}
+
+  stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
+    const target = request.tools.some((tool) => tool.name === "task")
+      ? this.parent
+      : this.subagent;
+    return target.stream(request);
+  }
+}
 
 let workspace: string;
 
@@ -43,16 +64,17 @@ async function readRecords(
 }
 
 async function createRuntime(
-  provider: FakeProvider,
+  provider: LLMProvider,
   sessionStore?: SessionStore,
+  runtimeConfig: MiniAgentConfig = config,
 ): Promise<Runtime> {
   return {
     cwd: workspace,
-    config,
+    config: runtimeConfig,
     profileName: "main",
     profile,
     provider,
-    permissions: createPermissionPolicy(config.permissions),
+    permissions: createPermissionPolicy(runtimeConfig.permissions),
     system: "test",
     approvalRules: await ApprovalRuleStore.load(
       path.join(workspace, ".mini-agent", "permissions.json"),
@@ -145,6 +167,54 @@ describe("runWithRuntime", () => {
         (event) => event.type === "text_delta" && event.text === "done",
       ),
     ).toBe(true);
+  });
+
+  it("passes configured subagent budgets through to the task tool", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_task",
+            name: "task",
+            arguments: { type: "explore", prompt: "Find the needle." },
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([
+      {
+        text: "Partial finding.",
+        usage: { inputTokens: 90, outputTokens: 60, totalTokens: 150 },
+      },
+    ]);
+    const runtime = await createRuntime(
+      new RoutedProvider(parent, subagent),
+      undefined,
+      {
+        ...config,
+        subagents: { maxTokens: 100, timeoutMs: 600_000 },
+      },
+    );
+
+    const result = await runWithRuntime(runtime, "delegate", {
+      signal: new AbortController().signal,
+    });
+
+    expect(result.reason).toBe("completed");
+    const toolResult = result.messages
+      .flatMap((message) => message.parts)
+      .find(
+        (part) =>
+          part.type === "tool_result" && part.toolCallId === "call_task",
+      );
+    const envelope = JSON.parse(
+      toolResult?.type === "tool_result" ? toolResult.content : "{}",
+    );
+    expect(envelope).toMatchObject({
+      status: "budget_exceeded",
+      summary: "Partial finding.",
+    });
   });
 
   it("uses the system prompt supplied by the caller", async () => {
