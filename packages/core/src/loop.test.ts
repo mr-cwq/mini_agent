@@ -5,6 +5,7 @@ import type { AgentEvent } from "./events.js";
 import { type AgentOptions, runAgent } from "./loop.js";
 import { createPermissionPolicy } from "./permissions.js";
 import type { Tool } from "./tool.js";
+import type { Message } from "./types.js";
 
 const echoSchema = z.object({ value: z.string() });
 
@@ -184,6 +185,31 @@ describe("runAgent", () => {
       ?.parts[0];
     expect(toolPart).toMatchObject({ type: "tool_result", isError: true });
     expect((toolPart as { content: string }).content).toMatch(/plan mode/);
+  });
+
+  it("continues from initial messages", async () => {
+    const provider = new FakeProvider([{ text: "continued" }]);
+    const initialMessages: Message[] = [
+      { role: "user", parts: [{ type: "text", text: "first" }] },
+      { role: "assistant", parts: [{ type: "text", text: "answer" }] },
+    ];
+
+    const result = await runAgent(
+      "second",
+      makeOptions(provider, [], { initialMessages }),
+    );
+
+    expect(provider.requests[0]?.messages).toEqual([
+      ...initialMessages,
+      { role: "user", parts: [{ type: "text", text: "second" }] },
+    ]);
+    expect(result.messages.slice(0, initialMessages.length)).toEqual(
+      initialMessages,
+    );
+    expect(result.messages.at(-1)?.parts[0]).toEqual({
+      type: "text",
+      text: "continued",
+    });
   });
 
   it("cancels cleanly when the signal aborts", async () => {

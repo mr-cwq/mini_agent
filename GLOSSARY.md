@@ -29,7 +29,8 @@ One model response together with the tool calls it requests and their results.
 _Avoid_: turn, iteration
 
 **Run**:
-The execution of the agent loop from one user prompt until a terminal outcome.
+The execution of an agent loop from one prompt or delegation until a terminal
+outcome.
 _Avoid_: conversation, request, turn
 
 **Terminal outcome**:
@@ -52,8 +53,14 @@ explicit permission mode.
 _Avoid_: batch run, non-interactive run
 
 **Prompt**:
-The user's request that starts a run.
+The request that starts a run: the user's message in the orchestrator, or the
+delegation text in a subagent.
 _Avoid_: query, input
+
+**Slash command**:
+A directive typed in the interactive terminal that controls the agent or its
+context without starting a run.
+_Avoid_: command (that is a shell command), prompt
 
 **Todo list**:
 The agent's ordered list of intended work items and their statuses.
@@ -70,11 +77,20 @@ _Avoid_: prompt (the user request), memory
 The token allowance for a step's context before compaction or a terminal outcome.
 _Avoid_: context window (the model's hard maximum)
 
+**Context window**:
+The model's hard maximum number of tokens for one request.
+_Avoid_: context budget (the policy limit that triggers compaction)
+
 **Compaction**:
 Replacing older context with a structured summary when the context budget is
 nearly exhausted.
 _Avoid_: summarization (the summary is the artifact), truncation (that applies to
 tool output)
+
+**Compaction summary**:
+The structured artifact that replaces older context during compaction: goal,
+settled decisions, relevant files, pending work, and errors.
+_Avoid_: summary (unqualified), transcript
 
 **Project instructions**:
 Standing guidance committed in the workspace and loaded at the start of every run.
@@ -125,16 +141,21 @@ failed.
 _Avoid_: output, response
 
 **Read-only tool**:
-A tool that does not change the workspace, and is allowed in every permission
-mode.
+A tool that does not change the workspace's source content, and is allowed in
+every permission mode. Writing agent state does not make a tool state-changing.
 _Avoid_: safe tool
 
 **State-changing tool**:
-A tool that writes to the workspace or runs a command, and is gated by the
-permission mode.
+A tool that changes the workspace's source content or runs a command, and is
+gated by the permission mode.
 _Avoid_: write tool (shell changes state without writing), mutating tool
 
 ## Safety and permissions
+
+**Agent state**:
+Generated local data the agent keeps for itself, such as sessions, checkpoints,
+approval rules, and caches. It is not source content.
+_Avoid_: metadata, cache
 
 **Workspace**:
 The directory tree the agent may operate in.
@@ -197,6 +218,16 @@ _Avoid_: architect, designer
 **Implementer**:
 A writable subagent type that carries out a delegated task in the workspace.
 _Avoid_: coder, worker
+
+**Subagent budget**:
+The token and time allowance for one subagent, after which it stops and returns
+a partial result.
+_Avoid_: timeout, limit
+
+**Subagent transcript**:
+The persisted record of one delegation's messages, separate from the parent
+session.
+_Avoid_: subagent log, child session
 
 **Subagent result**:
 The structured summary a subagent returns: findings, files it touched, and

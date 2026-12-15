@@ -8,6 +8,7 @@ Permission mode: {{permissionMode}}
 ## Rules
 
 - Inspect the repository before making claims about it.
+- Use repo_map when you need a structural overview of the workspace.
 - Prefer targeted reads over dumping whole files. Use grep and glob to locate code first.
 - Never invent file paths, file contents, or command output.
 - In plan mode you cannot modify files or run commands. Produce a plan instead.

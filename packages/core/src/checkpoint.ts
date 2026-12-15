@@ -18,27 +18,13 @@ import { z } from "zod";
 import { MiniAgentError } from "./errors.js";
 import { ensurePrivateDirectory } from "./private-dir.js";
 import { inspectRunLock } from "./run-lock.js";
+import { FIXED_WORKSPACE_IGNORES } from "./workspace-ignore.js";
 import { resolveInsideWorkspace } from "./workspace-path.js";
 
 const DEFAULT_MAX_BYTES = 50 * 1024 * 1024;
 const DEFAULT_MAX_FILES = 20_000;
 const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MANIFEST_VERSION = 1;
-
-const FIXED_IGNORES = [
-  ".git/",
-  "node_modules/",
-  "dist/",
-  "coverage/",
-  ".mini-agent/",
-  ".env",
-  ".env.*",
-  "*.pem",
-  "*.key",
-  "id_rsa*",
-  ".npmrc",
-  ".netrc",
-];
 
 export class CheckpointError extends MiniAgentError {}
 
@@ -357,7 +343,7 @@ export class CheckpointManager {
   }
 
   private async buildMatchers(): Promise<Matchers> {
-    const fixed = ignore().add(FIXED_IGNORES);
+    const fixed = ignore().add([...FIXED_WORKSPACE_IGNORES]);
     const user = ignore();
 
     try {

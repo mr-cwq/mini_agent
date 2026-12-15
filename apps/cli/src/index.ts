@@ -38,7 +38,11 @@ interface CliOptions {
 
 interface Renderer {
   event(event: AgentEvent): void;
-  finish(result: AgentRunResult, sessionPath?: string): void;
+  finish(
+    result: AgentRunResult,
+    sessionId?: string,
+    sessionPath?: string,
+  ): void;
   error(error: unknown): void;
 }
 
@@ -141,30 +145,33 @@ async function main(): Promise<void> {
       signal: controller.signal,
       ...(approver ? { approver } : {}),
       onEvent: (event) => renderer.event(event),
-      ...(runtime.recorder
+      ...(runtime.sessionStore
         ? {
             onMessage: (message) => {
-              record(runtime.recorder?.recordMessage(message));
+              record(runtime.sessionStore?.recordMessage(message));
             },
             onUsage: (usage) => {
-              record(runtime.recorder?.recordUsage(usage));
+              record(runtime.sessionStore?.recordUsage(usage));
             },
             onApprovalResolved: (resolution) => {
-              record(runtime.recorder?.recordApproval(resolution));
+              record(runtime.sessionStore?.recordApproval(resolution));
             },
             onTodoUpdated: (todos) => {
-              record(runtime.recorder?.recordTodoUpdate(todos));
+              record(runtime.sessionStore?.recordTodoUpdate(todos));
             },
             onCheckpointCreated: (outcome) => {
-              record(runtime.recorder?.recordCheckpoint(outcome));
+              record(runtime.sessionStore?.recordCheckpoint(outcome));
             },
           }
         : {}),
     });
 
     await Promise.allSettled(pendingWrites);
-    await runtime.recorder?.close(result.reason);
-    renderer.finish(result, runtime.recorder?.path);
+    renderer.finish(
+      result,
+      runtime.sessionStore?.id,
+      runtime.sessionStore?.path,
+    );
     process.exitCode =
       result.reason === "completed"
         ? 0
@@ -173,9 +180,6 @@ async function main(): Promise<void> {
           : 2;
   } catch (error) {
     await Promise.allSettled(pendingWrites);
-    await runtime.recorder
-      ?.close("error", errorMessage(error))
-      .catch(() => undefined);
     renderer.error(error);
     process.exitCode = 1;
   } finally {
@@ -190,12 +194,13 @@ function createRenderer(format: OutputFormat): Renderer {
       event(event) {
         process.stdout.write(`${JSON.stringify(event)}\n`);
       },
-      finish(result, sessionPath) {
+      finish(result, sessionId, sessionPath) {
         process.stdout.write(
           `${JSON.stringify({
             type: "result",
             reason: result.reason,
             usage: result.usage,
+            sessionId,
             sessionPath,
           })}\n`,
         );
@@ -216,13 +221,14 @@ function createRenderer(format: OutputFormat): Renderer {
           text += event.text;
         }
       },
-      finish(result, sessionPath) {
+      finish(result, sessionId, sessionPath) {
         process.stdout.write(
           `${JSON.stringify(
             {
               text,
               reason: result.reason,
               usage: result.usage,
+              sessionId,
               sessionPath,
             },
             null,
@@ -296,11 +302,15 @@ function createRenderer(format: OutputFormat): Renderer {
         }
       }
     },
-    finish(result, sessionPath) {
+    finish(result, sessionId, sessionPath) {
+      const session =
+        sessionId !== undefined
+          ? ` · session=${sessionId}${sessionPath ? ` (${sessionPath})` : ""}`
+          : sessionPath
+            ? ` · session=${sessionPath}`
+            : "";
       process.stderr.write(
-        `[done] ${result.reason} · tokens in=${result.usage.inputTokens} out=${result.usage.outputTokens}${
-          sessionPath ? ` · session=${sessionPath}` : ""
-        }\n`,
+        `[done] ${result.reason} · tokens in=${result.usage.inputTokens} out=${result.usage.outputTokens}${session}\n`,
       );
     },
     error(error) {

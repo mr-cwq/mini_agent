@@ -1,9 +1,16 @@
-import type { ApprovalRequest, TodoItem, Usage } from "@mini-agent/core";
+import type {
+  AgentRunResult,
+  ApprovalRequest,
+  Message,
+  TodoItem,
+  Usage,
+} from "@mini-agent/core";
 import { render } from "ink-testing-library";
 import { describe, expect, it } from "vitest";
 import {
   ApprovalDialog,
   approvalDecisionForKey,
+  conversationAfterRun,
   StatusBar,
   TodoPanel,
   Transcript,
@@ -16,6 +23,54 @@ describe("approvalDecisionForKey", () => {
     expect(approvalDecisionForKey("p")).toEqual({ scope: "workspace" });
     expect(approvalDecisionForKey("d")).toEqual({ scope: "deny" });
     expect(approvalDecisionForKey("x")).toBeUndefined();
+  });
+});
+
+describe("conversationAfterRun", () => {
+  const previous: Message[] = [
+    { role: "user", parts: [{ type: "text", text: "first" }] },
+    { role: "assistant", parts: [{ type: "text", text: "answer" }] },
+  ];
+  const usage: Usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+
+  it("commits the messages of a completed run", () => {
+    const messages: Message[] = [
+      ...previous,
+      { role: "user", parts: [{ type: "text", text: "second" }] },
+    ];
+    const result: AgentRunResult = {
+      messages,
+      reason: "completed",
+      usage,
+    };
+
+    expect(conversationAfterRun(previous, result)).toBe(messages);
+  });
+
+  it("keeps the previous conversation when a run is cancelled", () => {
+    const result: AgentRunResult = {
+      messages: [
+        ...previous,
+        { role: "user", parts: [{ type: "text", text: "partial" }] },
+      ],
+      reason: "cancelled",
+      usage,
+    };
+
+    expect(conversationAfterRun(previous, result)).toBe(previous);
+  });
+
+  it("keeps the previous conversation when a run stops at max steps", () => {
+    const result: AgentRunResult = {
+      messages: [
+        ...previous,
+        { role: "user", parts: [{ type: "text", text: "partial" }] },
+      ],
+      reason: "max_steps",
+      usage,
+    };
+
+    expect(conversationAfterRun(previous, result)).toBe(previous);
   });
 });
 

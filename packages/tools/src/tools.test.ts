@@ -72,8 +72,14 @@ describe("grep", () => {
 });
 
 describe("createReadOnlyTools", () => {
-  it("returns the M1 read-only tool set", () => {
+  it("returns the read-only tool set", () => {
     const names = createReadOnlyTools().map((tool) => tool.name);
-    expect(names).toEqual(["read_file", "list_dir", "glob", "grep"]);
+    expect(names).toEqual([
+      "read_file",
+      "list_dir",
+      "glob",
+      "grep",
+      "repo_map",
+    ]);
   });
 });

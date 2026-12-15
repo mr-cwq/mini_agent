@@ -7,6 +7,7 @@ import {
   acquireRunLock,
   describeApprovalPreview,
   errorMessage,
+  type Message,
   type ModelProfile,
   type PermissionMode,
   type TodoItem,
@@ -34,6 +35,13 @@ const addUsage = (left: Usage, right: Usage): Usage => ({
   outputTokens: left.outputTokens + right.outputTokens,
   totalTokens: left.totalTokens + right.totalTokens,
 });
+
+export function conversationAfterRun(
+  previous: Message[],
+  result: AgentRunResult,
+): Message[] {
+  return result.reason === "completed" ? result.messages : previous;
+}
 
 export async function startTui(runtime: Runtime): Promise<void> {
   const instance = render(<App runtime={runtime} />, {
@@ -84,7 +92,7 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
   const runningRef = useRef(false);
   const exitingRef = useRef(false);
   const pendingWrites = useRef<Promise<void>[]>([]);
-  const lastReason = useRef<AgentRunResult["reason"]>("completed");
+  const conversation = useRef<Message[]>([]);
   const runDone = useRef<Promise<void> | null>(null);
 
   const append = (kind: TranscriptEntry["kind"], text: string): void => {
@@ -200,7 +208,6 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
 
     await runDone.current?.catch(() => undefined);
     await Promise.allSettled(pendingWrites.current);
-    await runtime.recorder?.close(lastReason.current).catch(() => undefined);
     exit();
   };
 
@@ -247,33 +254,33 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
 
       const result = await runWithRuntime(runtime, prompt, {
         signal: controller.signal,
+        initialMessages: conversation.current,
         approver,
         onEvent: handleEvent,
-        ...(runtime.recorder
+        ...(runtime.sessionStore
           ? {
               onMessage: (message) => {
-                record(runtime.recorder?.recordMessage(message));
+                record(runtime.sessionStore?.recordMessage(message));
               },
               onUsage: (stepUsage) => {
-                record(runtime.recorder?.recordUsage(stepUsage));
+                record(runtime.sessionStore?.recordUsage(stepUsage));
               },
               onApprovalResolved: (resolution) => {
-                record(runtime.recorder?.recordApproval(resolution));
+                record(runtime.sessionStore?.recordApproval(resolution));
               },
               onTodoUpdated: (items) => {
-                record(runtime.recorder?.recordTodoUpdate(items));
+                record(runtime.sessionStore?.recordTodoUpdate(items));
               },
               onCheckpointCreated: (outcome) => {
-                record(runtime.recorder?.recordCheckpoint(outcome));
+                record(runtime.sessionStore?.recordCheckpoint(outcome));
               },
             }
           : {}),
       });
 
-      lastReason.current = result.reason;
+      conversation.current = conversationAfterRun(conversation.current, result);
       setStatus(result.reason);
     } catch (error) {
-      lastReason.current = "cancelled";
       append("system", `run failed: ${errorMessage(error)}`);
       setStatus("error");
     } finally {
@@ -380,7 +387,7 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
         profileName={runtime.profileName}
         mode={runtime.config.permissions}
         usage={usage}
-        sessionId={runtime.recorder?.id}
+        sessionId={runtime.sessionStore?.id}
         status={status}
         pricing={runtime.profile.pricing}
       />

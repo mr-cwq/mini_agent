@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import process from "node:process";
 import {
@@ -11,6 +12,7 @@ import {
   type CheckpointOutcome,
   createPermissionPolicy,
   ensurePrivateDirectory,
+  errorMessage,
   type LLMProvider,
   loadConfig,
   type Message,
@@ -21,7 +23,7 @@ import {
   resolveApiKey,
   resolveModelProfile,
   runAgent,
-  SessionRecorder,
+  SessionStore,
   type TodoItem,
   type Usage,
 } from "@mini-agent/core";
@@ -47,12 +49,13 @@ export interface Runtime {
   system: string;
   approvalRules: ApprovalRuleStore;
   checkpoints: CheckpointManager;
-  recorder?: SessionRecorder;
+  sessionStore?: SessionStore;
   warnings: string[];
 }
 
 export interface RunHooks {
   signal: AbortSignal;
+  initialMessages?: Message[];
   approver?: Approver;
   onEvent?: (event: AgentEvent) => void;
   onMessage?: (message: Message) => void;
@@ -102,8 +105,8 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     ? path.resolve(cwd, options.sessionDir)
     : path.join(cwd, ".mini-agent", "sessions");
 
-  const recorder = options.persistSession
-    ? await SessionRecorder.create(sessionDirectory, {
+  const sessionStore = options.persistSession
+    ? await SessionStore.create(sessionDirectory, {
         model: profile.model,
         profile: profileName,
         permissionMode: config.permissions,
@@ -128,7 +131,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     system,
     approvalRules,
     checkpoints,
-    recorder,
+    sessionStore,
     warnings: [...approvalRules.warnings],
   };
 }
@@ -138,34 +141,69 @@ export async function runWithRuntime(
   prompt: string,
   hooks: RunHooks,
 ): Promise<AgentRunResult> {
-  return runAgent(prompt, {
-    provider: runtime.provider,
+  const runId = randomUUID();
+  const sessionStore = runtime.sessionStore;
+
+  await sessionStore?.recordRunStart({
+    runId,
+    startedAt: new Date().toISOString(),
     model: runtime.profile.model,
-    system: runtime.system,
-    tools: createBuiltinTools(),
-    permissions: runtime.permissions,
-    workspaceRoot: runtime.cwd,
-    sessionId: runtime.recorder?.id,
-    signal: hooks.signal,
-    maxSteps: runtime.config.maxSteps,
-    approvalRules: runtime.approvalRules,
-    checkpoint: runtime.checkpoints,
-    ...(hooks.approver ? { approver: hooks.approver } : {}),
-    ...(runtime.profile.temperature !== undefined
-      ? { temperature: runtime.profile.temperature }
-      : {}),
-    ...(runtime.profile.maxOutputTokens !== undefined
-      ? { maxOutputTokens: runtime.profile.maxOutputTokens }
-      : {}),
-    ...(hooks.onEvent ? { onEvent: hooks.onEvent } : {}),
-    ...(hooks.onMessage ? { onMessage: hooks.onMessage } : {}),
-    ...(hooks.onUsage ? { onUsage: hooks.onUsage } : {}),
-    ...(hooks.onApprovalResolved
-      ? { onApprovalResolved: hooks.onApprovalResolved }
-      : {}),
-    ...(hooks.onTodoUpdated ? { onTodoUpdated: hooks.onTodoUpdated } : {}),
-    ...(hooks.onCheckpointCreated
-      ? { onCheckpointCreated: hooks.onCheckpointCreated }
-      : {}),
+    profile: runtime.profileName,
+    permissionMode: runtime.config.permissions,
   });
+
+  let result: AgentRunResult;
+  try {
+    result = await runAgent(prompt, {
+      provider: runtime.provider,
+      model: runtime.profile.model,
+      system: runtime.system,
+      tools: createBuiltinTools(),
+      permissions: runtime.permissions,
+      workspaceRoot: runtime.cwd,
+      sessionId: sessionStore?.id,
+      initialMessages: hooks.initialMessages,
+      signal: hooks.signal,
+      maxSteps: runtime.config.maxSteps,
+      approvalRules: runtime.approvalRules,
+      checkpoint: runtime.checkpoints,
+      ...(hooks.approver ? { approver: hooks.approver } : {}),
+      ...(runtime.profile.temperature !== undefined
+        ? { temperature: runtime.profile.temperature }
+        : {}),
+      ...(runtime.profile.maxOutputTokens !== undefined
+        ? { maxOutputTokens: runtime.profile.maxOutputTokens }
+        : {}),
+      ...(hooks.onEvent ? { onEvent: hooks.onEvent } : {}),
+      ...(hooks.onMessage ? { onMessage: hooks.onMessage } : {}),
+      ...(hooks.onUsage ? { onUsage: hooks.onUsage } : {}),
+      ...(hooks.onApprovalResolved
+        ? { onApprovalResolved: hooks.onApprovalResolved }
+        : {}),
+      ...(hooks.onTodoUpdated ? { onTodoUpdated: hooks.onTodoUpdated } : {}),
+      ...(hooks.onCheckpointCreated
+        ? { onCheckpointCreated: hooks.onCheckpointCreated }
+        : {}),
+    });
+  } catch (error) {
+    await sessionStore
+      ?.recordRunEnd({
+        runId,
+        endedAt: new Date().toISOString(),
+        reason: "error",
+        error: errorMessage(error),
+      })
+      .catch(() => undefined);
+    throw error;
+  }
+
+  // A best-effort run-end write must not turn a completed run into a failure.
+  await sessionStore
+    ?.recordRunEnd({
+      runId,
+      endedAt: new Date().toISOString(),
+      reason: result.reason,
+    })
+    .catch(() => undefined);
+  return result;
 }
