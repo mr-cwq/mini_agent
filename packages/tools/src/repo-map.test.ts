@@ -170,8 +170,8 @@ describe("repo_map", () => {
       const result = await repoMapTool.execute({ refresh: true }, context());
 
       expect(result.content).not.toContain("linked.ts");
-      expect(result.content).not.toContain("linkedSymbol");
       expect(result.content).not.toContain("linked-dir/");
+      expect(result.content).toContain("src/target.ts");
       expect(result.content).not.toContain("linked-dir/a.ts");
     },
   );
