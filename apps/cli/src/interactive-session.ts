@@ -136,7 +136,6 @@ export interface InteractiveSession {
   snapshot(): SessionSnapshot;
   subscribe(listener: (snapshot: SessionSnapshot) => void): () => void;
   context(): SessionContext;
-  initialMessages(): Message[];
   submit(input: string, options: SubmitOptions): Promise<SubmitResult>;
   run(prompt: string, view: InteractiveRunView): Promise<AgentRunResult>;
   executeCommand(
@@ -223,10 +222,6 @@ class CliInteractiveSession implements InteractiveSession {
     return this.contextState;
   }
 
-  initialMessages(): Message[] {
-    return this.runtime.initialMessages ?? [];
-  }
-
   async submit(input: string, options: SubmitOptions): Promise<SubmitResult> {
     const prompt = input.trim();
     if (prompt === "" || this.running || this.commandBusy) {
@@ -236,7 +231,9 @@ class CliInteractiveSession implements InteractiveSession {
     const command = parseSlashCommand(prompt);
     if (command) {
       const result = await this.executeCommand(command, options);
-      return { kind: "command", command, messages: result.messages };
+      return result.handled
+        ? { kind: "command", command, messages: result.messages }
+        : { kind: "ignored" };
     }
 
     options.onRunStart?.(prompt);

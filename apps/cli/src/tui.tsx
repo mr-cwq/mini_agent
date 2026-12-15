@@ -128,7 +128,7 @@ export function App({
     createInteractiveSession({ runtime, createProvider }),
   );
   const [entries, setEntries] = useState<TranscriptEntry[]>(() =>
-    transcriptEntriesFromMessages(session.initialMessages()),
+    transcriptEntriesFromMessages(session.context().messages),
   );
   const [snapshot, setSnapshot] = useState<SessionSnapshot>(() =>
     session.snapshot(),
