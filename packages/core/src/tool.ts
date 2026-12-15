@@ -1,18 +1,9 @@
 import type { z } from "zod";
 import { z as zod } from "zod";
-import type {
-  ApprovalPreview,
-  ApprovalResolution,
-  Approver,
-} from "./approval.js";
-import type { ApprovalRuleStore } from "./approval-rules.js";
+import type { ApprovalPreview } from "./approval.js";
 import type { CheckpointOutcome } from "./checkpoint.js";
-import type { Compaction } from "./compaction.js";
-import type { DelegationScheduler } from "./delegation.js";
-import type { AgentEvent } from "./events.js";
+import type { DelegationContext } from "./execution-context.js";
 import type { PermissionPolicy } from "./permissions.js";
-import type { LLMProvider } from "./provider.js";
-import type { SubagentBudget } from "./subagent.js";
 import type { TodoItem, ToolDefinition } from "./types.js";
 
 export interface ToolResult {
@@ -30,40 +21,13 @@ export interface RunCheckpoint {
   createCheckpoint(): Promise<CheckpointOutcome>;
 }
 
-/**
- * The parent run wiring a delegating tool needs to start a subagent through
- * the normal agent loop.
- */
-export interface DelegationHost {
-  provider: LLMProvider;
-  model: string;
-  subagentProvider?: LLMProvider;
-  subagentModel?: string;
-  subagentBudget?: SubagentBudget;
-  permissions: PermissionPolicy;
-  signal: AbortSignal;
-  emit(event: AgentEvent): void;
-  approvalRules?: ApprovalRuleStore;
-  approver?: Approver;
-  onApprovalResolved?: (resolution: ApprovalResolution) => void;
-  checkpoint?: RunCheckpoint;
-  /** Shared by every delegation in the parent run. */
-  delegationScheduler: DelegationScheduler;
-  compaction?: Compaction;
-  maxSteps?: number;
-  maxAttempts?: number;
-  retryBaseDelayMs?: number;
-  temperature?: number;
-  maxOutputTokens?: number;
-}
-
 export interface ToolContext {
   workspaceRoot: string;
   signal: AbortSignal;
   permissions: PermissionPolicy;
   sessionId?: string;
   toolCallId?: string;
-  delegation?: DelegationHost;
+  delegation?: DelegationContext;
 }
 
 interface ToolBase {

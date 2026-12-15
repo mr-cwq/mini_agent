@@ -138,38 +138,40 @@ class CliRunSession implements RunSession {
     let result: AgentRunResult;
     try {
       result = await runAgent(prompt, {
-        provider: this.runtime.provider,
-        model: this.runtime.profile.model,
+        execution: {
+          provider: this.runtime.provider,
+          model: this.runtime.profile.model,
+          permissions: this.runtime.permissions,
+          workspaceRoot: this.runtime.cwd,
+          ...(this.runtime.subagentProvider
+            ? {
+                subagentProvider: this.runtime.subagentProvider,
+                subagentModel: this.runtime.subagentModel,
+              }
+            : {}),
+          maxSteps: this.runtime.config.maxSteps,
+          subagentBudget: this.runtime.config.subagents,
+          approvalRules: this.runtime.approvalRules,
+          checkpoint: this.runtime.checkpoints,
+          ...(this.runtime.compaction
+            ? { compaction: this.runtime.compaction }
+            : {}),
+          ...(view.approver ? { approver: view.approver } : {}),
+          ...(this.runtime.profile.temperature !== undefined
+            ? { temperature: this.runtime.profile.temperature }
+            : {}),
+          ...(this.runtime.profile.maxOutputTokens !== undefined
+            ? { maxOutputTokens: this.runtime.profile.maxOutputTokens }
+            : {}),
+        },
         system:
           view.system ?? this.runtime.initialSystem ?? this.runtime.system,
         tools: createBuiltinTools(),
-        permissions: this.runtime.permissions,
-        workspaceRoot: this.runtime.cwd,
         sessionId: store?.id,
         initialMessages: view.initialMessages,
-        ...(this.runtime.subagentProvider
-          ? {
-              subagentProvider: this.runtime.subagentProvider,
-              subagentModel: this.runtime.subagentModel,
-            }
-          : {}),
         signal: view.signal,
-        maxSteps: this.runtime.config.maxSteps,
-        subagentBudget: this.runtime.config.subagents,
-        approvalRules: this.runtime.approvalRules,
-        checkpoint: this.runtime.checkpoints,
-        ...(this.runtime.compaction
-          ? { compaction: this.runtime.compaction }
-          : {}),
         onCompaction: (event) =>
           this.recordBestEffort(() => store?.recordCompaction(event)),
-        ...(view.approver ? { approver: view.approver } : {}),
-        ...(this.runtime.profile.temperature !== undefined
-          ? { temperature: this.runtime.profile.temperature }
-          : {}),
-        ...(this.runtime.profile.maxOutputTokens !== undefined
-          ? { maxOutputTokens: this.runtime.profile.maxOutputTokens }
-          : {}),
         ...(view.onEvent ? { onEvent: view.onEvent } : {}),
         onMessage: (message) =>
           this.recordBestEffort(() => store?.recordMessage(message)),

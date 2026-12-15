@@ -5,18 +5,16 @@ import {
   type AgentEvent,
   type ApprovalRequest,
   createPermissionPolicy,
+  type DelegationContext,
   DelegationScheduler,
   type LLMProvider,
   type ProviderEvent,
   type ProviderRequest,
+  type RunExecutionContext,
 } from "@mini-agent/core";
 import { FakeProvider } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  type DelegationContext,
-  type DelegationRequest,
-  runDelegation,
-} from "./delegation.js";
+import { type DelegationRequest, runDelegation } from "./delegation.js";
 
 /**
  * Measures child runs that overlap. Read-only and implementer delegations use
@@ -96,7 +94,7 @@ interface TestHost {
 
 function host(
   provider: LLMProvider,
-  overrides: Partial<DelegationContext["host"]> = {},
+  overrides: Partial<RunExecutionContext> = {},
 ): TestHost {
   const events: AgentEvent[] = [];
   const controller = new AbortController();
@@ -104,15 +102,16 @@ function host(
     events,
     controller,
     context: {
-      host: {
+      execution: {
         provider,
         model: "test-model",
         permissions: createPermissionPolicy("plan"),
-        signal: controller.signal,
-        emit: (event) => events.push(event),
-        delegationScheduler: new DelegationScheduler(),
+        workspaceRoot: workspace,
         ...overrides,
       },
+      signal: controller.signal,
+      emit: (event) => events.push(event),
+      scheduler: new DelegationScheduler(),
     },
   };
 }
@@ -123,7 +122,6 @@ function request(
   return {
     type: "explore",
     prompt: "Find the needle.",
-    workspaceRoot: workspace,
     sessionId: "session_1",
     toolCallId: "call_task",
     ...overrides,

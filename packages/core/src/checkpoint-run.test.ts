@@ -7,9 +7,51 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CheckpointOutcome } from "./checkpoint.js";
 import { CheckpointError } from "./checkpoint.js";
 import type { AgentEvent } from "./events.js";
-import { runAgent } from "./loop.js";
+import type { RunExecutionContext } from "./execution-context.js";
+import { type AgentOptions, runAgent as runAgentCore } from "./loop.js";
 import { createPermissionPolicy } from "./permissions.js";
 import { SessionStore } from "./session.js";
+
+type FlatAgentOptions = RunExecutionContext & Omit<AgentOptions, "execution">;
+
+/** Lets each case keep one flat options literal. */
+function runAgent(
+  prompt: string,
+  options: FlatAgentOptions,
+): ReturnType<typeof runAgentCore> {
+  const {
+    tools,
+    sessionId,
+    initialMessages,
+    system,
+    signal,
+    onEvent,
+    onMessage,
+    onUsage,
+    onTodoUpdated,
+    approvalAttribution,
+    onApprovalResolved,
+    onCheckpointCreated,
+    onCompaction,
+    ...execution
+  } = options;
+  return runAgentCore(prompt, {
+    execution,
+    tools,
+    sessionId,
+    initialMessages,
+    system,
+    signal,
+    onEvent,
+    onMessage,
+    onUsage,
+    onTodoUpdated,
+    approvalAttribution,
+    onApprovalResolved,
+    onCheckpointCreated,
+    onCompaction,
+  });
+}
 
 let workspace: string;
 

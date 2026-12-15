@@ -61,6 +61,20 @@ that change interfaces or protocols; the remaining slices preserve behavior.
   `SessionStore` is the append handle and does not parse.
 - The on-disk format is unchanged.
 
+### Run execution context
+
+- `RunExecutionContext` holds the configuration and dependencies a parent Run
+  and every delegated child Run share: provider and model selection, subagent
+  provider/model and budget, permissions, workspace root, approval rules and
+  approver, checkpoint, compaction, retry policy, step and output limits, and
+  temperature.
+- `AgentOptions` composes that context with the values that belong to one Run
+  alone: tools, signal, session id, initial messages, system prompt, callbacks,
+  and approval attribution.
+- The Delegation runner builds a child Run from the same execution context,
+  adding only the child signal and per-delegation attribution. The mirrored
+  delegation host is removed, so adding a Run dependency changes one interface.
+
 ### Workspace walker
 
 - One workspace walker owns fixed and `.gitignore` matching, sorted traversal,

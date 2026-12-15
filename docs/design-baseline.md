@@ -91,7 +91,11 @@ packages/tools           -> @mini-agent/tools: built-in tools
 - The orchestrator spawns subagents through the `task` tool. Its input is
   `{ type, prompt }`; relevant paths go in the prompt, and budgets come from
   configuration rather than the model.
-- Subagents get a fresh context and a filtered tool set.
+- Subagents get a fresh context and a filtered tool set. The orchestrator and
+  every delegated child Run take one Run execution context for provider and
+  model selection, budgets, permissions, approvals, checkpoint, compaction,
+  and limits; per-run values (signal, tools, session, system prompt, callbacks,
+  and approval attribution) sit beside it.
 - Built-in types: `explore`, `reviewer`, `planner` (read-only), `implementer` (writable).
 - `explore`, `reviewer`, and `planner` get `read_file`, `list_dir`, `glob`,
   `grep`, and `repo_map`. `implementer` gets the read-only tools plus

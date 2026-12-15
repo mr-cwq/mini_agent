@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { ApprovalRequest } from "./approval.js";
 import { Compaction, type CompactionSummary } from "./compaction.js";
 import type { AgentEvent } from "./events.js";
+import type { RunExecutionContext } from "./execution-context.js";
 import { type AgentOptions, runAgent } from "./loop.js";
 import {
   createPermissionPolicy,
@@ -50,20 +51,66 @@ const explodeTool: Tool = {
   },
 };
 
+type OptionOverrides = Partial<RunExecutionContext> &
+  Pick<
+    Partial<AgentOptions>,
+    | "tools"
+    | "initialMessages"
+    | "system"
+    | "signal"
+    | "onEvent"
+    | "onMessage"
+    | "onUsage"
+    | "onTodoUpdated"
+    | "approvalAttribution"
+    | "onApprovalResolved"
+    | "onCheckpointCreated"
+    | "onCompaction"
+  >;
+
 function makeOptions(
   provider: FakeProvider,
   tools: Tool[],
-  overrides: Partial<AgentOptions> = {},
+  overrides: OptionOverrides = {},
 ): AgentOptions {
+  const {
+    tools: overrideTools,
+    initialMessages,
+    system,
+    signal,
+    onEvent,
+    onMessage,
+    onUsage,
+    onTodoUpdated,
+    approvalAttribution,
+    onApprovalResolved,
+    onCheckpointCreated,
+    onCompaction,
+    ...executionOverrides
+  } = overrides;
+
   return {
-    provider,
-    model: "test-model",
-    tools,
-    permissions: createPermissionPolicy("plan"),
-    workspaceRoot: process.cwd(),
-    maxAttempts: 3,
-    retryBaseDelayMs: 0,
-    ...overrides,
+    execution: {
+      provider,
+      model: "test-model",
+      permissions: createPermissionPolicy("plan"),
+      workspaceRoot: process.cwd(),
+      maxAttempts: 3,
+      retryBaseDelayMs: 0,
+      ...executionOverrides,
+    },
+    tools: overrideTools ?? tools,
+    initialMessages,
+    system,
+    signal,
+    onEvent,
+    onMessage,
+    onUsage,
+    onTodoUpdated,
+    approvalAttribution,
+    onApprovalResolved,
+    onCheckpointCreated,
+    onCompaction,
   };
 }
 
