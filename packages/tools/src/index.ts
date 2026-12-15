@@ -1,3 +1,4 @@
+export * from "./delegation.js";
 export * from "./edit-file.js";
 export * from "./glob.js";
 export * from "./grep.js";

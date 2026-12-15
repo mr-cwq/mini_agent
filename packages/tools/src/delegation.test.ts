@@ -1,0 +1,469 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import {
+  type AgentEvent,
+  type ApprovalRequest,
+  createPermissionPolicy,
+  DelegationScheduler,
+  type LLMProvider,
+  type ProviderEvent,
+  type ProviderRequest,
+} from "@mini-agent/core";
+import { FakeProvider } from "@mini-agent/providers";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  type DelegationContext,
+  type DelegationRequest,
+  runDelegation,
+} from "./delegation.js";
+
+/**
+ * Measures child runs that overlap. Read-only and implementer delegations use
+ * different tool sets, so the requested tools identify the delegation kind.
+ */
+class ConcurrencyProbe implements LLMProvider {
+  readonly name = "concurrency-probe";
+  maxReadOnly = 0;
+  maxImplementer = 0;
+  overlap = false;
+  private activeReadOnly = 0;
+  private activeImplementer = 0;
+
+  constructor(private readonly inner: LLMProvider) {}
+
+  stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
+    const kind = request.tools.some((tool) => tool.name === "write_file")
+      ? "implementer"
+      : "read-only";
+    return this.probe(kind, request);
+  }
+
+  private async *probe(
+    kind: "read-only" | "implementer",
+    request: ProviderRequest,
+  ): AsyncIterable<ProviderEvent> {
+    if (kind === "implementer") {
+      if (this.activeReadOnly > 0 || this.activeImplementer > 0) {
+        this.overlap = true;
+      }
+      this.activeImplementer += 1;
+      this.maxImplementer = Math.max(
+        this.maxImplementer,
+        this.activeImplementer,
+      );
+    } else {
+      if (this.activeImplementer > 0) {
+        this.overlap = true;
+      }
+      this.activeReadOnly += 1;
+      this.maxReadOnly = Math.max(this.maxReadOnly, this.activeReadOnly);
+    }
+
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      yield* this.inner.stream(request);
+    } finally {
+      if (kind === "implementer") {
+        this.activeImplementer -= 1;
+      } else {
+        this.activeReadOnly -= 1;
+      }
+    }
+  }
+}
+
+let workspace: string;
+
+beforeEach(async () => {
+  workspace = await mkdtemp(path.join(tmpdir(), "mini-agent-delegation-"));
+  await mkdir(path.join(workspace, "src"));
+  await writeFile(
+    path.join(workspace, "src", "a.ts"),
+    "export const needle = 1;\n",
+  );
+});
+
+afterEach(async () => {
+  await rm(workspace, { recursive: true, force: true });
+});
+
+interface TestHost {
+  context: DelegationContext;
+  events: AgentEvent[];
+  controller: AbortController;
+}
+
+function host(
+  provider: LLMProvider,
+  overrides: Partial<DelegationContext["host"]> = {},
+): TestHost {
+  const events: AgentEvent[] = [];
+  const controller = new AbortController();
+  return {
+    events,
+    controller,
+    context: {
+      host: {
+        provider,
+        model: "test-model",
+        permissions: createPermissionPolicy("plan"),
+        signal: controller.signal,
+        emit: (event) => events.push(event),
+        delegationScheduler: new DelegationScheduler(),
+        ...overrides,
+      },
+    },
+  };
+}
+
+function request(
+  overrides: Partial<DelegationRequest> = {},
+): DelegationRequest {
+  return {
+    type: "explore",
+    prompt: "Find the needle.",
+    workspaceRoot: workspace,
+    sessionId: "session_1",
+    toolCallId: "call_task",
+    ...overrides,
+  };
+}
+
+async function readTranscript(
+  sessionId: string,
+  toolCallId: string,
+): Promise<Array<Record<string, unknown>>> {
+  const filePath = path.join(
+    workspace,
+    ".mini-agent",
+    "subagents",
+    sessionId,
+    `${toolCallId}.jsonl`,
+  );
+  const content = await readFile(filePath, "utf8");
+  return content
+    .trim()
+    .split(/\r?\n/)
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+function submitTurn(
+  summary = "Found the needle.",
+  findings = ["src/a.ts contains the needle"],
+) {
+  return {
+    toolCalls: [
+      {
+        id: "call_submit",
+        name: "submit_result",
+        arguments: { summary, findings },
+      },
+    ],
+  };
+}
+
+describe("runDelegation", () => {
+  it("runs a subagent and returns a completed envelope with its transcript", async () => {
+    const provider = new FakeProvider([submitTurn()]);
+    const test = host(provider);
+
+    const envelope = await runDelegation(request(), test.context);
+
+    expect(envelope).toEqual({
+      status: "completed",
+      summary: "Found the needle.",
+      findings: ["src/a.ts contains the needle"],
+      transcriptPath: ".mini-agent/subagents/session_1/call_task.jsonl",
+    });
+
+    // Fresh context and the fixed read-only tool set plus the result tool.
+    expect(provider.requests).toHaveLength(1);
+    expect(provider.requests[0]?.messages).toEqual([
+      { role: "user", parts: [{ type: "text", text: "Find the needle." }] },
+    ]);
+    const toolNames = provider.requests[0]?.tools
+      .map((tool) => tool.name)
+      .sort();
+    expect(toolNames).toEqual([
+      "glob",
+      "grep",
+      "list_dir",
+      "read_file",
+      "repo_map",
+      "submit_result",
+    ]);
+
+    // Start, prompt, usage, assistant call, tool result, result envelope.
+    const transcript = await readTranscript("session_1", "call_task");
+    expect(transcript.map((record) => record.type)).toEqual([
+      "subagent_start",
+      "message",
+      "usage",
+      "message",
+      "message",
+      "subagent_result",
+    ]);
+    expect(transcript[0]).toMatchObject({
+      type: "subagent_start",
+      subagentType: "explore",
+      sessionId: "session_1",
+      toolCallId: "call_task",
+      prompt: "Find the needle.",
+    });
+    expect(transcript.at(-1)).toMatchObject({
+      type: "subagent_result",
+      result: {
+        status: "completed",
+        summary: "Found the needle.",
+      },
+    });
+
+    const phases = test.events
+      .filter((event) => event.type === "subagent_event")
+      .map((event) => event.phase);
+    expect(phases).toContain("started");
+    expect(phases).toContain("completed");
+  });
+
+  it("reminds once when a subagent never submits, then returns an error", async () => {
+    const provider = new FakeProvider([
+      { text: "I found nothing." },
+      { text: "Still nothing to report." },
+    ]);
+    const test = host(provider);
+
+    const envelope = await runDelegation(
+      request({ prompt: "Look around." }),
+      test.context,
+    );
+
+    expect(envelope).toMatchObject({
+      status: "error",
+      transcriptPath: ".mini-agent/subagents/session_1/call_task.jsonl",
+    });
+    expect(envelope.status === "error" ? envelope.error : "").toContain(
+      "submit_result",
+    );
+    expect(provider.requests).toHaveLength(2);
+
+    const reminderMessages = provider.requests[1]?.messages ?? [];
+    const reminder = reminderMessages.at(-1);
+    expect(reminder?.role).toBe("user");
+    expect(reminder?.parts[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("submit_result"),
+    });
+
+    const transcript = await readTranscript("session_1", "call_task");
+    expect(transcript.at(-1)).toMatchObject({
+      type: "subagent_result",
+      result: { status: "error" },
+    });
+  });
+
+  it("returns a budget_exceeded envelope with the partial result", async () => {
+    const provider = new FakeProvider([
+      {
+        text: "Partial finding before the budget ran out.",
+        usage: { inputTokens: 90, outputTokens: 60, totalTokens: 150 },
+      },
+    ]);
+    const test = host(provider, {
+      subagentBudget: { maxTokens: 100, timeoutMs: 10_000 },
+    });
+
+    const envelope = await runDelegation(
+      request({ prompt: "Look around." }),
+      test.context,
+    );
+
+    expect(envelope).toMatchObject({
+      status: "budget_exceeded",
+      summary: "Partial finding before the budget ran out.",
+      findings: [],
+      transcriptPath: ".mini-agent/subagents/session_1/call_task.jsonl",
+    });
+    expect(provider.requests).toHaveLength(1);
+
+    const transcript = await readTranscript("session_1", "call_task");
+    expect(transcript.some((record) => record.type === "usage")).toBe(true);
+    expect(transcript.at(-1)).toMatchObject({
+      type: "subagent_result",
+      result: { status: "budget_exceeded" },
+    });
+  });
+
+  it("returns a cancelled envelope when the parent run aborts the child", async () => {
+    const provider = new FakeProvider([
+      { text: "This response should be cancelled.", delayMs: 5_000 },
+    ]);
+    const test = host(provider);
+    const timer = setTimeout(
+      () => test.controller.abort(new Error("parent cancelled")),
+      20,
+    );
+
+    try {
+      const envelope = await runDelegation(
+        request({ prompt: "Look around." }),
+        test.context,
+      );
+
+      expect(envelope).toMatchObject({
+        status: "cancelled",
+        transcriptPath: ".mini-agent/subagents/session_1/call_task.jsonl",
+      });
+      expect(envelope.status === "cancelled" ? envelope.error : "").toContain(
+        "cancel",
+      );
+
+      const transcript = await readTranscript("session_1", "call_task");
+      expect(transcript.at(-1)).toMatchObject({
+        type: "subagent_result",
+        result: { status: "cancelled" },
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  it("returns an error envelope when the subagent throws", async () => {
+    const provider = new FakeProvider([
+      { error: { message: "subagent exploded", retryable: false } },
+    ]);
+    const test = host(provider);
+
+    const envelope = await runDelegation(
+      request({ prompt: "Look around." }),
+      test.context,
+    );
+
+    expect(envelope).toMatchObject({
+      status: "error",
+      transcriptPath: ".mini-agent/subagents/session_1/call_task.jsonl",
+    });
+    expect(envelope.status === "error" ? envelope.error : "").toContain(
+      "subagent exploded",
+    );
+  });
+
+  it("writes no transcript when the parent has no session", async () => {
+    const provider = new FakeProvider([submitTurn()]);
+    const test = host(provider);
+
+    const envelope = await runDelegation(
+      request({ sessionId: undefined }),
+      test.context,
+    );
+
+    expect(envelope).toMatchObject({ status: "completed" });
+    expect(envelope.transcriptPath).toBeUndefined();
+  });
+
+  it("attributes approvals to the subagent type and task call", async () => {
+    const provider = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_write",
+            name: "write_file",
+            arguments: { path: "src/b.ts", content: "export const b = 2;\n" },
+          },
+        ],
+      },
+      submitTurn("Wrote src/b.ts.", ["src/b.ts now exports b"]),
+    ]);
+    const approvals: ApprovalRequest[] = [];
+    const test = host(provider, {
+      permissions: createPermissionPolicy("ask"),
+      approver: {
+        async request(approval) {
+          approvals.push(approval);
+          return { scope: "once" };
+        },
+      },
+    });
+
+    const envelope = await runDelegation(
+      request({ type: "implementer", prompt: "Write src/b.ts." }),
+      test.context,
+    );
+
+    expect(envelope.status).toBe("completed");
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]).toMatchObject({
+      toolName: "write_file",
+      subagent: { type: "implementer", taskCallId: "call_task" },
+    });
+    await expect(
+      readFile(path.join(workspace, "src", "b.ts"), "utf8"),
+    ).resolves.toBe("export const b = 2;\n");
+  });
+
+  it("limits concurrent read-only delegations through the shared scheduler", async () => {
+    const provider = new ConcurrencyProbe(
+      new FakeProvider(Array.from({ length: 4 }, () => submitTurn())),
+    );
+    const test = host(provider);
+
+    const envelopes = await Promise.all(
+      Array.from({ length: 4 }, (_, index) =>
+        runDelegation(
+          request({
+            prompt: `Find ${index}.`,
+            toolCallId: `call_task_${index}`,
+          }),
+          test.context,
+        ),
+      ),
+    );
+
+    expect(envelopes.map((envelope) => envelope.status)).toEqual([
+      "completed",
+      "completed",
+      "completed",
+      "completed",
+    ]);
+    expect(provider.maxReadOnly).toBe(3);
+  });
+
+  it("runs implementer delegations exclusively through the shared scheduler", async () => {
+    const provider = new ConcurrencyProbe(
+      new FakeProvider(Array.from({ length: 3 }, () => submitTurn())),
+    );
+    const test = host(provider);
+
+    const envelopes = await Promise.all([
+      runDelegation(
+        request({ toolCallId: "call_read_only", prompt: "Find something." }),
+        test.context,
+      ),
+      runDelegation(
+        request({
+          type: "implementer",
+          toolCallId: "call_impl_1",
+          prompt: "Change one thing.",
+        }),
+        test.context,
+      ),
+      runDelegation(
+        request({
+          type: "implementer",
+          toolCallId: "call_impl_2",
+          prompt: "Change another thing.",
+        }),
+        test.context,
+      ),
+    ]);
+
+    expect(envelopes.map((envelope) => envelope.status)).toEqual([
+      "completed",
+      "completed",
+      "completed",
+    ]);
+    expect(provider.maxImplementer).toBe(1);
+    expect(provider.overlap).toBe(false);
+  });
+});
