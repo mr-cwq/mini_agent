@@ -10,6 +10,7 @@ import {
   CheckpointManager,
   ConfigError,
   countInProgress,
+  describeApprovalAttribution,
   describeApprovalPreview,
   errorMessage,
 } from "@mini-agent/core";
@@ -407,8 +408,9 @@ function createTerminalApprover(signal: AbortSignal): Approver | undefined {
       });
 
       try {
+        const attribution = describeApprovalAttribution(request);
         process.stderr.write(
-          `\n[approval] ${request.toolName}\n${describeApprovalPreview(request)}\n`,
+          `\n[approval] ${request.toolName}${attribution ? ` (${attribution})` : ""}\n${describeApprovalPreview(request)}\n`,
         );
         const answer = (
           await readline.question(

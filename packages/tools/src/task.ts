@@ -16,6 +16,7 @@ import {
   type Usage,
 } from "@mini-agent/core";
 import { z } from "zod";
+import { createImplementerTools } from "./implementer.js";
 import { createReadOnlyTools } from "./read-only.js";
 import { createSubmitResultTool } from "./submit-result.js";
 
@@ -23,7 +24,7 @@ const schema = z.object({
   type: z
     .enum(SUBAGENT_TYPES)
     .describe(
-      "The read-only subagent type: explore to search, reviewer to inspect code or changes for defects, or planner to produce an implementation plan.",
+      "The subagent type: explore to search, reviewer to inspect code or changes for defects, planner to produce an implementation plan, or implementer to carry out bounded changes.",
     ),
   prompt: z
     .string()
@@ -40,7 +41,7 @@ const REMINDER_PROMPT =
 export const taskTool: Tool = {
   name: "task",
   description:
-    "Delegate a bounded read-only task to a subagent with a fresh context: explore to search, reviewer to inspect code or changes for defects, or planner to produce an implementation plan. Use it to keep large investigations, reviews, or plans out of your context. The subagent must call submit_result; the tool returns its structured result and transcript path.",
+    "Delegate a bounded task to a subagent with a fresh context: explore to search, reviewer to inspect code or changes for defects, planner to produce an implementation plan, or implementer to carry out bounded changes. Read-only subagents run in parallel; implementers run exclusively. The subagent must call submit_result; the tool returns its structured result and transcript path.",
   schema,
   readOnly: true,
   async execute(args, context) {
@@ -85,228 +86,244 @@ export const taskTool: Tool = {
       });
     };
 
-    emitProgress("started", parsed.prompt);
+    const executeDelegation = async () => {
+      emitProgress("started", parsed.prompt);
 
-    const maxTokens =
-      host.subagentBudget?.maxTokens ?? DEFAULT_SUBAGENT_MAX_TOKENS;
-    const timeoutMs =
-      host.subagentBudget?.timeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS;
-    const startedAt = Date.now();
-    const controller = new AbortController();
-    const recordedMessages: Message[] = [];
-    const budget: { kind?: SubagentBudgetKind; usage: Usage } = {
-      usage: emptyUsage(),
-    };
+      const maxTokens =
+        host.subagentBudget?.maxTokens ?? DEFAULT_SUBAGENT_MAX_TOKENS;
+      const timeoutMs =
+        host.subagentBudget?.timeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS;
+      const startedAt = Date.now();
+      const controller = new AbortController();
+      const recordedMessages: Message[] = [];
+      const budget: { kind?: SubagentBudgetKind; usage: Usage } = {
+        usage: emptyUsage(),
+      };
 
-    const abortForBudget = (kind: SubagentBudgetKind): void => {
-      if (budget.kind !== undefined) {
-        return;
-      }
-      budget.kind = kind;
-      controller.abort(new Error(`Subagent ${kind} budget exceeded.`));
-    };
-    const onParentAbort = (): void => controller.abort(host.signal.reason);
-    host.signal.addEventListener("abort", onParentAbort, { once: true });
-    if (host.signal.aborted) {
-      onParentAbort();
-    }
-    const timer = setTimeout(() => abortForBudget("time"), timeoutMs);
-
-    const recordUsage = (usage: Usage): void => {
-      budget.usage = addUsage(budget.usage, usage);
-      if (transcript) {
-        void transcript.recordUsage(usage);
-      }
-      if (budget.kind !== undefined || host.signal.aborted) {
-        return;
-      }
-      if (Date.now() - startedAt >= timeoutMs) {
-        abortForBudget("time");
-      } else if (budget.usage.totalTokens >= maxTokens) {
-        abortForBudget("tokens");
-      }
-    };
-
-    const partialResult = (): { summary: string; findings: string[] } => {
-      const texts: string[] = [];
-      for (const message of recordedMessages) {
-        if (message.role !== "assistant") {
-          continue;
+      const abortForBudget = (kind: SubagentBudgetKind): void => {
+        if (budget.kind !== undefined) {
+          return;
         }
-        for (const part of message.parts) {
-          const text = part.type === "text" ? part.text.trim() : "";
-          if (text !== "") {
-            texts.push(text);
+        budget.kind = kind;
+        controller.abort(new Error(`Subagent ${kind} budget exceeded.`));
+      };
+      const onParentAbort = (): void => controller.abort(host.signal.reason);
+      host.signal.addEventListener("abort", onParentAbort, { once: true });
+      if (host.signal.aborted) {
+        onParentAbort();
+      }
+      const timer = setTimeout(() => abortForBudget("time"), timeoutMs);
+
+      const recordUsage = (usage: Usage): void => {
+        budget.usage = addUsage(budget.usage, usage);
+        if (transcript) {
+          void transcript.recordUsage(usage);
+        }
+        if (budget.kind !== undefined || host.signal.aborted) {
+          return;
+        }
+        if (Date.now() - startedAt >= timeoutMs) {
+          abortForBudget("time");
+        } else if (budget.usage.totalTokens >= maxTokens) {
+          abortForBudget("tokens");
+        }
+      };
+
+      const partialResult = (): { summary: string; findings: string[] } => {
+        const texts: string[] = [];
+        for (const message of recordedMessages) {
+          if (message.role !== "assistant") {
+            continue;
+          }
+          for (const part of message.parts) {
+            const text = part.type === "text" ? part.text.trim() : "";
+            if (text !== "") {
+              texts.push(text);
+            }
           }
         }
-      }
-      const kind = budget.kind ?? "time";
-      const summary =
-        texts.at(-1) ??
-        `Subagent exceeded its ${kind === "tokens" ? "token" : "time"} budget before submitting a result.`;
-      return { summary, findings: texts.slice(0, -1) };
-    };
+        const kind = budget.kind ?? "time";
+        const summary =
+          texts.at(-1) ??
+          `Subagent exceeded its ${kind === "tokens" ? "token" : "time"} budget before submitting a result.`;
+        return { summary, findings: texts.slice(0, -1) };
+      };
 
-    const budgetEnvelope = (): SubagentTaskResult => {
-      const partial = partialResult();
-      return {
-        status: "budget_exceeded",
-        summary: partial.summary,
-        findings: partial.findings,
+      const budgetEnvelope = (): SubagentTaskResult => {
+        const partial = partialResult();
+        return {
+          status: "budget_exceeded",
+          summary: partial.summary,
+          findings: partial.findings,
+          ...(transcriptPath !== undefined ? { transcriptPath } : {}),
+        };
+      };
+
+      const cancelledEnvelope = (): SubagentTaskResult => ({
+        status: "cancelled",
+        error: "Subagent cancelled because the parent run was cancelled.",
         ...(transcriptPath !== undefined ? { transcriptPath } : {}),
-      };
-    };
-
-    const cancelledEnvelope = (): SubagentTaskResult => ({
-      status: "cancelled",
-      error: "Subagent cancelled because the parent run was cancelled.",
-      ...(transcriptPath !== undefined ? { transcriptPath } : {}),
-    });
-
-    const errorEnvelope = (error: unknown): SubagentTaskResult => ({
-      status: "error",
-      error: `Subagent failed: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-      ...(transcriptPath !== undefined ? { transcriptPath } : {}),
-    });
-
-    const finish = async (envelope: SubagentTaskResult) => {
-      if (transcript) {
-        await transcript.recordResult(envelope);
-        await transcript.flush();
-      }
-      emitProgress(
-        envelope.status === "completed" ? "completed" : "error",
-        envelope.status === "completed"
-          ? envelope.summary
-          : envelope.status === "budget_exceeded"
-            ? `Subagent ${budget.kind ?? "resource"} budget exceeded.`
-            : envelope.error,
-      );
-      return {
-        content: JSON.stringify(envelope),
-        ...(envelope.status === "completed" ? {} : { isError: true }),
-      };
-    };
-
-    try {
-      const system = await buildSubagentPrompt(parsed.type, {
-        workspaceRoot: context.workspaceRoot,
-        permissionMode: host.permissions.mode,
       });
 
-      const runChild = (
-        prompt: string,
-        initialMessages?: Message[],
-        maxSteps?: number,
-      ) =>
-        runAgent(prompt, {
-          provider: host.subagentProvider ?? host.provider,
-          model: host.subagentModel ?? host.model,
-          system,
-          tools: [
-            ...createReadOnlyTools(),
-            createSubmitResultTool((result) => {
-              submission.result = result;
-            }),
-          ],
-          permissions: host.permissions,
+      const errorEnvelope = (error: unknown): SubagentTaskResult => ({
+        status: "error",
+        error: `Subagent failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        ...(transcriptPath !== undefined ? { transcriptPath } : {}),
+      });
+
+      const finish = async (envelope: SubagentTaskResult) => {
+        if (transcript) {
+          await transcript.recordResult(envelope);
+          await transcript.flush();
+        }
+        emitProgress(
+          envelope.status === "completed" ? "completed" : "error",
+          envelope.status === "completed"
+            ? envelope.summary
+            : envelope.status === "budget_exceeded"
+              ? `Subagent ${budget.kind ?? "resource"} budget exceeded.`
+              : envelope.error,
+        );
+        return {
+          content: JSON.stringify(envelope),
+          ...(envelope.status === "completed" ? {} : { isError: true }),
+        };
+      };
+
+      try {
+        const system = await buildSubagentPrompt(parsed.type, {
           workspaceRoot: context.workspaceRoot,
-          sessionId,
-          signal: controller.signal,
-          ...(initialMessages !== undefined ? { initialMessages } : {}),
-          ...(maxSteps !== undefined
-            ? { maxSteps }
-            : host.maxSteps !== undefined
-              ? { maxSteps: host.maxSteps }
-              : {}),
-          ...(host.approvalRules ? { approvalRules: host.approvalRules } : {}),
-          ...(host.approver ? { approver: host.approver } : {}),
-          ...(host.checkpoint ? { checkpoint: host.checkpoint } : {}),
-          ...(host.compaction ? { compaction: host.compaction } : {}),
-          ...(host.maxAttempts !== undefined
-            ? { maxAttempts: host.maxAttempts }
-            : {}),
-          ...(host.retryBaseDelayMs !== undefined
-            ? { retryBaseDelayMs: host.retryBaseDelayMs }
-            : {}),
-          ...(host.temperature !== undefined
-            ? { temperature: host.temperature }
-            : {}),
-          ...(host.maxOutputTokens !== undefined
-            ? { maxOutputTokens: host.maxOutputTokens }
-            : {}),
-          onEvent: (event) => {
-            if (event.type === "tool_call_start") {
-              emitProgress("tool_call", `▸ ${event.name}`);
-            } else if (event.type === "error") {
-              emitProgress("error", event.error.message);
-            }
-          },
-          onMessage: (message) => {
-            recordedMessages.push(message);
-            if (transcript) {
-              void transcript.recordMessage(message);
-            }
-          },
-          onUsage: recordUsage,
+          permissionMode: host.permissions.mode,
         });
 
-      let result = await runChild(parsed.prompt);
-
-      if (
-        submission.result === undefined &&
-        !host.signal.aborted &&
-        budget.kind === undefined
-      ) {
-        if (result.reason === "cancelled") {
-          return await finish(
-            errorEnvelope(
-              new Error(
-                "Subagent run was cancelled before submitting a result.",
-              ),
-            ),
-          );
-        }
-        result = await runChild(REMINDER_PROMPT, result.messages, 1);
-      }
-
-      const envelope: SubagentTaskResult = host.signal.aborted
-        ? cancelledEnvelope()
-        : budget.kind !== undefined
-          ? budgetEnvelope()
-          : submission.result !== undefined
-            ? {
-                status: "completed",
-                ...submission.result,
-                ...(transcriptPath !== undefined ? { transcriptPath } : {}),
+        const runChild = (
+          prompt: string,
+          initialMessages?: Message[],
+          maxSteps?: number,
+        ) =>
+          runAgent(prompt, {
+            provider: host.subagentProvider ?? host.provider,
+            model: host.subagentModel ?? host.model,
+            system,
+            tools: [
+              ...(parsed.type === "implementer"
+                ? createImplementerTools()
+                : createReadOnlyTools()),
+              createSubmitResultTool((result) => {
+                submission.result = result;
+              }),
+            ],
+            approvalAttribution: {
+              type: parsed.type,
+              taskCallId: toolCallId,
+            },
+            permissions: host.permissions,
+            workspaceRoot: context.workspaceRoot,
+            sessionId,
+            signal: controller.signal,
+            ...(initialMessages !== undefined ? { initialMessages } : {}),
+            ...(maxSteps !== undefined
+              ? { maxSteps }
+              : host.maxSteps !== undefined
+                ? { maxSteps: host.maxSteps }
+                : {}),
+            ...(host.approvalRules
+              ? { approvalRules: host.approvalRules }
+              : {}),
+            ...(host.approver ? { approver: host.approver } : {}),
+            ...(host.checkpoint ? { checkpoint: host.checkpoint } : {}),
+            ...(host.compaction ? { compaction: host.compaction } : {}),
+            ...(host.maxAttempts !== undefined
+              ? { maxAttempts: host.maxAttempts }
+              : {}),
+            ...(host.retryBaseDelayMs !== undefined
+              ? { retryBaseDelayMs: host.retryBaseDelayMs }
+              : {}),
+            ...(host.temperature !== undefined
+              ? { temperature: host.temperature }
+              : {}),
+            ...(host.maxOutputTokens !== undefined
+              ? { maxOutputTokens: host.maxOutputTokens }
+              : {}),
+            onEvent: (event) => {
+              if (event.type === "tool_call_start") {
+                emitProgress("tool_call", `▸ ${event.name}`);
+              } else if (event.type === "error") {
+                emitProgress("error", event.error.message);
               }
-            : result.reason === "cancelled"
+            },
+            onMessage: (message) => {
+              recordedMessages.push(message);
+              if (transcript) {
+                void transcript.recordMessage(message);
+              }
+            },
+            onUsage: recordUsage,
+          });
+
+        let result = await runChild(parsed.prompt);
+
+        if (
+          submission.result === undefined &&
+          !host.signal.aborted &&
+          budget.kind === undefined
+        ) {
+          if (result.reason === "cancelled") {
+            return await finish(
+              errorEnvelope(
+                new Error(
+                  "Subagent run was cancelled before submitting a result.",
+                ),
+              ),
+            );
+          }
+          result = await runChild(REMINDER_PROMPT, result.messages, 1);
+        }
+
+        const envelope: SubagentTaskResult = host.signal.aborted
+          ? cancelledEnvelope()
+          : budget.kind !== undefined
+            ? budgetEnvelope()
+            : submission.result !== undefined
               ? {
-                  status: "error",
-                  error:
-                    "Subagent run was cancelled before submitting a result.",
+                  status: "completed",
+                  ...submission.result,
                   ...(transcriptPath !== undefined ? { transcriptPath } : {}),
                 }
-              : {
-                  status: "error",
-                  error: "Subagent finished without calling submit_result.",
-                  ...(transcriptPath !== undefined ? { transcriptPath } : {}),
-                };
+              : result.reason === "cancelled"
+                ? {
+                    status: "error",
+                    error:
+                      "Subagent run was cancelled before submitting a result.",
+                    ...(transcriptPath !== undefined ? { transcriptPath } : {}),
+                  }
+                : {
+                    status: "error",
+                    error: "Subagent finished without calling submit_result.",
+                    ...(transcriptPath !== undefined ? { transcriptPath } : {}),
+                  };
 
-      return await finish(envelope);
-    } catch (error) {
-      const envelope: SubagentTaskResult = host.signal.aborted
-        ? cancelledEnvelope()
-        : budget.kind !== undefined
-          ? budgetEnvelope()
-          : errorEnvelope(error);
-      return await finish(envelope);
-    } finally {
-      clearTimeout(timer);
-      host.signal.removeEventListener("abort", onParentAbort);
-    }
+        return await finish(envelope);
+      } catch (error) {
+        const envelope: SubagentTaskResult = host.signal.aborted
+          ? cancelledEnvelope()
+          : budget.kind !== undefined
+            ? budgetEnvelope()
+            : errorEnvelope(error);
+        return await finish(envelope);
+      } finally {
+        clearTimeout(timer);
+        host.signal.removeEventListener("abort", onParentAbort);
+      }
+    };
+
+    const kind: "read-only" | "exclusive" =
+      parsed.type === "implementer" ? "exclusive" : "read-only";
+    return host.delegationScheduler
+      ? await host.delegationScheduler.run(kind, executeDelegation, host.signal)
+      : await executeDelegation();
   },
 };
 

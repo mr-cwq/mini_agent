@@ -2,10 +2,10 @@
 
 - Status: accepted
 - Date: 2026-12-14
-- Implementation: the task contract, the read-only `explore`, `reviewer`, and
-  `planner` types, budgets, cancellation, failure envelopes, and the
-  missing-result reminder ship in #17, #18, and #19. `implementer` remains
-  future work.
+- Implementation: the task contract, all four subagent types, budgets,
+  cancellation, failure envelopes, the missing-result reminder, delegation
+  concurrency, attributed approvals, and the shared checkpoint ship in #17,
+  #18, #19, and #20.
 
 ## Context
 
@@ -31,6 +31,9 @@ and failures hard to diagnose.
     `repo_map`.
   - `implementer`: the read-only tools plus `write_file`, `edit_file`, `shell`.
   - No subagent gets `todo_write` or `task`.
+- Read-only delegations run concurrently, up to three. Implementer delegations
+  run exclusively: they wait for active read-only work and block new read-only
+  work until they finish. The queue is FIFO, so implementers cannot be starved.
 - A subagent finishes by calling `submit_result` with
   `{ summary, findings[], files_touched?, next_steps? }`. The result is
   validated against a schema. If the subagent ends without calling it, it is
@@ -42,7 +45,8 @@ and failures hard to diagnose.
   `error`. The task tool marks every non-completed envelope as an error result
   while still including the partial payload.
 - Subagents inherit the run's permission mode and approval rules; any approval
-  is attributed to the subagent.
+  request carries the subagent type and the parent `task` call id so the human
+  sees who is asking.
 - Cancellation propagates through `AbortSignal`; an aborted child returns a
   `cancelled` envelope. Each delegation writes its own JSONL under
   `.mini-agent/subagents/<session-id>/<tool-call-id>.jsonl`; the parent session

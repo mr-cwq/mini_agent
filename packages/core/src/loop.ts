@@ -4,10 +4,12 @@ import type {
   ApprovalResolution,
   ApprovalScope,
   Approver,
+  SubagentApproval,
 } from "./approval.js";
 import { type ApprovalRuleStore, ruleForRequest } from "./approval-rules.js";
 import { CheckpointError, type CheckpointOutcome } from "./checkpoint.js";
 import { type Compaction, composeCompactedSystem } from "./compaction.js";
+import { DelegationScheduler } from "./delegation.js";
 import { ProviderError } from "./errors.js";
 import type { AgentEvent, CompactionEvent } from "./events.js";
 import type { PermissionPolicy } from "./permissions.js";
@@ -62,6 +64,8 @@ export interface AgentOptions {
   retryBaseDelayMs?: number;
   approver?: Approver;
   approvalRules?: ApprovalRuleStore;
+  /** Attributes approvals requested by a subagent run to its parent task call. */
+  approvalAttribution?: SubagentApproval;
   onApprovalResolved?: (resolution: ApprovalResolution) => void;
   onCheckpointCreated?: (outcome: CheckpointOutcome) => void;
   checkpoint?: RunCheckpoint;
@@ -100,6 +104,35 @@ interface RunState {
   checkpointEnsured: boolean;
 }
 
+/**
+ * Memoizes the run's checkpoint so the orchestrator and every subagent share
+ * one snapshot. The creator owns the creation event and callback.
+ */
+class RunCheckpointGate implements RunCheckpoint {
+  private pending: Promise<CheckpointOutcome> | undefined;
+
+  constructor(
+    private readonly inner: RunCheckpoint,
+    private readonly onCreated: (outcome: CheckpointOutcome) => void,
+  ) {}
+
+  createCheckpoint(): Promise<CheckpointOutcome> {
+    if (!this.pending) {
+      this.pending = this.inner.createCheckpoint().then(
+        (outcome) => {
+          this.onCreated(outcome);
+          return outcome;
+        },
+        (error: unknown) => {
+          this.pending = undefined;
+          throw error;
+        },
+      );
+    }
+    return this.pending;
+  }
+}
+
 export async function runAgent(
   prompt: string,
   options: AgentOptions,
@@ -123,6 +156,16 @@ export async function runAgent(
   };
 
   append({ role: "user", parts: [{ type: "text", text: prompt }] });
+
+  const delegations = new DelegationScheduler();
+  const checkpoint = options.checkpoint
+    ? options.checkpoint instanceof RunCheckpointGate
+      ? options.checkpoint
+      : new RunCheckpointGate(options.checkpoint, (outcome) => {
+          emit({ type: "checkpoint_created", outcome });
+          options.onCheckpointCreated?.(outcome);
+        })
+    : undefined;
 
   const toolDefinitions = options.tools.map(toToolDefinition);
   const toolsByName = new Map(options.tools.map((tool) => [tool.name, tool]));
@@ -218,6 +261,8 @@ export async function runAgent(
         options,
         emit,
         runState,
+        checkpoint,
+        delegations,
       );
       append({ role: "tool", parts: batch.parts });
 
@@ -389,6 +434,8 @@ async function executeToolCalls(
   options: AgentOptions,
   emit: (event: AgentEvent) => void,
   runState: RunState,
+  checkpoint: RunCheckpoint | undefined,
+  delegations: DelegationScheduler,
 ): Promise<ToolBatchOutcome> {
   const results: Array<ToolResultPart | undefined> = new Array(calls.length);
   const readOnlyEntries: PreparedCall[] = [];
@@ -444,7 +491,14 @@ async function executeToolCalls(
     readOnlyEntries,
     MAX_CONCURRENT_READ_ONLY_TOOLS,
     async (entry) => {
-      const outcome = await executeOne(entry, options, signal, emit);
+      const outcome = await executeOne(
+        entry,
+        options,
+        signal,
+        emit,
+        checkpoint,
+        delegations,
+      );
       results[entry.index] = outcome.part;
       terminal = terminal || outcome.terminal;
     },
@@ -466,7 +520,7 @@ async function executeToolCalls(
       }
     }
 
-    if (options.permissions.mode === "auto" && !options.checkpoint) {
+    if (options.permissions.mode === "auto" && !checkpoint) {
       results[entry.index] = finishResult(
         entry.call,
         `Tool "${entry.tool.name}" cannot run in auto mode because checkpoint support is not available.`,
@@ -476,11 +530,9 @@ async function executeToolCalls(
       continue;
     }
 
-    if (options.checkpoint && !runState.checkpointEnsured) {
-      const outcome = await options.checkpoint.createCheckpoint();
+    if (checkpoint && !runState.checkpointEnsured) {
+      const outcome = await checkpoint.createCheckpoint();
       runState.checkpointEnsured = true;
-      emit({ type: "checkpoint_created", outcome });
-      options.onCheckpointCreated?.(outcome);
 
       if (!outcome.complete && options.permissions.mode === "auto") {
         throw new CheckpointError(
@@ -490,7 +542,14 @@ async function executeToolCalls(
       }
     }
 
-    const outcome = await executeOne(entry, options, signal, emit);
+    const outcome = await executeOne(
+      entry,
+      options,
+      signal,
+      emit,
+      checkpoint,
+      delegations,
+    );
     results[entry.index] = outcome.part;
     terminal = terminal || outcome.terminal;
   }
@@ -590,6 +649,9 @@ async function buildApprovalRequest(
     toolName: entry.tool.name,
     callId: entry.call.id,
     preview,
+    ...(options.approvalAttribution
+      ? { subagent: options.approvalAttribution }
+      : {}),
   };
 }
 
@@ -603,6 +665,8 @@ async function executeOne(
   options: AgentOptions,
   signal: AbortSignal,
   emit: (event: AgentEvent) => void,
+  checkpoint: RunCheckpoint | undefined,
+  delegations: DelegationScheduler,
 ): Promise<ToolExecutionOutcome> {
   throwIfAborted(signal);
 
@@ -620,7 +684,8 @@ async function executeOne(
     emit,
     ...(options.approvalRules ? { approvalRules: options.approvalRules } : {}),
     ...(options.approver ? { approver: options.approver } : {}),
-    ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}),
+    ...(checkpoint ? { checkpoint } : {}),
+    delegationScheduler: delegations,
     ...(options.compaction ? { compaction: options.compaction } : {}),
     ...(options.maxSteps !== undefined ? { maxSteps: options.maxSteps } : {}),
     ...(options.maxAttempts !== undefined

@@ -120,6 +120,19 @@ describe("ApprovalDialog", () => {
     expect(frame).toContain("+new");
     expect(frame).toContain("default: deny");
   });
+
+  it("attributes a subagent approval to its type and task call", () => {
+    const request: ApprovalRequest = {
+      toolName: "write_file",
+      callId: "call_write",
+      preview: { kind: "file", path: "src/a.ts" },
+      subagent: { type: "implementer", taskCallId: "call_task" },
+    };
+
+    const frame = render(<ApprovalDialog request={request} />).lastFrame();
+
+    expect(frame).toContain("subagent implementer · call_task");
+  });
 });
 
 describe("StatusBar", () => {

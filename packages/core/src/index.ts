@@ -3,6 +3,7 @@ export * from "./approval-rules.js";
 export * from "./checkpoint.js";
 export * from "./compaction.js";
 export * from "./config.js";
+export * from "./delegation.js";
 export * from "./errors.js";
 export * from "./events.js";
 export * from "./loop.js";

@@ -10,6 +10,7 @@ import {
   composeCompactedSystem,
   createPermissionPolicy,
   DEFAULT_CONTEXT_WINDOW,
+  describeApprovalAttribution,
   describeApprovalPreview,
   emptyUsage,
   errorMessage,
@@ -775,6 +776,9 @@ export function ApprovalDialog({
       <Text color="yellow" bold>
         Approval required: {request.toolName}
       </Text>
+      {describeApprovalAttribution(request) ? (
+        <Text color="gray">{describeApprovalAttribution(request)}</Text>
+      ) : null}
       <Text>{describeApprovalPreview(request)}</Text>
       <Text color="gray">
         [a] once [s] session [p] workspace [d]/Esc deny (default: deny)
