@@ -1,10 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { Stats } from "node:fs";
 import {
   chmod,
   copyFile,
   mkdir,
-  readdir,
   readFile,
   rename,
   rm,
@@ -13,13 +11,15 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import ignore from "ignore";
 import { z } from "zod";
 import { MiniAgentError } from "./errors.js";
 import { ensurePrivateDirectory } from "./private-dir.js";
 import { inspectRunLock } from "./run-lock.js";
-import { FIXED_WORKSPACE_IGNORES } from "./workspace-ignore.js";
 import { resolveInsideWorkspace } from "./workspace-path.js";
+import {
+  type WorkspaceWalkStopReason,
+  walkWorkspace,
+} from "./workspace-walker.js";
 
 const DEFAULT_MAX_BYTES = 50 * 1024 * 1024;
 const DEFAULT_MAX_FILES = 20_000;
@@ -83,30 +83,11 @@ const manifestSchema = z.object({
   excludedFiles: z.array(z.string()).default([]),
 });
 
-type IgnoreMatcher = ReturnType<typeof ignore>;
-
-interface Matchers {
-  fixed: IgnoreMatcher;
-  user: IgnoreMatcher;
-}
-
-interface WalkVisitor {
-  onDirectory?(relativePath: string): void;
-  onOversizedFile?(relativePath: string): void;
-  onFile(
-    absolutePath: string,
-    relativePath: string,
-    info: Stats,
-  ): Promise<boolean>;
-}
-
-interface WalkState {
+interface SnapshotState {
   files: ManifestFile[];
   directories: string[];
   excludedFiles: string[];
   bytes: number;
-  incomplete: boolean;
-  reason?: string;
 }
 
 export class CheckpointManager {
@@ -137,60 +118,58 @@ export class CheckpointManager {
     const filesDirectory = path.join(temporary, "files");
     await mkdir(filesDirectory, { recursive: true, mode: 0o700 });
 
-    const matchers = await this.buildMatchers();
-    const state: WalkState = {
+    const state: SnapshotState = {
       files: [],
       directories: [],
       excludedFiles: [],
       bytes: 0,
-      incomplete: false,
     };
 
-    let completed: boolean;
+    let stoppedReason: WorkspaceWalkStopReason | undefined;
     try {
-      completed = await this.walkWorkspace(matchers, {
-        onDirectory: (relativePath) => {
-          state.directories.push(relativePath);
+      const result = await walkWorkspace(
+        {
+          workspaceRoot: this.workspaceRoot,
+          maxFiles: this.maxFiles,
+          maxBytes: this.maxBytes,
+          maxFileBytes: this.maxFileBytes,
         },
-        onOversizedFile: (relativePath) => {
-          state.excludedFiles.push(relativePath);
-        },
-        onFile: async (absolutePath, relativePath, info) => {
-          if (state.files.length >= this.maxFiles) {
-            state.incomplete = true;
-            state.reason = `Checkpoint exceeded ${this.maxFiles} files.`;
-            return false;
-          }
-          if (state.bytes + info.size > this.maxBytes) {
-            state.incomplete = true;
-            state.reason = `Checkpoint exceeded ${this.maxBytes} bytes.`;
-            return false;
-          }
+        {
+          onDirectory: (entry) => {
+            state.directories.push(entry.relativePath);
+          },
+          onOversizedFile: (entry) => {
+            state.excludedFiles.push(entry.relativePath);
+          },
+          onFile: async (entry) => {
+            const target = path.join(
+              filesDirectory,
+              ...entry.relativePath.split("/"),
+            );
+            await mkdir(path.dirname(target), { recursive: true });
+            await copyFile(entry.absolutePath, target);
+            await chmod(target, entry.mode);
 
-          const target = path.join(filesDirectory, ...relativePath.split("/"));
-          await mkdir(path.dirname(target), { recursive: true });
-          await copyFile(absolutePath, target);
-          await chmod(target, info.mode);
-
-          state.files.push({
-            path: relativePath,
-            size: info.size,
-            mode: info.mode,
-          });
-          state.bytes += info.size;
-          return true;
+            state.files.push({
+              path: entry.relativePath,
+              size: entry.size,
+              mode: entry.mode,
+            });
+            state.bytes += entry.size;
+          },
         },
-      });
+      );
+      stoppedReason = result.stopped ? result.stopReason : undefined;
     } catch (error) {
       await rm(temporary, { recursive: true, force: true });
       throw error;
     }
 
-    if (!completed || state.incomplete) {
+    if (stoppedReason !== undefined) {
       await rm(temporary, { recursive: true, force: true });
       return {
         complete: false,
-        reason: state.reason ?? "Checkpoint is incomplete.",
+        reason: incompleteReason(stoppedReason, this.maxFiles, this.maxBytes),
         fileCount: state.files.length,
         bytes: state.bytes,
       };
@@ -244,11 +223,10 @@ export class CheckpointManager {
 
     const checkpointDirectory = path.join(this.checkpointRoot, checkpointId);
     const manifest = await readManifest(checkpointDirectory, checkpointId);
-    const matchers = await this.buildMatchers();
     const fileByPath = new Map(manifest.files.map((file) => [file.path, file]));
     const snapshotPaths = new Set(fileByPath.keys());
     const excludedPaths = new Set(manifest.excludedFiles);
-    const currentPaths = await this.collectCurrentPaths(matchers);
+    const currentPaths = await this.collectCurrentPaths();
 
     const restored: string[] = [];
     const unchanged: string[] = [];
@@ -342,107 +320,35 @@ export class CheckpointManager {
     };
   }
 
-  private async buildMatchers(): Promise<Matchers> {
-    const fixed = ignore().add([...FIXED_WORKSPACE_IGNORES]);
-    const user = ignore();
-
-    try {
-      const gitignore = await readFile(
-        path.join(this.workspaceRoot, ".gitignore"),
-        "utf8",
-      );
-      user.add(gitignore);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
-      }
-    }
-
-    return { fixed, user };
-  }
-
-  private isIgnored(
-    matchers: Matchers,
-    relativePath: string,
-    isDirectory: boolean,
-  ): boolean {
-    const candidate = isDirectory ? `${relativePath}/` : relativePath;
-    return (
-      matchers.fixed.ignores(candidate) || matchers.user.ignores(candidate)
-    );
-  }
-
-  private async walkWorkspace(
-    matchers: Matchers,
-    visitor: WalkVisitor,
-  ): Promise<boolean> {
-    return this.walkDirectory(this.workspaceRoot, "", matchers, visitor);
-  }
-
-  private async walkDirectory(
-    absoluteDirectory: string,
-    relativeDirectory: string,
-    matchers: Matchers,
-    visitor: WalkVisitor,
-  ): Promise<boolean> {
-    const entries = await readdir(absoluteDirectory, { withFileTypes: true });
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-
-    for (const entry of entries) {
-      const relativePath =
-        relativeDirectory === ""
-          ? entry.name
-          : `${relativeDirectory}/${entry.name}`;
-
-      if (this.isIgnored(matchers, relativePath, entry.isDirectory())) {
-        continue;
-      }
-
-      const absolutePath = path.join(absoluteDirectory, entry.name);
-
-      if (entry.isDirectory()) {
-        visitor.onDirectory?.(relativePath);
-        const keepGoing = await this.walkDirectory(
-          absolutePath,
-          relativePath,
-          matchers,
-          visitor,
-        );
-        if (!keepGoing) {
-          return false;
-        }
-        continue;
-      }
-
-      if (!entry.isFile()) {
-        continue;
-      }
-
-      const info = await stat(absolutePath);
-      if (info.size > this.maxFileBytes) {
-        visitor.onOversizedFile?.(relativePath);
-        continue;
-      }
-
-      const keepGoing = await visitor.onFile(absolutePath, relativePath, info);
-      if (!keepGoing) {
-        return false;
-      }
-    }
-
-    return true;
-  }
-
-  private async collectCurrentPaths(matchers: Matchers): Promise<Set<string>> {
+  private async collectCurrentPaths(): Promise<Set<string>> {
     const paths = new Set<string>();
-    await this.walkWorkspace(matchers, {
-      onFile: async (_absolutePath, relativePath) => {
-        paths.add(relativePath);
-        return true;
+    await walkWorkspace(
+      {
+        workspaceRoot: this.workspaceRoot,
+        maxFileBytes: this.maxFileBytes,
       },
-    });
+      {
+        onFile: (entry) => {
+          paths.add(entry.relativePath);
+        },
+      },
+    );
     return paths;
   }
+}
+
+function incompleteReason(
+  reason: WorkspaceWalkStopReason | undefined,
+  maxFiles: number,
+  maxBytes: number,
+): string {
+  if (reason === "files") {
+    return `Checkpoint exceeded ${maxFiles} files.`;
+  }
+  if (reason === "bytes") {
+    return `Checkpoint exceeded ${maxBytes} bytes.`;
+  }
+  return "Checkpoint is incomplete.";
 }
 
 async function readManifest(

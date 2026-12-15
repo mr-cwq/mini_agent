@@ -1,13 +1,14 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { FakeProvider } from "@mini-agent/providers";
 import { shellTool } from "@mini-agent/tools";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Approver } from "./approval.js";
+import type { ApprovalRequest, Approver } from "./approval.js";
 import { ApprovalRuleStore } from "./approval-rules.js";
 import { runAgent } from "./loop.js";
 import { createPermissionPolicy } from "./permissions.js";
+import type { RunCheckpoint } from "./tool.js";
 
 let workspace: string;
 
@@ -27,6 +28,8 @@ async function runShell(
     timeoutMs?: number;
     cwd?: string;
     signal?: AbortSignal;
+    mode?: "ask" | "auto";
+    checkpoint?: RunCheckpoint;
   } = {},
 ): Promise<{ content: string; isError: boolean }> {
   const provider = new FakeProvider([
@@ -52,10 +55,11 @@ async function runShell(
     provider,
     model: "test-model",
     tools: [shellTool],
-    permissions: createPermissionPolicy("ask"),
+    permissions: createPermissionPolicy(options.mode ?? "ask"),
     workspaceRoot: workspace,
     sessionId: "test-session",
     ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}),
     approver: options.approver ?? {
       async request() {
         return { scope: "once" };
@@ -97,8 +101,9 @@ describe("shell", () => {
     expect(result.content).toMatch(/exit code: 3/);
   });
 
-  it("blocks deny-listed commands without prompting", async () => {
+  it("blocks deny-listed commands without prompting or checkpointing", async () => {
     let requests = 0;
+    let checkpoints = 0;
 
     const result = await runShell("sudo ls", {
       approver: {
@@ -107,9 +112,21 @@ describe("shell", () => {
           return { scope: "once" };
         },
       },
+      checkpoint: {
+        async createCheckpoint() {
+          checkpoints += 1;
+          return {
+            checkpointId: "cp_test",
+            complete: true,
+            fileCount: 0,
+            bytes: 0,
+          };
+        },
+      },
     });
 
     expect(requests).toBe(0);
+    expect(checkpoints).toBe(0);
     expect(result.isError).toBe(true);
     expect(result.content).toMatch(/deny list/i);
   });
@@ -216,6 +233,57 @@ describe("shell", () => {
     expect(requests).toBe(0);
     expect(result.isError).toBe(true);
     expect(result.content).toMatch(/escapes the workspace/i);
+  });
+
+  it("executes exactly the command, cwd, and timeout that were approved", async () => {
+    await mkdir(path.join(workspace, "sub"));
+    const requests: ApprovalRequest[] = [];
+
+    const result = await runShell("pwd > where.txt", {
+      cwd: "sub",
+      timeoutMs: 30_000,
+      approver: {
+        async request(request) {
+          requests.push(request);
+          return { scope: "once" };
+        },
+      },
+    });
+
+    expect(result.isError).toBe(false);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.preview).toMatchObject({
+      kind: "command",
+      command: "pwd > where.txt",
+      cwd: "sub",
+      timeoutMs: 30_000,
+    });
+    await expect(
+      readFile(path.join(workspace, "sub", "where.txt"), "utf8"),
+    ).resolves.toContain("sub");
+  });
+
+  it("runs the prepared command in auto mode after a checkpoint", async () => {
+    let checkpoints = 0;
+
+    const result = await runShell("echo auto prepared", {
+      mode: "auto",
+      checkpoint: {
+        async createCheckpoint() {
+          checkpoints += 1;
+          return {
+            checkpointId: "cp_test",
+            complete: true,
+            fileCount: 0,
+            bytes: 0,
+          };
+        },
+      },
+    });
+
+    expect(result.isError).toBe(false);
+    expect(result.content).toContain("auto prepared");
+    expect(checkpoints).toBe(1);
   });
 
   it("suppresses the prompt for an exact command rule", async () => {

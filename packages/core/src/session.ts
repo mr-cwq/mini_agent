@@ -1,18 +1,21 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, readdir, readFile, stat } from "node:fs/promises";
+import { appendFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { ApprovalResolution } from "./approval.js";
 import type { CheckpointOutcome } from "./checkpoint.js";
-import {
-  type CompactionSummary,
-  compactionSummarySchema,
-} from "./compaction.js";
+import type { CompactionSummary } from "./compaction.js";
 import { MiniAgentError } from "./errors.js";
 import type { CompactionEvent, DoneReason } from "./events.js";
 import type { PermissionMode } from "./permissions.js";
 import { ensurePrivateDirectory } from "./private-dir.js";
-import type { ContentPart, Message, TodoItem, Usage } from "./types.js";
-import { addUsage, emptyUsage } from "./usage.js";
+import {
+  collectSessionMismatches,
+  readSessionFile,
+  reconstructResumeMessages,
+  type ScannedSession,
+  type SessionReadResult,
+} from "./session-reader.js";
+import type { Message, TodoItem, Usage } from "./types.js";
 
 const SESSION_FILE_SUFFIX = ".jsonl";
 
@@ -63,10 +66,30 @@ export async function listRecentSessions(
   const names = await listSessionFiles(directory);
   const summaries: SessionSummary[] = [];
   for (const name of names) {
-    const summary = await readSessionSummary(path.join(directory, name));
-    if (summary) {
-      summaries.push(summary);
+    const filePath = path.join(directory, name);
+    const result = await scanIfReadable(filePath);
+    if (!result) {
+      continue;
     }
+
+    let createdAt = result.header.createdAt;
+    if (createdAt === "") {
+      try {
+        createdAt = (await stat(filePath)).mtime.toISOString();
+      } catch {
+        createdAt = "";
+      }
+    }
+
+    summaries.push({
+      id: result.header.id,
+      ...(createdAt === "" ? {} : { createdAt }),
+      path: filePath,
+      messageCount: result.messageCount,
+      runCount: result.runCount,
+      ...(result.model === undefined ? {} : { model: result.model }),
+      ...(result.profile === undefined ? {} : { profile: result.profile }),
+    });
   }
 
   summaries.sort((left, right) => {
@@ -81,29 +104,9 @@ export async function listRecentSessions(
   return summaries.slice(0, limit);
 }
 
-interface ParsedCompaction {
-  summary: CompactionSummary;
-  keptMessages: Message[];
-  /** Number of message records that preceded the compaction event. */
-  messageIndex: number;
-}
-
-interface ParsedSession {
-  id: string;
-  createdAt: string;
-  model?: string;
-  profile?: string;
-  workspaceRoot?: string;
-  latestRun?: { model: string; profile: string };
-  messages: Message[];
-  usage: Usage;
-  warnings: string[];
-  compaction?: ParsedCompaction;
-}
-
-interface SessionCandidate {
-  id: string;
+interface ResolvedSession {
   path: string;
+  session: ScannedSession;
 }
 
 export interface SessionMeta {
@@ -179,48 +182,44 @@ export class SessionStore {
     reference: string,
     options: SessionLoadOptions = {},
   ): Promise<LoadedSession> {
-    const filePath = await resolveSessionFile(
+    const resolved = await resolveSessionFile(
       directory,
       reference,
       options.cwd,
     );
-    const parsed = await parseSessionFile(filePath);
-    const warnings = [...parsed.warnings];
-    // The latest compaction event supersedes earlier ones: its kept messages
-    // plus every message recorded after it are the context the run actually
-    // used. Raw records stay in the file for audit.
-    const activeMessages = parsed.compaction
-      ? [
-          ...parsed.compaction.keptMessages,
-          ...parsed.messages.slice(parsed.compaction.messageIndex),
-        ]
-      : parsed.messages;
-    const messages = trimIncompleteTail(activeMessages, warnings);
+    const session = resolved.session;
+    const reconstructed = reconstructResumeMessages(session);
+    const warnings = [...session.warnings, ...reconstructed.warnings];
+    const messages = reconstructed.messages;
 
-    const mismatches = collectMismatches(parsed, options);
+    const mismatches = collectSessionMismatches(session, options);
     if (mismatches.length > 0) {
       const detail = mismatches.join("; ");
       if (options.force) {
         warnings.push(
-          `Resuming session ${parsed.id} despite mismatch: ${detail}.`,
+          `Resuming session ${session.header.id} despite mismatch: ${detail}.`,
         );
       } else {
         throw new SessionError(
-          `Session ${parsed.id} has a runtime mismatch: ${detail}. Resume with force to override.`,
+          `Session ${session.header.id} has a runtime mismatch: ${detail}. Resume with force to override.`,
         );
       }
     }
 
     return {
-      store: new SessionStore(filePath, parsed.id, parsed.createdAt),
-      id: parsed.id,
-      createdAt: parsed.createdAt,
-      path: filePath,
+      store: new SessionStore(
+        resolved.path,
+        session.header.id,
+        session.header.createdAt,
+      ),
+      id: session.header.id,
+      createdAt: session.header.createdAt,
+      path: resolved.path,
       messages,
-      usage: parsed.usage,
+      usage: session.usage,
       warnings,
-      ...(parsed.compaction
-        ? { compactionSummary: parsed.compaction.summary }
+      ...(session.compaction
+        ? { compactionSummary: session.compaction.summary }
         : {}),
     };
   }
@@ -285,14 +284,6 @@ export class SessionStore {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function stringOrUndefined(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
 function looksLikeSessionPath(reference: string): boolean {
   return (
     reference.endsWith(SESSION_FILE_SUFFIX) ||
@@ -306,7 +297,7 @@ async function resolveSessionFile(
   directory: string,
   reference: string,
   cwd: string = process.cwd(),
-): Promise<string> {
+): Promise<ResolvedSession> {
   if (looksLikeSessionPath(reference)) {
     const candidate = path.resolve(cwd, reference);
     let info: Awaited<ReturnType<typeof stat>>;
@@ -318,35 +309,43 @@ async function resolveSessionFile(
     if (!info.isFile()) {
       throw new SessionError(`Session path is not a file: ${candidate}`);
     }
-    return candidate;
+    const result = await readSessionFile(candidate);
+    if (!result.ok) {
+      throw sessionStartError(candidate, result.reason);
+    }
+    return { path: candidate, session: result.session };
   }
 
   const names = await listSessionFiles(directory);
-  const candidates: SessionCandidate[] = [];
+  const candidates: ResolvedSession[] = [];
   for (const name of names) {
     const filePath = path.join(directory, name);
-    const id = await readSessionId(filePath);
-    if (id !== undefined) {
-      candidates.push({ id, path: filePath });
+    const session = await scanIfReadable(filePath);
+    if (session) {
+      candidates.push({ path: filePath, session });
     }
   }
 
-  const exact = candidates.filter((candidate) => candidate.id === reference);
+  const exact = candidates.filter(
+    (candidate) => candidate.session.header.id === reference,
+  );
   const matches =
     exact.length > 0
       ? exact
-      : candidates.filter((candidate) => candidate.id.startsWith(reference));
+      : candidates.filter((candidate) =>
+          candidate.session.header.id.startsWith(reference),
+        );
 
   if (matches.length === 1) {
     const match = matches[0];
     if (match) {
-      return match.path;
+      return match;
     }
   }
 
   if (matches.length > 1) {
     const listing = matches
-      .map((match) => `  ${match.id} (${match.path})`)
+      .map((match) => `  ${match.session.header.id} (${match.path})`)
       .join("\n");
     throw new SessionError(
       `Ambiguous session prefix "${reference}". Matches:\n${listing}`,
@@ -372,423 +371,32 @@ async function listSessionFiles(directory: string): Promise<string[]> {
   }
 }
 
-async function readSessionId(filePath: string): Promise<string | undefined> {
-  let content: string;
-  try {
-    content = await readFile(filePath, "utf8");
-  } catch {
-    return undefined;
-  }
-
-  for (const line of content.split(/\r?\n/)) {
-    if (line.trim() === "") {
-      continue;
-    }
-    let record: unknown;
-    try {
-      record = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (
-      isRecord(record) &&
-      record.type === "session_start" &&
-      typeof record.id === "string"
-    ) {
-      return record.id;
-    }
-  }
-
-  return undefined;
-}
-
-async function readSessionSummary(
-  filePath: string,
-): Promise<SessionSummary | undefined> {
-  let content: string;
-  try {
-    content = await readFile(filePath, "utf8");
-  } catch {
-    return undefined;
-  }
-
-  let id: string | undefined;
-  let createdAt = "";
-  let model: string | undefined;
-  let profile: string | undefined;
-  let messageCount = 0;
-  let runCount = 0;
-
-  for (const line of content.split(/\r?\n/)) {
-    if (line.trim() === "") {
-      continue;
-    }
-    let record: unknown;
-    try {
-      record = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!isRecord(record)) {
-      continue;
-    }
-
-    switch (record.type) {
-      case "session_start": {
-        if (id !== undefined) {
-          break;
-        }
-        if (typeof record.id !== "string") {
-          return undefined;
-        }
-        id = record.id;
-        createdAt =
-          typeof record.createdAt === "string" ? record.createdAt : "";
-        model = stringOrUndefined(record.model);
-        profile = stringOrUndefined(record.profile);
-        break;
-      }
-      case "run_start": {
-        runCount += 1;
-        const runModel = stringOrUndefined(record.model);
-        const runProfile = stringOrUndefined(record.profile);
-        if (runModel !== undefined) {
-          model = runModel;
-        }
-        if (runProfile !== undefined) {
-          profile = runProfile;
-        }
-        break;
-      }
-      case "message": {
-        messageCount += 1;
-        break;
-      }
-      default: {
-        break;
-      }
-    }
-  }
-
-  if (id === undefined) {
-    return undefined;
-  }
-
-  if (createdAt === "") {
-    try {
-      createdAt = (await stat(filePath)).mtime.toISOString();
-    } catch {
-      createdAt = "";
-    }
-  }
-
-  return {
-    id,
-    ...(createdAt === "" ? {} : { createdAt }),
-    path: filePath,
-    messageCount,
-    runCount,
-    ...(model === undefined ? {} : { model }),
-    ...(profile === undefined ? {} : { profile }),
-  };
-}
-
-async function parseSessionFile(filePath: string): Promise<ParsedSession> {
-  const content = await readFile(filePath, "utf8");
-  const parsed: ParsedSession = {
-    id: "",
-    createdAt: "",
-    messages: [],
-    usage: emptyUsage(),
-    warnings: [],
-  };
-  let sawStart = false;
-
-  const lines = content.split(/\r?\n/);
-  for (const [index, line] of lines.entries()) {
-    if (line.trim() === "") {
-      continue;
-    }
-
-    let record: unknown;
-    try {
-      record = JSON.parse(line);
-    } catch {
-      parsed.warnings.push(
-        `Skipped malformed session record at line ${index + 1}.`,
-      );
-      continue;
-    }
-    if (!isRecord(record)) {
-      parsed.warnings.push(
-        `Skipped malformed session record at line ${index + 1}.`,
-      );
-      continue;
-    }
-
-    switch (record.type) {
-      case "session_start": {
-        if (sawStart) {
-          break;
-        }
-        if (typeof record.id !== "string") {
-          throw new SessionError(
-            `Session file ${filePath} has an invalid session_start record.`,
-          );
-        }
-        sawStart = true;
-        parsed.id = record.id;
-        parsed.createdAt =
-          typeof record.createdAt === "string" ? record.createdAt : "";
-        parsed.model = stringOrUndefined(record.model);
-        parsed.profile = stringOrUndefined(record.profile);
-        parsed.workspaceRoot = stringOrUndefined(record.workspaceRoot);
-        break;
-      }
-      case "message": {
-        const message = parseMessage(record.message);
-        if (message) {
-          parsed.messages.push(message);
-        } else {
-          parsed.warnings.push(
-            `Skipped malformed message at line ${index + 1}.`,
-          );
-        }
-        break;
-      }
-      case "compaction": {
-        const compaction = parseCompaction(record);
-        if (compaction) {
-          parsed.compaction = {
-            ...compaction,
-            messageIndex: parsed.messages.length,
-          };
-        } else {
-          parsed.warnings.push(
-            `Skipped malformed compaction record at line ${index + 1}.`,
-          );
-        }
-        break;
-      }
-      case "usage": {
-        const usage = parseUsage(record.usage);
-        if (usage) {
-          parsed.usage = addUsage(parsed.usage, usage);
-        }
-        break;
-      }
-      case "run_start": {
-        const model = stringOrUndefined(record.model);
-        const profile = stringOrUndefined(record.profile);
-        if (model !== undefined && profile !== undefined) {
-          parsed.latestRun = { model, profile };
-        }
-        break;
-      }
-      case "run_end":
-      case "session_end": {
-        break;
-      }
-      default: {
-        break;
-      }
-    }
-  }
-
-  if (!sawStart) {
-    throw new SessionError(
-      `Session file ${filePath} is missing a session_start record.`,
-    );
-  }
-
-  return parsed;
-}
-
-function parseMessage(value: unknown): Message | undefined {
-  if (!isRecord(value)) {
-    return undefined;
-  }
-
-  const role = value.role;
-  if (role !== "user" && role !== "assistant" && role !== "tool") {
-    return undefined;
-  }
-  if (!Array.isArray(value.parts)) {
-    return undefined;
-  }
-
-  const parts: ContentPart[] = [];
-  for (const part of value.parts) {
-    if (!isRecord(part)) {
-      return undefined;
-    }
-    switch (part.type) {
-      case "text": {
-        if (typeof part.text !== "string") {
-          return undefined;
-        }
-        parts.push({ type: "text", text: part.text });
-        break;
-      }
-      case "tool_call": {
-        if (
-          typeof part.id !== "string" ||
-          typeof part.name !== "string" ||
-          typeof part.arguments !== "string"
-        ) {
-          return undefined;
-        }
-        parts.push({
-          type: "tool_call",
-          id: part.id,
-          name: part.name,
-          arguments: part.arguments,
-        });
-        break;
-      }
-      case "tool_result": {
-        if (
-          typeof part.toolCallId !== "string" ||
-          typeof part.content !== "string" ||
-          typeof part.isError !== "boolean"
-        ) {
-          return undefined;
-        }
-        parts.push({
-          type: "tool_result",
-          toolCallId: part.toolCallId,
-          content: part.content,
-          isError: part.isError,
-        });
-        break;
-      }
-      default: {
-        break;
-      }
-    }
-  }
-
-  return { role, parts };
-}
-
-function parseCompaction(
-  value: Record<string, unknown>,
-): { summary: CompactionSummary; keptMessages: Message[] } | undefined {
-  const summary = compactionSummarySchema.safeParse(value.summary);
-  if (
-    !summary.success ||
-    !Array.isArray(value.keptMessages) ||
-    value.keptMessages.length === 0
-  ) {
-    return undefined;
-  }
-
-  const keptMessages: Message[] = [];
-  for (const entry of value.keptMessages) {
-    const message = parseMessage(entry);
-    if (!message) {
-      return undefined;
-    }
-    keptMessages.push(message);
-  }
-
-  return { summary: summary.data, keptMessages };
-}
-
-function parseUsage(value: unknown): Usage | undefined {
-  if (!isRecord(value)) {
-    return undefined;
-  }
-
-  const { inputTokens, outputTokens, totalTokens } = value;
-  if (
-    typeof inputTokens !== "number" ||
-    typeof outputTokens !== "number" ||
-    typeof totalTokens !== "number"
-  ) {
-    return undefined;
-  }
-
-  return { inputTokens, outputTokens, totalTokens };
-}
-
 /**
- * A crash can leave a final assistant message that requests tools whose
- * results were never recorded. Removing the unmatched calls keeps the resumed
- * conversation valid; paired calls and their results are left untouched.
+ * Scans one candidate with the shared reader, treating an unreadable or
+ * headerless file as absent. This keeps listing and id lookup tolerant while
+ * spending only one read per file.
  */
-function trimIncompleteTail(
-  messages: Message[],
-  warnings: string[],
-): Message[] {
-  const last = messages.at(-1);
-  if (last?.role !== "assistant") {
-    return messages;
+async function scanIfReadable(
+  filePath: string,
+): Promise<ScannedSession | undefined> {
+  let result: SessionReadResult;
+  try {
+    result = await readSessionFile(filePath);
+  } catch {
+    return undefined;
   }
-
-  const calls = last.parts.filter((part) => part.type === "tool_call");
-  if (calls.length === 0) {
-    return messages;
-  }
-
-  const keptParts = last.parts.filter((part) => part.type !== "tool_call");
-  const trimmed = messages.slice(0, -1);
-  if (keptParts.length > 0) {
-    trimmed.push({ role: "assistant", parts: keptParts });
-  }
-
-  const names = calls.map((call) => call.name).filter((name) => name !== "");
-  warnings.push(
-    `Dropped ${calls.length} incomplete trailing tool call${
-      calls.length === 1 ? "" : "s"
-    }${names.length > 0 ? ` (${names.join(", ")})` : ""} from the resumed conversation.`,
-  );
-  return trimmed;
+  return result.ok ? result.session : undefined;
 }
 
-function collectMismatches(
-  parsed: ParsedSession,
-  options: SessionLoadOptions,
-): string[] {
-  const mismatches: string[] = [];
-
-  if (
-    options.workspaceRoot !== undefined &&
-    parsed.workspaceRoot !== undefined &&
-    !samePath(parsed.workspaceRoot, options.workspaceRoot)
-  ) {
-    mismatches.push(
-      `workspace ${parsed.workspaceRoot} does not match ${options.workspaceRoot}`,
-    );
-  }
-
-  const sessionModel = parsed.latestRun?.model ?? parsed.model;
-  if (
-    options.model !== undefined &&
-    sessionModel !== undefined &&
-    options.model !== sessionModel
-  ) {
-    mismatches.push(`model ${sessionModel} does not match ${options.model}`);
-  }
-
-  const sessionProfile = parsed.latestRun?.profile ?? parsed.profile;
-  if (
-    options.profile !== undefined &&
-    sessionProfile !== undefined &&
-    options.profile !== sessionProfile
-  ) {
-    mismatches.push(
-      `profile ${sessionProfile} does not match ${options.profile}`,
-    );
-  }
-
-  return mismatches;
-}
-
-function samePath(left: string, right: string): boolean {
-  const resolvedLeft = path.resolve(left);
-  const resolvedRight = path.resolve(right);
-  return process.platform === "win32"
-    ? resolvedLeft.toLowerCase() === resolvedRight.toLowerCase()
-    : resolvedLeft === resolvedRight;
+function sessionStartError(
+  filePath: string,
+  reason: "missing_start" | "invalid_start",
+): SessionError {
+  return reason === "invalid_start"
+    ? new SessionError(
+        `Session file ${filePath} has an invalid session_start record.`,
+      )
+    : new SessionError(
+        `Session file ${filePath} is missing a session_start record.`,
+      );
 }

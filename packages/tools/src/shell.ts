@@ -5,10 +5,9 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import {
-  type ApprovalPreview,
   ensurePrivateDirectory,
   errorMessage,
-  type Tool,
+  type StateChangingTool,
   type ToolContext,
 } from "@mini-agent/core";
 import { z } from "zod";
@@ -89,13 +88,13 @@ class OutputCollector {
   }
 }
 
-export const shellTool: Tool = {
+export const shellTool: StateChangingTool = {
   name: "shell",
   description:
     "Run a bash command inside the workspace. Timeouts kill the process tree; full output is logged locally.",
   schema,
   readOnly: false,
-  async preview(args, context): Promise<ApprovalPreview> {
+  async prepare(args, context) {
     const parsed = schema.parse(args);
     const blocked = deniedReason(parsed.command);
     if (blocked) {
@@ -103,84 +102,84 @@ export const shellTool: Tool = {
     }
 
     const cwd = await resolveCwd(parsed.cwd, context);
-    return {
-      kind: "command",
-      command: parsed.command,
-      cwd: await workspaceDisplayPath(context.workspaceRoot, cwd),
-      timeoutMs: parsed.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-    };
-  },
-  async execute(args, context) {
-    const parsed = schema.parse(args);
-    const blocked = deniedReason(parsed.command);
-    if (blocked) {
-      return {
-        content: `Command blocked by the deny list (${blocked}).`,
-        isError: true,
-      };
-    }
-
-    const cwd = await resolveCwd(parsed.cwd, context);
+    const command = parsed.command;
     const timeoutMs = parsed.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const bash = resolveBash();
-
-    let result: CommandResult;
-    try {
-      result = await executeCommand(
-        bash,
-        parsed.command,
-        cwd,
-        timeoutMs,
-        filteredEnvironment(),
-        context.signal,
-      );
-    } catch (error) {
-      if (isAbortError(error)) {
-        throw error;
-      }
-      return {
-        content: `Failed to run the command: ${errorMessage(error)}`,
-        isError: true,
-      };
-    }
-
-    const stdout = redact(result.stdout);
-    const stderr = redact(result.stderr);
-    const logs = await writeOutputLogs(context, stdout, stderr);
-
-    if (result.aborted) {
-      throw new DOMException("The operation was aborted.", "AbortError");
-    }
-
-    const parts: string[] = [];
-    if (stdout !== "") {
-      parts.push(`stdout:\n${headTail(stdout, 40_000)}`);
-    }
-    if (stderr !== "") {
-      parts.push(`stderr:\n${headTail(stderr, 40_000)}`);
-    }
-    parts.push(`exit code: ${result.code === null ? "none" : result.code}`);
-    if (result.timedOut) {
-      parts.push(`timed out after ${timeoutMs}ms; process tree killed.`);
-    }
-    if (result.stdoutTruncated || result.stderrTruncated) {
-      parts.push("live output was capped at 10 MB per stream.");
-    }
-    if (logs.paths) {
-      parts.push(`full output: ${logs.paths.stdout} / ${logs.paths.stderr}`);
-    }
-    if (logs.error) {
-      parts.push(`could not write output logs: ${logs.error}`);
-    }
-
-    let content = parts.join("\n\n");
-    if (content.length > MAX_RESULT_CHARS) {
-      content = `${content.slice(0, MAX_RESULT_CHARS)}\n… [truncated]`;
-    }
+    const displayCwd = await workspaceDisplayPath(context.workspaceRoot, cwd);
 
     return {
-      content,
-      isError: result.timedOut || result.code !== 0,
+      preview: {
+        kind: "command",
+        command,
+        cwd: displayCwd,
+        timeoutMs,
+      },
+      async execute() {
+        const bash = resolveBash();
+        // Re-confine the working directory at execution so a symlink swap
+        // during approval cannot move it outside the workspace.
+        const targetCwd = await resolveCwd(parsed.cwd, context);
+
+        let result: CommandResult;
+        try {
+          result = await executeCommand(
+            bash,
+            command,
+            targetCwd,
+            timeoutMs,
+            filteredEnvironment(),
+            context.signal,
+          );
+        } catch (error) {
+          if (isAbortError(error)) {
+            throw error;
+          }
+          return {
+            content: `Failed to run the command: ${errorMessage(error)}`,
+            isError: true,
+          };
+        }
+
+        const stdout = redact(result.stdout);
+        const stderr = redact(result.stderr);
+        const logs = await writeOutputLogs(context, stdout, stderr);
+
+        if (result.aborted) {
+          throw new DOMException("The operation was aborted.", "AbortError");
+        }
+
+        const parts: string[] = [];
+        if (stdout !== "") {
+          parts.push(`stdout:\n${headTail(stdout, 40_000)}`);
+        }
+        if (stderr !== "") {
+          parts.push(`stderr:\n${headTail(stderr, 40_000)}`);
+        }
+        parts.push(`exit code: ${result.code === null ? "none" : result.code}`);
+        if (result.timedOut) {
+          parts.push(`timed out after ${timeoutMs}ms; process tree killed.`);
+        }
+        if (result.stdoutTruncated || result.stderrTruncated) {
+          parts.push("live output was capped at 10 MB per stream.");
+        }
+        if (logs.paths) {
+          parts.push(
+            `full output: ${logs.paths.stdout} / ${logs.paths.stderr}`,
+          );
+        }
+        if (logs.error) {
+          parts.push(`could not write output logs: ${logs.error}`);
+        }
+
+        let content = parts.join("\n\n");
+        if (content.length > MAX_RESULT_CHARS) {
+          content = `${content.slice(0, MAX_RESULT_CHARS)}\n… [truncated]`;
+        }
+
+        return {
+          content,
+          isError: result.timedOut || result.code !== 0,
+        };
+      },
     };
   },
 };

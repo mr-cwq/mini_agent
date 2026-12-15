@@ -531,6 +531,14 @@ describe("SessionStore.load", () => {
     expect(loaded.compactionSummary).toEqual(summary("first compaction"));
     expect(loaded.warnings).toEqual([]);
 
+    // Listing, id resolution, and resume agree on the same compacted file.
+    const [listed] = await listRecentSessions(sessions, 10);
+    expect(listed).toMatchObject({ id: "compacted-id", messageCount: 6 });
+    const byId = await SessionStore.load(sessions, "compacted-id");
+    expect(byId.id).toBe(listed?.id);
+    expect(byId.messages).toEqual([...kept, ...after]);
+    expect(byId.compactionSummary).toEqual(summary("first compaction"));
+
     // Reconstruction never rewrites the raw records.
     expect(await readFile(filePath, "utf8")).toBe(before);
     const records = await readRecords(filePath);
@@ -632,6 +640,116 @@ describe("SessionStore.load", () => {
       textMessage("assistant", "hi"),
     ]);
     expect(loaded.compactionSummary).toBeUndefined();
+  });
+
+  it("agrees across listing, id resolution, and resume on malformed records", async () => {
+    const filePath = await writeSession("mixed.jsonl", [
+      sessionStart("mixed-id", { createdAt: "2026-12-15T00:00:00.000Z" }),
+      { type: "message", message: textMessage("user", "hello") },
+      "not json at all",
+      {
+        type: "usage",
+        usage: { inputTokens: 3, outputTokens: 1, totalTokens: 4 },
+      },
+      {
+        type: "message",
+        message: { role: "assistant", parts: "not-an-array" },
+      },
+      {
+        type: "compaction",
+        summary: summary("ignored"),
+        coveredCount: 2,
+        keptMessages: [],
+      },
+      { type: "session_end", endedAt: "2026-12-15T00:00:01.000Z" },
+      { type: "message", message: textMessage("assistant", "hi") },
+      { type: "future_record", payload: { anything: true } },
+    ]);
+
+    const [listed] = await listRecentSessions(sessions, 10);
+    expect(listed).toMatchObject({
+      id: "mixed-id",
+      path: filePath,
+      model: "test-model",
+      profile: "main",
+      messageCount: 3,
+      runCount: 0,
+    });
+
+    const loaded = await SessionStore.load(sessions, "mixed-id");
+    expect(loaded.id).toBe(listed?.id);
+    expect(loaded.path).toBe(listed?.path);
+    expect(loaded.messages).toEqual([
+      textMessage("user", "hello"),
+      textMessage("assistant", "hi"),
+    ]);
+    expect(loaded.usage).toEqual({
+      inputTokens: 3,
+      outputTokens: 1,
+      totalTokens: 4,
+    });
+    expect(loaded.compactionSummary).toBeUndefined();
+    expect(loaded.warnings).toHaveLength(3);
+    const warningText = loaded.warnings.join("\n");
+    expect(warningText).toMatch(/malformed session record/);
+    expect(warningText).toMatch(/malformed message/);
+    expect(warningText).toMatch(/malformed compaction/);
+    // Legacy and unknown records stay tolerated without warnings.
+    expect(warningText).not.toMatch(/session_end|future_record/);
+
+    const byPrefix = await SessionStore.load(sessions, "mixed");
+    expect(byPrefix.id).toBe("mixed-id");
+    expect(byPrefix.messages).toEqual(loaded.messages);
+    expect(byPrefix.warnings).toEqual(loaded.warnings);
+  });
+
+  it("keeps the latest valid compaction when a later one is malformed", async () => {
+    const kept = [textMessage("user", "kept")];
+    const filePath = await writeSession("bad-second-compaction.jsonl", [
+      sessionStart("bad-second-id"),
+      { type: "message", message: textMessage("user", "old") },
+      compactionRecord("valid", 1, kept),
+      { type: "message", message: textMessage("user", "after") },
+      {
+        type: "compaction",
+        summary: summary("ignored"),
+        coveredCount: 2,
+        keptMessages: [],
+      },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath);
+
+    expect(loaded.messages).toEqual([...kept, textMessage("user", "after")]);
+    expect(loaded.compactionSummary).toEqual(summary("valid"));
+    expect(loaded.warnings.join("\n")).toMatch(/malformed compaction/i);
+  });
+
+  it("skips a file whose first session_start is invalid in every path", async () => {
+    const filePath = await writeSession("invalid-first.jsonl", [
+      { type: "session_start", id: 42 },
+      { type: "session_start", id: "late-id" },
+      { type: "message", message: textMessage("user", "hello") },
+    ]);
+
+    expect(await listRecentSessions(sessions, 10)).toEqual([]);
+
+    const notFound = await loadFailure("late-id");
+    expect(notFound.message).toMatch(/not found/i);
+
+    const byPath = await loadFailure(filePath);
+    expect(byPath.message).toMatch(/invalid session_start/i);
+  });
+
+  it("reports a path session with no session_start", async () => {
+    const filePath = await writeSession("missing-start.jsonl", [
+      { type: "message", message: textMessage("user", "orphan") },
+    ]);
+
+    expect(await listRecentSessions(sessions, 10)).toEqual([]);
+
+    const error = await loadFailure(filePath);
+    expect(error.message).toMatch(/missing a session_start/i);
   });
 });
 

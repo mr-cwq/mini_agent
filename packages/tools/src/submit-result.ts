@@ -1,7 +1,7 @@
 import {
+  type ReadOnlyTool,
   type SubagentResult,
   subagentResultSchema,
-  type Tool,
 } from "@mini-agent/core";
 
 /**
@@ -10,7 +10,7 @@ import {
  */
 export function createSubmitResultTool(
   onSubmit: (result: SubagentResult) => void,
-): Tool {
+): ReadOnlyTool {
   return {
     name: "submit_result",
     description:

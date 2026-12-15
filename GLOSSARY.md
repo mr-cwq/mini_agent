@@ -78,6 +78,11 @@ The message history and system prompt carried from one Run to the next in a
 Session.
 _Avoid_: conversation, context (unqualified)
 
+**Session reader**:
+The single JSONL decoder used by resume, recent-Session listing, and id
+resolution.
+_Avoid_: session parser, log loader
+
 **Context budget**:
 The token allowance for a step's context before compaction or a terminal outcome.
 _Avoid_: context window (the model's hard maximum)
@@ -145,6 +150,11 @@ The outcome of a tool call returned to the model, marked as an error when the ca
 failed.
 _Avoid_: output, response
 
+**Prepared tool call**:
+A state-changing tool call whose approval preview and executor were derived from
+the same workspace state, so the approved change is the applied change.
+_Avoid_: pending action, dry run
+
 **Read-only tool**:
 A tool that does not change the workspace's source content, and is allowed in
 every permission mode. Writing agent state does not make a tool state-changing.
@@ -165,6 +175,11 @@ _Avoid_: metadata, cache
 **Workspace**:
 The directory tree the agent may operate in.
 _Avoid_: project, repo, sandbox, cwd
+
+**Workspace walker**:
+The shared traversal that applies ignore, symlink, cap, and abort policy for
+checkpoint snapshots and the repo map.
+_Avoid_: file scanner, crawler
 
 **Workspace jail**:
 The enforcement that every file path resolves inside the workspace, including

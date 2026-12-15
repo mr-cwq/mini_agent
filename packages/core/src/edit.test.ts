@@ -8,6 +8,7 @@ import type { ApprovalRequest, Approver } from "./approval.js";
 import { ApprovalRuleStore } from "./approval-rules.js";
 import { runAgent } from "./loop.js";
 import { createPermissionPolicy } from "./permissions.js";
+import type { RunCheckpoint } from "./tool.js";
 
 let workspace: string;
 
@@ -30,6 +31,8 @@ async function runEdits(
   options: {
     approver?: Approver;
     rules?: ApprovalRuleStore;
+    mode?: "ask" | "auto";
+    checkpoint?: RunCheckpoint;
   } = {},
 ): Promise<{
   content: string;
@@ -52,10 +55,11 @@ async function runEdits(
     provider,
     model: "test-model",
     tools: [editFileTool],
-    permissions: createPermissionPolicy("ask"),
+    permissions: createPermissionPolicy(options.mode ?? "ask"),
     workspaceRoot: workspace,
     ...(options.approver ? { approver: options.approver } : {}),
     ...(options.rules ? { approvalRules: options.rules } : {}),
+    ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}),
   });
 
   const part = result.messages.find((message) => message.role === "tool")
@@ -241,5 +245,56 @@ describe("edit_file", () => {
     await expect(
       readFile(path.join(workspace, "file.txt"), "utf8"),
     ).resolves.toBe("new");
+  });
+
+  it("refuses to overwrite a file that changed during approval", async () => {
+    const target = path.join(workspace, "file.txt");
+    await writeFile(target, "alpha\n", "utf8");
+
+    const result = await runEdits([{ oldText: "alpha", newText: "beta" }], {
+      approver: {
+        async request(request) {
+          const preview = request.preview as { diff?: string };
+          expect(preview.diff ?? "").toContain("+beta");
+          await writeFile(target, "newer\n", "utf8");
+          return { scope: "once" };
+        },
+      },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(result.content).toMatch(/changed/i);
+    await expect(readFile(target, "utf8")).resolves.toBe("newer\n");
+  });
+
+  it("applies the prepared edit exactly in auto mode after a checkpoint", async () => {
+    const target = path.join(workspace, "file.txt");
+    await writeFile(target, "alpha\nbeta\n", "utf8");
+    let checkpoints = 0;
+
+    const result = await runEdits(
+      [
+        { oldText: "alpha", newText: "ALPHA" },
+        { oldText: "beta", newText: "BETA" },
+      ],
+      {
+        mode: "auto",
+        checkpoint: {
+          async createCheckpoint() {
+            checkpoints += 1;
+            return {
+              checkpointId: "cp_test",
+              complete: true,
+              fileCount: 1,
+              bytes: 1,
+            };
+          },
+        },
+      },
+    );
+
+    expect(result.isError).toBe(false);
+    expect(checkpoints).toBe(1);
+    await expect(readFile(target, "utf8")).resolves.toBe("ALPHA\nBETA\n");
   });
 });

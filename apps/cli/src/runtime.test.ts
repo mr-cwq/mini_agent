@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   type AgentEvent,
+  type AgentRunResult,
   ApprovalRuleStore,
   CheckpointManager,
   Compaction,
@@ -17,7 +18,12 @@ import {
 } from "@mini-agent/core";
 import { FakeProvider } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadRuntime, type Runtime, runWithRuntime } from "./runtime.js";
+import {
+  createRunSession,
+  loadRuntime,
+  type Runtime,
+  type RunView,
+} from "./runtime.js";
 
 const config: MiniAgentConfig = {
   models: {},
@@ -123,6 +129,21 @@ function textMessage(role: "user" | "assistant", text: string) {
   return { role, parts: [{ type: "text" as const, text }] };
 }
 
+/** Runs one prompt through the Run interface and settles its recordings. */
+async function runOnce(
+  runtime: Runtime,
+  prompt: string,
+  view: Partial<RunView> = {},
+): Promise<AgentRunResult> {
+  const runSession = createRunSession(runtime);
+  const result = await runSession.run(prompt, {
+    signal: new AbortController().signal,
+    ...view,
+  });
+  await runSession.flush();
+  return result;
+}
+
 beforeEach(async () => {
   workspace = await mkdtemp(path.join(tmpdir(), "mini-agent-runtime-"));
 });
@@ -131,7 +152,7 @@ afterEach(async () => {
   await rm(workspace, { recursive: true, force: true });
 });
 
-describe("runWithRuntime", () => {
+describe("createRunSession", () => {
   it("runs the shared agent wiring against a runtime", async () => {
     const events: AgentEvent[] = [];
     const runtime = await createRuntime(
@@ -149,8 +170,7 @@ describe("runWithRuntime", () => {
       ]),
     );
 
-    const result = await runWithRuntime(runtime, "write", {
-      signal: new AbortController().signal,
+    const result = await runOnce(runtime, "write", {
       approver: {
         async request() {
           return { scope: "once" };
@@ -198,9 +218,7 @@ describe("runWithRuntime", () => {
       },
     );
 
-    const result = await runWithRuntime(runtime, "delegate", {
-      signal: new AbortController().signal,
-    });
+    const result = await runOnce(runtime, "delegate");
 
     expect(result.reason).toBe("completed");
     const toolResult = result.messages
@@ -222,10 +240,7 @@ describe("runWithRuntime", () => {
     const provider = new FakeProvider([{ text: "ok" }]);
     const runtime = await createRuntime(provider);
 
-    await runWithRuntime(runtime, "hello", {
-      signal: new AbortController().signal,
-      system: "compacted system",
-    });
+    await runOnce(runtime, "hello", { system: "compacted system" });
 
     expect(provider.requests[0]?.system).toBe("compacted system");
   });
@@ -237,23 +252,11 @@ describe("runWithRuntime", () => {
       { text: "second answer" },
     ]);
     const runtime = await createRuntime(provider, store);
-    const writes: Promise<void>[] = [];
-    const onMessage = (message: Parameters<typeof store.recordMessage>[0]) => {
-      writes.push(store.recordMessage(message));
-    };
 
-    const first = await runWithRuntime(runtime, "first prompt", {
-      signal: new AbortController().signal,
-      onMessage,
-    });
-    await Promise.all(writes);
-
-    await runWithRuntime(runtime, "second prompt", {
-      signal: new AbortController().signal,
+    const first = await runOnce(runtime, "first prompt");
+    await runOnce(runtime, "second prompt", {
       initialMessages: first.messages,
-      onMessage,
     });
-    await Promise.all(writes);
 
     expect(provider.requests[1]?.messages).toEqual([
       { role: "user", parts: [{ type: "text", text: "first prompt" }] },
@@ -267,10 +270,12 @@ describe("runWithRuntime", () => {
       "session_start",
       "run_start",
       "message",
+      "usage",
       "message",
       "run_end",
       "run_start",
       "message",
+      "usage",
       "message",
       "run_end",
     ]);
@@ -285,7 +290,7 @@ describe("runWithRuntime", () => {
       profile: "main",
       permissionMode: "ask",
     });
-    expect(records[4]).toMatchObject({ reason: "completed" });
+    expect(records[5]).toMatchObject({ reason: "completed" });
     expect(records.some((record) => record.type === "session_end")).toBe(false);
   });
 
@@ -327,8 +332,7 @@ describe("runWithRuntime", () => {
     };
     const events: AgentEvent[] = [];
 
-    const result = await runWithRuntime(runtime, "go", {
-      signal: new AbortController().signal,
+    const result = await runOnce(runtime, "go", {
       initialMessages,
       onEvent: (event) => events.push(event),
     });
@@ -355,11 +359,7 @@ describe("runWithRuntime", () => {
       store,
     );
 
-    await expect(
-      runWithRuntime(runtime, "fail", {
-        signal: new AbortController().signal,
-      }),
-    ).rejects.toThrow("boom");
+    await expect(runOnce(runtime, "fail")).rejects.toThrow("boom");
 
     const records = await readRecords(store.path);
     expect(records.at(-1)).toMatchObject({
@@ -375,23 +375,18 @@ describe("runWithRuntime", () => {
       new FakeProvider([{ text: "late", delayMs: 10_000 }]),
       store,
     );
-    const writes: Promise<void>[] = [];
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 20);
 
     try {
-      const result = await runWithRuntime(runtime, "cancel me", {
+      const result = await runOnce(runtime, "cancel me", {
         signal: controller.signal,
-        onMessage: (message) => {
-          writes.push(store.recordMessage(message));
-        },
       });
       expect(result.reason).toBe("cancelled");
     } finally {
       clearTimeout(timer);
     }
 
-    await Promise.all(writes);
     const records = await readRecords(store.path);
     expect(records.map((record) => record.type)).toEqual([
       "session_start",
@@ -410,6 +405,153 @@ describe("runWithRuntime", () => {
       type: "run_end",
       reason: "cancelled",
     });
+  });
+
+  it("records run boundaries, messages, and usage for one run", async () => {
+    const store = await createStore();
+    const runtime = await createRuntime(
+      new FakeProvider([{ text: "hello there" }]),
+      store,
+    );
+
+    const result = await runOnce(runtime, "hi");
+
+    expect(result.reason).toBe("completed");
+    // The TUI path asserts this same sequence, so both adapters record alike.
+    const records = await readRecords(store.path);
+    expect(records.map((record) => record.type)).toEqual([
+      "session_start",
+      "run_start",
+      "message",
+      "usage",
+      "message",
+      "run_end",
+    ]);
+    expect(records[2]).toMatchObject({
+      message: {
+        role: "user",
+        parts: [{ type: "text", text: "hi" }],
+      },
+    });
+    expect(records[4]).toMatchObject({
+      message: {
+        role: "assistant",
+        parts: [{ type: "text", text: "hello there" }],
+      },
+    });
+    expect(records.at(-1)).toMatchObject({
+      type: "run_end",
+      reason: "completed",
+    });
+  });
+
+  it("records approvals, todos, and checkpoints without caller wiring", async () => {
+    const store = await createStore();
+    const runtime = await createRuntime(
+      new FakeProvider([
+        {
+          toolCalls: [
+            {
+              id: "call_todo",
+              name: "todo_write",
+              arguments: {
+                todos: [{ content: "ship it", status: "completed" }],
+              },
+            },
+            {
+              id: "call_write",
+              name: "write_file",
+              arguments: { path: "recorded.txt", content: "ok" },
+            },
+          ],
+        },
+        { text: "done" },
+      ]),
+      store,
+    );
+
+    const result = await runOnce(runtime, "record", {
+      approver: {
+        async request() {
+          return { scope: "once" };
+        },
+      },
+    });
+
+    expect(result.reason).toBe("completed");
+    const records = await readRecords(store.path);
+    expect(records.map((record) => record.type)).toEqual([
+      "session_start",
+      "run_start",
+      "message",
+      "usage",
+      "message",
+      "todo",
+      "approval",
+      "checkpoint",
+      "message",
+      "usage",
+      "message",
+      "run_end",
+    ]);
+    expect(records.find((record) => record.type === "approval")).toMatchObject({
+      toolName: "write_file",
+      outcome: "allowed",
+      scope: "once",
+    });
+    expect(records.find((record) => record.type === "todo")?.todos).toEqual([
+      { content: "ship it", status: "completed" },
+    ]);
+    expect(
+      records.find((record) => record.type === "checkpoint"),
+    ).toMatchObject({ complete: true });
+  });
+
+  it("keeps a completed run when a recording write fails", async () => {
+    const store = await createStore();
+    const runtime = await createRuntime(
+      new FakeProvider([{ text: "still done" }]),
+      store,
+    );
+    const failing = vi
+      .spyOn(store, "recordMessage")
+      .mockRejectedValue(new Error("disk full"));
+
+    const result = await runOnce(runtime, "hello");
+
+    expect(result.reason).toBe("completed");
+    expect(failing).toHaveBeenCalled();
+    const records = await readRecords(store.path);
+    expect(records.at(-1)).toMatchObject({
+      type: "run_end",
+      reason: "completed",
+    });
+  });
+
+  it("awaits pending writes before the run resolves", async () => {
+    const store = await createStore();
+    const runtime = await createRuntime(
+      new FakeProvider([{ text: "waited" }]),
+      store,
+    );
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(store, "recordMessage").mockImplementation(() => gate);
+
+    let settled = false;
+    const pending = runOnce(runtime, "hello").then((result) => {
+      settled = true;
+      return result;
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(settled).toBe(false);
+
+    release();
+    const result = await pending;
+    expect(result.reason).toBe("completed");
   });
 });
 
@@ -449,18 +591,10 @@ describe("loadRuntime with resume", () => {
 
       const provider = new FakeProvider([{ text: "second answer" }]);
       runtime.provider = provider;
-      const writes: Promise<void>[] = [];
 
-      const result = await runWithRuntime(runtime, "second prompt", {
-        signal: new AbortController().signal,
+      const result = await runOnce(runtime, "second prompt", {
         initialMessages: runtime.initialMessages,
-        onMessage: (message) => {
-          writes.push(
-            runtime.sessionStore?.recordMessage(message) ?? Promise.resolve(),
-          );
-        },
       });
-      await Promise.all(writes);
 
       expect(result.reason).toBe("completed");
       expect(provider.requests[0]?.messages).toEqual([
@@ -549,8 +683,7 @@ describe("loadRuntime with resume", () => {
         const provider = new FakeProvider([{ text: "next answer" }]);
         runtime.provider = provider;
 
-        await runWithRuntime(runtime, "next prompt", {
-          signal: new AbortController().signal,
+        await runOnce(runtime, "next prompt", {
           initialMessages: runtime.initialMessages,
         });
 

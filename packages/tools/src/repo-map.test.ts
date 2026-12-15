@@ -150,6 +150,33 @@ describe("repo_map", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "skips symlinks instead of surfacing or following them",
+    async () => {
+      await writeFile(
+        path.join(workspace, "src", "target.ts"),
+        "export const linkedSymbol = 1;\n",
+      );
+      await symlink(
+        path.join(workspace, "src", "target.ts"),
+        path.join(workspace, "linked.ts"),
+        "file",
+      );
+      await symlink(
+        path.join(workspace, "src"),
+        path.join(workspace, "linked-dir"),
+        "dir",
+      );
+
+      const result = await repoMapTool.execute({ refresh: true }, context());
+
+      expect(result.content).not.toContain("linked.ts");
+      expect(result.content).not.toContain("linked-dir/");
+      expect(result.content).toContain("src/target.ts");
+      expect(result.content).not.toContain("linked-dir/a.ts");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "does not follow symlinks outside the workspace",
     async () => {
       await symlink(outside, path.join(workspace, "linked"), "dir");

@@ -4,14 +4,12 @@ import process from "node:process";
 import {
   type AgentEvent,
   type AgentRunResult,
-  type ApprovalResolution,
   ApprovalRuleStore,
   type Approver,
   buildSystemPrompt,
   CheckpointManager,
-  type CheckpointOutcome,
   Compaction,
-  type CompactionEvent,
+  type CompactionRecord,
   ConfigError,
   composeCompactedSystem,
   createPermissionPolicy,
@@ -31,8 +29,6 @@ import {
   resolveSubagentProfile,
   runAgent,
   SessionStore,
-  type TodoItem,
-  type Usage,
 } from "@mini-agent/core";
 import { OpenAICompatibleProvider } from "@mini-agent/providers";
 import { createBuiltinTools, pruneToolOutput } from "@mini-agent/tools";
@@ -85,17 +81,164 @@ export function createProviderForProfile(
   });
 }
 
-export interface RunHooks {
+/**
+ * The view inputs for one run. Recording is not a view concern: the Run
+ * interface owns every session write.
+ */
+export interface RunView {
   signal: AbortSignal;
   initialMessages?: Message[];
   system?: string;
   approver?: Approver;
+  /** Observes agent events for rendering; never records them. */
   onEvent?: (event: AgentEvent) => void;
-  onMessage?: (message: Message) => void;
-  onUsage?: (usage: Usage) => void;
-  onApprovalResolved?: (resolution: ApprovalResolution) => void;
-  onTodoUpdated?: (todos: TodoItem[]) => void;
-  onCheckpointCreated?: (outcome: CheckpointOutcome) => void;
+}
+
+/**
+ * The CLI Run interface. Executes prompts against a runtime and owns the
+ * session record for run boundaries, messages, usage, approvals, todos,
+ * checkpoints, and compaction. Run facts are recorded best-effort: a failed
+ * write never fails a completed Run. `recordCompaction` reports its write
+ * failure so the command can surface it. `flush` is the one wait point for
+ * every pending write.
+ */
+export interface RunSession {
+  /** Executes one prompt, recording its facts, and resolves after a flush. */
+  run(prompt: string, view: RunView): Promise<AgentRunResult>;
+  /** Records an out-of-run compaction, such as the `/compact` command. */
+  recordCompaction(record: CompactionRecord): Promise<void>;
+  /** Awaits every pending best-effort session write started by this session. */
+  flush(): Promise<void>;
+}
+
+export function createRunSession(runtime: Runtime): RunSession {
+  return new CliRunSession(runtime);
+}
+
+class CliRunSession implements RunSession {
+  private pendingWrites: Promise<void>[] = [];
+
+  constructor(private readonly runtime: Runtime) {}
+
+  async run(prompt: string, view: RunView): Promise<AgentRunResult> {
+    // Bind the record target once: a run's facts all belong to one session.
+    const store = this.runtime.sessionStore;
+    const runId = randomUUID();
+
+    this.recordBestEffort(() =>
+      store?.recordRunStart({
+        runId,
+        startedAt: new Date().toISOString(),
+        model: this.runtime.profile.model,
+        profile: this.runtime.profileName,
+        permissionMode: this.runtime.config.permissions,
+      }),
+    );
+
+    let result: AgentRunResult;
+    try {
+      result = await runAgent(prompt, {
+        provider: this.runtime.provider,
+        model: this.runtime.profile.model,
+        system:
+          view.system ?? this.runtime.initialSystem ?? this.runtime.system,
+        tools: createBuiltinTools(),
+        permissions: this.runtime.permissions,
+        workspaceRoot: this.runtime.cwd,
+        sessionId: store?.id,
+        initialMessages: view.initialMessages,
+        ...(this.runtime.subagentProvider
+          ? {
+              subagentProvider: this.runtime.subagentProvider,
+              subagentModel: this.runtime.subagentModel,
+            }
+          : {}),
+        signal: view.signal,
+        maxSteps: this.runtime.config.maxSteps,
+        subagentBudget: this.runtime.config.subagents,
+        approvalRules: this.runtime.approvalRules,
+        checkpoint: this.runtime.checkpoints,
+        ...(this.runtime.compaction
+          ? { compaction: this.runtime.compaction }
+          : {}),
+        onCompaction: (event) =>
+          this.recordBestEffort(() => store?.recordCompaction(event)),
+        ...(view.approver ? { approver: view.approver } : {}),
+        ...(this.runtime.profile.temperature !== undefined
+          ? { temperature: this.runtime.profile.temperature }
+          : {}),
+        ...(this.runtime.profile.maxOutputTokens !== undefined
+          ? { maxOutputTokens: this.runtime.profile.maxOutputTokens }
+          : {}),
+        ...(view.onEvent ? { onEvent: view.onEvent } : {}),
+        onMessage: (message) =>
+          this.recordBestEffort(() => store?.recordMessage(message)),
+        onUsage: (usage) =>
+          this.recordBestEffort(() => store?.recordUsage(usage)),
+        onApprovalResolved: (resolution) =>
+          this.recordBestEffort(() => store?.recordApproval(resolution)),
+        onTodoUpdated: (todos) =>
+          this.recordBestEffort(() => store?.recordTodoUpdate(todos)),
+        onCheckpointCreated: (outcome) =>
+          this.recordBestEffort(() => store?.recordCheckpoint(outcome)),
+      });
+    } catch (error) {
+      this.recordBestEffort(() =>
+        store?.recordRunEnd({
+          runId,
+          endedAt: new Date().toISOString(),
+          reason: "error",
+          error: errorMessage(error),
+        }),
+      );
+      await this.flush();
+      throw error;
+    }
+
+    this.recordBestEffort(() =>
+      store?.recordRunEnd({
+        runId,
+        endedAt: new Date().toISOString(),
+        reason: result.reason,
+      }),
+    );
+    await this.flush();
+    return result;
+  }
+
+  async recordCompaction(record: CompactionRecord): Promise<void> {
+    const store = this.runtime.sessionStore;
+    if (!store) {
+      return;
+    }
+    const write = store.recordCompaction(record);
+    this.track(write);
+    await write;
+  }
+
+  async flush(): Promise<void> {
+    while (this.pendingWrites.length > 0) {
+      const batch = this.pendingWrites;
+      this.pendingWrites = [];
+      await Promise.allSettled(batch);
+    }
+  }
+
+  /** Starts a session write without letting a failure escape into the run. */
+  private recordBestEffort(write: () => Promise<void> | undefined): void {
+    try {
+      const pending = write();
+      if (pending) {
+        this.track(pending);
+      }
+    } catch {
+      // Best-effort recording must not turn a completed run into a failure.
+    }
+  }
+
+  private track(write: Promise<void>): void {
+    this.pendingWrites.push(write.catch(() => undefined));
+  }
 }
 
 export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
@@ -218,97 +361,4 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     compaction,
     warnings: [...approvalRules.warnings, ...resumeWarnings],
   };
-}
-
-export async function runWithRuntime(
-  runtime: Runtime,
-  prompt: string,
-  hooks: RunHooks,
-): Promise<AgentRunResult> {
-  const runId = randomUUID();
-  const sessionStore = runtime.sessionStore;
-  const compactionWrites: Promise<void>[] = [];
-  const onCompaction = (event: CompactionEvent): void => {
-    if (!sessionStore) {
-      return;
-    }
-    compactionWrites.push(
-      sessionStore.recordCompaction(event).catch(() => undefined),
-    );
-  };
-
-  await sessionStore?.recordRunStart({
-    runId,
-    startedAt: new Date().toISOString(),
-    model: runtime.profile.model,
-    profile: runtime.profileName,
-    permissionMode: runtime.config.permissions,
-  });
-
-  let result: AgentRunResult;
-  try {
-    result = await runAgent(prompt, {
-      provider: runtime.provider,
-      model: runtime.profile.model,
-      system: hooks.system ?? runtime.initialSystem ?? runtime.system,
-      tools: createBuiltinTools(),
-      permissions: runtime.permissions,
-      workspaceRoot: runtime.cwd,
-      sessionId: sessionStore?.id,
-      initialMessages: hooks.initialMessages,
-      ...(runtime.subagentProvider
-        ? {
-            subagentProvider: runtime.subagentProvider,
-            subagentModel: runtime.subagentModel,
-          }
-        : {}),
-      signal: hooks.signal,
-      maxSteps: runtime.config.maxSteps,
-      subagentBudget: runtime.config.subagents,
-      approvalRules: runtime.approvalRules,
-      checkpoint: runtime.checkpoints,
-      ...(runtime.compaction ? { compaction: runtime.compaction } : {}),
-      onCompaction,
-      ...(hooks.approver ? { approver: hooks.approver } : {}),
-      ...(runtime.profile.temperature !== undefined
-        ? { temperature: runtime.profile.temperature }
-        : {}),
-      ...(runtime.profile.maxOutputTokens !== undefined
-        ? { maxOutputTokens: runtime.profile.maxOutputTokens }
-        : {}),
-      ...(hooks.onEvent ? { onEvent: hooks.onEvent } : {}),
-      ...(hooks.onMessage ? { onMessage: hooks.onMessage } : {}),
-      ...(hooks.onUsage ? { onUsage: hooks.onUsage } : {}),
-      ...(hooks.onApprovalResolved
-        ? { onApprovalResolved: hooks.onApprovalResolved }
-        : {}),
-      ...(hooks.onTodoUpdated ? { onTodoUpdated: hooks.onTodoUpdated } : {}),
-      ...(hooks.onCheckpointCreated
-        ? { onCheckpointCreated: hooks.onCheckpointCreated }
-        : {}),
-    });
-  } catch (error) {
-    await Promise.all(compactionWrites);
-    await sessionStore
-      ?.recordRunEnd({
-        runId,
-        endedAt: new Date().toISOString(),
-        reason: "error",
-        error: errorMessage(error),
-      })
-      .catch(() => undefined);
-    throw error;
-  }
-
-  await Promise.all(compactionWrites);
-
-  // A best-effort run-end write must not turn a completed run into a failure.
-  await sessionStore
-    ?.recordRunEnd({
-      runId,
-      endedAt: new Date().toISOString(),
-      reason: result.reason,
-    })
-    .catch(() => undefined);
-  return result;
 }

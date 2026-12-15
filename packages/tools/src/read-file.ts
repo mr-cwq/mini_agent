@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import type { Tool } from "@mini-agent/core";
+import type { ReadOnlyTool } from "@mini-agent/core";
 import { z } from "zod";
 import { resolveInsideWorkspace } from "./safe-path.js";
 
@@ -21,7 +21,7 @@ const schema = z.object({
 
 const MAX_CHARS = 100_000;
 
-export const readFileTool: Tool = {
+export const readFileTool: ReadOnlyTool = {
   name: "read_file",
   description:
     "Read a UTF-8 text file with line numbers. Optionally read a line range.",

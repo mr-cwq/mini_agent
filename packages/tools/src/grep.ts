@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import type { Tool, ToolResult } from "@mini-agent/core";
+import type { ReadOnlyTool, ToolResult } from "@mini-agent/core";
 import fg from "fast-glob";
 import { z } from "zod";
 import { resolveInsideWorkspace } from "./safe-path.js";
@@ -36,7 +36,7 @@ const DEFAULT_IGNORES = [
   ".mini-agent/**",
 ];
 
-export const grepTool: Tool = {
+export const grepTool: ReadOnlyTool = {
   name: "grep",
   description:
     "Search file contents. Uses ripgrep when available, with a built-in fallback. Returns path:line:match entries.",

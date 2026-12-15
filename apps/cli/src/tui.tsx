@@ -31,8 +31,8 @@ import type React from "react";
 import { useRef, useState } from "react";
 import {
   createProviderForProfile,
+  createRunSession,
   type Runtime,
-  runWithRuntime,
 } from "./runtime.js";
 import {
   formatModelProfiles,
@@ -193,7 +193,7 @@ export function App({
   const runningRef = useRef(false);
   const commandBusyRef = useRef(false);
   const exitingRef = useRef(false);
-  const pendingWrites = useRef<Promise<void>[]>([]);
+  const runSession = useRef(createRunSession(runtime));
   const sessionContext = useRef<SessionContext>({
     messages: initialMessages,
     system: runtime.initialSystem ?? runtime.system,
@@ -215,12 +215,6 @@ export function App({
       }
       return [...previous, { id: nextId.current++, kind: "assistant", text }];
     });
-  };
-
-  const record = (write: Promise<void> | undefined): void => {
-    if (write) {
-      pendingWrites.current.push(write);
-    }
   };
 
   const handleEvent = (event: AgentEvent): void => {
@@ -450,7 +444,7 @@ export function App({
             system: sessionContext.current.system,
             signal: controller.signal,
           });
-          await runtime.sessionStore?.recordCompaction({
+          await runSession.current.recordCompaction({
             summary: result.summary,
             coveredCount: result.coveredCount,
             keptMessages: result.keptMessages,
@@ -508,7 +502,7 @@ export function App({
     abortRef.current?.abort(new Error("Interrupted by user"));
 
     await runDone.current?.catch(() => undefined);
-    await Promise.allSettled(pendingWrites.current);
+    await runSession.current.flush();
     exit();
   };
 
@@ -565,31 +559,12 @@ export function App({
         append("system", runLock.warning);
       }
 
-      const result = await runWithRuntime(runtime, prompt, {
+      const result = await runSession.current.run(prompt, {
         signal: controller.signal,
         initialMessages: sessionContext.current.messages,
         system: sessionContext.current.system,
         approver,
         onEvent: handleEvent,
-        ...(runtime.sessionStore
-          ? {
-              onMessage: (message) => {
-                record(runtime.sessionStore?.recordMessage(message));
-              },
-              onUsage: (stepUsage) => {
-                record(runtime.sessionStore?.recordUsage(stepUsage));
-              },
-              onApprovalResolved: (resolution) => {
-                record(runtime.sessionStore?.recordApproval(resolution));
-              },
-              onTodoUpdated: (items) => {
-                record(runtime.sessionStore?.recordTodoUpdate(items));
-              },
-              onCheckpointCreated: (outcome) => {
-                record(runtime.sessionStore?.recordCheckpoint(outcome));
-              },
-            }
-          : {}),
       });
 
       sessionContext.current = sessionContextAfterRun(

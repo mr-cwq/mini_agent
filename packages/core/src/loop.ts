@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type {
+  ApprovalPreview,
   ApprovalRequest,
   ApprovalResolution,
   ApprovalScope,
@@ -17,10 +18,12 @@ import type { LLMProvider, ProviderRequest } from "./provider.js";
 import type { SubagentBudget } from "./subagent.js";
 import {
   type DelegationHost,
+  type PreparedToolCall,
   parseToolArguments,
   type RunCheckpoint,
   type Tool,
   type ToolContext,
+  type ToolResult,
   toToolDefinition,
 } from "./tool.js";
 import type {
@@ -90,7 +93,7 @@ interface ToolCallEntry {
   tool: Tool;
 }
 
-interface PreparedCall extends ToolCallEntry {
+interface PreparedToolEntry extends ToolCallEntry {
   args: unknown;
   approval: "allow" | "needs_approval";
 }
@@ -431,8 +434,8 @@ async function executeToolCalls(
   delegations: DelegationScheduler,
 ): Promise<ToolBatchOutcome> {
   const results: Array<ToolResultPart | undefined> = new Array(calls.length);
-  const readOnlyEntries: PreparedCall[] = [];
-  const serialEntries: PreparedCall[] = [];
+  const readOnlyEntries: PreparedToolEntry[] = [];
+  const serialEntries: PreparedToolEntry[] = [];
   const signal = options.signal ?? new AbortController().signal;
   let terminal = false;
 
@@ -465,7 +468,7 @@ async function executeToolCalls(
       return;
     }
 
-    const entry: PreparedCall = {
+    const entry: PreparedToolEntry = {
       index,
       call,
       tool,
@@ -484,13 +487,20 @@ async function executeToolCalls(
     readOnlyEntries,
     MAX_CONCURRENT_READ_ONLY_TOOLS,
     async (entry) => {
-      const outcome = await executeOne(
+      const context = createToolContext(
         entry,
         options,
         signal,
         emit,
         checkpoint,
         delegations,
+      );
+      const outcome = await executeOne(
+        entry,
+        context,
+        undefined,
+        options,
+        emit,
       );
       results[entry.index] = outcome.part;
       terminal = terminal || outcome.terminal;
@@ -500,8 +510,36 @@ async function executeToolCalls(
   for (const entry of serialEntries) {
     throwIfAborted(signal);
 
+    const context = createToolContext(
+      entry,
+      options,
+      signal,
+      emit,
+      checkpoint,
+      delegations,
+    );
+
+    let prepared: PreparedToolCall | undefined;
+    if (!entry.tool.readOnly) {
+      try {
+        prepared = await entry.tool.prepare(entry.args, context);
+      } catch (error) {
+        results[entry.index] = finishResult(
+          entry.call,
+          toolErrorMessage(entry.tool, error),
+          true,
+          emit,
+        );
+        continue;
+      }
+    }
+
     if (entry.approval === "needs_approval") {
-      const approval = await resolveApproval(entry, options, emit);
+      const preview: ApprovalPreview = prepared?.preview ?? {
+        kind: "tool",
+        summary: entry.tool.name,
+      };
+      const approval = await resolveApproval(entry, preview, options, emit);
       if (!approval.allowed) {
         results[entry.index] = finishResult(
           entry.call,
@@ -534,14 +572,7 @@ async function executeToolCalls(
       }
     }
 
-    const outcome = await executeOne(
-      entry,
-      options,
-      signal,
-      emit,
-      checkpoint,
-      delegations,
-    );
+    const outcome = await executeOne(entry, context, prepared, options, emit);
     results[entry.index] = outcome.part;
     terminal = terminal || outcome.terminal;
   }
@@ -562,21 +593,12 @@ async function executeToolCalls(
 }
 
 async function resolveApproval(
-  entry: PreparedCall,
+  entry: PreparedToolEntry,
+  preview: ApprovalPreview,
   options: AgentOptions,
   emit: (event: AgentEvent) => void,
 ): Promise<ApprovalOutcome> {
-  let request: ApprovalRequest;
-  try {
-    request = await buildApprovalRequest(entry, options);
-  } catch (error) {
-    return {
-      allowed: false,
-      reason: `Cannot prepare approval for "${entry.tool.name}": ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    };
-  }
+  const request = buildApprovalRequest(entry, preview, options);
 
   if (options.approvalRules?.matches(request)) {
     recordApproval(options, emit, { request, outcome: "allowed-by-rule" });
@@ -627,16 +649,11 @@ function recordApproval(
   options.onApprovalResolved?.(resolution);
 }
 
-async function buildApprovalRequest(
-  entry: PreparedCall,
+function buildApprovalRequest(
+  entry: PreparedToolEntry,
+  preview: ApprovalPreview,
   options: AgentOptions,
-): Promise<ApprovalRequest> {
-  const preview = entry.tool.preview
-    ? await entry.tool.preview(entry.args, {
-        workspaceRoot: options.workspaceRoot,
-      })
-    : ({ kind: "tool", summary: entry.tool.name } as const);
-
+): ApprovalRequest {
   return {
     toolName: entry.tool.name,
     callId: entry.call.id,
@@ -652,16 +669,14 @@ interface ToolExecutionOutcome {
   terminal: boolean;
 }
 
-async function executeOne(
-  entry: PreparedCall,
+function createToolContext(
+  entry: PreparedToolEntry,
   options: AgentOptions,
   signal: AbortSignal,
   emit: (event: AgentEvent) => void,
   checkpoint: RunCheckpoint | undefined,
   delegations: DelegationScheduler,
-): Promise<ToolExecutionOutcome> {
-  throwIfAborted(signal);
-
+): ToolContext {
   const delegation: DelegationHost = {
     provider: options.provider,
     model: options.model,
@@ -700,7 +715,7 @@ async function executeOne(
       : {}),
   };
 
-  const context: ToolContext = {
+  return {
     workspaceRoot: options.workspaceRoot,
     signal,
     permissions: options.permissions,
@@ -708,9 +723,27 @@ async function executeOne(
     toolCallId: entry.call.id,
     delegation,
   };
+}
+
+async function executeOne(
+  entry: PreparedToolEntry,
+  context: ToolContext,
+  prepared: PreparedToolCall | undefined,
+  options: AgentOptions,
+  emit: (event: AgentEvent) => void,
+): Promise<ToolExecutionOutcome> {
+  throwIfAborted(context.signal);
 
   try {
-    const result = await entry.tool.execute(entry.args, context);
+    let result: ToolResult;
+    if (prepared) {
+      result = await prepared.execute();
+    } else if (entry.tool.readOnly) {
+      result = await entry.tool.execute(entry.args, context);
+    } else {
+      throw new Error(`Tool "${entry.tool.name}" was not prepared.`);
+    }
+
     if (result.todos) {
       emit({ type: "todo_updated", todos: result.todos });
       options.onTodoUpdated?.(result.todos);
@@ -725,21 +758,25 @@ async function executeOne(
       terminal: result.terminal ?? false,
     };
   } catch (error) {
-    if (isAbortError(error) || signal.aborted) {
+    if (isAbortError(error) || context.signal.aborted) {
       throw error;
     }
     return {
       part: finishResult(
         entry.call,
-        `Tool "${entry.tool.name}" failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+        toolErrorMessage(entry.tool, error),
         true,
         emit,
       ),
       terminal: false,
     };
   }
+}
+
+function toolErrorMessage(tool: Tool, error: unknown): string {
+  return `Tool "${tool.name}" failed: ${
+    error instanceof Error ? error.message : String(error)
+  }`;
 }
 
 function finishResult(
