@@ -278,6 +278,8 @@ describe("runAgent", () => {
     expect(provider.requests[1]?.messages).toEqual(event.keptMessages);
     expect(provider.requests[1]?.system).toContain("base system");
     expect(provider.requests[1]?.system).toContain(summary.goal);
+    expect(result.system).toContain("base system");
+    expect(result.system).toContain(summary.goal);
 
     expect(result.messages.slice(0, 6)).toEqual(event.keptMessages);
     expect(result.messages.at(-1)?.parts[0]).toEqual({

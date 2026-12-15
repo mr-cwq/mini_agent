@@ -103,7 +103,11 @@ export function composeCompactedSystem(
     ...listSection("Errors", summary.errors),
   ];
 
-  return [baseSystem?.trim() ?? "", lines.join("\n")]
+  const base = (baseSystem ?? "")
+    .replace(/\n*## Compaction summary[\s\S]*$/, "")
+    .trim();
+
+  return [base, lines.join("\n")]
     .filter((section) => section !== "")
     .join("\n\n");
 }

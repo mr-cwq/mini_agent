@@ -2,6 +2,7 @@ node_modules/
 dist/
 coverage/
 .mini-agent/
+.claude/
 *.tsbuildinfo
 .DS_Store
 Thumbs.db

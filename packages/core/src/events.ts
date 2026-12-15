@@ -7,10 +7,7 @@ import type { Message, TodoItem, Usage } from "./types.js";
 export type DoneReason = "completed" | "max_steps" | "cancelled";
 
 export type SubagentEventPhase =
-  | "started"
-  | "tool_call"
-  | "completed"
-  | "error";
+  "started" | "tool_call" | "completed" | "error";
 
 export interface CompactionEvent {
   type: "compaction";

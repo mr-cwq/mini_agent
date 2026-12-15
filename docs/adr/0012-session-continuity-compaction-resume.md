@@ -31,6 +31,9 @@ decisions that are expensive to change after sessions exist.
 - Compaction records a `compaction` event with the summary and the range of
   messages it covers. Resume reconstructs the compacted context from that event
   instead of summarizing again. The original messages stay in the JSONL.
+- A run returns its final system prompt together with its messages. The TUI
+  carries that prompt into later runs, so a compaction summary survives across
+  runs instead of being recomputed. Resume recovery of that prompt is #16.
 
 ## Consequences
 

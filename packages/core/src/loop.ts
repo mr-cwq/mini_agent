@@ -68,6 +68,7 @@ export interface AgentRunResult {
   messages: Message[];
   reason: "completed" | "max_steps" | "cancelled";
   usage: Usage;
+  system?: string;
 }
 
 interface StreamState {
@@ -200,7 +201,7 @@ export async function runAgent(
 
       if (toolCalls.length === 0) {
         emit({ type: "done", reason: "completed" });
-        return { messages, reason: "completed", usage };
+        return { messages, reason: "completed", usage, system };
       }
 
       const batch = await executeToolCalls(
@@ -214,16 +215,16 @@ export async function runAgent(
 
       if (batch.terminal) {
         emit({ type: "done", reason: "completed" });
-        return { messages, reason: "completed", usage };
+        return { messages, reason: "completed", usage, system };
       }
     }
 
     emit({ type: "done", reason: "max_steps" });
-    return { messages, reason: "max_steps", usage };
+    return { messages, reason: "max_steps", usage, system };
   } catch (error) {
     if (options.signal?.aborted || isAbortError(error)) {
       emit({ type: "done", reason: "cancelled" });
-      return { messages, reason: "cancelled", usage };
+      return { messages, reason: "cancelled", usage, system };
     }
 
     emit({
@@ -606,6 +607,7 @@ async function executeOne(
     ...(options.approvalRules ? { approvalRules: options.approvalRules } : {}),
     ...(options.approver ? { approver: options.approver } : {}),
     ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}),
+    ...(options.compaction ? { compaction: options.compaction } : {}),
     ...(options.maxSteps !== undefined ? { maxSteps: options.maxSteps } : {}),
     ...(options.maxAttempts !== undefined
       ? { maxAttempts: options.maxAttempts }

@@ -93,6 +93,7 @@ export const taskTool: Tool = {
         ...(host.approvalRules ? { approvalRules: host.approvalRules } : {}),
         ...(host.approver ? { approver: host.approver } : {}),
         ...(host.checkpoint ? { checkpoint: host.checkpoint } : {}),
+        ...(host.compaction ? { compaction: host.compaction } : {}),
         ...(host.maxSteps !== undefined ? { maxSteps: host.maxSteps } : {}),
         ...(host.maxAttempts !== undefined
           ? { maxAttempts: host.maxAttempts }

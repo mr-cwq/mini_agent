@@ -260,4 +260,18 @@ describe("Compaction", () => {
     expect(composed).toContain("packages/core/src/loop.ts");
     expect(composed).toContain("write tests");
   });
+
+  it("replaces an earlier compaction summary instead of appending another", () => {
+    const first = composeCompactedSystem("base instructions", summary);
+    const next: CompactionSummary = {
+      ...summary,
+      goal: "continue from the compacted context",
+    };
+    const composed = composeCompactedSystem(first, next);
+
+    expect(composed.match(/## Compaction summary/g)).toHaveLength(1);
+    expect(composed).toContain("base instructions");
+    expect(composed).toContain("continue from the compacted context");
+    expect(composed).not.toContain("finish the feature");
+  });
 });

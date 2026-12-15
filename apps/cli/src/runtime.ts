@@ -10,7 +10,7 @@ import {
   buildSystemPrompt,
   CheckpointManager,
   type CheckpointOutcome,
-Compaction,
+  Compaction,
   type CompactionEvent,
   ConfigError,
   createPermissionPolicy,
@@ -57,7 +57,7 @@ export interface Runtime {
   approvalRules: ApprovalRuleStore;
   checkpoints: CheckpointManager;
   sessionStore?: SessionStore;
-initialMessages?: Message[];
+  initialMessages?: Message[];
   compaction?: Compaction;
   warnings: string[];
 }
@@ -65,6 +65,7 @@ initialMessages?: Message[];
 export interface RunHooks {
   signal: AbortSignal;
   initialMessages?: Message[];
+  system?: string;
   approver?: Approver;
   onEvent?: (event: AgentEvent) => void;
   onMessage?: (message: Message) => void;
@@ -187,7 +188,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     approvalRules,
     checkpoints,
     sessionStore,
-initialMessages,
+    initialMessages,
     compaction,
     warnings: [...approvalRules.warnings, ...resumeWarnings],
   };
@@ -223,7 +224,7 @@ export async function runWithRuntime(
     result = await runAgent(prompt, {
       provider: runtime.provider,
       model: runtime.profile.model,
-      system: runtime.system,
+      system: hooks.system ?? runtime.system,
       tools: createBuiltinTools(),
       permissions: runtime.permissions,
       workspaceRoot: runtime.cwd,

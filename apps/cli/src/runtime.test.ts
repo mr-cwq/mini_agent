@@ -147,6 +147,18 @@ describe("runWithRuntime", () => {
     ).toBe(true);
   });
 
+  it("uses the system prompt supplied by the caller", async () => {
+    const provider = new FakeProvider([{ text: "ok" }]);
+    const runtime = await createRuntime(provider);
+
+    await runWithRuntime(runtime, "hello", {
+      signal: new AbortController().signal,
+      system: "compacted system",
+    });
+
+    expect(provider.requests[0]?.system).toBe("compacted system");
+  });
+
   it("continues a session and records one run pair per run", async () => {
     const store = await createStore();
     const provider = new FakeProvider([

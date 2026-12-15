@@ -126,6 +126,8 @@ packages/tools           -> @mini-agent/tools: built-in tools
 - Compaction records a `compaction` event carrying the summary and the range of
   messages it covers. `--resume` reconstructs the compacted context from that
   event instead of summarizing again; the original messages remain in the JSONL.
+- A run returns its final system prompt with its messages so the TUI can carry a
+  compaction summary into later runs.
 - Sessions persist as JSONL under `.mini-agent/sessions/`. One file has one
   `session_start`, then a `run_start`/`run_end` pair per run. `--resume
   <session-id|path>` loads prior messages, validates the workspace and model

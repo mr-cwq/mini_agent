@@ -36,11 +36,18 @@ const addUsage = (left: Usage, right: Usage): Usage => ({
   totalTokens: left.totalTokens + right.totalTokens,
 });
 
+export interface Conversation {
+  messages: Message[];
+  system?: string;
+}
+
 export function conversationAfterRun(
-  previous: Message[],
+  previous: Conversation,
   result: AgentRunResult,
-): Message[] {
-  return result.reason === "completed" ? result.messages : previous;
+): Conversation {
+  return result.reason === "completed"
+    ? { messages: result.messages, system: result.system ?? previous.system }
+    : previous;
 }
 
 export function transcriptEntriesFromMessages(
@@ -141,7 +148,10 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
   const runningRef = useRef(false);
   const exitingRef = useRef(false);
   const pendingWrites = useRef<Promise<void>[]>([]);
-  const conversation = useRef<Message[]>(initialMessages);
+  const conversation = useRef<Conversation>({
+    messages: initialMessages,
+    system: runtime.system,
+  });
   const runDone = useRef<Promise<void> | null>(null);
 
   const append = (kind: TranscriptEntry["kind"], text: string): void => {
@@ -307,7 +317,8 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
 
       const result = await runWithRuntime(runtime, prompt, {
         signal: controller.signal,
-        initialMessages: conversation.current,
+        initialMessages: conversation.current.messages,
+        system: conversation.current.system,
         approver,
         onEvent: handleEvent,
         ...(runtime.sessionStore

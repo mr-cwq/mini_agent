@@ -3,6 +3,7 @@ import { z as zod } from "zod";
 import type { ApprovalPreview, Approver } from "./approval.js";
 import type { ApprovalRuleStore } from "./approval-rules.js";
 import type { CheckpointOutcome } from "./checkpoint.js";
+import type { Compaction } from "./compaction.js";
 import type { AgentEvent } from "./events.js";
 import type { PermissionPolicy } from "./permissions.js";
 import type { LLMProvider } from "./provider.js";
@@ -36,6 +37,7 @@ export interface DelegationHost {
   approvalRules?: ApprovalRuleStore;
   approver?: Approver;
   checkpoint?: RunCheckpoint;
+  compaction?: Compaction;
   maxSteps?: number;
   maxAttempts?: number;
   retryBaseDelayMs?: number;

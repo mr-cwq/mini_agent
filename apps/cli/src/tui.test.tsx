@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import {
   ApprovalDialog,
   approvalDecisionForKey,
+  type Conversation,
   conversationAfterRun,
   StatusBar,
   subagentEventLine,
@@ -29,30 +30,37 @@ describe("approvalDecisionForKey", () => {
 });
 
 describe("conversationAfterRun", () => {
-  const previous: Message[] = [
-    { role: "user", parts: [{ type: "text", text: "first" }] },
-    { role: "assistant", parts: [{ type: "text", text: "answer" }] },
-  ];
+  const previous: Conversation = {
+    messages: [
+      { role: "user", parts: [{ type: "text", text: "first" }] },
+      { role: "assistant", parts: [{ type: "text", text: "answer" }] },
+    ],
+    system: "base system",
+  };
   const usage: Usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 
-  it("commits the messages of a completed run", () => {
+  it("commits the messages and system of a completed run", () => {
     const messages: Message[] = [
-      ...previous,
+      ...previous.messages,
       { role: "user", parts: [{ type: "text", text: "second" }] },
     ];
     const result: AgentRunResult = {
       messages,
       reason: "completed",
       usage,
+      system: "compacted system",
     };
 
-    expect(conversationAfterRun(previous, result)).toBe(messages);
+    expect(conversationAfterRun(previous, result)).toEqual({
+      messages,
+      system: "compacted system",
+    });
   });
 
   it("keeps the previous conversation when a run is cancelled", () => {
     const result: AgentRunResult = {
       messages: [
-        ...previous,
+        ...previous.messages,
         { role: "user", parts: [{ type: "text", text: "partial" }] },
       ],
       reason: "cancelled",
@@ -65,7 +73,7 @@ describe("conversationAfterRun", () => {
   it("keeps the previous conversation when a run stops at max steps", () => {
     const result: AgentRunResult = {
       messages: [
-        ...previous,
+        ...previous.messages,
         { role: "user", parts: [{ type: "text", text: "partial" }] },
       ],
       reason: "max_steps",
