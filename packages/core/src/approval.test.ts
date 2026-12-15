@@ -9,7 +9,7 @@ import { ApprovalRuleStore } from "./approval-rules.js";
 import type { AgentEvent } from "./events.js";
 import { runAgent } from "./loop.js";
 import { createPermissionPolicy } from "./permissions.js";
-import { SessionRecorder } from "./session.js";
+import { SessionStore } from "./session.js";
 
 let workspace: string;
 
@@ -690,8 +690,8 @@ describe("runAgent approval pipeline", () => {
     ).resolves.toBe("two");
   });
 
-  it("records approvals and todos before closing the session", async () => {
-    const recorder = await SessionRecorder.create(
+  it("records approvals and todos", async () => {
+    const recorder = await SessionStore.create(
       path.join(workspace, ".mini-agent", "sessions"),
       {
         model: "test-model",
@@ -722,7 +722,7 @@ describe("runAgent approval pipeline", () => {
       { text: "done" },
     ]);
 
-    const result = await runAgent("record", {
+    await runAgent("record", {
       provider,
       model: "test-model",
       tools: [writeFileTool, todoWriteTool],
@@ -748,7 +748,6 @@ describe("runAgent approval pipeline", () => {
     });
 
     await Promise.all(writes);
-    await recorder.close(result.reason);
 
     const records = (await readFile(recorder.path, "utf8"))
       .trim()
@@ -770,6 +769,5 @@ describe("runAgent approval pipeline", () => {
     expect(records.find((record) => record.type === "todo")?.todos).toEqual([
       { content: "done", status: "completed" },
     ]);
-    expect(records.at(-1)?.type).toBe("session_end");
   });
 });

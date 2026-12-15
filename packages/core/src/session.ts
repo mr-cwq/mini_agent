@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir } from "node:fs/promises";
+import { appendFile } from "node:fs/promises";
 import path from "node:path";
 import type { ApprovalResolution } from "./approval.js";
 import type { CheckpointOutcome } from "./checkpoint.js";
 import type { DoneReason } from "./events.js";
+import { ensurePrivateDirectory } from "./private-dir.js";
 import type { Message, TodoItem, Usage } from "./types.js";
 
 export interface SessionMeta {
@@ -14,10 +15,28 @@ export interface SessionMeta {
   cwd: string;
 }
 
-export class SessionRecorder {
+export interface RunStartMeta {
+  runId: string;
+  startedAt: string;
+  model: string;
+  profile: string;
+  permissionMode: string;
+}
+
+export type SessionRunEndReason = DoneReason | "error";
+
+export interface RunEndMeta {
+  runId: string;
+  endedAt: string;
+  reason: SessionRunEndReason;
+  error?: string;
+}
+
+export class SessionStore {
   readonly id: string;
   readonly createdAt: string;
   private readonly filePath: string;
+  private writeQueue: Promise<void> = Promise.resolve();
 
   private constructor(filePath: string, id: string, createdAt: string) {
     this.filePath = filePath;
@@ -28,8 +47,8 @@ export class SessionRecorder {
   static async create(
     directory: string,
     meta: SessionMeta,
-  ): Promise<SessionRecorder> {
-    await mkdir(directory, { recursive: true });
+  ): Promise<SessionStore> {
+    await ensurePrivateDirectory(directory);
     const id = randomUUID();
     const createdAt = new Date().toISOString();
     const timestamp = createdAt.replace(/[:.]/g, "-");
@@ -37,24 +56,42 @@ export class SessionRecorder {
       directory,
       `${timestamp}-${id.slice(0, 8)}.jsonl`,
     );
-    const recorder = new SessionRecorder(filePath, id, createdAt);
+    const store = new SessionStore(filePath, id, createdAt);
 
-    await recorder.append({
+    await store.append({
       type: "session_start",
       id,
       createdAt,
       ...meta,
     });
 
-    return recorder;
+    return store;
   }
 
   get path(): string {
     return this.filePath;
   }
 
-  private async append(record: unknown): Promise<void> {
-    await appendFile(this.filePath, `${JSON.stringify(record)}\n`, "utf8");
+  private append(record: unknown): Promise<void> {
+    const write = this.writeQueue.then(() =>
+      appendFile(this.filePath, `${JSON.stringify(record)}\n`, "utf8"),
+    );
+    this.writeQueue = write.catch(() => undefined);
+    return write;
+  }
+
+  recordRunStart(meta: RunStartMeta): Promise<void> {
+    return this.append({ type: "run_start", ...meta });
+  }
+
+  recordRunEnd(meta: RunEndMeta): Promise<void> {
+    return this.append({
+      type: "run_end",
+      runId: meta.runId,
+      endedAt: meta.endedAt,
+      reason: meta.reason,
+      ...(meta.error === undefined ? {} : { error: meta.error }),
+    });
   }
 
   recordMessage(message: Message): Promise<void> {
@@ -86,12 +123,7 @@ export class SessionRecorder {
       preview: resolution.request.preview,
     });
   }
-
-  close(reason: DoneReason | "error", error?: string): Promise<void> {
-    return this.append({
-      type: "session_end",
-      reason,
-      ...(error ? { error } : {}),
-    });
-  }
 }
+
+/** @deprecated Use SessionStore. */
+export { SessionStore as SessionRecorder };

@@ -163,7 +163,6 @@ async function main(): Promise<void> {
     });
 
     await Promise.allSettled(pendingWrites);
-    await runtime.recorder?.close(result.reason);
     renderer.finish(result, runtime.recorder?.path);
     process.exitCode =
       result.reason === "completed"
@@ -173,9 +172,6 @@ async function main(): Promise<void> {
           : 2;
   } catch (error) {
     await Promise.allSettled(pendingWrites);
-    await runtime.recorder
-      ?.close("error", errorMessage(error))
-      .catch(() => undefined);
     renderer.error(error);
     process.exitCode = 1;
   } finally {

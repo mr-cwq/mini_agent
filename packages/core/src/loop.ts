@@ -40,6 +40,7 @@ export interface AgentOptions {
   permissions: PermissionPolicy;
   workspaceRoot: string;
   sessionId?: string;
+  initialMessages?: Message[];
   system?: string;
   maxSteps?: number;
   signal?: AbortSignal;
@@ -101,7 +102,7 @@ export async function runAgent(
   const retryBaseDelayMs =
     options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
 
-  const messages: Message[] = [];
+  const messages: Message[] = [...(options.initialMessages ?? [])];
   let usage = emptyUsage();
 
   const emit = (event: AgentEvent): void => {
@@ -224,7 +225,7 @@ async function streamOnce(
 
   const request: ProviderRequest = {
     model: options.model,
-    messages,
+    messages: [...messages],
     tools: toolDefinitions,
     system: options.system,
     temperature: options.temperature,

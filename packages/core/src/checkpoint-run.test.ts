@@ -9,7 +9,7 @@ import { CheckpointError } from "./checkpoint.js";
 import type { AgentEvent } from "./events.js";
 import { runAgent } from "./loop.js";
 import { createPermissionPolicy } from "./permissions.js";
-import { SessionRecorder } from "./session.js";
+import { SessionStore } from "./session.js";
 
 let workspace: string;
 
@@ -215,7 +215,7 @@ describe("runAgent checkpoints", () => {
   });
 
   it("records the checkpoint in the session", async () => {
-    const recorder = await SessionRecorder.create(
+    const recorder = await SessionStore.create(
       path.join(workspace, ".mini-agent", "sessions"),
       {
         model: "test-model",
@@ -239,7 +239,7 @@ describe("runAgent checkpoints", () => {
       { text: "done" },
     ]);
 
-    const result = await runAgent("write", {
+    await runAgent("write", {
       provider,
       model: "test-model",
       tools: [writeFileTool],
@@ -256,7 +256,6 @@ describe("runAgent checkpoints", () => {
     });
 
     await Promise.all(writes);
-    await recorder.close(result.reason);
 
     const records = (await readFile(recorder.path, "utf8"))
       .trim()
