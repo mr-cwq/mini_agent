@@ -15,7 +15,7 @@ import {
   errorMessage,
 } from "@mini-agent/core";
 import { Command } from "commander";
-import { loadRuntime, runWithRuntime } from "./runtime.js";
+import { createRunSession, loadRuntime } from "./runtime.js";
 import { startTui } from "./tui.js";
 
 const require = createRequire(import.meta.url);
@@ -149,45 +149,22 @@ async function main(): Promise<void> {
   if (runLock?.warning) {
     process.stderr.write(`[warning] ${runLock.warning}\n`);
   }
-  const pendingWrites: Promise<void>[] = [];
-  const record = (write: Promise<void> | undefined): void => {
-    if (write) {
-      pendingWrites.push(write);
-    }
-  };
   const onSigint = (): void => {
     controller.abort(new Error("Interrupted by user"));
   };
   process.once("SIGINT", onSigint);
 
+  const runSession = createRunSession(runtime);
+
   try {
-    const result = await runWithRuntime(runtime, options.print, {
+    const result = await runSession.run(options.print, {
       signal: controller.signal,
       initialMessages: runtime.initialMessages,
       ...(approver ? { approver } : {}),
       onEvent: (event) => renderer.event(event),
-      ...(runtime.sessionStore
-        ? {
-            onMessage: (message) => {
-              record(runtime.sessionStore?.recordMessage(message));
-            },
-            onUsage: (usage) => {
-              record(runtime.sessionStore?.recordUsage(usage));
-            },
-            onApprovalResolved: (resolution) => {
-              record(runtime.sessionStore?.recordApproval(resolution));
-            },
-            onTodoUpdated: (todos) => {
-              record(runtime.sessionStore?.recordTodoUpdate(todos));
-            },
-            onCheckpointCreated: (outcome) => {
-              record(runtime.sessionStore?.recordCheckpoint(outcome));
-            },
-          }
-        : {}),
     });
 
-    await Promise.allSettled(pendingWrites);
+    await runSession.flush();
     renderer.finish(
       result,
       runtime.sessionStore?.id,
@@ -200,7 +177,7 @@ async function main(): Promise<void> {
           ? 130
           : 2;
   } catch (error) {
-    await Promise.allSettled(pendingWrites);
+    await runSession.flush();
     renderer.error(error);
     process.exitCode = 1;
   } finally {

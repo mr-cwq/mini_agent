@@ -174,20 +174,18 @@ async function readRecords(
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
-async function waitForMessageRecords(
+async function waitForRunEnd(
   filePath: string,
-  minimum: number,
 ): Promise<Array<Record<string, unknown>>> {
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
     const records = await readRecords(filePath);
-    const messages = records.filter((record) => record.type === "message");
-    if (messages.length >= minimum) {
+    if (records.some((record) => record.type === "run_end")) {
       return records;
     }
     await delay(10);
   }
-  throw new Error(`Timed out waiting for ${minimum} message records.`);
+  throw new Error("Timed out waiting for a run_end record.");
 }
 
 function textMessage(role: "user" | "assistant", text: string): Message {
@@ -294,7 +292,7 @@ describe("App slash commands", () => {
     await submitInput(instance, "go");
     await waitForOutput(instance, "after switch");
 
-    const records = await readRecords(store.path);
+    const records = await waitForRunEnd(store.path);
     const runStart = records.find((record) => record.type === "run_start");
     expect(runStart).toMatchObject({ profile: "cheap", model: "cheap-model" });
     instance.unmount();
@@ -366,7 +364,7 @@ describe("App slash commands", () => {
       textMessage("user", "continue"),
     ]);
 
-    const records = await waitForMessageRecords(loadedStore.path, 4);
+    const records = await waitForRunEnd(loadedStore.path);
     expect(
       records.filter((record) => record.type === "message").length,
     ).toBeGreaterThanOrEqual(4);
@@ -438,6 +436,7 @@ describe("App slash commands", () => {
 
     await submitInput(instance, "continue");
     await waitForOutput(instance, "answer after compact");
+    await waitForRunEnd(store.path);
     expect(provider.requests[0]?.messages).toEqual([
       textMessage("user", "message 3"),
       textMessage("user", "message 4"),
@@ -559,10 +558,52 @@ describe("App slash commands", () => {
 
     await submitInput(instance, "continue");
     await waitForOutput(instance, "continued answer");
+    await waitForRunEnd(spacedPath);
     expect(provider.requests[0]?.messages).toEqual([
       textMessage("user", "prior prompt"),
       textMessage("user", "continue"),
     ]);
+    instance.unmount();
+  });
+});
+
+describe("App run recording", () => {
+  it("records the same run facts as the headless Run interface", async () => {
+    const provider = new FakeProvider([{ text: "hello there" }]);
+    const store = await createStore();
+    const runtime = await createRuntime({ provider, sessionStore: store });
+    const instance = render(<App runtime={runtime} />);
+    await delay(10);
+
+    await submitInput(instance, "hi");
+    await waitForOutput(instance, "hello there");
+
+    // runtime.test.ts asserts this exact sequence for the headless path.
+    const records = await waitForRunEnd(store.path);
+    expect(records.map((record) => record.type)).toEqual([
+      "session_start",
+      "run_start",
+      "message",
+      "usage",
+      "message",
+      "run_end",
+    ]);
+    expect(records[2]).toMatchObject({
+      message: {
+        role: "user",
+        parts: [{ type: "text", text: "hi" }],
+      },
+    });
+    expect(records[4]).toMatchObject({
+      message: {
+        role: "assistant",
+        parts: [{ type: "text", text: "hello there" }],
+      },
+    });
+    expect(records.at(-1)).toMatchObject({
+      type: "run_end",
+      reason: "completed",
+    });
     instance.unmount();
   });
 });
