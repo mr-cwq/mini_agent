@@ -141,16 +141,21 @@ failed.
 _Avoid_: output, response
 
 **Read-only tool**:
-A tool that does not change the workspace, and is allowed in every permission
-mode.
+A tool that does not change the workspace's source content, and is allowed in
+every permission mode. Writing agent state does not make a tool state-changing.
 _Avoid_: safe tool
 
 **State-changing tool**:
-A tool that writes to the workspace or runs a command, and is gated by the
-permission mode.
+A tool that changes the workspace's source content or runs a command, and is
+gated by the permission mode.
 _Avoid_: write tool (shell changes state without writing), mutating tool
 
 ## Safety and permissions
+
+**Agent state**:
+Generated local data the agent keeps for itself, such as sessions, checkpoints,
+approval rules, and caches. It is not source content.
+_Avoid_: metadata, cache
 
 **Workspace**:
 The directory tree the agent may operate in.

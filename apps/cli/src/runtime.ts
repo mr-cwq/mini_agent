@@ -49,7 +49,7 @@ export interface Runtime {
   system: string;
   approvalRules: ApprovalRuleStore;
   checkpoints: CheckpointManager;
-  recorder?: SessionStore;
+  sessionStore?: SessionStore;
   warnings: string[];
 }
 
@@ -105,7 +105,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     ? path.resolve(cwd, options.sessionDir)
     : path.join(cwd, ".mini-agent", "sessions");
 
-  const recorder = options.persistSession
+  const sessionStore = options.persistSession
     ? await SessionStore.create(sessionDirectory, {
         model: profile.model,
         profile: profileName,
@@ -131,7 +131,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     system,
     approvalRules,
     checkpoints,
-    recorder,
+    sessionStore,
     warnings: [...approvalRules.warnings],
   };
 }
@@ -142,9 +142,9 @@ export async function runWithRuntime(
   hooks: RunHooks,
 ): Promise<AgentRunResult> {
   const runId = randomUUID();
-  const recorder = runtime.recorder;
+  const sessionStore = runtime.sessionStore;
 
-  await recorder?.recordRunStart({
+  await sessionStore?.recordRunStart({
     runId,
     startedAt: new Date().toISOString(),
     model: runtime.profile.model,
@@ -161,7 +161,7 @@ export async function runWithRuntime(
       tools: createBuiltinTools(),
       permissions: runtime.permissions,
       workspaceRoot: runtime.cwd,
-      sessionId: recorder?.id,
+      sessionId: sessionStore?.id,
       initialMessages: hooks.initialMessages,
       signal: hooks.signal,
       maxSteps: runtime.config.maxSteps,
@@ -186,7 +186,7 @@ export async function runWithRuntime(
         : {}),
     });
   } catch (error) {
-    await recorder
+    await sessionStore
       ?.recordRunEnd({
         runId,
         endedAt: new Date().toISOString(),
@@ -197,10 +197,13 @@ export async function runWithRuntime(
     throw error;
   }
 
-  await recorder?.recordRunEnd({
-    runId,
-    endedAt: new Date().toISOString(),
-    reason: result.reason,
-  });
+  // A best-effort run-end write must not turn a completed run into a failure.
+  await sessionStore
+    ?.recordRunEnd({
+      runId,
+      endedAt: new Date().toISOString(),
+      reason: result.reason,
+    })
+    .catch(() => undefined);
   return result;
 }

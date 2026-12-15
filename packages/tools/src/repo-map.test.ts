@@ -153,10 +153,16 @@ describe("repo_map", () => {
     "does not follow symlinks outside the workspace",
     async () => {
       await symlink(outside, path.join(workspace, "linked"), "dir");
+      await symlink(
+        path.join(outside, "pkg", "outside.ts"),
+        path.join(workspace, "linked-file.ts"),
+        "file",
+      );
 
       const result = await repoMapTool.execute({ refresh: true }, context());
 
       expect(result.content).not.toContain("linked/");
+      expect(result.content).not.toContain("linked-file.ts");
       expect(result.content).not.toContain("outside.ts");
     },
   );

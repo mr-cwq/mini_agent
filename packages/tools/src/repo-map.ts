@@ -1,11 +1,15 @@
 import type { Dirent, Stats } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { ensurePrivateDirectory, type Tool } from "@mini-agent/core";
+import {
+  ensurePrivateDirectory,
+  FIXED_WORKSPACE_IGNORES,
+  type Tool,
+} from "@mini-agent/core";
 import ignore from "ignore";
 import { z } from "zod";
 import { writeTextAtomically } from "./atomic-write.js";
-import { resolveInsideWorkspace } from "./safe-path.js";
+import { isInsideWorkspace, resolveInsideWorkspace } from "./safe-path.js";
 
 const schema = z.object({
   refresh: z
@@ -17,17 +21,10 @@ const schema = z.object({
 const CACHE_VERSION = 1;
 const CACHE_FILE = "repo-map.json";
 const MAX_OUTPUT_CHARS = 12_000;
+const MAX_OUTPUT_LINES = 600;
 const MAX_FILES = 10_000;
 const MAX_ENTRIES = 12_000;
 const MAX_SYMBOL_FILE_BYTES = 1_000_000;
-
-const FIXED_IGNORES = [
-  ".git/",
-  "node_modules/",
-  "dist/",
-  "coverage/",
-  ".mini-agent/",
-];
 
 const TS_JS_EXTENSIONS = new Set([
   ".ts",
@@ -52,13 +49,6 @@ type RepoMapCache = z.infer<typeof cacheSchema>;
 interface RepoEntry {
   path: string;
   directory: boolean;
-}
-
-interface RepoMapResult {
-  text: string;
-  fileCount: number;
-  symbolFileCount: number;
-  truncated: boolean;
 }
 
 interface TreeNode {
@@ -90,19 +80,21 @@ export const repoMapTool: Tool = {
       }
     }
 
-    const result = await buildRepoMap(root, context.signal);
+    const text = await buildRepoMap(root, context.signal);
     const cache: RepoMapCache = {
       version: CACHE_VERSION,
       workspaceRoot: root,
       generatedAt: new Date().toISOString(),
-      text: result.text,
+      text,
     };
-    await ensurePrivateDirectory(path.join(root, ".mini-agent"));
+    await ensurePrivateDirectory(path.join(root, ".mini-agent")).catch(
+      () => undefined,
+    );
     await writeTextAtomically(cachePath, JSON.stringify(cache)).catch(
       () => undefined,
     );
 
-    return { content: result.text };
+    return { content: text };
   },
 };
 
@@ -126,7 +118,7 @@ async function readCache(
 async function buildRepoMap(
   workspaceRoot: string,
   signal: AbortSignal,
-): Promise<RepoMapResult> {
+): Promise<string> {
   const matchers = await buildIgnoreMatchers(workspaceRoot);
   const entries: RepoEntry[] = [];
   const symbols = new Map<string, string[]>();
@@ -144,7 +136,7 @@ async function buildRepoMap(
     if (stopped) {
       return;
     }
-    throwIfAborted(signal);
+    signal.throwIfAborted();
 
     let directoryEntries: Dirent[];
     try {
@@ -161,7 +153,7 @@ async function buildRepoMap(
       if (stopped) {
         return;
       }
-      throwIfAborted(signal);
+      signal.throwIfAborted();
 
       const relativePath =
         relativeDirectory === ""
@@ -187,7 +179,7 @@ async function buildRepoMap(
         } catch {
           continue;
         }
-        if (!isInside(workspaceRoot, resolved)) {
+        if (!isInsideWorkspace(workspaceRoot, resolved)) {
           continue;
         }
 
@@ -200,11 +192,11 @@ async function buildRepoMap(
         continue;
       }
 
-      fileCount += 1;
-      if (fileCount > MAX_FILES) {
+      if (fileCount >= MAX_FILES) {
         stopWalking();
         return;
       }
+      fileCount += 1;
 
       entries.push({ path: relativePath, directory: false });
 
@@ -238,18 +230,13 @@ async function buildRepoMap(
     lines.push("", "Exported symbols:", ...symbolLines);
   }
 
-  return {
-    text: truncateOutput(lines.join("\n")),
-    fileCount,
-    symbolFileCount: symbols.size,
-    truncated: stopped,
-  };
+  return truncateOutput(lines.join("\n"));
 }
 
 async function buildIgnoreMatchers(
   workspaceRoot: string,
 ): Promise<IgnoreMatchers> {
-  const fixed = ignore().add(FIXED_IGNORES);
+  const fixed = ignore().add([...FIXED_WORKSPACE_IGNORES]);
   const user = ignore();
 
   try {
@@ -274,16 +261,6 @@ function isIgnored(
 ): boolean {
   const candidate = isDirectory ? `${relativePath}/` : relativePath;
   return matchers.fixed.ignores(candidate) || matchers.user.ignores(candidate);
-}
-
-function isInside(workspaceRoot: string, candidate: string): boolean {
-  const relative = path.relative(workspaceRoot, candidate);
-  return (
-    relative === "" ||
-    (relative !== ".." &&
-      !relative.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(relative))
-  );
 }
 
 function isTsJs(filePath: string): boolean {
@@ -314,23 +291,16 @@ async function extractExportedSymbols(absolutePath: string): Promise<string[]> {
   const source = buffer.toString("utf8");
   const symbols = new Set<string>();
 
-  const declaration =
-    /^export\s+(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function|class|interface|type|enum|const|let|var)\s+([A-Za-z_$][\w$]*)/gm;
-  for (const match of source.matchAll(declaration)) {
-    const name = match[1];
-    if (name !== undefined) {
-      symbols.add(name);
-    }
-  }
-
-  const defaultDeclaration =
-    /^export\s+default\s+(?:async\s+)?(?:function|class)\s+([A-Za-z_$][\w$]*)/gm;
-  for (const match of source.matchAll(defaultDeclaration)) {
-    const name = match[1];
-    if (name !== undefined) {
-      symbols.add(name);
-    }
-  }
+  collectExportedNames(
+    source,
+    /^export\s+(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function|class|interface|type|enum|const|let|var)\s+([A-Za-z_$][\w$]*)/gm,
+    symbols,
+  );
+  collectExportedNames(
+    source,
+    /^export\s+default\s+(?:async\s+)?(?:function|class)\s+([A-Za-z_$][\w$]*)/gm,
+    symbols,
+  );
 
   const namedExports = /^export\s*\{([^}]+)\}/gm;
   for (const match of source.matchAll(namedExports)) {
@@ -410,15 +380,33 @@ function renderTree(entries: RepoEntry[]): string {
 }
 
 function truncateOutput(text: string): string {
-  if (text.length <= MAX_OUTPUT_CHARS) {
+  const lines = text.split("\n");
+  if (text.length <= MAX_OUTPUT_CHARS && lines.length <= MAX_OUTPUT_LINES) {
     return text;
   }
+
   const notice = "\n… [truncated to keep the repo map small]";
-  return `${text.slice(0, MAX_OUTPUT_CHARS - notice.length)}${notice}`;
+  let truncated = text;
+
+  if (lines.length > MAX_OUTPUT_LINES) {
+    truncated = lines.slice(0, MAX_OUTPUT_LINES).join("\n");
+  }
+  if (truncated.length > MAX_OUTPUT_CHARS - notice.length) {
+    truncated = truncated.slice(0, MAX_OUTPUT_CHARS - notice.length);
+  }
+
+  return truncated === text ? text : `${truncated}${notice}`;
 }
 
-function throwIfAborted(signal: AbortSignal): void {
-  if (signal.aborted) {
-    throw new DOMException("The operation was aborted.", "AbortError");
+function collectExportedNames(
+  source: string,
+  pattern: RegExp,
+  symbols: Set<string>,
+): void {
+  for (const match of source.matchAll(pattern)) {
+    const name = match[1];
+    if (name !== undefined) {
+      symbols.add(name);
+    }
   }
 }

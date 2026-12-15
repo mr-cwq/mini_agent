@@ -35,24 +35,30 @@ export async function resolveInsideWorkspace(
   return resolved;
 }
 
+export function isInsideWorkspace(
+  workspaceRoot: string,
+  candidate: string,
+): boolean {
+  const relative = path.relative(workspaceRoot, candidate);
+  return (
+    relative === "" ||
+    (relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative))
+  );
+}
+
 function assertInside(
   root: string,
   candidate: string,
   inputPath: string,
 ): void {
-  const relative = path.relative(root, candidate);
-  if (relative === "") {
+  if (isInsideWorkspace(root, candidate)) {
     return;
   }
-  if (
-    relative === ".." ||
-    relative.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(relative)
-  ) {
-    throw new PathOutsideWorkspaceError(
-      `Path escapes the workspace: ${inputPath}`,
-    );
-  }
+  throw new PathOutsideWorkspaceError(
+    `Path escapes the workspace: ${inputPath}`,
+  );
 }
 
 async function realpathNearestExisting(target: string): Promise<string> {

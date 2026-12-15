@@ -14,4 +14,5 @@ export * from "./session.js";
 export * from "./todo.js";
 export * from "./tool.js";
 export * from "./types.js";
+export * from "./workspace-ignore.js";
 export * from "./workspace-path.js";

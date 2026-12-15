@@ -2,6 +2,7 @@
 
 Status: agreed 2026-12-14. This document captures the decisions that the
 implementation must follow. Changes to architecture or protocol require an ADR.
+M3 implementation is tracked in issues #12–#21.
 
 ## 1. Positioning
 

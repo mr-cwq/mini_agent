@@ -4,24 +4,25 @@ import path from "node:path";
 import type { ApprovalResolution } from "./approval.js";
 import type { CheckpointOutcome } from "./checkpoint.js";
 import type { DoneReason } from "./events.js";
+import type { PermissionMode } from "./permissions.js";
 import { ensurePrivateDirectory } from "./private-dir.js";
 import type { Message, TodoItem, Usage } from "./types.js";
 
 export interface SessionMeta {
   model: string;
   profile: string;
-  permissionMode: string;
+  permissionMode: PermissionMode;
   workspaceRoot: string;
   cwd: string;
 }
 
-export interface RunStartMeta {
+export type RunStartMeta = Pick<
+  SessionMeta,
+  "model" | "profile" | "permissionMode"
+> & {
   runId: string;
   startedAt: string;
-  model: string;
-  profile: string;
-  permissionMode: string;
-}
+};
 
 export type SessionRunEndReason = DoneReason | "error";
 
@@ -85,13 +86,7 @@ export class SessionStore {
   }
 
   recordRunEnd(meta: RunEndMeta): Promise<void> {
-    return this.append({
-      type: "run_end",
-      runId: meta.runId,
-      endedAt: meta.endedAt,
-      reason: meta.reason,
-      ...(meta.error === undefined ? {} : { error: meta.error }),
-    });
+    return this.append({ type: "run_end", ...meta });
   }
 
   recordMessage(message: Message): Promise<void> {
@@ -124,6 +119,3 @@ export class SessionStore {
     });
   }
 }
-
-/** @deprecated Use SessionStore. */
-export { SessionStore as SessionRecorder };

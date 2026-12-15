@@ -59,6 +59,19 @@ describe("conversationAfterRun", () => {
 
     expect(conversationAfterRun(previous, result)).toBe(previous);
   });
+
+  it("keeps the previous conversation when a run stops at max steps", () => {
+    const result: AgentRunResult = {
+      messages: [
+        ...previous,
+        { role: "user", parts: [{ type: "text", text: "partial" }] },
+      ],
+      reason: "max_steps",
+      usage,
+    };
+
+    expect(conversationAfterRun(previous, result)).toBe(previous);
+  });
 });
 
 describe("ApprovalDialog", () => {

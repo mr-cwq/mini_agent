@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-14
+- Implementation: M3 slices #12–#21; this ADR records the full contract.
 
 ## Context
 
