@@ -1,4 +1,11 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -219,12 +226,18 @@ describe("task tool", () => {
     expect(transcript.map((record) => record.type)).toEqual([
       "subagent_start",
       "message",
+      "usage",
       "message",
       "message",
+      "usage",
       "message",
       "message",
       "subagent_result",
     ]);
+    expect(transcript[0]).toMatchObject({
+      type: "subagent_start",
+      prompt: "Find the needle.",
+    });
     expect(transcript[1]).toMatchObject({
       type: "message",
       message: {
@@ -325,5 +338,51 @@ describe("task tool", () => {
     await expect(
       readTranscript("session_1", "call_task"),
     ).resolves.toBeTruthy();
+  });
+
+  it("does not write a transcript when session persistence is disabled", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_task",
+            name: "task",
+            arguments: { type: "explore", prompt: "Find the needle." },
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_result",
+            name: "submit_result",
+            arguments: {
+              summary: "Found it.",
+              findings: ["src/a.ts contains the needle"],
+            },
+          },
+        ],
+      },
+    ]);
+    const test = harness(parent, subagent);
+
+    const result = await runAgent("delegate", {
+      ...options(test),
+      sessionId: undefined,
+    });
+
+    const taskResult = toolResultFor(result.messages, "call_task");
+    const envelope = JSON.parse(taskResult?.content ?? "{}");
+    expect(envelope).toMatchObject({
+      status: "completed",
+      summary: "Found it.",
+    });
+    expect(envelope.transcriptPath).toBeUndefined();
+    await expect(
+      readdir(path.join(workspace, ".mini-agent", "subagents")),
+    ).rejects.toThrow();
   });
 });

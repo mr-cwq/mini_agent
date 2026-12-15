@@ -89,6 +89,15 @@ async function main(): Promise<void> {
   const outputFormat = parseOutputFormat(options.outputFormat);
   const cwd = process.cwd();
 
+  if (options.force && !options.resume) {
+    throw new ConfigError("--force is only valid with --resume.");
+  }
+  if (options.force && !options.print) {
+    throw new ConfigError(
+      "Interactive resume does not support --force; use -p/--print or resolve the mismatch.",
+    );
+  }
+
   if (!options.print) {
     if (!process.stdin.isTTY || !process.stdout.isTTY) {
       process.stderr.write(

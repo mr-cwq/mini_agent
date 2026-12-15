@@ -16,5 +16,6 @@ export * from "./subagent.js";
 export * from "./todo.js";
 export * from "./tool.js";
 export * from "./types.js";
+export * from "./usage.js";
 export * from "./workspace-ignore.js";
 export * from "./workspace-path.js";

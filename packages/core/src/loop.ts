@@ -29,6 +29,7 @@ import type {
   ToolResultPart,
   Usage,
 } from "./types.js";
+import { addUsage, emptyUsage } from "./usage.js";
 
 const DEFAULT_MAX_STEPS = 50;
 const DEFAULT_MAX_ATTEMPTS = 3;
@@ -39,6 +40,8 @@ const MAX_TOOL_RESULT_CHARS = 100_000;
 export interface AgentOptions {
   provider: LLMProvider;
   model: string;
+  subagentProvider?: LLMProvider;
+  subagentModel?: string;
   tools: Tool[];
   permissions: PermissionPolicy;
   workspaceRoot: string;
@@ -601,6 +604,12 @@ async function executeOne(
   const delegation: DelegationHost = {
     provider: options.provider,
     model: options.model,
+    ...(options.subagentProvider
+      ? { subagentProvider: options.subagentProvider }
+      : {}),
+    ...(options.subagentModel !== undefined
+      ? { subagentModel: options.subagentModel }
+      : {}),
     permissions: options.permissions,
     signal,
     emit,
@@ -707,18 +716,6 @@ function truncateToolResult(content: string): string {
   }
   const removed = content.length - MAX_TOOL_RESULT_CHARS;
   return `${content.slice(0, MAX_TOOL_RESULT_CHARS)}\n… [truncated ${removed} characters]`;
-}
-
-function emptyUsage(): Usage {
-  return { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-}
-
-function addUsage(a: Usage, b: Usage): Usage {
-  return {
-    inputTokens: a.inputTokens + b.inputTokens,
-    outputTokens: a.outputTokens + b.outputTokens,
-    totalTokens: a.totalTokens + b.totalTokens,
-  };
 }
 
 function estimateUsage(messages: Message[], output: string): Usage {

@@ -73,6 +73,11 @@ permission mode or a planner's output)
 The system prompt and message history presented to the model for one step.
 _Avoid_: prompt (the user request), memory
 
+**Session context**:
+The message history and system prompt carried from one Run to the next in a
+Session.
+_Avoid_: conversation, context (unqualified)
+
 **Context budget**:
 The token allowance for a step's context before compaction or a terminal outcome.
 _Avoid_: context window (the model's hard maximum)

@@ -31,6 +31,8 @@ export interface RunCheckpoint {
 export interface DelegationHost {
   provider: LLMProvider;
   model: string;
+  subagentProvider?: LLMProvider;
+  subagentModel?: string;
   permissions: PermissionPolicy;
   signal: AbortSignal;
   emit(event: AgentEvent): void;

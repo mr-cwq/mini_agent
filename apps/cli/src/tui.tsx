@@ -5,7 +5,9 @@ import {
   type ApprovalRequest,
   type Approver,
   acquireRunLock,
+  addUsage,
   describeApprovalPreview,
+  emptyUsage,
   errorMessage,
   type Message,
   type ModelProfile,
@@ -24,27 +26,15 @@ export interface TranscriptEntry {
   text: string;
 }
 
-const emptyUsage = (): Usage => ({
-  inputTokens: 0,
-  outputTokens: 0,
-  totalTokens: 0,
-});
-
-const addUsage = (left: Usage, right: Usage): Usage => ({
-  inputTokens: left.inputTokens + right.inputTokens,
-  outputTokens: left.outputTokens + right.outputTokens,
-  totalTokens: left.totalTokens + right.totalTokens,
-});
-
-export interface Conversation {
+export interface SessionContext {
   messages: Message[];
   system?: string;
 }
 
-export function conversationAfterRun(
-  previous: Conversation,
+export function sessionContextAfterRun(
+  previous: SessionContext,
   result: AgentRunResult,
-): Conversation {
+): SessionContext {
   return result.reason === "completed"
     ? { messages: result.messages, system: result.system ?? previous.system }
     : previous;
@@ -148,7 +138,7 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
   const runningRef = useRef(false);
   const exitingRef = useRef(false);
   const pendingWrites = useRef<Promise<void>[]>([]);
-  const conversation = useRef<Conversation>({
+  const sessionContext = useRef<SessionContext>({
     messages: initialMessages,
     system: runtime.system,
   });
@@ -317,8 +307,8 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
 
       const result = await runWithRuntime(runtime, prompt, {
         signal: controller.signal,
-        initialMessages: conversation.current.messages,
-        system: conversation.current.system,
+        initialMessages: sessionContext.current.messages,
+        system: sessionContext.current.system,
         approver,
         onEvent: handleEvent,
         ...(runtime.sessionStore
@@ -342,7 +332,10 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
           : {}),
       });
 
-      conversation.current = conversationAfterRun(conversation.current, result);
+      sessionContext.current = sessionContextAfterRun(
+        sessionContext.current,
+        result,
+      );
       setStatus(result.reason);
     } catch (error) {
       append("system", `run failed: ${errorMessage(error)}`);

@@ -2,7 +2,9 @@
 
 - Status: accepted
 - Date: 2026-12-14
-- Implementation: M3 slices #12–#21; this ADR records the full contract.
+- Implementation: session continuity (#12), resume (#14), and compaction core
+  (#15) ship first. Resume reconstruction from a compaction event is #16; slash
+  commands are #21.
 
 ## Context
 
@@ -28,9 +30,10 @@ decisions that are expensive to change after sessions exist.
   pending work, and errors. The kept context is the system prompt, the summary,
   and the last 6 messages; a tool call and its result are never split.
 - A failed summary aborts the run. Context is not silently truncated.
-- Compaction records a `compaction` event with the summary and the range of
-  messages it covers. Resume reconstructs the compacted context from that event
-  instead of summarizing again. The original messages stay in the JSONL.
+- Compaction records a `compaction` event with the summary, the covered message
+  count, and the kept messages. Resume reconstructs the compacted context from
+  that event instead of summarizing again. The original messages stay in the
+  JSONL.
 - A run returns its final system prompt together with its messages. The TUI
   carries that prompt into later runs, so a compaction summary survives across
   runs instead of being recomputed. Resume recovery of that prompt is #16.

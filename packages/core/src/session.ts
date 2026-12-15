@@ -3,12 +3,12 @@ import { appendFile, readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { ApprovalResolution } from "./approval.js";
 import type { CheckpointOutcome } from "./checkpoint.js";
-import type { CompactionSummary } from "./compaction.js";
 import { MiniAgentError } from "./errors.js";
-import type { DoneReason } from "./events.js";
+import type { CompactionEvent, DoneReason } from "./events.js";
 import type { PermissionMode } from "./permissions.js";
 import { ensurePrivateDirectory } from "./private-dir.js";
 import type { ContentPart, Message, TodoItem, Usage } from "./types.js";
+import { addUsage, emptyUsage } from "./usage.js";
 
 const SESSION_FILE_SUFFIX = ".jsonl";
 
@@ -74,11 +74,7 @@ export interface RunEndMeta {
   error?: string;
 }
 
-export interface CompactionRecord {
-  summary: CompactionSummary;
-  coveredCount: number;
-  keptMessages: Message[];
-}
+export type CompactionRecord = Omit<CompactionEvent, "type">;
 
 export class SessionStore {
   readonly id: string;
@@ -516,18 +512,6 @@ function parseUsage(value: unknown): Usage | undefined {
   }
 
   return { inputTokens, outputTokens, totalTokens };
-}
-
-function emptyUsage(): Usage {
-  return { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-}
-
-function addUsage(left: Usage, right: Usage): Usage {
-  return {
-    inputTokens: left.inputTokens + right.inputTokens,
-    outputTokens: left.outputTokens + right.outputTokens,
-    totalTokens: left.totalTokens + right.totalTokens,
-  };
 }
 
 /**

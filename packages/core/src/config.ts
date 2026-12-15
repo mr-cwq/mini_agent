@@ -244,10 +244,24 @@ export function resolveModelProfile(
  */
 export function resolveCompactionProfile(
   config: MiniAgentConfig,
+  orchestratorProfile?: string,
 ): ResolvedModelProfile {
-  const roleName =
-    config.roles.compact ?? config.roles.subagent ?? config.roles.orchestrator;
-  return resolveModelProfile(config, roleName);
+  const roleName = config.roles.compact ?? config.roles.subagent;
+  return resolveModelProfile(config, roleName ?? orchestratorProfile);
+}
+
+/**
+ * Resolves the model profile used for delegated subagents. The subagent role
+ * falls back to the selected orchestrator profile.
+ */
+export function resolveSubagentProfile(
+  config: MiniAgentConfig,
+  orchestratorProfile?: string,
+): ResolvedModelProfile {
+  return resolveModelProfile(
+    config,
+    config.roles.subagent ?? orchestratorProfile,
+  );
 }
 
 export function resolveApiKey(

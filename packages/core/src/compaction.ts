@@ -9,6 +9,11 @@ export const DEFAULT_COMPACTION_THRESHOLD = 0.8;
 export const DEFAULT_KEEP_MESSAGES = 6;
 export const COMPACTION_PROMPT_VERSION = "1";
 
+const COMPACTION_SUMMARY_HEADING = "## Compaction summary";
+const COMPACTION_SUMMARY_PATTERN = new RegExp(
+  `\\n*${COMPACTION_SUMMARY_HEADING}[\\s\\S]*$`,
+);
+
 export const compactionSummarySchema = z.object({
   goal: z.string(),
   decisions: z.array(z.string()),
@@ -95,7 +100,7 @@ export function composeCompactedSystem(
   summary: CompactionSummary,
 ): string {
   const lines = [
-    "## Compaction summary",
+    COMPACTION_SUMMARY_HEADING,
     `Goal: ${summary.goal === "" ? "(none)" : summary.goal}`,
     ...listSection("Decisions", summary.decisions),
     ...listSection("Files", summary.files),
@@ -104,7 +109,7 @@ export function composeCompactedSystem(
   ];
 
   const base = (baseSystem ?? "")
-    .replace(/\n*## Compaction summary[\s\S]*$/, "")
+    .replace(COMPACTION_SUMMARY_PATTERN, "")
     .trim();
 
   return [base, lines.join("\n")]

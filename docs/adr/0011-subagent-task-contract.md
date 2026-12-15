@@ -2,7 +2,9 @@
 
 - Status: accepted
 - Date: 2026-12-14
-- Implementation: M3 slices #12–#21; this ADR records the full contract.
+- Implementation: the task contract and `explore` ship in #17. Per-delegation
+  budgets, cancellation, failure envelopes, and the missing-result reminder are
+  #18; other subagent types are #19.
 
 ## Context
 

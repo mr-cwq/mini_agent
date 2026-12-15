@@ -10,9 +10,9 @@ import { describe, expect, it } from "vitest";
 import {
   ApprovalDialog,
   approvalDecisionForKey,
-  type Conversation,
-  conversationAfterRun,
+  type SessionContext,
   StatusBar,
+  sessionContextAfterRun,
   subagentEventLine,
   TodoPanel,
   Transcript,
@@ -29,8 +29,8 @@ describe("approvalDecisionForKey", () => {
   });
 });
 
-describe("conversationAfterRun", () => {
-  const previous: Conversation = {
+describe("sessionContextAfterRun", () => {
+  const previous: SessionContext = {
     messages: [
       { role: "user", parts: [{ type: "text", text: "first" }] },
       { role: "assistant", parts: [{ type: "text", text: "answer" }] },
@@ -51,7 +51,7 @@ describe("conversationAfterRun", () => {
       system: "compacted system",
     };
 
-    expect(conversationAfterRun(previous, result)).toEqual({
+    expect(sessionContextAfterRun(previous, result)).toEqual({
       messages,
       system: "compacted system",
     });
@@ -67,7 +67,7 @@ describe("conversationAfterRun", () => {
       usage,
     };
 
-    expect(conversationAfterRun(previous, result)).toBe(previous);
+    expect(sessionContextAfterRun(previous, result)).toBe(previous);
   });
 
   it("keeps the previous conversation when a run stops at max steps", () => {
@@ -80,7 +80,7 @@ describe("conversationAfterRun", () => {
       usage,
     };
 
-    expect(conversationAfterRun(previous, result)).toBe(previous);
+    expect(sessionContextAfterRun(previous, result)).toBe(previous);
   });
 });
 

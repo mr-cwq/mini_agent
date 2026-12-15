@@ -45,15 +45,19 @@ export const taskTool: Tool = {
       };
     }
 
-    const sessionId = context.sessionId ?? "no-session";
+    const sessionId = context.sessionId;
     const toolCallId = context.toolCallId ?? "delegation";
     const submission: { result?: SubagentResult } = {};
-    const transcript = await SubagentTranscript.create({
-      workspaceRoot: context.workspaceRoot,
-      sessionId,
-      toolCallId,
-      subagentType: parsed.type,
-    });
+    const transcript =
+      sessionId === undefined
+        ? undefined
+        : await SubagentTranscript.create({
+            workspaceRoot: context.workspaceRoot,
+            sessionId,
+            toolCallId,
+            subagentType: parsed.type,
+            prompt: parsed.prompt,
+          });
 
     const emitProgress = (
       phase: Extract<AgentEvent, { type: "subagent_event" }>["phase"],
@@ -77,8 +81,8 @@ export const taskTool: Tool = {
       });
 
       await runAgent(parsed.prompt, {
-        provider: host.provider,
-        model: host.model,
+        provider: host.subagentProvider ?? host.provider,
+        model: host.subagentModel ?? host.model,
         system,
         tools: [
           ...createReadOnlyTools(),
@@ -115,7 +119,14 @@ export const taskTool: Tool = {
           }
         },
         onMessage: (message) => {
-          void transcript.recordMessage(message);
+          if (transcript) {
+            void transcript.recordMessage(message);
+          }
+        },
+        onUsage: (usage) => {
+          if (transcript) {
+            void transcript.recordUsage(usage);
+          }
         },
       });
 
@@ -123,16 +134,18 @@ export const taskTool: Tool = {
         ? {
             status: "completed",
             ...submission.result,
-            transcriptPath: transcript.relativePath,
+            transcriptPath: transcript?.relativePath,
           }
         : {
             status: "error",
             error: "Subagent finished without calling submit_result.",
-            transcriptPath: transcript.relativePath,
+            transcriptPath: transcript?.relativePath,
           };
 
-      await transcript.recordResult(envelope);
-      await transcript.flush();
+      if (transcript) {
+        await transcript.recordResult(envelope);
+        await transcript.flush();
+      }
       emitProgress(
         envelope.status === "completed" ? "completed" : "error",
         envelope.status === "completed" ? envelope.summary : envelope.error,
@@ -143,7 +156,7 @@ export const taskTool: Tool = {
         ...(envelope.status === "error" ? { isError: true } : {}),
       };
     } catch (error) {
-      await transcript.flush();
+      await transcript?.flush();
       if (host.signal.aborted) {
         throw error;
       }
@@ -153,10 +166,12 @@ export const taskTool: Tool = {
         error: `Subagent failed: ${
           error instanceof Error ? error.message : String(error)
         }`,
-        transcriptPath: transcript.relativePath,
+        transcriptPath: transcript?.relativePath,
       };
-      await transcript.recordResult(envelope);
-      await transcript.flush();
+      if (transcript) {
+        await transcript.recordResult(envelope);
+        await transcript.flush();
+      }
       emitProgress("error", envelope.error);
       return { content: JSON.stringify(envelope), isError: true };
     }

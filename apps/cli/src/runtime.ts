@@ -27,6 +27,7 @@ import {
   resolveApiKey,
   resolveCompactionProfile,
   resolveModelProfile,
+  resolveSubagentProfile,
   runAgent,
   SessionStore,
   type TodoItem,
@@ -52,6 +53,8 @@ export interface Runtime {
   profileName: string;
   profile: ModelProfile;
   provider: LLMProvider;
+  subagentProvider?: LLMProvider;
+  subagentModel?: string;
   permissions: PermissionPolicy;
   system: string;
   approvalRules: ApprovalRuleStore;
@@ -103,7 +106,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     ...(profile.headers ? { headers: profile.headers } : {}),
   });
 
-  const compactProfile = resolveCompactionProfile(config);
+  const compactProfile = resolveCompactionProfile(config, profileName);
   const compactProvider =
     compactProfile.profileName === profileName
       ? provider
@@ -114,6 +117,18 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
             ? { headers: compactProfile.profile.headers }
             : {}),
         });
+  const subagentProfile = resolveSubagentProfile(config, profileName);
+  const subagentProvider =
+    subagentProfile.profileName === profileName
+      ? provider
+      : new OpenAICompatibleProvider({
+          baseURL: subagentProfile.profile.baseURL,
+          apiKey: resolveApiKey(subagentProfile.profile, process.env),
+          ...(subagentProfile.profile.headers
+            ? { headers: subagentProfile.profile.headers }
+            : {}),
+        });
+
   const compaction = new Compaction({
     provider: compactProvider,
     model: compactProfile.profile.model,
@@ -183,6 +198,8 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     profileName,
     profile,
     provider,
+    subagentProvider,
+    subagentModel: subagentProfile.profile.model,
     permissions,
     system,
     approvalRules,
@@ -230,6 +247,12 @@ export async function runWithRuntime(
       workspaceRoot: runtime.cwd,
       sessionId: sessionStore?.id,
       initialMessages: hooks.initialMessages,
+      ...(runtime.subagentProvider
+        ? {
+            subagentProvider: runtime.subagentProvider,
+            subagentModel: runtime.subagentModel,
+          }
+        : {}),
       signal: hooks.signal,
       maxSteps: runtime.config.maxSteps,
       approvalRules: runtime.approvalRules,

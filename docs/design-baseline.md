@@ -123,9 +123,10 @@ packages/tools           -> @mini-agent/tools: built-in tools
   work, errors). Keep the system prompt, the summary, and the last 6 messages;
   never split a tool call from its result.
 - A failed summary aborts the run rather than truncating context silently.
-- Compaction records a `compaction` event carrying the summary and the range of
-  messages it covers. `--resume` reconstructs the compacted context from that
-  event instead of summarizing again; the original messages remain in the JSONL.
+- Compaction records a `compaction` event carrying the summary, the covered
+  message count, and the kept messages. `--resume` reconstructs the compacted
+  context from that event instead of summarizing again; the original messages
+  remain in the JSONL.
 - A run returns its final system prompt with its messages so the TUI can carry a
   compaction summary into later runs.
 - Sessions persist as JSONL under `.mini-agent/sessions/`. One file has one

@@ -1,9 +1,10 @@
 import { appendFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import type { PermissionMode } from "./permissions.js";
 import { ensurePrivateDirectory } from "./private-dir.js";
 import { loadPrompt } from "./prompts.js";
-import type { Message } from "./types.js";
+import type { Message, Usage } from "./types.js";
 
 export const SUBAGENT_TYPES = ["explore"] as const;
 
@@ -32,7 +33,7 @@ export type SubagentTaskResult =
 
 export interface SubagentPromptOptions {
   workspaceRoot: string;
-  permissionMode?: string;
+  permissionMode?: PermissionMode;
 }
 
 export async function buildSubagentPrompt(
@@ -71,6 +72,7 @@ export interface SubagentTranscriptOptions {
   sessionId: string;
   toolCallId: string;
   subagentType: SubagentType;
+  prompt: string;
 }
 
 export class SubagentTranscript {
@@ -102,6 +104,7 @@ export class SubagentTranscript {
       subagentType: options.subagentType,
       sessionId: options.sessionId,
       toolCallId: options.toolCallId,
+      prompt: options.prompt,
       startedAt: new Date().toISOString(),
     });
     return transcript;
@@ -109,6 +112,10 @@ export class SubagentTranscript {
 
   recordMessage(message: Message): Promise<void> {
     return this.append({ type: "message", message });
+  }
+
+  recordUsage(usage: Usage): Promise<void> {
+    return this.append({ type: "usage", usage });
   }
 
   recordResult(result: SubagentTaskResult): Promise<void> {

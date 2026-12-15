@@ -7,6 +7,7 @@ import {
   resolveApiKey,
   resolveCompactionProfile,
   resolveModelProfile,
+  resolveSubagentProfile,
 } from "./config.js";
 import { ConfigError } from "./errors.js";
 
@@ -233,6 +234,47 @@ describe("resolveCompactionProfile", () => {
     expect(
       resolveCompactionProfile(configWithRoles({ orchestrator: "main" }))
         .profileName,
+    ).toBe("main");
+  });
+
+  it("uses the selected orchestrator when no role is configured", () => {
+    expect(
+      resolveCompactionProfile(configWithRoles({}), "cheap").profileName,
+    ).toBe("cheap");
+  });
+});
+
+describe("resolveSubagentProfile", () => {
+  function configWithRoles(roles: Record<string, string>) {
+    return {
+      models: {
+        main: {
+          provider: "openai-compatible" as const,
+          baseURL: "https://example/v1",
+          model: "main-model",
+          apiKeyEnv: "KEY",
+        },
+        cheap: {
+          provider: "openai-compatible" as const,
+          baseURL: "https://example/v1",
+          model: "cheap-model",
+          apiKeyEnv: "KEY",
+        },
+      },
+      roles,
+      maxSteps: 10,
+      permissions: "plan" as const,
+      compaction: { threshold: 0.8, keepMessages: 6 },
+    };
+  }
+
+  it("prefers the subagent role and otherwise uses the orchestrator", () => {
+    expect(
+      resolveSubagentProfile(configWithRoles({ subagent: "cheap" }))
+        .profileName,
+    ).toBe("cheap");
+    expect(
+      resolveSubagentProfile(configWithRoles({}), "main").profileName,
     ).toBe("main");
   });
 });
