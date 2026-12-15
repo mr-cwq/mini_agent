@@ -37,6 +37,50 @@ export interface LoadedSession {
   compactionSummary?: CompactionSummary;
 }
 
+export interface SessionSummary {
+  id: string;
+  /** Missing when the session file has no timestamp and its mtime is unreadable. */
+  createdAt?: string;
+  path: string;
+  model?: string;
+  profile?: string;
+  messageCount: number;
+  runCount: number;
+}
+
+/**
+ * Lists persisted sessions newest first. Malformed files are skipped rather
+ * than failing the listing.
+ */
+export async function listRecentSessions(
+  directory: string,
+  limit = 10,
+): Promise<SessionSummary[]> {
+  if (limit <= 0) {
+    return [];
+  }
+
+  const names = await listSessionFiles(directory);
+  const summaries: SessionSummary[] = [];
+  for (const name of names) {
+    const summary = await readSessionSummary(path.join(directory, name));
+    if (summary) {
+      summaries.push(summary);
+    }
+  }
+
+  summaries.sort((left, right) => {
+    const byCreatedAt = (right.createdAt ?? "").localeCompare(
+      left.createdAt ?? "",
+    );
+    return byCreatedAt === 0
+      ? right.path.localeCompare(left.path)
+      : byCreatedAt;
+  });
+
+  return summaries.slice(0, limit);
+}
+
 interface ParsedCompaction {
   summary: CompactionSummary;
   keptMessages: Message[];
@@ -356,6 +400,97 @@ async function readSessionId(filePath: string): Promise<string | undefined> {
   }
 
   return undefined;
+}
+
+async function readSessionSummary(
+  filePath: string,
+): Promise<SessionSummary | undefined> {
+  let content: string;
+  try {
+    content = await readFile(filePath, "utf8");
+  } catch {
+    return undefined;
+  }
+
+  let id: string | undefined;
+  let createdAt = "";
+  let model: string | undefined;
+  let profile: string | undefined;
+  let messageCount = 0;
+  let runCount = 0;
+
+  for (const line of content.split(/\r?\n/)) {
+    if (line.trim() === "") {
+      continue;
+    }
+    let record: unknown;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isRecord(record)) {
+      continue;
+    }
+
+    switch (record.type) {
+      case "session_start": {
+        if (id !== undefined) {
+          break;
+        }
+        if (typeof record.id !== "string") {
+          return undefined;
+        }
+        id = record.id;
+        createdAt =
+          typeof record.createdAt === "string" ? record.createdAt : "";
+        model = stringOrUndefined(record.model);
+        profile = stringOrUndefined(record.profile);
+        break;
+      }
+      case "run_start": {
+        runCount += 1;
+        const runModel = stringOrUndefined(record.model);
+        const runProfile = stringOrUndefined(record.profile);
+        if (runModel !== undefined) {
+          model = runModel;
+        }
+        if (runProfile !== undefined) {
+          profile = runProfile;
+        }
+        break;
+      }
+      case "message": {
+        messageCount += 1;
+        break;
+      }
+      default: {
+        break;
+      }
+    }
+  }
+
+  if (id === undefined) {
+    return undefined;
+  }
+
+  if (createdAt === "") {
+    try {
+      createdAt = (await stat(filePath)).mtime.toISOString();
+    } catch {
+      createdAt = "";
+    }
+  }
+
+  return {
+    id,
+    ...(createdAt === "" ? {} : { createdAt }),
+    path: filePath,
+    messageCount,
+    runCount,
+    ...(model === undefined ? {} : { model }),
+    ...(profile === undefined ? {} : { profile }),
+  };
 }
 
 async function parseSessionFile(filePath: string): Promise<ParsedSession> {

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { SessionStore } from "./session.js";
+import { listRecentSessions, SessionStore } from "./session.js";
 import type { Message } from "./types.js";
 
 let workspace: string;
@@ -632,5 +632,100 @@ describe("SessionStore.load", () => {
       textMessage("assistant", "hi"),
     ]);
     expect(loaded.compactionSummary).toBeUndefined();
+  });
+});
+
+describe("listRecentSessions", () => {
+  it("lists sessions newest first with counts and the latest run profile", async () => {
+    await writeSession("older.jsonl", [
+      sessionStart("older-id", {
+        createdAt: "2026-12-14T00:00:00.000Z",
+        model: "old-model",
+        profile: "main",
+      }),
+      { type: "message", message: textMessage("user", "old") },
+      { type: "run_end", runId: "old-run", reason: "completed" },
+    ]);
+    await writeSession("newer.jsonl", [
+      sessionStart("newer-id", {
+        createdAt: "2026-12-15T00:00:00.000Z",
+        model: "start-model",
+        profile: "main",
+      }),
+      { type: "message", message: textMessage("user", "one") },
+      {
+        type: "run_start",
+        runId: "run-1",
+        model: "run-model",
+        profile: "cheap",
+      },
+      { type: "message", message: textMessage("assistant", "two") },
+      { type: "run_end", runId: "run-1", reason: "completed" },
+    ]);
+
+    const summaries = await listRecentSessions(sessions, 10);
+
+    expect(summaries.map((summary) => summary.id)).toEqual([
+      "newer-id",
+      "older-id",
+    ]);
+    expect(summaries[0]).toMatchObject({
+      createdAt: "2026-12-15T00:00:00.000Z",
+      model: "run-model",
+      profile: "cheap",
+      messageCount: 2,
+      runCount: 1,
+    });
+    expect(summaries[0]?.path).toContain("newer.jsonl");
+    expect(summaries[1]).toMatchObject({
+      model: "old-model",
+      profile: "main",
+      messageCount: 1,
+      runCount: 0,
+    });
+
+    const limited = await listRecentSessions(sessions, 1);
+    expect(limited.map((summary) => summary.id)).toEqual(["newer-id"]);
+    expect(await listRecentSessions(sessions, 0)).toEqual([]);
+  });
+
+  it("skips malformed files instead of failing the listing", async () => {
+    await writeSession("broken.jsonl", ["not json at all", "{also not json"]);
+    await writeSession("no-start.jsonl", [
+      { type: "message", message: textMessage("user", "orphan") },
+    ]);
+    await writeSession("invalid-start.jsonl", [
+      { type: "session_start", id: 42 },
+      { type: "message", message: textMessage("user", "invalid") },
+    ]);
+    await writeSession("valid.jsonl", [
+      sessionStart("valid-id"),
+      "malformed line",
+      { type: "message", message: textMessage("user", "still counted") },
+    ]);
+
+    const summaries = await listRecentSessions(sessions, 10);
+
+    expect(summaries.map((summary) => summary.id)).toEqual(["valid-id"]);
+    expect(summaries[0]?.messageCount).toBe(1);
+  });
+
+  it("returns an empty list when the directory does not exist", async () => {
+    const missing = path.join(workspace, "missing-sessions");
+    expect(await listRecentSessions(missing, 10)).toEqual([]);
+  });
+
+  it("falls back to the file mtime when a session has no timestamp", async () => {
+    await writeSession("no-timestamp.jsonl", [
+      { type: "session_start", id: "no-timestamp-id" },
+      { type: "message", message: textMessage("user", "hello") },
+    ]);
+
+    const [summary] = await listRecentSessions(sessions, 10);
+
+    expect(summary?.id).toBe("no-timestamp-id");
+    expect(summary?.createdAt).toBeDefined();
+    expect(Number.isNaN(Date.parse(summary?.createdAt ?? ""))).toBe(false);
+    expect(summary?.messageCount).toBe(1);
   });
 });

@@ -63,10 +63,26 @@ export interface Runtime {
   initialSystem?: string;
   approvalRules: ApprovalRuleStore;
   checkpoints: CheckpointManager;
+  sessionDirectory: string;
   sessionStore?: SessionStore;
   initialMessages?: Message[];
   compaction?: Compaction;
   warnings: string[];
+}
+
+/**
+ * Builds the provider for one model profile. Slash commands reuse this to
+ * replace only the orchestrator provider.
+ */
+export function createProviderForProfile(
+  profile: ModelProfile,
+  env: Record<string, string | undefined> = process.env,
+): LLMProvider {
+  return new OpenAICompatibleProvider({
+    baseURL: profile.baseURL,
+    apiKey: resolveApiKey(profile, env),
+    ...(profile.headers ? { headers: profile.headers } : {}),
+  });
 }
 
 export interface RunHooks {
@@ -102,36 +118,19 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     config,
     options.modelProfile,
   );
-  const apiKey = resolveApiKey(profile, process.env);
 
-  const provider = new OpenAICompatibleProvider({
-    baseURL: profile.baseURL,
-    apiKey,
-    ...(profile.headers ? { headers: profile.headers } : {}),
-  });
+  const provider = createProviderForProfile(profile);
 
   const compactProfile = resolveCompactionProfile(config, profileName);
   const compactProvider =
     compactProfile.profileName === profileName
       ? provider
-      : new OpenAICompatibleProvider({
-          baseURL: compactProfile.profile.baseURL,
-          apiKey: resolveApiKey(compactProfile.profile, process.env),
-          ...(compactProfile.profile.headers
-            ? { headers: compactProfile.profile.headers }
-            : {}),
-        });
+      : createProviderForProfile(compactProfile.profile);
   const subagentProfile = resolveSubagentProfile(config, profileName);
   const subagentProvider =
     subagentProfile.profileName === profileName
       ? provider
-      : new OpenAICompatibleProvider({
-          baseURL: subagentProfile.profile.baseURL,
-          apiKey: resolveApiKey(subagentProfile.profile, process.env),
-          ...(subagentProfile.profile.headers
-            ? { headers: subagentProfile.profile.headers }
-            : {}),
-        });
+      : createProviderForProfile(subagentProfile.profile);
 
   const compaction = new Compaction({
     provider: compactProvider,
@@ -213,6 +212,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     initialSystem,
     approvalRules,
     checkpoints,
+    sessionDirectory,
     sessionStore,
     initialMessages,
     compaction,

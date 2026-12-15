@@ -2,9 +2,10 @@
 
 - Status: accepted
 - Date: 2026-12-14
-- Implementation: the task contract, `explore`, budgets, cancellation, failure
-  envelopes, and the missing-result reminder ship in #17 and #18. Other subagent
-  types are #19.
+- Implementation: the task contract, the read-only `explore`, `reviewer`, and
+  `planner` types, budgets, cancellation, failure envelopes, and the
+  missing-result reminder ship in #17, #18, and #19. `implementer` remains
+  future work.
 
 ## Context
 

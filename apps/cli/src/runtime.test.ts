@@ -80,6 +80,7 @@ async function createRuntime(
       path.join(workspace, ".mini-agent", "permissions.json"),
     ),
     checkpoints: new CheckpointManager({ workspaceRoot: workspace }),
+    sessionDirectory: path.join(workspace, ".mini-agent", "sessions"),
     ...(sessionStore === undefined ? {} : { sessionStore }),
     warnings: [],
   };

@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import {
   ApprovalDialog,
   approvalDecisionForKey,
+  replaceSystemPromptBase,
   type SessionContext,
   StatusBar,
   sessionContextAfterRun,
@@ -81,6 +82,22 @@ describe("sessionContextAfterRun", () => {
     };
 
     expect(sessionContextAfterRun(previous, result)).toBe(previous);
+  });
+});
+
+describe("replaceSystemPromptBase", () => {
+  it("replaces a base prompt without inventing a summary", () => {
+    expect(replaceSystemPromptBase("old base", "new base")).toBe("new base");
+    expect(replaceSystemPromptBase(undefined, "new base")).toBe("new base");
+  });
+
+  it("keeps an existing compaction summary below the new base", () => {
+    expect(
+      replaceSystemPromptBase(
+        "old base\n\n## Compaction summary\nGoal: keep me",
+        "new base",
+      ),
+    ).toBe("new base\n\n## Compaction summary\nGoal: keep me");
   });
 });
 

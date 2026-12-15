@@ -7,6 +7,7 @@ import {
   emptyUsage,
   type Message,
   runAgent,
+  SUBAGENT_TYPES,
   type SubagentBudgetKind,
   type SubagentResult,
   type SubagentTaskResult,
@@ -20,13 +21,15 @@ import { createSubmitResultTool } from "./submit-result.js";
 
 const schema = z.object({
   type: z
-    .enum(["explore"])
-    .describe("The subagent type. Only read-only exploration is available."),
+    .enum(SUBAGENT_TYPES)
+    .describe(
+      "The read-only subagent type: explore to search, reviewer to inspect code or changes for defects, or planner to produce an implementation plan.",
+    ),
   prompt: z
     .string()
     .min(1)
     .describe(
-      "The bounded investigation, including relevant workspace paths and context",
+      "The bounded task, including relevant workspace paths and context",
     ),
 });
 
@@ -37,7 +40,7 @@ const REMINDER_PROMPT =
 export const taskTool: Tool = {
   name: "task",
   description:
-    "Delegate a bounded read-only investigation to a subagent with a fresh context. Use it when searching would flood your context. The subagent must call submit_result; the tool returns its structured result and transcript path.",
+    "Delegate a bounded read-only task to a subagent with a fresh context: explore to search, reviewer to inspect code or changes for defects, or planner to produce an implementation plan. Use it to keep large investigations, reviews, or plans out of your context. The subagent must call submit_result; the tool returns its structured result and transcript path.",
   schema,
   readOnly: true,
   async execute(args, context) {
