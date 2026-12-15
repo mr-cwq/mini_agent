@@ -81,6 +81,7 @@ interface ToolBase {
 export interface StateChangingTool extends ToolBase {
   readOnly: false;
   prepare(args: unknown, context: ToolContext): Promise<PreparedToolCall>;
+  execute?: never;
 }
 
 /**
@@ -90,6 +91,7 @@ export interface StateChangingTool extends ToolBase {
 export interface ReadOnlyTool extends ToolBase {
   readOnly: true;
   execute(args: unknown, context: ToolContext): Promise<ToolResult>;
+  prepare?: never;
 }
 
 /**

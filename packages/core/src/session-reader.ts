@@ -139,6 +139,8 @@ export async function readSessionFile(
         const parsedUsage = parseUsage(record.usage);
         if (parsedUsage) {
           usage = addUsage(usage, parsedUsage);
+        } else {
+          warnings.push(`Skipped malformed usage record at line ${index + 1}.`);
         }
         break;
       }
@@ -195,10 +197,10 @@ export async function readSessionFile(
  * event's kept messages plus every message recorded after it, with an
  * incomplete trailing tool call removed.
  */
-export function reconstructResumeMessages(
-  session: ScannedSession,
-  warnings: string[],
-): Message[] {
+export function reconstructResumeMessages(session: ScannedSession): {
+  messages: Message[];
+  warnings: string[];
+} {
   // The latest compaction event supersedes earlier ones: its kept messages
   // plus every message recorded after it are the context the run actually
   // used. Raw records stay in the file for audit.
@@ -208,7 +210,9 @@ export function reconstructResumeMessages(
         ...session.messages.slice(session.compaction.messageIndex),
       ]
     : session.messages;
-  return trimIncompleteTail(activeMessages, warnings);
+  const warnings: string[] = [];
+  const messages = trimIncompleteTail(activeMessages, warnings);
+  return { messages, warnings };
 }
 
 export interface SessionMismatchOptions {

@@ -3,7 +3,6 @@ import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import ignore from "ignore";
 import { FIXED_WORKSPACE_IGNORES } from "./workspace-ignore.js";
-import { isInsideWorkspace } from "./workspace-path.js";
 
 /**
  * Why a walk stopped before exhausting the workspace: it hit the entry, file,
@@ -30,11 +29,7 @@ export interface WorkspaceWalkerOptions {
 export interface WorkspaceEntry {
   absolutePath: string;
   relativePath: string;
-  /** True when the entry itself is a symlink that resolves inside the workspace. */
-  symlink: boolean;
 }
-
-export type WorkspaceDirectory = WorkspaceEntry;
 
 export interface WorkspaceFile extends WorkspaceEntry {
   size: number;
@@ -42,8 +37,8 @@ export interface WorkspaceFile extends WorkspaceEntry {
 }
 
 export interface WorkspaceVisitor {
-  /** Called for each directory before its children; symlinked dirs have no children. */
-  onDirectory?(entry: WorkspaceDirectory): void | Promise<void>;
+  /** Called for each directory before its children. */
+  onDirectory?(entry: WorkspaceEntry): void | Promise<void>;
   onFile?(entry: WorkspaceFile): void | Promise<void>;
   /** Called for files skipped by `maxFileBytes`; they do not count toward caps. */
   onOversizedFile?(entry: WorkspaceFile): void | Promise<void>;
@@ -79,8 +74,8 @@ interface WalkState {
 /**
  * Walk a workspace once with one policy for ordering, ignores, symlinks,
  * caps, and cancellation. Fixed excludes and the root `.gitignore` are always
- * applied. Symlinks are skipped unless they resolve inside the workspace;
- * symlinked directories are surfaced but never descended through.
+ * applied. Symlinked entries are skipped, and a symlinked directory is never
+ * descended through.
  */
 export async function walkWorkspace(
   options: WorkspaceWalkerOptions,
@@ -142,7 +137,6 @@ async function walkDirectory(
     const absolutePath = path.join(absoluteDirectory, entry.name);
 
     if (entry.isSymbolicLink()) {
-      await visitSymlink(state, absolutePath, relativePath);
       continue;
     }
 
@@ -156,7 +150,6 @@ async function walkDirectory(
       await state.visitor.onDirectory?.({
         absolutePath,
         relativePath,
-        symlink: false,
       });
       await walkDirectory(state, absolutePath, relativePath);
       continue;
@@ -168,67 +161,18 @@ async function walkDirectory(
     if (isIgnored(state.matchers, relativePath, false)) {
       continue;
     }
-    await visitFile(state, absolutePath, relativePath, false);
+    await visitFile(state, absolutePath, relativePath);
   }
-}
-
-async function visitSymlink(
-  state: WalkState,
-  absolutePath: string,
-  relativePath: string,
-): Promise<void> {
-  let resolved: string;
-  try {
-    resolved = await realpath(absolutePath);
-  } catch {
-    return;
-  }
-  if (!isInsideWorkspace(state.root, resolved)) {
-    return;
-  }
-
-  let info: Stats;
-  try {
-    info = await stat(absolutePath);
-  } catch {
-    return;
-  }
-
-  if (info.isDirectory()) {
-    if (isIgnored(state.matchers, relativePath, true)) {
-      return;
-    }
-    if (!reserveEntry(state)) {
-      return;
-    }
-    await state.visitor.onDirectory?.({
-      absolutePath,
-      relativePath,
-      symlink: true,
-    });
-    // Never descend through a symlinked directory.
-    return;
-  }
-
-  if (!info.isFile()) {
-    return;
-  }
-  if (isIgnored(state.matchers, relativePath, false)) {
-    return;
-  }
-  await visitFile(state, absolutePath, relativePath, true, info);
 }
 
 async function visitFile(
   state: WalkState,
   absolutePath: string,
   relativePath: string,
-  symlink: boolean,
-  knownInfo?: Stats,
 ): Promise<void> {
   let info: Stats;
   try {
-    info = knownInfo ?? (await stat(absolutePath));
+    info = await stat(absolutePath);
   } catch (error) {
     if (state.options.ignoreReadErrors) {
       return;
@@ -242,7 +186,6 @@ async function visitFile(
   const entry: WorkspaceFile = {
     absolutePath,
     relativePath,
-    symlink,
     size: info.size,
     mode: info.mode,
   };

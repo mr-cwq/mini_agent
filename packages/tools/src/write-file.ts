@@ -54,7 +54,13 @@ export const writeFileTool: StateChangingTool = {
         contentPreview,
       },
       async execute() {
-        await writeTextAtomically(absolutePath, content);
+        // Re-confine at execution: an approval wait must not allow a path swap
+        // outside the workspace.
+        const target = await resolveInsideWorkspace(
+          context.workspaceRoot,
+          parsed.path,
+        );
+        await writeTextAtomically(target, content);
         return { content: `Wrote ${display} (${bytes} bytes).` };
       },
     };

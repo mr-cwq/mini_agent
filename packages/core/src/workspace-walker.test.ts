@@ -20,7 +20,6 @@ afterEach(async () => {
 interface RecordedEntry {
   kind: "directory" | "file" | "oversized";
   path: string;
-  symlink: boolean;
 }
 
 function recorder(entries: RecordedEntry[]): WorkspaceVisitor {
@@ -29,21 +28,18 @@ function recorder(entries: RecordedEntry[]): WorkspaceVisitor {
       entries.push({
         kind: "directory",
         path: entry.relativePath,
-        symlink: entry.symlink,
       });
     },
     onFile(entry) {
       entries.push({
         kind: "file",
         path: entry.relativePath,
-        symlink: entry.symlink,
       });
     },
     onOversizedFile(entry) {
       entries.push({
         kind: "oversized",
         path: entry.relativePath,
-        symlink: entry.symlink,
       });
     },
   };
@@ -121,7 +117,7 @@ describe("walkWorkspace", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "keeps in-workspace symlinks without descending and skips escaping symlinks",
+    "skips symlinked entries and never descends through them",
     async () => {
       await mkdir(path.join(workspace, "inside", "dir"), { recursive: true });
       await writeFile(
@@ -152,17 +148,14 @@ describe("walkWorkspace", () => {
       await walkWorkspace({ workspaceRoot: workspace }, recorder(entries));
 
       const byPath = new Map(entries.map((entry) => [entry.path, entry]));
-      expect(byPath.get("link-dir")).toMatchObject({
-        kind: "directory",
-        symlink: true,
-      });
-      expect(byPath.get("link-file.ts")).toMatchObject({
-        kind: "file",
-        symlink: true,
-      });
+      expect(byPath.has("link-dir")).toBe(false);
+      expect(byPath.has("link-file.ts")).toBe(false);
       expect(byPath.has("link-dir/nested.ts")).toBe(false);
       expect(byPath.has("escape-dir")).toBe(false);
       expect(byPath.has("escape-file.ts")).toBe(false);
+      expect(byPath.get("inside/dir/nested.ts")).toMatchObject({
+        kind: "file",
+      });
     },
   );
 
@@ -233,8 +226,8 @@ describe("walkWorkspace", () => {
     );
 
     expect(entries).toEqual([
-      { kind: "oversized", path: "a-big.txt", symlink: false },
-      { kind: "file", path: "b-small.txt", symlink: false },
+      { kind: "oversized", path: "a-big.txt" },
+      { kind: "file", path: "b-small.txt" },
     ]);
     expect(result).toMatchObject({
       entries: 1,

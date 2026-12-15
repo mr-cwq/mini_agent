@@ -72,8 +72,7 @@ export async function listRecentSessions(
       continue;
     }
 
-    const session = result;
-    let createdAt = session.header.createdAt;
+    let createdAt = result.header.createdAt;
     if (createdAt === "") {
       try {
         createdAt = (await stat(filePath)).mtime.toISOString();
@@ -83,13 +82,13 @@ export async function listRecentSessions(
     }
 
     summaries.push({
-      id: session.header.id,
+      id: result.header.id,
       ...(createdAt === "" ? {} : { createdAt }),
       path: filePath,
-      messageCount: session.messageCount,
-      runCount: session.runCount,
-      ...(session.model === undefined ? {} : { model: session.model }),
-      ...(session.profile === undefined ? {} : { profile: session.profile }),
+      messageCount: result.messageCount,
+      runCount: result.runCount,
+      ...(result.model === undefined ? {} : { model: result.model }),
+      ...(result.profile === undefined ? {} : { profile: result.profile }),
     });
   }
 
@@ -189,8 +188,9 @@ export class SessionStore {
       options.cwd,
     );
     const session = resolved.session;
-    const warnings = [...session.warnings];
-    const messages = reconstructResumeMessages(session, warnings);
+    const reconstructed = reconstructResumeMessages(session);
+    const warnings = [...session.warnings, ...reconstructed.warnings];
+    const messages = reconstructed.messages;
 
     const mismatches = collectSessionMismatches(session, options);
     if (mismatches.length > 0) {

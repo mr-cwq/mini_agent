@@ -97,8 +97,10 @@ export interface RunView {
 /**
  * The CLI Run interface. Executes prompts against a runtime and owns the
  * session record for run boundaries, messages, usage, approvals, todos,
- * checkpoints, and compaction. Recording is best-effort: a failed write never
- * fails a completed run. `flush` is the one wait point for every pending write.
+ * checkpoints, and compaction. Run facts are recorded best-effort: a failed
+ * write never fails a completed Run. `recordCompaction` reports its write
+ * failure so the command can surface it. `flush` is the one wait point for
+ * every pending write.
  */
 export interface RunSession {
   /** Executes one prompt, recording its facts, and resolves after a flush. */
@@ -123,7 +125,7 @@ class CliRunSession implements RunSession {
     const store = this.runtime.sessionStore;
     const runId = randomUUID();
 
-    this.record(() =>
+    this.recordBestEffort(() =>
       store?.recordRunStart({
         runId,
         startedAt: new Date().toISOString(),
@@ -160,7 +162,7 @@ class CliRunSession implements RunSession {
           ? { compaction: this.runtime.compaction }
           : {}),
         onCompaction: (event) =>
-          this.record(() => store?.recordCompaction(event)),
+          this.recordBestEffort(() => store?.recordCompaction(event)),
         ...(view.approver ? { approver: view.approver } : {}),
         ...(this.runtime.profile.temperature !== undefined
           ? { temperature: this.runtime.profile.temperature }
@@ -170,17 +172,18 @@ class CliRunSession implements RunSession {
           : {}),
         ...(view.onEvent ? { onEvent: view.onEvent } : {}),
         onMessage: (message) =>
-          this.record(() => store?.recordMessage(message)),
-        onUsage: (usage) => this.record(() => store?.recordUsage(usage)),
+          this.recordBestEffort(() => store?.recordMessage(message)),
+        onUsage: (usage) =>
+          this.recordBestEffort(() => store?.recordUsage(usage)),
         onApprovalResolved: (resolution) =>
-          this.record(() => store?.recordApproval(resolution)),
+          this.recordBestEffort(() => store?.recordApproval(resolution)),
         onTodoUpdated: (todos) =>
-          this.record(() => store?.recordTodoUpdate(todos)),
+          this.recordBestEffort(() => store?.recordTodoUpdate(todos)),
         onCheckpointCreated: (outcome) =>
-          this.record(() => store?.recordCheckpoint(outcome)),
+          this.recordBestEffort(() => store?.recordCheckpoint(outcome)),
       });
     } catch (error) {
-      this.record(() =>
+      this.recordBestEffort(() =>
         store?.recordRunEnd({
           runId,
           endedAt: new Date().toISOString(),
@@ -192,7 +195,7 @@ class CliRunSession implements RunSession {
       throw error;
     }
 
-    this.record(() =>
+    this.recordBestEffort(() =>
       store?.recordRunEnd({
         runId,
         endedAt: new Date().toISOString(),
@@ -222,7 +225,7 @@ class CliRunSession implements RunSession {
   }
 
   /** Starts a session write without letting a failure escape into the run. */
-  private record(write: () => Promise<void> | undefined): void {
+  private recordBestEffort(write: () => Promise<void> | undefined): void {
     try {
       const pending = write();
       if (pending) {

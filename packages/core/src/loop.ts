@@ -93,7 +93,7 @@ interface ToolCallEntry {
   tool: Tool;
 }
 
-interface PreparedCall extends ToolCallEntry {
+interface PreparedToolEntry extends ToolCallEntry {
   args: unknown;
   approval: "allow" | "needs_approval";
 }
@@ -434,8 +434,8 @@ async function executeToolCalls(
   delegations: DelegationScheduler,
 ): Promise<ToolBatchOutcome> {
   const results: Array<ToolResultPart | undefined> = new Array(calls.length);
-  const readOnlyEntries: PreparedCall[] = [];
-  const serialEntries: PreparedCall[] = [];
+  const readOnlyEntries: PreparedToolEntry[] = [];
+  const serialEntries: PreparedToolEntry[] = [];
   const signal = options.signal ?? new AbortController().signal;
   let terminal = false;
 
@@ -468,7 +468,7 @@ async function executeToolCalls(
       return;
     }
 
-    const entry: PreparedCall = {
+    const entry: PreparedToolEntry = {
       index,
       call,
       tool,
@@ -593,7 +593,7 @@ async function executeToolCalls(
 }
 
 async function resolveApproval(
-  entry: PreparedCall,
+  entry: PreparedToolEntry,
   preview: ApprovalPreview,
   options: AgentOptions,
   emit: (event: AgentEvent) => void,
@@ -650,7 +650,7 @@ function recordApproval(
 }
 
 function buildApprovalRequest(
-  entry: PreparedCall,
+  entry: PreparedToolEntry,
   preview: ApprovalPreview,
   options: AgentOptions,
 ): ApprovalRequest {
@@ -670,7 +670,7 @@ interface ToolExecutionOutcome {
 }
 
 function createToolContext(
-  entry: PreparedCall,
+  entry: PreparedToolEntry,
   options: AgentOptions,
   signal: AbortSignal,
   emit: (event: AgentEvent) => void,
@@ -726,7 +726,7 @@ function createToolContext(
 }
 
 async function executeOne(
-  entry: PreparedCall,
+  entry: PreparedToolEntry,
   context: ToolContext,
   prepared: PreparedToolCall | undefined,
   options: AgentOptions,

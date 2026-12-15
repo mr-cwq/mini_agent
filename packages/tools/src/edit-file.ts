@@ -64,8 +64,7 @@ export const editFileTool: StateChangingTool = {
     }
 
     const editCount = parsed.edits.length;
-    const { absolutePath, displayPath, original, applied, diff } =
-      prepared.prepared;
+    const { displayPath, original, applied, diff } = prepared.prepared;
 
     return {
       preview: {
@@ -74,7 +73,13 @@ export const editFileTool: StateChangingTool = {
         diff: truncate(diff, MAX_APPROVAL_DIFF_CHARS),
       },
       async execute() {
-        const current = await readTextFile(absolutePath);
+        // Re-confine and re-read at execution: an approval wait must not allow
+        // a path swap or a stale edit.
+        const target = await resolveInsideWorkspace(
+          context.workspaceRoot,
+          parsed.path,
+        );
+        const current = await readTextFile(target);
         if (current !== original) {
           return {
             content: `Refusing to apply edits to ${displayPath}: the file changed after the change was prepared.`,
@@ -82,7 +87,7 @@ export const editFileTool: StateChangingTool = {
           };
         }
 
-        await writeTextAtomically(absolutePath, applied);
+        await writeTextAtomically(target, applied);
 
         return {
           content: `Applied ${editCount} edit(s) to ${displayPath}.\n\n${truncate(

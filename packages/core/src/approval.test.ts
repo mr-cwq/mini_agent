@@ -1,4 +1,12 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { FakeProvider } from "@mini-agent/providers";
@@ -57,6 +65,62 @@ async function writeOnce(
 }
 
 describe("runAgent approval pipeline", () => {
+  it.skipIf(process.platform === "win32")(
+    "re-confines a prepared write after an approval-time path swap",
+    async () => {
+      const outside = await mkdtemp(
+        path.join(tmpdir(), "mini-agent-approval-outside-"),
+      );
+
+      try {
+        await mkdir(path.join(workspace, "sub"));
+        const provider = new FakeProvider([
+          {
+            toolCalls: [
+              {
+                id: "call_1",
+                name: "write_file",
+                arguments: { path: "sub/escaped.txt", content: "escaped\n" },
+              },
+            ],
+          },
+          { text: "done" },
+        ]);
+
+        const result = await runAgent("write", {
+          provider,
+          model: "test-model",
+          tools: [writeFileTool],
+          permissions: createPermissionPolicy("ask"),
+          workspaceRoot: workspace,
+          approver: {
+            async request() {
+              await rename(
+                path.join(workspace, "sub"),
+                path.join(workspace, "sub-old"),
+              );
+              await symlink(outside, path.join(workspace, "sub"), "dir");
+              return { scope: "once" };
+            },
+          },
+        });
+
+        const toolPart = result.messages
+          .find((message) => message.role === "tool")
+          ?.parts.find((part) => part.type === "tool_result");
+        expect(toolPart).toMatchObject({ isError: true });
+        expect(
+          toolPart?.type === "tool_result" ? toolPart.content : "",
+        ).toContain("Path escapes the workspace");
+        await expect(
+          readFile(path.join(outside, "escaped.txt"), "utf8"),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        await rm(outside, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("asks before writing and writes the file when allowed once", async () => {
     const requests: ApprovalRequest[] = [];
     const approver: Approver = {

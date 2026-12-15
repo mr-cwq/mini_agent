@@ -164,7 +164,6 @@ async function main(): Promise<void> {
       onEvent: (event) => renderer.event(event),
     });
 
-    await runSession.flush();
     renderer.finish(
       result,
       runtime.sessionStore?.id,
@@ -177,7 +176,6 @@ async function main(): Promise<void> {
           ? 130
           : 2;
   } catch (error) {
-    await runSession.flush();
     renderer.error(error);
     process.exitCode = 1;
   } finally {

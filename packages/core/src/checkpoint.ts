@@ -136,24 +136,12 @@ export class CheckpointManager {
         },
         {
           onDirectory: (entry) => {
-            // A symlinked directory is surfaced by the walker but never
-            // descended through, so recording it would claim contents the
-            // snapshot does not have.
-            if (!entry.symlink) {
-              state.directories.push(entry.relativePath);
-            }
+            state.directories.push(entry.relativePath);
           },
           onOversizedFile: (entry) => {
             state.excludedFiles.push(entry.relativePath);
           },
           onFile: async (entry) => {
-            // The manifest cannot represent a symlink, and copying through
-            // one would silently snapshot (and later restore over) its
-            // target. Skip symlinked files.
-            if (entry.symlink) {
-              return;
-            }
-
             const target = path.join(
               filesDirectory,
               ...entry.relativePath.split("/"),
@@ -341,9 +329,7 @@ export class CheckpointManager {
       },
       {
         onFile: (entry) => {
-          if (!entry.symlink) {
-            paths.add(entry.relativePath);
-          }
+          paths.add(entry.relativePath);
         },
       },
     );

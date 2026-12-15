@@ -52,7 +52,10 @@ packages/tools           -> @mini-agent/tools: built-in tools
 
 ## 4. Tools
 
-- Interface: `Tool { name, description, inputSchema(zod), readOnly, execute(args, ctx) }`.
+- Interface: a Tool has exactly one execution shape. A state-changing tool
+  declares `prepare(args, ctx)` and returns an approval preview plus an
+  executor bound to that prepared state; a read-only or control tool declares
+  `execute(args, ctx)`. A tool cannot declare both.
 - v1 tools: `read_file`, `write_file`, `edit_file`, `list_dir`/`glob`, `grep`
   (ripgrep when available, built-in fallback), `shell`, `todo_write`, `task`.
 - Deferred: `web_fetch`/`web_search`, `apply_patch`, LSP diagnostics, interactive commands.
@@ -135,6 +138,10 @@ packages/tools           -> @mini-agent/tools: built-in tools
   `session_start`, then a `run_start`/`run_end` pair per run. `--resume
   <session-id|path>` loads prior messages, validates the workspace and model
   profile, and refuses on mismatch unless `--force`.
+- One Session reader decodes JSONL for resume, listing, and id resolution;
+  each candidate file is scanned once, and `SessionStore` only appends.
+- Checkpoint snapshots and the repo map share one workspace walker for ignore,
+  symlink, cap, and abort policy. Symlinked entries are skipped.
 - `AGENTS.md` and `CLAUDE.md` load at startup.
 - The repo map is a read-only `repo_map` tool, not automatic prompt injection.
   It scans lazily, caches to `.mini-agent/repo-map.json`, returns a file tree
@@ -146,6 +153,9 @@ packages/tools           -> @mini-agent/tools: built-in tools
 ## 8. CLI and configuration
 
 - Ink TUI plus `-p/--print` headless mode and `--output-format text|json|stream-json`.
+- The CLI Run interface owns Run recording and exposes one flush point. The TUI
+  and headless mode pass only view inputs: signal, approver, system, initial
+  messages, and an event listener.
 - Slash commands: `/help /model /permissions /compact /resume`. They run only
   while idle; unknown commands show help. `/model` and `/permissions` affect
   later runs (roles stay fixed), `/compact` compacts the current conversation,
@@ -166,6 +176,11 @@ packages/tools           -> @mini-agent/tools: built-in tools
 - M3 test seams: `runAgent` remains the primary integration seam; `Compaction`,
   `SessionStore`, and `RepoMap` get module seams; slash commands and approval
   dialogs are tested through TUI components.
+- M4 test seams: `runAgent` verifies prepared tool calls; the CLI Run interface
+  verifies recording and flush; `SessionStore.load` and listing verify the
+  Session reader; the workspace walker and the checkpoint/repo map outcomes
+  verify traversal. The interactive Session and Delegation interfaces become
+  seams when those slices land.
 - CI runs on `ubuntu-latest` and `windows-latest`, Node 26, typecheck + Biome +
   test + build + pack.
 - CI never accesses the real network; live smoke tests are env-gated.
@@ -173,12 +188,13 @@ packages/tools           -> @mini-agent/tools: built-in tools
 
 ## 10. Milestones
 
-| Milestone                  | Scope                                                                                                                      |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| M1 Read-only loop          | Scaffold, core loop, OpenAI-compatible + fake providers, read-only tools, `-p`, streaming, session persistence, config, CI |
-| M2 Writes and safety       | Write tools, permission modes + approval UI, checkpoints/restore, basic TUI, `todo_write`                                  |
-| M3 Multi-agent and context | `task` and four subagent types, compaction, `--resume`, repo map, slash commands, subagent transcripts                     |
-| M4 Productionization       | Fixture eval suite, 0.1 packaging/release, README/CONTRIBUTING/architecture docs, cross-platform hardening                 |
+| Milestone                  | Scope                                                                                                                                  |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| M1 Read-only loop          | Scaffold, core loop, OpenAI-compatible + fake providers, read-only tools, `-p`, streaming, session persistence, config, CI             |
+| M2 Writes and safety       | Write tools, permission modes + approval UI, checkpoints/restore, basic TUI, `todo_write`                                              |
+| M3 Multi-agent and context | `task` and four subagent types, compaction, `--resume`, repo map, slash commands, subagent transcripts                                 |
+| M4 Architecture hardening  | Prepared tool calls, one CLI Run recording interface, one Session reader, one workspace walker, interactive Session, Delegation runner |
+| M5 Productionization       | Fixture eval suite, 0.1 packaging/release, README/CONTRIBUTING/architecture docs, cross-platform hardening                             |
 
 M1 Definition of Done:
 

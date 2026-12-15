@@ -115,13 +115,16 @@ export const shellTool: StateChangingTool = {
       },
       async execute() {
         const bash = resolveBash();
+        // Re-confine the working directory at execution so a symlink swap
+        // during approval cannot move it outside the workspace.
+        const targetCwd = await resolveCwd(parsed.cwd, context);
 
         let result: CommandResult;
         try {
           result = await executeCommand(
             bash,
             command,
-            cwd,
+            targetCwd,
             timeoutMs,
             filteredEnvironment(),
             context.signal,
