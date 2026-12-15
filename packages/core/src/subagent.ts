@@ -6,7 +6,7 @@ import { ensurePrivateDirectory } from "./private-dir.js";
 import { loadPrompt } from "./prompts.js";
 import type { Message, Usage } from "./types.js";
 
-export const SUBAGENT_TYPES = ["explore"] as const;
+export const SUBAGENT_TYPES = ["explore", "reviewer", "planner"] as const;
 
 export type SubagentType = (typeof SUBAGENT_TYPES)[number];
 

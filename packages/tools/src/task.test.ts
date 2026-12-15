@@ -16,9 +16,11 @@ import {
   type ProviderEvent,
   type ProviderRequest,
   runAgent,
+  SUBAGENT_TYPES,
 } from "@mini-agent/core";
 import { FakeProvider } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createReadOnlyTools } from "./read-only.js";
 import { taskTool } from "./task.js";
 
 /**
@@ -675,5 +677,157 @@ describe("task tool", () => {
     await expect(
       readdir(path.join(workspace, ".mini-agent", "subagents")),
     ).rejects.toThrow();
+  });
+
+  it("accepts every read-only subagent type and rejects unwired types", () => {
+    for (const type of SUBAGENT_TYPES) {
+      expect(
+        taskTool.schema.safeParse({ type, prompt: "Inspect the repo." })
+          .success,
+      ).toBe(true);
+    }
+    expect(
+      taskTool.schema.safeParse({ type: "implementer", prompt: "Write it." })
+        .success,
+    ).toBe(false);
+  });
+
+  it.each(["reviewer", "planner"] as const)(
+    "routes a %s delegation with its own prompt, tools, and transcript",
+    async (type) => {
+      const parent = new FakeProvider([
+        {
+          toolCalls: [
+            {
+              id: "call_task",
+              name: "task",
+              arguments: { type, prompt: `Handle the ${type} work.` },
+            },
+          ],
+        },
+        { text: "parent done" },
+      ]);
+      const subagent = new FakeProvider([
+        {
+          toolCalls: [
+            {
+              id: "call_read",
+              name: "read_file",
+              arguments: { path: "src/a.ts" },
+            },
+          ],
+        },
+        {
+          toolCalls: [
+            {
+              id: "call_submit",
+              name: "submit_result",
+              arguments: {
+                summary: `${type} result.`,
+                findings: ["src/a.ts is relevant"],
+                files_touched: ["src/a.ts"],
+                next_steps: [`follow up on ${type}`],
+              },
+            },
+          ],
+        },
+      ]);
+      const test = harness(parent, subagent);
+
+      const result = await runAgent("delegate", options(test));
+
+      expect(result.reason).toBe("completed");
+      expect(subagent.requests).toHaveLength(2);
+
+      // Type routing selects the type-specific prompt with interpolation.
+      const system = subagent.requests[0]?.system ?? "";
+      expect(system).toContain(`# mini-agent ${type} subagent`);
+      expect(system).toContain(workspace);
+      expect(system).toContain("Permission mode: plan");
+      expect(system).not.toContain("# mini-agent explore subagent");
+
+      // Exactly the shared read-only tools plus submit_result.
+      const expectedTools = [
+        ...createReadOnlyTools().map((tool) => tool.name),
+        "submit_result",
+      ].sort();
+      const toolNames = subagent.requests[0]?.tools.map((tool) => tool.name);
+      expect(toolNames?.sort()).toEqual(expectedTools);
+      for (const forbidden of [
+        "task",
+        "write_file",
+        "edit_file",
+        "shell",
+        "todo_write",
+      ]) {
+        expect(toolNames).not.toContain(forbidden);
+      }
+
+      // Same result envelope as explore.
+      const taskResult = toolResultFor(result.messages, "call_task");
+      expect(taskResult).toMatchObject({ isError: false });
+      const envelope = JSON.parse(taskResult?.content ?? "{}");
+      expect(envelope).toMatchObject({
+        status: "completed",
+        summary: `${type} result.`,
+        findings: ["src/a.ts is relevant"],
+        files_touched: ["src/a.ts"],
+        next_steps: [`follow up on ${type}`],
+        transcriptPath: ".mini-agent/subagents/session_1/call_task.jsonl",
+      });
+
+      // The transcript records the actual subagent type.
+      const transcript = await readTranscript("session_1", "call_task");
+      expect(transcript[0]).toMatchObject({
+        type: "subagent_start",
+        subagentType: type,
+        prompt: `Handle the ${type} work.`,
+      });
+      expect(transcript.at(-1)).toMatchObject({
+        type: "subagent_result",
+        result: { status: "completed" },
+      });
+    },
+  );
+
+  it("applies the shared budget envelope to a planner delegation", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_task",
+            name: "task",
+            arguments: { type: "planner", prompt: "Plan the change." },
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([
+      {
+        text: "Partial plan before the budget ran out.",
+        usage: { inputTokens: 90, outputTokens: 60, totalTokens: 150 },
+      },
+    ]);
+    const test = harness(parent, subagent);
+
+    const result = await runAgent(
+      "delegate",
+      options(test, {
+        subagentBudget: { maxTokens: 100, timeoutMs: 10_000 },
+      }),
+    );
+
+    expect(result.reason).toBe("completed");
+    expect(subagent.requests).toHaveLength(1);
+    const taskResult = toolResultFor(result.messages, "call_task");
+    expect(taskResult).toMatchObject({ isError: true });
+    const envelope = JSON.parse(taskResult?.content ?? "{}");
+    expect(envelope).toMatchObject({
+      status: "budget_exceeded",
+      summary: "Partial plan before the budget ran out.",
+      findings: [],
+      transcriptPath: ".mini-agent/subagents/session_1/call_task.jsonl",
+    });
   });
 });
