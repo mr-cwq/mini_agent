@@ -14,6 +14,7 @@ import {
   StatusBar,
   TodoPanel,
   Transcript,
+  transcriptEntriesFromMessages,
 } from "./tui.js";
 
 describe("approvalDecisionForKey", () => {
@@ -139,6 +140,48 @@ describe("Transcript", () => {
     expect(frame).toContain("you › hi");
     expect(frame).toContain("hello");
     expect(frame).toContain("▸ shell");
+  });
+});
+
+describe("transcriptEntriesFromMessages", () => {
+  it("renders a resumed conversation in order", () => {
+    const entries = transcriptEntriesFromMessages([
+      { role: "user", parts: [{ type: "text", text: "hello" }] },
+      {
+        role: "assistant",
+        parts: [
+          { type: "text", text: "reading" },
+          {
+            type: "tool_call",
+            id: "call_1",
+            name: "read_file",
+            arguments: "{}",
+          },
+        ],
+      },
+      {
+        role: "tool",
+        parts: [
+          {
+            type: "tool_result",
+            toolCallId: "call_1",
+            content: "contents",
+            isError: false,
+          },
+        ],
+      },
+    ]);
+
+    expect(entries.map((entry) => entry.kind)).toEqual([
+      "user",
+      "assistant",
+      "tool",
+      "tool",
+    ]);
+    expect(entries[0]?.text).toBe("hello");
+    expect(entries[1]?.text).toBe("reading");
+    expect(entries[2]?.text).toBe("▸ read_file");
+    expect(entries[3]?.text).toBe("↳ ok — contents");
   });
 });
 

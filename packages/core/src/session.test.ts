@@ -1,8 +1,9 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SessionStore } from "./session.js";
+import type { Message } from "./types.js";
 
 let workspace: string;
 let sessions: string;
@@ -27,14 +28,63 @@ async function readRecords(
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
-async function createStore(): Promise<SessionStore> {
+async function createStore(meta?: {
+  model?: string;
+  profile?: string;
+}): Promise<SessionStore> {
   return SessionStore.create(sessions, {
+    model: meta?.model ?? "test-model",
+    profile: meta?.profile ?? "main",
+    permissionMode: "ask",
+    workspaceRoot: workspace,
+    cwd: workspace,
+  });
+}
+
+function sessionStart(
+  id: string,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    type: "session_start",
+    id,
+    createdAt: "2026-12-14T00:00:00.000Z",
     model: "test-model",
     profile: "main",
     permissionMode: "ask",
     workspaceRoot: workspace,
     cwd: workspace,
-  });
+    ...overrides,
+  };
+}
+
+function textMessage(role: "user" | "assistant", text: string): Message {
+  return { role, parts: [{ type: "text", text }] };
+}
+
+async function writeSession(
+  name: string,
+  records: Array<Record<string, unknown> | string>,
+): Promise<string> {
+  await mkdir(sessions, { recursive: true });
+  const filePath = path.join(sessions, name);
+  const lines = records.map((record) =>
+    typeof record === "string" ? record : JSON.stringify(record),
+  );
+  await writeFile(filePath, `${lines.join("\n")}\n`, "utf8");
+  return filePath;
+}
+
+async function loadFailure(
+  reference: string,
+  options?: Parameters<typeof SessionStore.load>[2],
+): Promise<Error> {
+  try {
+    await SessionStore.load(sessions, reference, options);
+  } catch (error) {
+    return error as Error;
+  }
+  throw new Error(`Expected loading "${reference}" to fail.`);
 }
 
 describe("SessionStore", () => {
@@ -130,5 +180,262 @@ describe("SessionStore", () => {
       reason: "error",
       error: "provider failed",
     });
+  });
+});
+
+describe("SessionStore.load", () => {
+  it("resolves a session by path, full id, and unique id prefix", async () => {
+    const store = await createStore();
+    await store.recordMessage(textMessage("user", "hello"));
+
+    const byPath = await SessionStore.load(sessions, store.path);
+    expect(byPath.id).toBe(store.id);
+    expect(byPath.path).toBe(store.path);
+    expect(byPath.store.path).toBe(store.path);
+    expect(byPath.messages).toEqual([textMessage("user", "hello")]);
+
+    const byId = await SessionStore.load(sessions, store.id);
+    expect(byId.id).toBe(store.id);
+
+    const byPrefix = await SessionStore.load(sessions, store.id.slice(0, 8));
+    expect(byPrefix.id).toBe(store.id);
+
+    const relativePath = path.relative(workspace, store.path);
+    const byRelativePath = await SessionStore.load(sessions, relativePath, {
+      cwd: workspace,
+    });
+    expect(byRelativePath.id).toBe(store.id);
+  });
+
+  it("reports an ambiguous id prefix with the matches", async () => {
+    const first = "11111111-1111-4111-8111-111111111111";
+    const second = "11111111-2222-4222-8222-222222222222";
+    const firstPath = await writeSession("first.jsonl", [
+      sessionStart(first),
+      { type: "message", message: textMessage("user", "first") },
+    ]);
+    const secondPath = await writeSession("second.jsonl", [
+      sessionStart(second),
+      { type: "message", message: textMessage("user", "second") },
+    ]);
+
+    const error = await loadFailure("11111111");
+    expect(error.message).toMatch(/ambiguous/i);
+    expect(error.message).toContain(first);
+    expect(error.message).toContain(second);
+    expect(error.message).toContain(firstPath);
+    expect(error.message).toContain(secondPath);
+  });
+
+  it("reports an unknown session reference", async () => {
+    await createStore();
+
+    const error = await loadFailure("does-not-exist");
+    expect(error.message).toMatch(/not found/i);
+  });
+
+  it("parses current and legacy records and ignores unknown ones", async () => {
+    const filePath = await writeSession("legacy.jsonl", [
+      sessionStart("legacy-id"),
+      { type: "message", message: textMessage("user", "old prompt") },
+      {
+        type: "usage",
+        usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 },
+      },
+      { type: "message", message: textMessage("assistant", "old answer") },
+      { type: "future_record", payload: { anything: true } },
+      "not json at all",
+      { type: "session_end", endedAt: "2026-12-14T00:00:01.000Z" },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath);
+
+    expect(loaded.id).toBe("legacy-id");
+    expect(loaded.messages).toEqual([
+      textMessage("user", "old prompt"),
+      textMessage("assistant", "old answer"),
+    ]);
+    expect(loaded.usage).toEqual({
+      inputTokens: 4,
+      outputTokens: 2,
+      totalTokens: 6,
+    });
+    expect(loaded.warnings.join("\n")).toMatch(/malformed/i);
+  });
+
+  it("refuses a workspace mismatch and allows force to override it", async () => {
+    const store = await createStore();
+    await store.recordMessage(textMessage("user", "hello"));
+    const otherWorkspace = path.join(workspace, "other");
+
+    const error = await loadFailure(store.id, {
+      workspaceRoot: otherWorkspace,
+    });
+    expect(error.message).toMatch(/mismatch/i);
+    expect(error.message).toContain(otherWorkspace);
+
+    const forced = await SessionStore.load(sessions, store.id, {
+      workspaceRoot: otherWorkspace,
+      force: true,
+    });
+    expect(forced.messages).toHaveLength(1);
+    expect(forced.warnings.join("\n")).toMatch(/mismatch/i);
+  });
+
+  it("refuses a model profile mismatch using the latest run", async () => {
+    const store = await createStore({ model: "start-model", profile: "main" });
+    await store.recordRunStart({
+      runId: "run_1",
+      startedAt: "2026-12-15T00:00:00.000Z",
+      model: "run-model",
+      profile: "cheap",
+      permissionMode: "ask",
+    });
+    await store.recordMessage(textMessage("user", "hello"));
+
+    const error = await loadFailure(store.id, {
+      model: "run-model",
+      profile: "main",
+    });
+    expect(error.message).toMatch(/mismatch/i);
+    expect(error.message).toContain("cheap");
+
+    const forced = await SessionStore.load(sessions, store.id, {
+      model: "run-model",
+      profile: "main",
+      force: true,
+    });
+    expect(forced.warnings.join("\n")).toMatch(/mismatch/i);
+  });
+
+  it("drops an incomplete trailing assistant tool call", async () => {
+    const filePath = await writeSession("trailing.jsonl", [
+      sessionStart("trailing-id"),
+      { type: "message", message: textMessage("user", "read it") },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          parts: [
+            { type: "text", text: "reading" },
+            {
+              type: "tool_call",
+              id: "call_1",
+              name: "read_file",
+              arguments: "{}",
+            },
+          ],
+        },
+      },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath);
+
+    expect(loaded.messages).toEqual([
+      textMessage("user", "read it"),
+      {
+        role: "assistant",
+        parts: [{ type: "text", text: "reading" }],
+      },
+    ]);
+    expect(loaded.warnings.join("\n")).toMatch(/tool call/i);
+  });
+
+  it("drops an empty trailing assistant message after trimming", async () => {
+    const filePath = await writeSession("trailing-only-call.jsonl", [
+      sessionStart("trailing-only-id"),
+      { type: "message", message: textMessage("user", "read it") },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          parts: [
+            {
+              type: "tool_call",
+              id: "call_1",
+              name: "read_file",
+              arguments: "{}",
+            },
+          ],
+        },
+      },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath);
+
+    expect(loaded.messages).toEqual([textMessage("user", "read it")]);
+    expect(loaded.warnings.join("\n")).toMatch(/tool call/i);
+  });
+
+  it("keeps paired tool call history", async () => {
+    const filePath = await writeSession("paired.jsonl", [
+      sessionStart("paired-id"),
+      { type: "message", message: textMessage("user", "read it") },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          parts: [
+            {
+              type: "tool_call",
+              id: "call_1",
+              name: "read_file",
+              arguments: "{}",
+            },
+          ],
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "tool",
+          parts: [
+            {
+              type: "tool_result",
+              toolCallId: "call_1",
+              content: "contents",
+              isError: false,
+            },
+          ],
+        },
+      },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath);
+
+    expect(loaded.messages).toHaveLength(3);
+    expect(loaded.warnings).toEqual([]);
+  });
+
+  it("appends to the same file without duplicating session_start", async () => {
+    const store = await createStore();
+    await store.recordMessage(textMessage("user", "first"));
+
+    const loaded = await SessionStore.load(sessions, store.id);
+    await loaded.store.recordRunStart({
+      runId: "run_2",
+      startedAt: "2026-12-15T00:00:00.000Z",
+      model: "test-model",
+      profile: "main",
+      permissionMode: "ask",
+    });
+    await loaded.store.recordMessage(textMessage("user", "second"));
+    await loaded.store.recordRunEnd({
+      runId: "run_2",
+      endedAt: "2026-12-15T00:00:01.000Z",
+      reason: "completed",
+    });
+
+    const records = await readRecords(store.path);
+    expect(
+      records.filter((record) => record.type === "session_start"),
+    ).toHaveLength(1);
+    expect(records.map((record) => record.type)).toEqual([
+      "session_start",
+      "message",
+      "run_start",
+      "message",
+      "run_end",
+    ]);
   });
 });

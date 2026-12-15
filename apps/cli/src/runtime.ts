@@ -10,6 +10,7 @@ import {
   buildSystemPrompt,
   CheckpointManager,
   type CheckpointOutcome,
+  ConfigError,
   createPermissionPolicy,
   ensurePrivateDirectory,
   errorMessage,
@@ -37,6 +38,8 @@ export interface RuntimeOptions {
   modelProfile?: string;
   sessionDir?: string;
   persistSession: boolean;
+  resume?: string;
+  force?: boolean;
 }
 
 export interface Runtime {
@@ -50,6 +53,7 @@ export interface Runtime {
   approvalRules: ApprovalRuleStore;
   checkpoints: CheckpointManager;
   sessionStore?: SessionStore;
+  initialMessages?: Message[];
   warnings: string[];
 }
 
@@ -105,15 +109,36 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     ? path.resolve(cwd, options.sessionDir)
     : path.join(cwd, ".mini-agent", "sessions");
 
-  const sessionStore = options.persistSession
-    ? await SessionStore.create(sessionDirectory, {
-        model: profile.model,
-        profile: profileName,
-        permissionMode: config.permissions,
-        workspaceRoot: cwd,
-        cwd,
-      })
-    : undefined;
+  let sessionStore: SessionStore | undefined;
+  let initialMessages: Message[] = [];
+  const resumeWarnings: string[] = [];
+
+  if (options.resume !== undefined) {
+    if (!options.persistSession) {
+      throw new ConfigError(
+        "Cannot resume a session when session persistence is disabled.",
+      );
+    }
+
+    const loaded = await SessionStore.load(sessionDirectory, options.resume, {
+      cwd,
+      workspaceRoot: cwd,
+      model: profile.model,
+      profile: profileName,
+      ...(options.force ? { force: true } : {}),
+    });
+    sessionStore = loaded.store;
+    initialMessages = loaded.messages;
+    resumeWarnings.push(...loaded.warnings);
+  } else if (options.persistSession) {
+    sessionStore = await SessionStore.create(sessionDirectory, {
+      model: profile.model,
+      profile: profileName,
+      permissionMode: config.permissions,
+      workspaceRoot: cwd,
+      cwd,
+    });
+  }
 
   const approvalRules = await ApprovalRuleStore.load(
     path.join(cwd, ".mini-agent", "permissions.json"),
@@ -132,7 +157,8 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     approvalRules,
     checkpoints,
     sessionStore,
-    warnings: [...approvalRules.warnings],
+    initialMessages,
+    warnings: [...approvalRules.warnings, ...resumeWarnings],
   };
 }
 

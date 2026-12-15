@@ -18,7 +18,7 @@ import type React from "react";
 import { useRef, useState } from "react";
 import { type Runtime, runWithRuntime } from "./runtime.js";
 
-interface TranscriptEntry {
+export interface TranscriptEntry {
   id: number;
   kind: "user" | "assistant" | "tool" | "system";
   text: string;
@@ -41,6 +41,52 @@ export function conversationAfterRun(
   result: AgentRunResult,
 ): Message[] {
   return result.reason === "completed" ? result.messages : previous;
+}
+
+export function transcriptEntriesFromMessages(
+  messages: Message[],
+): TranscriptEntry[] {
+  const entries: TranscriptEntry[] = [];
+  let id = 1;
+
+  for (const message of messages) {
+    if (message.role === "user") {
+      const text = message.parts
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("");
+      if (text !== "") {
+        entries.push({ id: id++, kind: "user", text });
+      }
+      continue;
+    }
+
+    if (message.role === "assistant") {
+      for (const part of message.parts) {
+        if (part.type === "text" && part.text !== "") {
+          entries.push({ id: id++, kind: "assistant", text: part.text });
+        } else if (part.type === "tool_call") {
+          entries.push({ id: id++, kind: "tool", text: `▸ ${part.name}` });
+        }
+      }
+      continue;
+    }
+
+    for (const part of message.parts) {
+      if (part.type === "tool_result") {
+        const detail = firstLine(part.content);
+        entries.push({
+          id: id++,
+          kind: "tool",
+          text: `↳ ${part.isError ? "error" : "ok"}${
+            detail ? ` — ${detail}` : ""
+          }`,
+        });
+      }
+    }
+  }
+
+  return entries;
 }
 
 export async function startTui(runtime: Runtime): Promise<void> {
@@ -74,7 +120,10 @@ export function approvalDecisionForKey(
 
 function App({ runtime }: { runtime: Runtime }): React.ReactElement {
   const { exit } = useApp();
-  const [entries, setEntries] = useState<TranscriptEntry[]>([]);
+  const initialMessages = runtime.initialMessages ?? [];
+  const [entries, setEntries] = useState<TranscriptEntry[]>(() =>
+    transcriptEntriesFromMessages(initialMessages),
+  );
   const [input, setInput] = useState("");
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number | null>(null);
@@ -84,7 +133,7 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
   const [approval, setApproval] = useState<ApprovalRequest | null>(null);
   const [status, setStatus] = useState("ready");
 
-  const nextId = useRef(1);
+  const nextId = useRef(entries.length + 1);
   const approvalResolver = useRef<
     ((decision: ApprovalDecision) => void) | null
   >(null);
@@ -92,7 +141,7 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
   const runningRef = useRef(false);
   const exitingRef = useRef(false);
   const pendingWrites = useRef<Promise<void>[]>([]);
-  const conversation = useRef<Message[]>([]);
+  const conversation = useRef<Message[]>(initialMessages);
   const runDone = useRef<Promise<void> | null>(null);
 
   const append = (kind: TranscriptEntry["kind"], text: string): void => {
