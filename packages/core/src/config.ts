@@ -2,6 +2,10 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import {
+  DEFAULT_COMPACTION_THRESHOLD,
+  DEFAULT_KEEP_MESSAGES,
+} from "./compaction.js";
 import { ConfigError } from "./errors.js";
 import type { PermissionMode } from "./permissions.js";
 
@@ -11,6 +15,7 @@ export const modelProfileSchema = z.object({
   model: z.string().min(1),
   apiKeyEnv: z.string().min(1).default("MINI_AGENT_API_KEY"),
   headers: z.record(z.string(), z.string()).optional(),
+  contextWindow: z.number().int().positive().optional(),
   temperature: z.number().min(0).max(2).optional(),
   maxOutputTokens: z.number().int().positive().optional(),
   pricing: z
@@ -24,11 +29,24 @@ export const modelProfileSchema = z.object({
 
 export type ModelProfile = z.infer<typeof modelProfileSchema>;
 
+export const compactionConfigSchema = z
+  .object({
+    threshold: z.number().min(0).max(1).default(DEFAULT_COMPACTION_THRESHOLD),
+    keepMessages: z.number().int().positive().default(DEFAULT_KEEP_MESSAGES),
+  })
+  .default({
+    threshold: DEFAULT_COMPACTION_THRESHOLD,
+    keepMessages: DEFAULT_KEEP_MESSAGES,
+  });
+
+export type CompactionConfig = z.infer<typeof compactionConfigSchema>;
+
 export const configSchema = z.object({
   models: z.record(z.string(), modelProfileSchema).default({}),
   roles: z.record(z.string(), z.string()).default({}),
   maxSteps: z.number().int().positive().default(50),
   permissions: z.enum(["plan", "ask", "auto"]).default("plan"),
+  compaction: compactionConfigSchema,
 });
 
 export type MiniAgentConfig = z.infer<typeof configSchema>;
@@ -108,6 +126,10 @@ function mergeConfig(
     ...next,
     models,
     roles: { ...asRecord(base.roles), ...asRecord(next.roles) },
+    compaction: {
+      ...asRecord(base.compaction),
+      ...asRecord(next.compaction),
+    },
   };
 }
 
@@ -214,6 +236,18 @@ export function resolveModelProfile(
   }
 
   return { profileName, profile };
+}
+
+/**
+ * Resolves the model profile used for compaction summaries. The compact role
+ * falls back to the subagent and orchestrator roles.
+ */
+export function resolveCompactionProfile(
+  config: MiniAgentConfig,
+): ResolvedModelProfile {
+  const roleName =
+    config.roles.compact ?? config.roles.subagent ?? config.roles.orchestrator;
+  return resolveModelProfile(config, roleName);
 }
 
 export function resolveApiKey(

@@ -5,7 +5,9 @@ import {
   type AgentEvent,
   ApprovalRuleStore,
   CheckpointManager,
+  Compaction,
   createPermissionPolicy,
+  type Message,
   type MiniAgentConfig,
   type ModelProfile,
   SessionStore,
@@ -19,6 +21,7 @@ const config: MiniAgentConfig = {
   roles: {},
   maxSteps: 5,
   permissions: "ask",
+  compaction: { threshold: 0.8, keepMessages: 6 },
 };
 
 const profile: ModelProfile = {
@@ -201,6 +204,65 @@ describe("runWithRuntime", () => {
     });
     expect(records[4]).toMatchObject({ reason: "completed" });
     expect(records.some((record) => record.type === "session_end")).toBe(false);
+  });
+
+  it("persists compaction events in the session", async () => {
+    const store = await createStore();
+    const summary = {
+      goal: "finish the feature",
+      decisions: ["keep it additive"],
+      files: ["apps/cli/src/runtime.ts"],
+      pending: ["tests"],
+      errors: [],
+    };
+    const initialMessages: Message[] = [
+      ...Array.from({ length: 4 }, (_, index) => ({
+        role: "user" as const,
+        parts: [
+          { type: "text" as const, text: `old ${index} ${"x".repeat(1000)}` },
+        ],
+      })),
+      ...Array.from({ length: 4 }, (_, index) => ({
+        role: "user" as const,
+        parts: [{ type: "text" as const, text: `recent ${index}` }],
+      })),
+    ];
+    const orchestrator = new FakeProvider([{ text: "done" }]);
+    const compactProvider = new FakeProvider([
+      { text: JSON.stringify(summary) },
+    ]);
+    const base = await createRuntime(orchestrator, store);
+    const runtime: Runtime = {
+      ...base,
+      compaction: new Compaction({
+        provider: compactProvider,
+        model: "compact-model",
+        contextWindow: 1000,
+        threshold: 0.8,
+        keepMessages: 6,
+      }),
+    };
+    const events: AgentEvent[] = [];
+
+    const result = await runWithRuntime(runtime, "go", {
+      signal: new AbortController().signal,
+      initialMessages,
+      onEvent: (event) => events.push(event),
+    });
+
+    expect(result.reason).toBe("completed");
+    expect(events.some((event) => event.type === "compaction")).toBe(true);
+    expect(compactProvider.requests[0]?.model).toBe("compact-model");
+
+    const records = await readRecords(store.path);
+    const compactionRecord = records.find(
+      (record) => record.type === "compaction",
+    );
+    expect(compactionRecord).toMatchObject({
+      coveredCount: 3,
+      summary,
+    });
+    expect(compactionRecord?.keptMessages).toHaveLength(6);
   });
 
   it("records an error run end when a run fails", async () => {

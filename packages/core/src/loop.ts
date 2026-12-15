@@ -7,8 +7,9 @@ import type {
 } from "./approval.js";
 import { type ApprovalRuleStore, ruleForRequest } from "./approval-rules.js";
 import { CheckpointError, type CheckpointOutcome } from "./checkpoint.js";
+import { type Compaction, composeCompactedSystem } from "./compaction.js";
 import { ProviderError } from "./errors.js";
-import type { AgentEvent } from "./events.js";
+import type { AgentEvent, CompactionEvent } from "./events.js";
 import type { PermissionPolicy } from "./permissions.js";
 import type { LLMProvider, ProviderRequest } from "./provider.js";
 import {
@@ -59,6 +60,8 @@ export interface AgentOptions {
   onApprovalResolved?: (resolution: ApprovalResolution) => void;
   onCheckpointCreated?: (outcome: CheckpointOutcome) => void;
   checkpoint?: RunCheckpoint;
+  compaction?: Compaction;
+  onCompaction?: (event: CompactionEvent) => void;
 }
 
 export interface AgentRunResult {
@@ -101,6 +104,8 @@ export async function runAgent(
     options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
 
   const messages: Message[] = [...(options.initialMessages ?? [])];
+  let system = options.system;
+  let lastInputTokens: number | undefined;
   let usage = emptyUsage();
 
   const emit = (event: AgentEvent): void => {
@@ -121,6 +126,34 @@ export async function runAgent(
     for (let step = 0; step < maxSteps; step += 1) {
       throwIfAborted(options.signal);
 
+      if (
+        options.compaction?.shouldCompact({
+          messages,
+          system,
+          ...(lastInputTokens !== undefined ? { lastInputTokens } : {}),
+        })
+      ) {
+        const result = await options.compaction.compact({
+          messages,
+          system,
+          ...(options.signal ? { signal: options.signal } : {}),
+        });
+
+        messages.length = 0;
+        messages.push(...result.keptMessages);
+        system = composeCompactedSystem(options.system, result.summary);
+        lastInputTokens = undefined;
+
+        const event: CompactionEvent = {
+          type: "compaction",
+          summary: result.summary,
+          coveredCount: result.coveredCount,
+          keptMessages: result.keptMessages,
+        };
+        emit(event);
+        options.onCompaction?.(event);
+      }
+
       const state: StreamState = { emitted: false };
       let outcome: { message: Message; usage: Usage } | undefined;
       let attempt = 0;
@@ -131,6 +164,7 @@ export async function runAgent(
             options,
             messages,
             toolDefinitions,
+            system,
             emit,
             state,
           );
@@ -155,6 +189,7 @@ export async function runAgent(
       }
 
       usage = addUsage(usage, outcome.usage);
+      lastInputTokens = outcome.usage.inputTokens;
       emit({ type: "usage", usage: outcome.usage });
       options.onUsage?.(outcome.usage);
       append(outcome.message);
@@ -203,6 +238,7 @@ async function streamOnce(
   options: AgentOptions,
   messages: Message[],
   toolDefinitions: ToolDefinition[],
+  system: string | undefined,
   emit: (event: AgentEvent) => void,
   state: StreamState,
 ): Promise<{ message: Message; usage: Usage }> {
@@ -230,7 +266,7 @@ async function streamOnce(
     model: options.model,
     messages: [...messages],
     tools: toolDefinitions,
-    system: options.system,
+    system,
     temperature: options.temperature,
     maxOutputTokens: options.maxOutputTokens,
     signal: options.signal,

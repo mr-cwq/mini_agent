@@ -3,6 +3,7 @@ import { appendFile, readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { ApprovalResolution } from "./approval.js";
 import type { CheckpointOutcome } from "./checkpoint.js";
+import type { CompactionSummary } from "./compaction.js";
 import { MiniAgentError } from "./errors.js";
 import type { DoneReason } from "./events.js";
 import type { PermissionMode } from "./permissions.js";
@@ -71,6 +72,12 @@ export interface RunEndMeta {
   endedAt: string;
   reason: SessionRunEndReason;
   error?: string;
+}
+
+export interface CompactionRecord {
+  summary: CompactionSummary;
+  coveredCount: number;
+  keptMessages: Message[];
 }
 
 export class SessionStore {
@@ -183,6 +190,15 @@ export class SessionStore {
 
   recordTodoUpdate(todos: TodoItem[]): Promise<void> {
     return this.append({ type: "todo", todos });
+  }
+
+  recordCompaction(record: CompactionRecord): Promise<void> {
+    return this.append({
+      type: "compaction",
+      summary: record.summary,
+      coveredCount: record.coveredCount,
+      keptMessages: record.keptMessages,
+    });
   }
 
   recordCheckpoint(outcome: CheckpointOutcome): Promise<void> {

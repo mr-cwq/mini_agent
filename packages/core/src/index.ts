@@ -1,6 +1,7 @@
 export * from "./approval.js";
 export * from "./approval-rules.js";
 export * from "./checkpoint.js";
+export * from "./compaction.js";
 export * from "./config.js";
 export * from "./errors.js";
 export * from "./events.js";

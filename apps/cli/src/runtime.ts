@@ -10,8 +10,11 @@ import {
   buildSystemPrompt,
   CheckpointManager,
   type CheckpointOutcome,
+Compaction,
+  type CompactionEvent,
   ConfigError,
   createPermissionPolicy,
+  DEFAULT_CONTEXT_WINDOW,
   ensurePrivateDirectory,
   errorMessage,
   type LLMProvider,
@@ -22,6 +25,7 @@ import {
   type PermissionMode,
   type PermissionPolicy,
   resolveApiKey,
+  resolveCompactionProfile,
   resolveModelProfile,
   runAgent,
   SessionStore,
@@ -53,7 +57,8 @@ export interface Runtime {
   approvalRules: ApprovalRuleStore;
   checkpoints: CheckpointManager;
   sessionStore?: SessionStore;
-  initialMessages?: Message[];
+initialMessages?: Message[];
+  compaction?: Compaction;
   warnings: string[];
 }
 
@@ -95,6 +100,31 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     baseURL: profile.baseURL,
     apiKey,
     ...(profile.headers ? { headers: profile.headers } : {}),
+  });
+
+  const compactProfile = resolveCompactionProfile(config);
+  const compactProvider =
+    compactProfile.profileName === profileName
+      ? provider
+      : new OpenAICompatibleProvider({
+          baseURL: compactProfile.profile.baseURL,
+          apiKey: resolveApiKey(compactProfile.profile, process.env),
+          ...(compactProfile.profile.headers
+            ? { headers: compactProfile.profile.headers }
+            : {}),
+        });
+  const compaction = new Compaction({
+    provider: compactProvider,
+    model: compactProfile.profile.model,
+    contextWindow: profile.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+    threshold: config.compaction.threshold,
+    keepMessages: config.compaction.keepMessages,
+    ...(compactProfile.profile.temperature !== undefined
+      ? { temperature: compactProfile.profile.temperature }
+      : {}),
+    ...(compactProfile.profile.maxOutputTokens !== undefined
+      ? { maxOutputTokens: compactProfile.profile.maxOutputTokens }
+      : {}),
   });
 
   const permissions = createPermissionPolicy({
@@ -157,7 +187,8 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     approvalRules,
     checkpoints,
     sessionStore,
-    initialMessages,
+initialMessages,
+    compaction,
     warnings: [...approvalRules.warnings, ...resumeWarnings],
   };
 }
@@ -169,6 +200,15 @@ export async function runWithRuntime(
 ): Promise<AgentRunResult> {
   const runId = randomUUID();
   const sessionStore = runtime.sessionStore;
+  const compactionWrites: Promise<void>[] = [];
+  const onCompaction = (event: CompactionEvent): void => {
+    if (!sessionStore) {
+      return;
+    }
+    compactionWrites.push(
+      sessionStore.recordCompaction(event).catch(() => undefined),
+    );
+  };
 
   await sessionStore?.recordRunStart({
     runId,
@@ -193,6 +233,8 @@ export async function runWithRuntime(
       maxSteps: runtime.config.maxSteps,
       approvalRules: runtime.approvalRules,
       checkpoint: runtime.checkpoints,
+      ...(runtime.compaction ? { compaction: runtime.compaction } : {}),
+      onCompaction,
       ...(hooks.approver ? { approver: hooks.approver } : {}),
       ...(runtime.profile.temperature !== undefined
         ? { temperature: runtime.profile.temperature }
@@ -212,6 +254,7 @@ export async function runWithRuntime(
         : {}),
     });
   } catch (error) {
+    await Promise.all(compactionWrites);
     await sessionStore
       ?.recordRunEnd({
         runId,
@@ -222,6 +265,8 @@ export async function runWithRuntime(
       .catch(() => undefined);
     throw error;
   }
+
+  await Promise.all(compactionWrites);
 
   // A best-effort run-end write must not turn a completed run into a failure.
   await sessionStore

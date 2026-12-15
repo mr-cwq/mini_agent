@@ -1,12 +1,23 @@
 import type { ApprovalRequest, ApprovalResolution } from "./approval.js";
 import type { CheckpointOutcome } from "./checkpoint.js";
+import type { CompactionSummary } from "./compaction.js";
 import type { SubagentType } from "./subagent.js";
-import type { TodoItem, Usage } from "./types.js";
+import type { Message, TodoItem, Usage } from "./types.js";
 
 export type DoneReason = "completed" | "max_steps" | "cancelled";
 
 export type SubagentEventPhase =
-  "started" | "tool_call" | "completed" | "error";
+  | "started"
+  | "tool_call"
+  | "completed"
+  | "error";
+
+export interface CompactionEvent {
+  type: "compaction";
+  summary: CompactionSummary;
+  coveredCount: number;
+  keptMessages: Message[];
+}
 
 export type ProviderEvent =
   | { type: "text_delta"; text: string }
@@ -50,5 +61,6 @@ export type AgentEvent =
       phase: SubagentEventPhase;
       message: string;
     }
+  | CompactionEvent
   | { type: "error"; error: Error }
   | { type: "done"; reason: DoneReason };

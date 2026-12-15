@@ -164,6 +164,42 @@ describe("SessionStore", () => {
     ]);
   });
 
+  it("records a compaction event for later reconstruction", async () => {
+    const store = await createStore();
+    const keptMessages = [
+      {
+        role: "user" as const,
+        parts: [{ type: "text" as const, text: "kept" }],
+      },
+    ];
+
+    await store.recordCompaction({
+      summary: {
+        goal: "finish",
+        decisions: ["stay additive"],
+        files: ["loop.ts"],
+        pending: ["tests"],
+        errors: [],
+      },
+      coveredCount: 12,
+      keptMessages,
+    });
+
+    const records = await readRecords(store.path);
+    expect(records.at(-1)).toMatchObject({
+      type: "compaction",
+      coveredCount: 12,
+      keptMessages,
+      summary: {
+        goal: "finish",
+        decisions: ["stay additive"],
+        files: ["loop.ts"],
+        pending: ["tests"],
+        errors: [],
+      },
+    });
+  });
+
   it("records an error reason on the run end", async () => {
     const store = await createStore();
 
