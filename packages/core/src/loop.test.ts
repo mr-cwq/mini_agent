@@ -1,6 +1,7 @@
 import { FakeProvider } from "@mini-agent/providers";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { Compaction, type CompactionSummary } from "./compaction.js";
 import type { AgentEvent } from "./events.js";
 import { type AgentOptions, runAgent } from "./loop.js";
 import { createPermissionPolicy } from "./permissions.js";
@@ -212,6 +213,200 @@ describe("runAgent", () => {
     });
   });
 
+  it("compacts the context and emits a compaction event", async () => {
+    const summary: CompactionSummary = {
+      goal: "finish the feature",
+      decisions: ["keep it additive"],
+      files: ["packages/core/src/loop.ts"],
+      pending: ["write tests"],
+      errors: [],
+    };
+    const initialMessages: Message[] = [
+      ...Array.from({ length: 4 }, (_, index) => ({
+        role: "user" as const,
+        parts: [
+          { type: "text" as const, text: `old ${index} ${"x".repeat(1000)}` },
+        ],
+      })),
+      ...Array.from({ length: 4 }, (_, index) => ({
+        role: "user" as const,
+        parts: [{ type: "text" as const, text: `recent ${index}` }],
+      })),
+    ];
+    const provider = new FakeProvider([
+      { text: JSON.stringify(summary) },
+      { text: "done" },
+    ]);
+    const compaction = new Compaction({
+      provider,
+      model: "compact-model",
+      contextWindow: 1000,
+      threshold: 0.8,
+      keepMessages: 6,
+    });
+    const events: AgentEvent[] = [];
+    const compacted: AgentEvent[] = [];
+
+    const result = await runAgent(
+      "go",
+      makeOptions(provider, [], {
+        initialMessages,
+        system: "base system",
+        compaction,
+        onEvent: (event) => events.push(event),
+        onCompaction: (event) => compacted.push(event),
+      }),
+    );
+
+    const event = events.find((candidate) => candidate.type === "compaction");
+    if (event?.type !== "compaction") {
+      throw new Error("expected a compaction event");
+    }
+
+    expect(event.summary).toEqual(summary);
+    expect(event.coveredCount).toBe(3);
+    expect(event.keptMessages).toEqual([
+      ...initialMessages.slice(3),
+      { role: "user", parts: [{ type: "text", text: "go" }] },
+    ]);
+    expect(compacted).toEqual([event]);
+
+    expect(provider.requests).toHaveLength(2);
+    expect(provider.requests[0]?.model).toBe("compact-model");
+    expect(provider.requests[0]?.tools).toEqual([]);
+    expect(provider.requests[1]?.model).toBe("test-model");
+    expect(provider.requests[1]?.messages).toEqual(event.keptMessages);
+    expect(provider.requests[1]?.system).toContain("base system");
+    expect(provider.requests[1]?.system).toContain(summary.goal);
+    expect(result.system).toContain("base system");
+    expect(result.system).toContain(summary.goal);
+
+    expect(result.messages.slice(0, 6)).toEqual(event.keptMessages);
+    expect(result.messages.at(-1)?.parts[0]).toEqual({
+      type: "text",
+      text: "done",
+    });
+  });
+
+  it("compacts repeatedly as the context grows again", async () => {
+    const firstSummary: CompactionSummary = {
+      goal: "first",
+      decisions: [],
+      files: [],
+      pending: [],
+      errors: [],
+    };
+    const secondSummary: CompactionSummary = {
+      goal: "second",
+      decisions: [],
+      files: [],
+      pending: [],
+      errors: [],
+    };
+    const initialMessages: Message[] = [
+      ...Array.from({ length: 4 }, (_, index) => ({
+        role: "user" as const,
+        parts: [
+          { type: "text" as const, text: `old ${index} ${"x".repeat(1000)}` },
+        ],
+      })),
+      ...Array.from({ length: 4 }, (_, index) => ({
+        role: "user" as const,
+        parts: [{ type: "text" as const, text: `recent ${index}` }],
+      })),
+    ];
+    const provider = new FakeProvider([
+      { text: JSON.stringify(firstSummary) },
+      {
+        toolCalls: [{ id: "call_1", name: "echo", arguments: { value: "hi" } }],
+        usage: { inputTokens: 900, outputTokens: 5, totalTokens: 905 },
+      },
+      { text: JSON.stringify(secondSummary) },
+      { text: "done" },
+    ]);
+    const compaction = new Compaction({
+      provider,
+      model: "compact-model",
+      contextWindow: 1000,
+      threshold: 0.8,
+      keepMessages: 6,
+    });
+    const events: AgentEvent[] = [];
+
+    const result = await runAgent(
+      "go",
+      makeOptions(provider, [echoTool], {
+        initialMessages,
+        compaction,
+        onEvent: (event) => events.push(event),
+      }),
+    );
+
+    const compactions = events.filter((event) => event.type === "compaction");
+    expect(compactions).toHaveLength(2);
+    const second = compactions[1];
+    if (second?.type !== "compaction") {
+      throw new Error("expected a second compaction event");
+    }
+
+    expect(second.summary).toEqual(secondSummary);
+    expect(second.coveredCount).toBe(2);
+    expect(second.keptMessages.at(-2)?.parts[0]).toMatchObject({
+      type: "tool_call",
+      id: "call_1",
+    });
+    expect(second.keptMessages.at(-1)?.role).toBe("tool");
+
+    expect(provider.requests.map((request) => request.model)).toEqual([
+      "compact-model",
+      "test-model",
+      "compact-model",
+      "test-model",
+    ]);
+    expect(result.reason).toBe("completed");
+  });
+
+  it("aborts the run when the compaction summary is invalid", async () => {
+    const initialMessages: Message[] = [
+      ...Array.from({ length: 4 }, (_, index) => ({
+        role: "user" as const,
+        parts: [
+          { type: "text" as const, text: `old ${index} ${"x".repeat(1000)}` },
+        ],
+      })),
+      ...Array.from({ length: 4 }, (_, index) => ({
+        role: "user" as const,
+        parts: [{ type: "text" as const, text: `recent ${index}` }],
+      })),
+    ];
+    const provider = new FakeProvider([
+      { text: JSON.stringify({ goal: "missing fields" }) },
+    ]);
+    const compaction = new Compaction({
+      provider,
+      model: "compact-model",
+      contextWindow: 1000,
+      threshold: 0.8,
+      keepMessages: 6,
+    });
+    const events: AgentEvent[] = [];
+
+    await expect(
+      runAgent(
+        "go",
+        makeOptions(provider, [], {
+          initialMessages,
+          compaction,
+          onEvent: (event) => events.push(event),
+        }),
+      ),
+    ).rejects.toThrow(/failed validation/);
+
+    expect(provider.requests).toHaveLength(1);
+    expect(events.some((event) => event.type === "error")).toBe(true);
+    expect(events.some((event) => event.type === "compaction")).toBe(false);
+  });
+
   it("cancels cleanly when the signal aborts", async () => {
     const provider = new FakeProvider([{ text: "late", delayMs: 10_000 }]);
     const controller = new AbortController();
@@ -226,5 +421,55 @@ describe("runAgent", () => {
     } finally {
       clearTimeout(timer);
     }
+  });
+
+  it("ends the run after a terminal tool batch without calling the model again", async () => {
+    const stopTool: Tool = {
+      name: "stop",
+      description: "Stop the run.",
+      schema: z.object({}),
+      readOnly: true,
+      async execute() {
+        return { content: "stopped", terminal: true };
+      },
+    };
+    const provider = new FakeProvider([
+      {
+        toolCalls: [
+          { id: "call_stop", name: "stop", arguments: {} },
+          { id: "call_echo", name: "echo", arguments: { value: "batched" } },
+        ],
+      },
+      { text: "unreachable" },
+    ]);
+    const events: AgentEvent[] = [];
+
+    const result = await runAgent(
+      "go",
+      makeOptions(provider, [stopTool, echoTool], {
+        onEvent: (event) => events.push(event),
+      }),
+    );
+
+    expect(result.reason).toBe("completed");
+    expect(provider.requests).toHaveLength(1);
+    const toolResults = result.messages
+      .filter((message) => message.role === "tool")
+      .flatMap((message) => message.parts);
+    expect(toolResults).toEqual([
+      {
+        type: "tool_result",
+        toolCallId: "call_stop",
+        content: "stopped",
+        isError: false,
+      },
+      {
+        type: "tool_result",
+        toolCallId: "call_echo",
+        content: "echo:batched",
+        isError: false,
+      },
+    ]);
+    expect(events.at(-1)).toEqual({ type: "done", reason: "completed" });
   });
 });

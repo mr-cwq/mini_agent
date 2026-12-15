@@ -5,7 +5,9 @@ import {
   type ApprovalRequest,
   type Approver,
   acquireRunLock,
+  addUsage,
   describeApprovalPreview,
+  emptyUsage,
   errorMessage,
   type Message,
   type ModelProfile,
@@ -18,29 +20,70 @@ import type React from "react";
 import { useRef, useState } from "react";
 import { type Runtime, runWithRuntime } from "./runtime.js";
 
-interface TranscriptEntry {
+export interface TranscriptEntry {
   id: number;
-  kind: "user" | "assistant" | "tool" | "system";
+  kind: "user" | "assistant" | "tool" | "system" | "subagent";
   text: string;
 }
 
-const emptyUsage = (): Usage => ({
-  inputTokens: 0,
-  outputTokens: 0,
-  totalTokens: 0,
-});
+export interface SessionContext {
+  messages: Message[];
+  system?: string;
+}
 
-const addUsage = (left: Usage, right: Usage): Usage => ({
-  inputTokens: left.inputTokens + right.inputTokens,
-  outputTokens: left.outputTokens + right.outputTokens,
-  totalTokens: left.totalTokens + right.totalTokens,
-});
-
-export function conversationAfterRun(
-  previous: Message[],
+export function sessionContextAfterRun(
+  previous: SessionContext,
   result: AgentRunResult,
-): Message[] {
-  return result.reason === "completed" ? result.messages : previous;
+): SessionContext {
+  return result.reason === "completed"
+    ? { messages: result.messages, system: result.system ?? previous.system }
+    : previous;
+}
+
+export function transcriptEntriesFromMessages(
+  messages: Message[],
+): TranscriptEntry[] {
+  const entries: TranscriptEntry[] = [];
+  let id = 1;
+
+  for (const message of messages) {
+    if (message.role === "user") {
+      const text = message.parts
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("");
+      if (text !== "") {
+        entries.push({ id: id++, kind: "user", text });
+      }
+      continue;
+    }
+
+    if (message.role === "assistant") {
+      for (const part of message.parts) {
+        if (part.type === "text" && part.text !== "") {
+          entries.push({ id: id++, kind: "assistant", text: part.text });
+        } else if (part.type === "tool_call") {
+          entries.push({ id: id++, kind: "tool", text: `▸ ${part.name}` });
+        }
+      }
+      continue;
+    }
+
+    for (const part of message.parts) {
+      if (part.type === "tool_result") {
+        const detail = firstLine(part.content);
+        entries.push({
+          id: id++,
+          kind: "tool",
+          text: `↳ ${part.isError ? "error" : "ok"}${
+            detail ? ` — ${detail}` : ""
+          }`,
+        });
+      }
+    }
+  }
+
+  return entries;
 }
 
 export async function startTui(runtime: Runtime): Promise<void> {
@@ -74,7 +117,10 @@ export function approvalDecisionForKey(
 
 function App({ runtime }: { runtime: Runtime }): React.ReactElement {
   const { exit } = useApp();
-  const [entries, setEntries] = useState<TranscriptEntry[]>([]);
+  const initialMessages = runtime.initialMessages ?? [];
+  const [entries, setEntries] = useState<TranscriptEntry[]>(() =>
+    transcriptEntriesFromMessages(initialMessages),
+  );
   const [input, setInput] = useState("");
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number | null>(null);
@@ -84,7 +130,7 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
   const [approval, setApproval] = useState<ApprovalRequest | null>(null);
   const [status, setStatus] = useState("ready");
 
-  const nextId = useRef(1);
+  const nextId = useRef(entries.length + 1);
   const approvalResolver = useRef<
     ((decision: ApprovalDecision) => void) | null
   >(null);
@@ -92,7 +138,10 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
   const runningRef = useRef(false);
   const exitingRef = useRef(false);
   const pendingWrites = useRef<Promise<void>[]>([]);
-  const conversation = useRef<Message[]>([]);
+  const sessionContext = useRef<SessionContext>({
+    messages: initialMessages,
+    system: runtime.system,
+  });
   const runDone = useRef<Promise<void> | null>(null);
 
   const append = (kind: TranscriptEntry["kind"], text: string): void => {
@@ -162,6 +211,10 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
       }
       case "usage": {
         setUsage((previous) => addUsage(previous, event.usage));
+        break;
+      }
+      case "subagent_event": {
+        append("subagent", subagentEventLine(event));
         break;
       }
       case "error": {
@@ -254,7 +307,8 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
 
       const result = await runWithRuntime(runtime, prompt, {
         signal: controller.signal,
-        initialMessages: conversation.current,
+        initialMessages: sessionContext.current.messages,
+        system: sessionContext.current.system,
         approver,
         onEvent: handleEvent,
         ...(runtime.sessionStore
@@ -278,7 +332,10 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
           : {}),
       });
 
-      conversation.current = conversationAfterRun(conversation.current, result);
+      sessionContext.current = sessionContextAfterRun(
+        sessionContext.current,
+        result,
+      );
       setStatus(result.reason);
     } catch (error) {
       append("system", `run failed: ${errorMessage(error)}`);
@@ -431,7 +488,16 @@ function TranscriptLine({
     case "system": {
       return <Text color="yellow">{entry.text}</Text>;
     }
+    case "subagent": {
+      return <Text color="magenta">{entry.text}</Text>;
+    }
   }
+}
+
+export function subagentEventLine(
+  event: Extract<AgentEvent, { type: "subagent_event" }>,
+): string {
+  return `subagent ${event.subagentType} · ${event.message}`;
 }
 
 export function ApprovalDialog({

@@ -7,12 +7,15 @@ import type {
 } from "./approval.js";
 import { type ApprovalRuleStore, ruleForRequest } from "./approval-rules.js";
 import { CheckpointError, type CheckpointOutcome } from "./checkpoint.js";
+import { type Compaction, composeCompactedSystem } from "./compaction.js";
 import { ProviderError } from "./errors.js";
-import type { AgentEvent } from "./events.js";
+import type { AgentEvent, CompactionEvent } from "./events.js";
 import type { PermissionPolicy } from "./permissions.js";
 import type { LLMProvider, ProviderRequest } from "./provider.js";
 import {
+  type DelegationHost,
   parseToolArguments,
+  type RunCheckpoint,
   type Tool,
   type ToolContext,
   toToolDefinition,
@@ -26,6 +29,7 @@ import type {
   ToolResultPart,
   Usage,
 } from "./types.js";
+import { addUsage, emptyUsage } from "./usage.js";
 
 const DEFAULT_MAX_STEPS = 50;
 const DEFAULT_MAX_ATTEMPTS = 3;
@@ -36,6 +40,8 @@ const MAX_TOOL_RESULT_CHARS = 100_000;
 export interface AgentOptions {
   provider: LLMProvider;
   model: string;
+  subagentProvider?: LLMProvider;
+  subagentModel?: string;
   tools: Tool[];
   permissions: PermissionPolicy;
   workspaceRoot: string;
@@ -57,16 +63,15 @@ export interface AgentOptions {
   onApprovalResolved?: (resolution: ApprovalResolution) => void;
   onCheckpointCreated?: (outcome: CheckpointOutcome) => void;
   checkpoint?: RunCheckpoint;
-}
-
-export interface RunCheckpoint {
-  createCheckpoint(): Promise<CheckpointOutcome>;
+  compaction?: Compaction;
+  onCompaction?: (event: CompactionEvent) => void;
 }
 
 export interface AgentRunResult {
   messages: Message[];
   reason: "completed" | "max_steps" | "cancelled";
   usage: Usage;
+  system?: string;
 }
 
 interface StreamState {
@@ -103,6 +108,8 @@ export async function runAgent(
     options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
 
   const messages: Message[] = [...(options.initialMessages ?? [])];
+  let system = options.system;
+  let lastInputTokens: number | undefined;
   let usage = emptyUsage();
 
   const emit = (event: AgentEvent): void => {
@@ -123,6 +130,34 @@ export async function runAgent(
     for (let step = 0; step < maxSteps; step += 1) {
       throwIfAborted(options.signal);
 
+      if (
+        options.compaction?.shouldCompact({
+          messages,
+          system,
+          ...(lastInputTokens !== undefined ? { lastInputTokens } : {}),
+        })
+      ) {
+        const result = await options.compaction.compact({
+          messages,
+          system,
+          ...(options.signal ? { signal: options.signal } : {}),
+        });
+
+        messages.length = 0;
+        messages.push(...result.keptMessages);
+        system = composeCompactedSystem(options.system, result.summary);
+        lastInputTokens = undefined;
+
+        const event: CompactionEvent = {
+          type: "compaction",
+          summary: result.summary,
+          coveredCount: result.coveredCount,
+          keptMessages: result.keptMessages,
+        };
+        emit(event);
+        options.onCompaction?.(event);
+      }
+
       const state: StreamState = { emitted: false };
       let outcome: { message: Message; usage: Usage } | undefined;
       let attempt = 0;
@@ -133,6 +168,7 @@ export async function runAgent(
             options,
             messages,
             toolDefinitions,
+            system,
             emit,
             state,
           );
@@ -157,6 +193,7 @@ export async function runAgent(
       }
 
       usage = addUsage(usage, outcome.usage);
+      lastInputTokens = outcome.usage.inputTokens;
       emit({ type: "usage", usage: outcome.usage });
       options.onUsage?.(outcome.usage);
       append(outcome.message);
@@ -167,25 +204,30 @@ export async function runAgent(
 
       if (toolCalls.length === 0) {
         emit({ type: "done", reason: "completed" });
-        return { messages, reason: "completed", usage };
+        return { messages, reason: "completed", usage, system };
       }
 
-      const toolResults = await executeToolCalls(
+      const batch = await executeToolCalls(
         toolCalls,
         toolsByName,
         options,
         emit,
         runState,
       );
-      append({ role: "tool", parts: toolResults });
+      append({ role: "tool", parts: batch.parts });
+
+      if (batch.terminal) {
+        emit({ type: "done", reason: "completed" });
+        return { messages, reason: "completed", usage, system };
+      }
     }
 
     emit({ type: "done", reason: "max_steps" });
-    return { messages, reason: "max_steps", usage };
+    return { messages, reason: "max_steps", usage, system };
   } catch (error) {
     if (options.signal?.aborted || isAbortError(error)) {
       emit({ type: "done", reason: "cancelled" });
-      return { messages, reason: "cancelled", usage };
+      return { messages, reason: "cancelled", usage, system };
     }
 
     emit({
@@ -200,6 +242,7 @@ async function streamOnce(
   options: AgentOptions,
   messages: Message[],
   toolDefinitions: ToolDefinition[],
+  system: string | undefined,
   emit: (event: AgentEvent) => void,
   state: StreamState,
 ): Promise<{ message: Message; usage: Usage }> {
@@ -227,7 +270,7 @@ async function streamOnce(
     model: options.model,
     messages: [...messages],
     tools: toolDefinitions,
-    system: options.system,
+    system,
     temperature: options.temperature,
     maxOutputTokens: options.maxOutputTokens,
     signal: options.signal,
@@ -330,17 +373,23 @@ async function streamOnce(
   return { message: { role: "assistant", parts }, usage };
 }
 
+interface ToolBatchOutcome {
+  parts: ToolResultPart[];
+  terminal: boolean;
+}
+
 async function executeToolCalls(
   calls: ToolCallPart[],
   toolsByName: Map<string, Tool>,
   options: AgentOptions,
   emit: (event: AgentEvent) => void,
   runState: RunState,
-): Promise<ToolResultPart[]> {
+): Promise<ToolBatchOutcome> {
   const results: Array<ToolResultPart | undefined> = new Array(calls.length);
   const readOnlyEntries: PreparedCall[] = [];
   const serialEntries: PreparedCall[] = [];
   const signal = options.signal ?? new AbortController().signal;
+  let terminal = false;
 
   calls.forEach((call, index) => {
     const tool = toolsByName.get(call.name);
@@ -390,7 +439,9 @@ async function executeToolCalls(
     readOnlyEntries,
     MAX_CONCURRENT_READ_ONLY_TOOLS,
     async (entry) => {
-      results[entry.index] = await executeOne(entry, options, signal, emit);
+      const outcome = await executeOne(entry, options, signal, emit);
+      results[entry.index] = outcome.part;
+      terminal = terminal || outcome.terminal;
     },
   );
 
@@ -434,10 +485,12 @@ async function executeToolCalls(
       }
     }
 
-    results[entry.index] = await executeOne(entry, options, signal, emit);
+    const outcome = await executeOne(entry, options, signal, emit);
+    results[entry.index] = outcome.part;
+    terminal = terminal || outcome.terminal;
   }
 
-  return results.map((result, index) => {
+  const parts = results.map((result, index) => {
     if (result) {
       return result;
     }
@@ -448,6 +501,8 @@ async function executeToolCalls(
       emit,
     );
   });
+
+  return { parts, terminal };
 }
 
 async function resolveApproval(
@@ -533,13 +588,49 @@ async function buildApprovalRequest(
   };
 }
 
+interface ToolExecutionOutcome {
+  part: ToolResultPart;
+  terminal: boolean;
+}
+
 async function executeOne(
   entry: PreparedCall,
   options: AgentOptions,
   signal: AbortSignal,
   emit: (event: AgentEvent) => void,
-): Promise<ToolResultPart> {
+): Promise<ToolExecutionOutcome> {
   throwIfAborted(signal);
+
+  const delegation: DelegationHost = {
+    provider: options.provider,
+    model: options.model,
+    ...(options.subagentProvider
+      ? { subagentProvider: options.subagentProvider }
+      : {}),
+    ...(options.subagentModel !== undefined
+      ? { subagentModel: options.subagentModel }
+      : {}),
+    permissions: options.permissions,
+    signal,
+    emit,
+    ...(options.approvalRules ? { approvalRules: options.approvalRules } : {}),
+    ...(options.approver ? { approver: options.approver } : {}),
+    ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}),
+    ...(options.compaction ? { compaction: options.compaction } : {}),
+    ...(options.maxSteps !== undefined ? { maxSteps: options.maxSteps } : {}),
+    ...(options.maxAttempts !== undefined
+      ? { maxAttempts: options.maxAttempts }
+      : {}),
+    ...(options.retryBaseDelayMs !== undefined
+      ? { retryBaseDelayMs: options.retryBaseDelayMs }
+      : {}),
+    ...(options.temperature !== undefined
+      ? { temperature: options.temperature }
+      : {}),
+    ...(options.maxOutputTokens !== undefined
+      ? { maxOutputTokens: options.maxOutputTokens }
+      : {}),
+  };
 
   const context: ToolContext = {
     workspaceRoot: options.workspaceRoot,
@@ -547,6 +638,7 @@ async function executeOne(
     permissions: options.permissions,
     sessionId: options.sessionId,
     toolCallId: entry.call.id,
+    delegation,
   };
 
   try {
@@ -555,24 +647,30 @@ async function executeOne(
       emit({ type: "todo_updated", todos: result.todos });
       options.onTodoUpdated?.(result.todos);
     }
-    return finishResult(
-      entry.call,
-      truncateToolResult(result.content),
-      result.isError ?? false,
-      emit,
-    );
+    return {
+      part: finishResult(
+        entry.call,
+        truncateToolResult(result.content),
+        result.isError ?? false,
+        emit,
+      ),
+      terminal: result.terminal ?? false,
+    };
   } catch (error) {
     if (isAbortError(error) || signal.aborted) {
       throw error;
     }
-    return finishResult(
-      entry.call,
-      `Tool "${entry.tool.name}" failed: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-      true,
-      emit,
-    );
+    return {
+      part: finishResult(
+        entry.call,
+        `Tool "${entry.tool.name}" failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        true,
+        emit,
+      ),
+      terminal: false,
+    };
   }
 }
 
@@ -618,18 +716,6 @@ function truncateToolResult(content: string): string {
   }
   const removed = content.length - MAX_TOOL_RESULT_CHARS;
   return `${content.slice(0, MAX_TOOL_RESULT_CHARS)}\n… [truncated ${removed} characters]`;
-}
-
-function emptyUsage(): Usage {
-  return { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-}
-
-function addUsage(a: Usage, b: Usage): Usage {
-  return {
-    inputTokens: a.inputTokens + b.inputTokens,
-    outputTokens: a.outputTokens + b.outputTokens,
-    totalTokens: a.totalTokens + b.totalTokens,
-  };
 }
 
 function estimateUsage(messages: Message[], output: string): Usage {

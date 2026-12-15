@@ -33,6 +33,8 @@ export class ProviderError extends MiniAgentError {
 
 export class ToolError extends MiniAgentError {}
 
+export class CompactionError extends MiniAgentError {}
+
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }

@@ -2,7 +2,13 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { loadConfig, resolveApiKey, resolveModelProfile } from "./config.js";
+import {
+  loadConfig,
+  resolveApiKey,
+  resolveCompactionProfile,
+  resolveModelProfile,
+  resolveSubagentProfile,
+} from "./config.js";
 import { ConfigError } from "./errors.js";
 
 let root: string;
@@ -79,6 +85,70 @@ describe("loadConfig", () => {
     });
   });
 
+  it("applies compaction defaults and accepts per-profile context windows", async () => {
+    const projectPath = path.join(root, "project.json");
+    await writeFile(
+      projectPath,
+      JSON.stringify({
+        models: {
+          main: {
+            baseURL: "https://example/v1",
+            model: "m",
+            contextWindow: 64_000,
+          },
+        },
+        compaction: { threshold: 0.6, keepMessages: 4 },
+      }),
+    );
+
+    const { config } = await loadConfig({
+      cwd: root,
+      env: {},
+      globalConfigPath: path.join(root, "missing-global.json"),
+      projectConfigPath: projectPath,
+    });
+
+    expect(config.models.main?.contextWindow).toBe(64_000);
+    expect(config.compaction).toEqual({ threshold: 0.6, keepMessages: 4 });
+  });
+
+  it("defaults the compaction threshold and kept message count", async () => {
+    const { config } = await loadConfig({
+      cwd: root,
+      env: {},
+      globalConfigPath: path.join(root, "missing-global.json"),
+      projectConfigPath: path.join(root, "missing-project.json"),
+    });
+
+    expect(config.compaction).toEqual({ threshold: 0.8, keepMessages: 6 });
+  });
+
+  it("rejects invalid context windows and compaction settings", async () => {
+    const projectPath = path.join(root, "project.json");
+    await writeFile(
+      projectPath,
+      JSON.stringify({
+        models: {
+          main: {
+            baseURL: "https://example/v1",
+            model: "m",
+            contextWindow: 0,
+          },
+        },
+        compaction: { threshold: 1.5, keepMessages: 0 },
+      }),
+    );
+
+    await expect(
+      loadConfig({
+        cwd: root,
+        env: {},
+        globalConfigPath: path.join(root, "missing-global.json"),
+        projectConfigPath: projectPath,
+      }),
+    ).rejects.toThrow(ConfigError);
+  });
+
   it("reports invalid configuration readably", async () => {
     const projectPath = path.join(root, "project.json");
     await writeFile(projectPath, JSON.stringify({ maxSteps: 0 }));
@@ -121,6 +191,91 @@ describe("resolveModelProfile", () => {
     });
 
     expect(() => resolveModelProfile(config, "nope")).toThrow(ConfigError);
+  });
+});
+
+describe("resolveCompactionProfile", () => {
+  function configWithRoles(roles: Record<string, string>) {
+    return {
+      models: {
+        main: {
+          provider: "openai-compatible" as const,
+          baseURL: "https://example/v1",
+          model: "main-model",
+          apiKeyEnv: "KEY",
+        },
+        cheap: {
+          provider: "openai-compatible" as const,
+          baseURL: "https://example/v1",
+          model: "cheap-model",
+          apiKeyEnv: "KEY",
+        },
+      },
+      roles,
+      maxSteps: 10,
+      permissions: "plan" as const,
+      compaction: { threshold: 0.8, keepMessages: 6 },
+    };
+  }
+
+  it("prefers the compact role", () => {
+    expect(
+      resolveCompactionProfile(
+        configWithRoles({ compact: "cheap", subagent: "main" }),
+      ).profileName,
+    ).toBe("cheap");
+  });
+
+  it("falls back to subagent and then the orchestrator", () => {
+    expect(
+      resolveCompactionProfile(configWithRoles({ subagent: "cheap" }))
+        .profileName,
+    ).toBe("cheap");
+    expect(
+      resolveCompactionProfile(configWithRoles({ orchestrator: "main" }))
+        .profileName,
+    ).toBe("main");
+  });
+
+  it("uses the selected orchestrator when no role is configured", () => {
+    expect(
+      resolveCompactionProfile(configWithRoles({}), "cheap").profileName,
+    ).toBe("cheap");
+  });
+});
+
+describe("resolveSubagentProfile", () => {
+  function configWithRoles(roles: Record<string, string>) {
+    return {
+      models: {
+        main: {
+          provider: "openai-compatible" as const,
+          baseURL: "https://example/v1",
+          model: "main-model",
+          apiKeyEnv: "KEY",
+        },
+        cheap: {
+          provider: "openai-compatible" as const,
+          baseURL: "https://example/v1",
+          model: "cheap-model",
+          apiKeyEnv: "KEY",
+        },
+      },
+      roles,
+      maxSteps: 10,
+      permissions: "plan" as const,
+      compaction: { threshold: 0.8, keepMessages: 6 },
+    };
+  }
+
+  it("prefers the subagent role and otherwise uses the orchestrator", () => {
+    expect(
+      resolveSubagentProfile(configWithRoles({ subagent: "cheap" }))
+        .profileName,
+    ).toBe("cheap");
+    expect(
+      resolveSubagentProfile(configWithRoles({}), "main").profileName,
+    ).toBe("main");
   });
 });
 

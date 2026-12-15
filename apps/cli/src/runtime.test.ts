@@ -1,24 +1,27 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   type AgentEvent,
   ApprovalRuleStore,
   CheckpointManager,
+  Compaction,
   createPermissionPolicy,
+  type Message,
   type MiniAgentConfig,
   type ModelProfile,
   SessionStore,
 } from "@mini-agent/core";
 import { FakeProvider } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type Runtime, runWithRuntime } from "./runtime.js";
+import { loadRuntime, type Runtime, runWithRuntime } from "./runtime.js";
 
 const config: MiniAgentConfig = {
   models: {},
   roles: {},
   maxSteps: 5,
   permissions: "ask",
+  compaction: { threshold: 0.8, keepMessages: 6 },
 };
 
 const profile: ModelProfile = {
@@ -60,14 +63,41 @@ async function createRuntime(
   };
 }
 
-async function createStore(): Promise<SessionStore> {
+async function createStore(meta?: {
+  model?: string;
+  profile?: string;
+}): Promise<SessionStore> {
   return SessionStore.create(path.join(workspace, ".mini-agent", "sessions"), {
-    model: profile.model,
-    profile: "main",
+    model: meta?.model ?? profile.model,
+    profile: meta?.profile ?? "main",
     permissionMode: config.permissions,
     workspaceRoot: workspace,
     cwd: workspace,
   });
+}
+
+async function configureWorkspace(model: string): Promise<void> {
+  const directory = path.join(workspace, ".mini-agent");
+  await mkdir(directory, { recursive: true });
+  await writeFile(
+    path.join(directory, "config.json"),
+    JSON.stringify({
+      models: {
+        main: {
+          baseURL: "https://example.com/v1",
+          model,
+          apiKeyEnv: "TEST_KEY",
+        },
+      },
+      roles: { orchestrator: "main" },
+      permissions: "ask",
+    }),
+    "utf8",
+  );
+}
+
+function textMessage(role: "user" | "assistant", text: string) {
+  return { role, parts: [{ type: "text" as const, text }] };
 }
 
 beforeEach(async () => {
@@ -115,6 +145,18 @@ describe("runWithRuntime", () => {
         (event) => event.type === "text_delta" && event.text === "done",
       ),
     ).toBe(true);
+  });
+
+  it("uses the system prompt supplied by the caller", async () => {
+    const provider = new FakeProvider([{ text: "ok" }]);
+    const runtime = await createRuntime(provider);
+
+    await runWithRuntime(runtime, "hello", {
+      signal: new AbortController().signal,
+      system: "compacted system",
+    });
+
+    expect(provider.requests[0]?.system).toBe("compacted system");
   });
 
   it("continues a session and records one run pair per run", async () => {
@@ -174,6 +216,65 @@ describe("runWithRuntime", () => {
     });
     expect(records[4]).toMatchObject({ reason: "completed" });
     expect(records.some((record) => record.type === "session_end")).toBe(false);
+  });
+
+  it("persists compaction events in the session", async () => {
+    const store = await createStore();
+    const summary = {
+      goal: "finish the feature",
+      decisions: ["keep it additive"],
+      files: ["apps/cli/src/runtime.ts"],
+      pending: ["tests"],
+      errors: [],
+    };
+    const initialMessages: Message[] = [
+      ...Array.from({ length: 4 }, (_, index) => ({
+        role: "user" as const,
+        parts: [
+          { type: "text" as const, text: `old ${index} ${"x".repeat(1000)}` },
+        ],
+      })),
+      ...Array.from({ length: 4 }, (_, index) => ({
+        role: "user" as const,
+        parts: [{ type: "text" as const, text: `recent ${index}` }],
+      })),
+    ];
+    const orchestrator = new FakeProvider([{ text: "done" }]);
+    const compactProvider = new FakeProvider([
+      { text: JSON.stringify(summary) },
+    ]);
+    const base = await createRuntime(orchestrator, store);
+    const runtime: Runtime = {
+      ...base,
+      compaction: new Compaction({
+        provider: compactProvider,
+        model: "compact-model",
+        contextWindow: 1000,
+        threshold: 0.8,
+        keepMessages: 6,
+      }),
+    };
+    const events: AgentEvent[] = [];
+
+    const result = await runWithRuntime(runtime, "go", {
+      signal: new AbortController().signal,
+      initialMessages,
+      onEvent: (event) => events.push(event),
+    });
+
+    expect(result.reason).toBe("completed");
+    expect(events.some((event) => event.type === "compaction")).toBe(true);
+    expect(compactProvider.requests[0]?.model).toBe("compact-model");
+
+    const records = await readRecords(store.path);
+    const compactionRecord = records.find(
+      (record) => record.type === "compaction",
+    );
+    expect(compactionRecord).toMatchObject({
+      coveredCount: 3,
+      summary,
+    });
+    expect(compactionRecord?.keptMessages).toHaveLength(6);
   });
 
   it("records an error run end when a run fails", async () => {
@@ -237,6 +338,99 @@ describe("runWithRuntime", () => {
     expect(records.at(-1)).toMatchObject({
       type: "run_end",
       reason: "cancelled",
+    });
+  });
+});
+
+describe("loadRuntime with resume", () => {
+  async function withTestKey<T>(action: () => Promise<T>): Promise<T> {
+    const previous = process.env.TEST_KEY;
+    process.env.TEST_KEY = "test-secret";
+    try {
+      return await action();
+    } finally {
+      if (previous === undefined) {
+        delete process.env.TEST_KEY;
+      } else {
+        process.env.TEST_KEY = previous;
+      }
+    }
+  }
+
+  it("loads prior messages and appends a run to the same session", async () => {
+    await configureWorkspace(profile.model);
+    const store = await createStore();
+    await store.recordMessage(textMessage("user", "first prompt"));
+    await store.recordMessage(textMessage("assistant", "first answer"));
+
+    await withTestKey(async () => {
+      const runtime = await loadRuntime({
+        cwd: workspace,
+        persistSession: true,
+        resume: store.id,
+      });
+
+      expect(runtime.sessionStore?.id).toBe(store.id);
+      expect(runtime.initialMessages).toEqual([
+        textMessage("user", "first prompt"),
+        textMessage("assistant", "first answer"),
+      ]);
+
+      const provider = new FakeProvider([{ text: "second answer" }]);
+      runtime.provider = provider;
+      const writes: Promise<void>[] = [];
+
+      const result = await runWithRuntime(runtime, "second prompt", {
+        signal: new AbortController().signal,
+        initialMessages: runtime.initialMessages,
+        onMessage: (message) => {
+          writes.push(
+            runtime.sessionStore?.recordMessage(message) ?? Promise.resolve(),
+          );
+        },
+      });
+      await Promise.all(writes);
+
+      expect(result.reason).toBe("completed");
+      expect(provider.requests[0]?.messages).toEqual([
+        textMessage("user", "first prompt"),
+        textMessage("assistant", "first answer"),
+        textMessage("user", "second prompt"),
+      ]);
+
+      const records = await readRecords(store.path);
+      expect(
+        records.filter((record) => record.type === "session_start"),
+      ).toHaveLength(1);
+      expect(records.at(-1)).toMatchObject({
+        type: "run_end",
+        reason: "completed",
+      });
+    });
+  });
+
+  it("refuses a model mismatch unless forced", async () => {
+    await configureWorkspace("current-model");
+    const store = await createStore({ model: "old-model" });
+
+    await withTestKey(async () => {
+      await expect(
+        loadRuntime({
+          cwd: workspace,
+          persistSession: true,
+          resume: store.id,
+        }),
+      ).rejects.toThrow(/mismatch/i);
+
+      const forced = await loadRuntime({
+        cwd: workspace,
+        persistSession: true,
+        resume: store.id,
+        force: true,
+      });
+
+      expect(forced.sessionStore?.id).toBe(store.id);
+      expect(forced.warnings.join("\n")).toMatch(/mismatch/i);
     });
   });
 });

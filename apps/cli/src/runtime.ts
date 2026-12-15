@@ -10,7 +10,11 @@ import {
   buildSystemPrompt,
   CheckpointManager,
   type CheckpointOutcome,
+  Compaction,
+  type CompactionEvent,
+  ConfigError,
   createPermissionPolicy,
+  DEFAULT_CONTEXT_WINDOW,
   ensurePrivateDirectory,
   errorMessage,
   type LLMProvider,
@@ -21,7 +25,9 @@ import {
   type PermissionMode,
   type PermissionPolicy,
   resolveApiKey,
+  resolveCompactionProfile,
   resolveModelProfile,
+  resolveSubagentProfile,
   runAgent,
   SessionStore,
   type TodoItem,
@@ -37,6 +43,8 @@ export interface RuntimeOptions {
   modelProfile?: string;
   sessionDir?: string;
   persistSession: boolean;
+  resume?: string;
+  force?: boolean;
 }
 
 export interface Runtime {
@@ -45,17 +53,22 @@ export interface Runtime {
   profileName: string;
   profile: ModelProfile;
   provider: LLMProvider;
+  subagentProvider?: LLMProvider;
+  subagentModel?: string;
   permissions: PermissionPolicy;
   system: string;
   approvalRules: ApprovalRuleStore;
   checkpoints: CheckpointManager;
   sessionStore?: SessionStore;
+  initialMessages?: Message[];
+  compaction?: Compaction;
   warnings: string[];
 }
 
 export interface RunHooks {
   signal: AbortSignal;
   initialMessages?: Message[];
+  system?: string;
   approver?: Approver;
   onEvent?: (event: AgentEvent) => void;
   onMessage?: (message: Message) => void;
@@ -93,6 +106,43 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     ...(profile.headers ? { headers: profile.headers } : {}),
   });
 
+  const compactProfile = resolveCompactionProfile(config, profileName);
+  const compactProvider =
+    compactProfile.profileName === profileName
+      ? provider
+      : new OpenAICompatibleProvider({
+          baseURL: compactProfile.profile.baseURL,
+          apiKey: resolveApiKey(compactProfile.profile, process.env),
+          ...(compactProfile.profile.headers
+            ? { headers: compactProfile.profile.headers }
+            : {}),
+        });
+  const subagentProfile = resolveSubagentProfile(config, profileName);
+  const subagentProvider =
+    subagentProfile.profileName === profileName
+      ? provider
+      : new OpenAICompatibleProvider({
+          baseURL: subagentProfile.profile.baseURL,
+          apiKey: resolveApiKey(subagentProfile.profile, process.env),
+          ...(subagentProfile.profile.headers
+            ? { headers: subagentProfile.profile.headers }
+            : {}),
+        });
+
+  const compaction = new Compaction({
+    provider: compactProvider,
+    model: compactProfile.profile.model,
+    contextWindow: profile.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+    threshold: config.compaction.threshold,
+    keepMessages: config.compaction.keepMessages,
+    ...(compactProfile.profile.temperature !== undefined
+      ? { temperature: compactProfile.profile.temperature }
+      : {}),
+    ...(compactProfile.profile.maxOutputTokens !== undefined
+      ? { maxOutputTokens: compactProfile.profile.maxOutputTokens }
+      : {}),
+  });
+
   const permissions = createPermissionPolicy({
     mode: config.permissions,
   });
@@ -105,15 +155,36 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     ? path.resolve(cwd, options.sessionDir)
     : path.join(cwd, ".mini-agent", "sessions");
 
-  const sessionStore = options.persistSession
-    ? await SessionStore.create(sessionDirectory, {
-        model: profile.model,
-        profile: profileName,
-        permissionMode: config.permissions,
-        workspaceRoot: cwd,
-        cwd,
-      })
-    : undefined;
+  let sessionStore: SessionStore | undefined;
+  let initialMessages: Message[] = [];
+  const resumeWarnings: string[] = [];
+
+  if (options.resume !== undefined) {
+    if (!options.persistSession) {
+      throw new ConfigError(
+        "Cannot resume a session when session persistence is disabled.",
+      );
+    }
+
+    const loaded = await SessionStore.load(sessionDirectory, options.resume, {
+      cwd,
+      workspaceRoot: cwd,
+      model: profile.model,
+      profile: profileName,
+      ...(options.force ? { force: true } : {}),
+    });
+    sessionStore = loaded.store;
+    initialMessages = loaded.messages;
+    resumeWarnings.push(...loaded.warnings);
+  } else if (options.persistSession) {
+    sessionStore = await SessionStore.create(sessionDirectory, {
+      model: profile.model,
+      profile: profileName,
+      permissionMode: config.permissions,
+      workspaceRoot: cwd,
+      cwd,
+    });
+  }
 
   const approvalRules = await ApprovalRuleStore.load(
     path.join(cwd, ".mini-agent", "permissions.json"),
@@ -127,12 +198,16 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     profileName,
     profile,
     provider,
+    subagentProvider,
+    subagentModel: subagentProfile.profile.model,
     permissions,
     system,
     approvalRules,
     checkpoints,
     sessionStore,
-    warnings: [...approvalRules.warnings],
+    initialMessages,
+    compaction,
+    warnings: [...approvalRules.warnings, ...resumeWarnings],
   };
 }
 
@@ -143,6 +218,15 @@ export async function runWithRuntime(
 ): Promise<AgentRunResult> {
   const runId = randomUUID();
   const sessionStore = runtime.sessionStore;
+  const compactionWrites: Promise<void>[] = [];
+  const onCompaction = (event: CompactionEvent): void => {
+    if (!sessionStore) {
+      return;
+    }
+    compactionWrites.push(
+      sessionStore.recordCompaction(event).catch(() => undefined),
+    );
+  };
 
   await sessionStore?.recordRunStart({
     runId,
@@ -157,16 +241,24 @@ export async function runWithRuntime(
     result = await runAgent(prompt, {
       provider: runtime.provider,
       model: runtime.profile.model,
-      system: runtime.system,
+      system: hooks.system ?? runtime.system,
       tools: createBuiltinTools(),
       permissions: runtime.permissions,
       workspaceRoot: runtime.cwd,
       sessionId: sessionStore?.id,
       initialMessages: hooks.initialMessages,
+      ...(runtime.subagentProvider
+        ? {
+            subagentProvider: runtime.subagentProvider,
+            subagentModel: runtime.subagentModel,
+          }
+        : {}),
       signal: hooks.signal,
       maxSteps: runtime.config.maxSteps,
       approvalRules: runtime.approvalRules,
       checkpoint: runtime.checkpoints,
+      ...(runtime.compaction ? { compaction: runtime.compaction } : {}),
+      onCompaction,
       ...(hooks.approver ? { approver: hooks.approver } : {}),
       ...(runtime.profile.temperature !== undefined
         ? { temperature: runtime.profile.temperature }
@@ -186,6 +278,7 @@ export async function runWithRuntime(
         : {}),
     });
   } catch (error) {
+    await Promise.all(compactionWrites);
     await sessionStore
       ?.recordRunEnd({
         runId,
@@ -196,6 +289,8 @@ export async function runWithRuntime(
       .catch(() => undefined);
     throw error;
   }
+
+  await Promise.all(compactionWrites);
 
   // A best-effort run-end write must not turn a completed run into a failure.
   await sessionStore

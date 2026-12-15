@@ -6,6 +6,8 @@ export * from "./read-file.js";
 export * from "./repo-map.js";
 export * from "./safe-path.js";
 export * from "./shell.js";
+export * from "./submit-result.js";
+export * from "./task.js";
 export * from "./todo-write.js";
 export * from "./tool-output.js";
 export * from "./tools.js";

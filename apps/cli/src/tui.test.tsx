@@ -10,10 +10,13 @@ import { describe, expect, it } from "vitest";
 import {
   ApprovalDialog,
   approvalDecisionForKey,
-  conversationAfterRun,
+  type SessionContext,
   StatusBar,
+  sessionContextAfterRun,
+  subagentEventLine,
   TodoPanel,
   Transcript,
+  transcriptEntriesFromMessages,
 } from "./tui.js";
 
 describe("approvalDecisionForKey", () => {
@@ -26,51 +29,58 @@ describe("approvalDecisionForKey", () => {
   });
 });
 
-describe("conversationAfterRun", () => {
-  const previous: Message[] = [
-    { role: "user", parts: [{ type: "text", text: "first" }] },
-    { role: "assistant", parts: [{ type: "text", text: "answer" }] },
-  ];
+describe("sessionContextAfterRun", () => {
+  const previous: SessionContext = {
+    messages: [
+      { role: "user", parts: [{ type: "text", text: "first" }] },
+      { role: "assistant", parts: [{ type: "text", text: "answer" }] },
+    ],
+    system: "base system",
+  };
   const usage: Usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 
-  it("commits the messages of a completed run", () => {
+  it("commits the messages and system of a completed run", () => {
     const messages: Message[] = [
-      ...previous,
+      ...previous.messages,
       { role: "user", parts: [{ type: "text", text: "second" }] },
     ];
     const result: AgentRunResult = {
       messages,
       reason: "completed",
       usage,
+      system: "compacted system",
     };
 
-    expect(conversationAfterRun(previous, result)).toBe(messages);
+    expect(sessionContextAfterRun(previous, result)).toEqual({
+      messages,
+      system: "compacted system",
+    });
   });
 
   it("keeps the previous conversation when a run is cancelled", () => {
     const result: AgentRunResult = {
       messages: [
-        ...previous,
+        ...previous.messages,
         { role: "user", parts: [{ type: "text", text: "partial" }] },
       ],
       reason: "cancelled",
       usage,
     };
 
-    expect(conversationAfterRun(previous, result)).toBe(previous);
+    expect(sessionContextAfterRun(previous, result)).toBe(previous);
   });
 
   it("keeps the previous conversation when a run stops at max steps", () => {
     const result: AgentRunResult = {
       messages: [
-        ...previous,
+        ...previous.messages,
         { role: "user", parts: [{ type: "text", text: "partial" }] },
       ],
       reason: "max_steps",
       usage,
     };
 
-    expect(conversationAfterRun(previous, result)).toBe(previous);
+    expect(sessionContextAfterRun(previous, result)).toBe(previous);
   });
 });
 
@@ -142,6 +152,48 @@ describe("Transcript", () => {
   });
 });
 
+describe("transcriptEntriesFromMessages", () => {
+  it("renders a resumed conversation in order", () => {
+    const entries = transcriptEntriesFromMessages([
+      { role: "user", parts: [{ type: "text", text: "hello" }] },
+      {
+        role: "assistant",
+        parts: [
+          { type: "text", text: "reading" },
+          {
+            type: "tool_call",
+            id: "call_1",
+            name: "read_file",
+            arguments: "{}",
+          },
+        ],
+      },
+      {
+        role: "tool",
+        parts: [
+          {
+            type: "tool_result",
+            toolCallId: "call_1",
+            content: "contents",
+            isError: false,
+          },
+        ],
+      },
+    ]);
+
+    expect(entries.map((entry) => entry.kind)).toEqual([
+      "user",
+      "assistant",
+      "tool",
+      "tool",
+    ]);
+    expect(entries[0]?.text).toBe("hello");
+    expect(entries[1]?.text).toBe("reading");
+    expect(entries[2]?.text).toBe("▸ read_file");
+    expect(entries[3]?.text).toBe("↳ ok — contents");
+  });
+});
+
 describe("TodoPanel", () => {
   it("renders todo statuses", () => {
     const todos: TodoItem[] = [
@@ -155,5 +207,26 @@ describe("TodoPanel", () => {
     expect(frame).toContain("✓ done");
     expect(frame).toContain("◐ working");
     expect(frame).toContain("○ later");
+  });
+});
+
+describe("subagent progress", () => {
+  it("renders one-line subagent progress", () => {
+    const line = subagentEventLine({
+      type: "subagent_event",
+      toolCallId: "call_task",
+      subagentType: "explore",
+      phase: "tool_call",
+      message: "▸ read_file",
+    });
+
+    expect(line).toBe("subagent explore · ▸ read_file");
+
+    const frame = render(
+      <Transcript entries={[{ id: 1, kind: "subagent", text: line }]} />,
+    ).lastFrame();
+
+    expect(frame).toContain("subagent explore");
+    expect(frame).toContain("read_file");
   });
 });

@@ -33,6 +33,8 @@ interface CliOptions {
   outputFormat: string;
   session: boolean;
   sessionDir?: string;
+  resume?: string;
+  force?: boolean;
   maxSteps?: number;
 }
 
@@ -56,6 +58,11 @@ const program = new Command()
   .option("--output-format <format>", "text | json | stream-json", "text")
   .option("--session-dir <dir>", "session transcript directory")
   .option("--no-session", "disable session persistence")
+  .option(
+    "--resume <session>",
+    "resume a session by id, unique id prefix, or .jsonl path",
+  )
+  .option("--force", "resume despite a workspace or model profile mismatch")
   .option("--max-steps <n>", "maximum agent steps", parsePositiveInteger);
 
 program.action(async () => {
@@ -82,6 +89,15 @@ async function main(): Promise<void> {
   const outputFormat = parseOutputFormat(options.outputFormat);
   const cwd = process.cwd();
 
+  if (options.force && !options.resume) {
+    throw new ConfigError("--force is only valid with --resume.");
+  }
+  if (options.force && !options.print) {
+    throw new ConfigError(
+      "Interactive resume does not support --force; use -p/--print or resolve the mismatch.",
+    );
+  }
+
   if (!options.print) {
     if (!process.stdin.isTTY || !process.stdout.isTTY) {
       process.stderr.write(
@@ -97,6 +113,7 @@ async function main(): Promise<void> {
       ...(options.maxSteps !== undefined ? { maxSteps: options.maxSteps } : {}),
       ...(options.model ? { modelProfile: options.model } : {}),
       ...(options.sessionDir ? { sessionDir: options.sessionDir } : {}),
+      ...(options.resume ? { resume: options.resume } : {}),
       persistSession: options.session,
     });
     for (const warning of runtime.warnings) {
@@ -113,6 +130,8 @@ async function main(): Promise<void> {
     ...(options.maxSteps !== undefined ? { maxSteps: options.maxSteps } : {}),
     ...(options.model ? { modelProfile: options.model } : {}),
     ...(options.sessionDir ? { sessionDir: options.sessionDir } : {}),
+    ...(options.resume ? { resume: options.resume } : {}),
+    ...(options.force ? { force: true } : {}),
     persistSession: options.session,
   });
   for (const warning of runtime.warnings) {
@@ -143,6 +162,7 @@ async function main(): Promise<void> {
   try {
     const result = await runWithRuntime(runtime, options.print, {
       signal: controller.signal,
+      initialMessages: runtime.initialMessages,
       ...(approver ? { approver } : {}),
       onEvent: (event) => renderer.event(event),
       ...(runtime.sessionStore
