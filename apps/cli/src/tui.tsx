@@ -20,7 +20,7 @@ import { type Runtime, runWithRuntime } from "./runtime.js";
 
 export interface TranscriptEntry {
   id: number;
-  kind: "user" | "assistant" | "tool" | "system";
+  kind: "user" | "assistant" | "tool" | "system" | "subagent";
   text: string;
 }
 
@@ -211,6 +211,10 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
       }
       case "usage": {
         setUsage((previous) => addUsage(previous, event.usage));
+        break;
+      }
+      case "subagent_event": {
+        append("subagent", subagentEventLine(event));
         break;
       }
       case "error": {
@@ -480,7 +484,16 @@ function TranscriptLine({
     case "system": {
       return <Text color="yellow">{entry.text}</Text>;
     }
+    case "subagent": {
+      return <Text color="magenta">{entry.text}</Text>;
+    }
   }
+}
+
+export function subagentEventLine(
+  event: Extract<AgentEvent, { type: "subagent_event" }>,
+): string {
+  return `subagent ${event.subagentType} · ${event.message}`;
 }
 
 export function ApprovalDialog({

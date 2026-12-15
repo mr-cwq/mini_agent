@@ -1,8 +1,12 @@
 import type { ApprovalRequest, ApprovalResolution } from "./approval.js";
 import type { CheckpointOutcome } from "./checkpoint.js";
+import type { SubagentType } from "./subagent.js";
 import type { TodoItem, Usage } from "./types.js";
 
 export type DoneReason = "completed" | "max_steps" | "cancelled";
+
+export type SubagentEventPhase =
+  "started" | "tool_call" | "completed" | "error";
 
 export type ProviderEvent =
   | { type: "text_delta"; text: string }
@@ -39,5 +43,12 @@ export type AgentEvent =
   | { type: "checkpoint_created"; outcome: CheckpointOutcome }
   | { type: "approval_requested"; request: ApprovalRequest }
   | { type: "approval_resolved"; resolution: ApprovalResolution }
+  | {
+      type: "subagent_event";
+      toolCallId: string;
+      subagentType: SubagentType;
+      phase: SubagentEventPhase;
+      message: string;
+    }
   | { type: "error"; error: Error }
   | { type: "done"; reason: DoneReason };

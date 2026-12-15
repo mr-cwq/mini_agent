@@ -1,13 +1,46 @@
 import type { z } from "zod";
 import { z as zod } from "zod";
-import type { ApprovalPreview } from "./approval.js";
+import type { ApprovalPreview, Approver } from "./approval.js";
+import type { ApprovalRuleStore } from "./approval-rules.js";
+import type { CheckpointOutcome } from "./checkpoint.js";
+import type { AgentEvent } from "./events.js";
 import type { PermissionPolicy } from "./permissions.js";
+import type { LLMProvider } from "./provider.js";
 import type { TodoItem, ToolDefinition } from "./types.js";
 
 export interface ToolResult {
   content: string;
   isError?: boolean;
   todos?: TodoItem[];
+  /**
+   * True when the run should end after the current tool batch. The result is
+   * still returned to the model as part of that batch; no further step runs.
+   */
+  terminal?: boolean;
+}
+
+export interface RunCheckpoint {
+  createCheckpoint(): Promise<CheckpointOutcome>;
+}
+
+/**
+ * The parent run wiring a delegating tool needs to start a subagent through
+ * the normal agent loop.
+ */
+export interface DelegationHost {
+  provider: LLMProvider;
+  model: string;
+  permissions: PermissionPolicy;
+  signal: AbortSignal;
+  emit(event: AgentEvent): void;
+  approvalRules?: ApprovalRuleStore;
+  approver?: Approver;
+  checkpoint?: RunCheckpoint;
+  maxSteps?: number;
+  maxAttempts?: number;
+  retryBaseDelayMs?: number;
+  temperature?: number;
+  maxOutputTokens?: number;
 }
 
 export interface ToolContext {
@@ -16,6 +49,7 @@ export interface ToolContext {
   permissions: PermissionPolicy;
   sessionId?: string;
   toolCallId?: string;
+  delegation?: DelegationHost;
 }
 
 export interface ApprovalPreviewContext {

@@ -227,4 +227,54 @@ describe("runAgent", () => {
       clearTimeout(timer);
     }
   });
+
+  it("ends the run after a terminal tool batch without calling the model again", async () => {
+    const stopTool: Tool = {
+      name: "stop",
+      description: "Stop the run.",
+      schema: z.object({}),
+      readOnly: true,
+      async execute() {
+        return { content: "stopped", terminal: true };
+      },
+    };
+    const provider = new FakeProvider([
+      {
+        toolCalls: [
+          { id: "call_stop", name: "stop", arguments: {} },
+          { id: "call_echo", name: "echo", arguments: { value: "batched" } },
+        ],
+      },
+      { text: "unreachable" },
+    ]);
+    const events: AgentEvent[] = [];
+
+    const result = await runAgent(
+      "go",
+      makeOptions(provider, [stopTool, echoTool], {
+        onEvent: (event) => events.push(event),
+      }),
+    );
+
+    expect(result.reason).toBe("completed");
+    expect(provider.requests).toHaveLength(1);
+    const toolResults = result.messages
+      .filter((message) => message.role === "tool")
+      .flatMap((message) => message.parts);
+    expect(toolResults).toEqual([
+      {
+        type: "tool_result",
+        toolCallId: "call_stop",
+        content: "stopped",
+        isError: false,
+      },
+      {
+        type: "tool_result",
+        toolCallId: "call_echo",
+        content: "echo:batched",
+        isError: false,
+      },
+    ]);
+    expect(events.at(-1)).toEqual({ type: "done", reason: "completed" });
+  });
 });

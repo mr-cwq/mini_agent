@@ -12,7 +12,9 @@ import type { AgentEvent } from "./events.js";
 import type { PermissionPolicy } from "./permissions.js";
 import type { LLMProvider, ProviderRequest } from "./provider.js";
 import {
+  type DelegationHost,
   parseToolArguments,
+  type RunCheckpoint,
   type Tool,
   type ToolContext,
   toToolDefinition,
@@ -57,10 +59,6 @@ export interface AgentOptions {
   onApprovalResolved?: (resolution: ApprovalResolution) => void;
   onCheckpointCreated?: (outcome: CheckpointOutcome) => void;
   checkpoint?: RunCheckpoint;
-}
-
-export interface RunCheckpoint {
-  createCheckpoint(): Promise<CheckpointOutcome>;
 }
 
 export interface AgentRunResult {
@@ -170,14 +168,19 @@ export async function runAgent(
         return { messages, reason: "completed", usage };
       }
 
-      const toolResults = await executeToolCalls(
+      const batch = await executeToolCalls(
         toolCalls,
         toolsByName,
         options,
         emit,
         runState,
       );
-      append({ role: "tool", parts: toolResults });
+      append({ role: "tool", parts: batch.parts });
+
+      if (batch.terminal) {
+        emit({ type: "done", reason: "completed" });
+        return { messages, reason: "completed", usage };
+      }
     }
 
     emit({ type: "done", reason: "max_steps" });
@@ -330,17 +333,23 @@ async function streamOnce(
   return { message: { role: "assistant", parts }, usage };
 }
 
+interface ToolBatchOutcome {
+  parts: ToolResultPart[];
+  terminal: boolean;
+}
+
 async function executeToolCalls(
   calls: ToolCallPart[],
   toolsByName: Map<string, Tool>,
   options: AgentOptions,
   emit: (event: AgentEvent) => void,
   runState: RunState,
-): Promise<ToolResultPart[]> {
+): Promise<ToolBatchOutcome> {
   const results: Array<ToolResultPart | undefined> = new Array(calls.length);
   const readOnlyEntries: PreparedCall[] = [];
   const serialEntries: PreparedCall[] = [];
   const signal = options.signal ?? new AbortController().signal;
+  let terminal = false;
 
   calls.forEach((call, index) => {
     const tool = toolsByName.get(call.name);
@@ -390,7 +399,9 @@ async function executeToolCalls(
     readOnlyEntries,
     MAX_CONCURRENT_READ_ONLY_TOOLS,
     async (entry) => {
-      results[entry.index] = await executeOne(entry, options, signal, emit);
+      const outcome = await executeOne(entry, options, signal, emit);
+      results[entry.index] = outcome.part;
+      terminal = terminal || outcome.terminal;
     },
   );
 
@@ -434,10 +445,12 @@ async function executeToolCalls(
       }
     }
 
-    results[entry.index] = await executeOne(entry, options, signal, emit);
+    const outcome = await executeOne(entry, options, signal, emit);
+    results[entry.index] = outcome.part;
+    terminal = terminal || outcome.terminal;
   }
 
-  return results.map((result, index) => {
+  const parts = results.map((result, index) => {
     if (result) {
       return result;
     }
@@ -448,6 +461,8 @@ async function executeToolCalls(
       emit,
     );
   });
+
+  return { parts, terminal };
 }
 
 async function resolveApproval(
@@ -533,13 +548,42 @@ async function buildApprovalRequest(
   };
 }
 
+interface ToolExecutionOutcome {
+  part: ToolResultPart;
+  terminal: boolean;
+}
+
 async function executeOne(
   entry: PreparedCall,
   options: AgentOptions,
   signal: AbortSignal,
   emit: (event: AgentEvent) => void,
-): Promise<ToolResultPart> {
+): Promise<ToolExecutionOutcome> {
   throwIfAborted(signal);
+
+  const delegation: DelegationHost = {
+    provider: options.provider,
+    model: options.model,
+    permissions: options.permissions,
+    signal,
+    emit,
+    ...(options.approvalRules ? { approvalRules: options.approvalRules } : {}),
+    ...(options.approver ? { approver: options.approver } : {}),
+    ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}),
+    ...(options.maxSteps !== undefined ? { maxSteps: options.maxSteps } : {}),
+    ...(options.maxAttempts !== undefined
+      ? { maxAttempts: options.maxAttempts }
+      : {}),
+    ...(options.retryBaseDelayMs !== undefined
+      ? { retryBaseDelayMs: options.retryBaseDelayMs }
+      : {}),
+    ...(options.temperature !== undefined
+      ? { temperature: options.temperature }
+      : {}),
+    ...(options.maxOutputTokens !== undefined
+      ? { maxOutputTokens: options.maxOutputTokens }
+      : {}),
+  };
 
   const context: ToolContext = {
     workspaceRoot: options.workspaceRoot,
@@ -547,6 +591,7 @@ async function executeOne(
     permissions: options.permissions,
     sessionId: options.sessionId,
     toolCallId: entry.call.id,
+    delegation,
   };
 
   try {
@@ -555,24 +600,30 @@ async function executeOne(
       emit({ type: "todo_updated", todos: result.todos });
       options.onTodoUpdated?.(result.todos);
     }
-    return finishResult(
-      entry.call,
-      truncateToolResult(result.content),
-      result.isError ?? false,
-      emit,
-    );
+    return {
+      part: finishResult(
+        entry.call,
+        truncateToolResult(result.content),
+        result.isError ?? false,
+        emit,
+      ),
+      terminal: result.terminal ?? false,
+    };
   } catch (error) {
     if (isAbortError(error) || signal.aborted) {
       throw error;
     }
-    return finishResult(
-      entry.call,
-      `Tool "${entry.tool.name}" failed: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-      true,
-      emit,
-    );
+    return {
+      part: finishResult(
+        entry.call,
+        `Tool "${entry.tool.name}" failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        true,
+        emit,
+      ),
+      terminal: false,
+    };
   }
 }
 

@@ -12,6 +12,7 @@ import {
   approvalDecisionForKey,
   conversationAfterRun,
   StatusBar,
+  subagentEventLine,
   TodoPanel,
   Transcript,
   transcriptEntriesFromMessages,
@@ -198,5 +199,26 @@ describe("TodoPanel", () => {
     expect(frame).toContain("✓ done");
     expect(frame).toContain("◐ working");
     expect(frame).toContain("○ later");
+  });
+});
+
+describe("subagent progress", () => {
+  it("renders one-line subagent progress", () => {
+    const line = subagentEventLine({
+      type: "subagent_event",
+      toolCallId: "call_task",
+      subagentType: "explore",
+      phase: "tool_call",
+      message: "▸ read_file",
+    });
+
+    expect(line).toBe("subagent explore · ▸ read_file");
+
+    const frame = render(
+      <Transcript entries={[{ id: 1, kind: "subagent", text: line }]} />,
+    ).lastFrame();
+
+    expect(frame).toContain("subagent explore");
+    expect(frame).toContain("read_file");
   });
 });
