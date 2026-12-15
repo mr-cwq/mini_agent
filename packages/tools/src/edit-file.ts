@@ -1,6 +1,6 @@
 import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
-import type { ApprovalPreview, Tool } from "@mini-agent/core";
+import type { StateChangingTool } from "@mini-agent/core";
 import { createTwoFilesPatch } from "diff";
 import { z } from "zod";
 import { writeTextAtomically } from "./atomic-write.js";
@@ -43,48 +43,54 @@ interface PreparedEdit {
 type PrepareResult =
   { ok: true; prepared: PreparedEdit } | { ok: false; error: string };
 
-export const editFileTool: Tool = {
+export const editFileTool: StateChangingTool = {
   name: "edit_file",
   description:
     "Apply one or more exact text edits to an existing file atomically and return a unified diff.",
   schema,
   readOnly: false,
-  async preview(args, context): Promise<ApprovalPreview> {
-    const prepared = await prepareEdit(schema.parse(args), context);
+  async prepare(args, context) {
+    const parsed = schema.parse(args);
+    const prepared = await prepareEdit(parsed, context);
     if (!prepared.ok) {
       throw new Error(prepared.error);
     }
 
-    return {
-      kind: "file",
-      path: prepared.prepared.displayPath,
-      diff: truncate(prepared.prepared.diff, MAX_APPROVAL_DIFF_CHARS),
-    };
-  },
-  async execute(args, context) {
-    const prepared = await prepareEdit(schema.parse(args), context);
-    if (!prepared.ok) {
-      return { content: prepared.error, isError: true };
-    }
-
     const bytes = Buffer.byteLength(prepared.prepared.applied, "utf8");
     if (bytes > MAX_TEXT_FILE_BYTES) {
-      return {
-        content: `Refusing to write ${bytes} bytes; the limit is ${MAX_TEXT_FILE_BYTES}.`,
-        isError: true,
-      };
+      throw new Error(
+        `Refusing to write ${bytes} bytes; the limit is ${MAX_TEXT_FILE_BYTES}.`,
+      );
     }
 
-    await writeTextAtomically(
-      prepared.prepared.absolutePath,
-      prepared.prepared.applied,
-    );
+    const editCount = parsed.edits.length;
+    const { absolutePath, displayPath, original, applied, diff } =
+      prepared.prepared;
 
     return {
-      content: `Applied ${schema.parse(args).edits.length} edit(s) to ${prepared.prepared.displayPath}.\n\n${truncate(
-        prepared.prepared.diff,
-        MAX_TOOL_DIFF_CHARS,
-      )}`,
+      preview: {
+        kind: "file",
+        path: displayPath,
+        diff: truncate(diff, MAX_APPROVAL_DIFF_CHARS),
+      },
+      async execute() {
+        const current = await readTextFile(absolutePath);
+        if (current !== original) {
+          return {
+            content: `Refusing to apply edits to ${displayPath}: the file changed after the change was prepared.`,
+            isError: true,
+          };
+        }
+
+        await writeTextAtomically(absolutePath, applied);
+
+        return {
+          content: `Applied ${editCount} edit(s) to ${displayPath}.\n\n${truncate(
+            diff,
+            MAX_TOOL_DIFF_CHARS,
+          )}`,
+        };
+      },
     };
   },
 };

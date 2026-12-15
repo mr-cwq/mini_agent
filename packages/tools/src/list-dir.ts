@@ -1,6 +1,6 @@
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
-import type { Tool } from "@mini-agent/core";
+import type { ReadOnlyTool } from "@mini-agent/core";
 import { z } from "zod";
 import { resolveInsideWorkspace } from "./safe-path.js";
 
@@ -15,7 +15,7 @@ const schema = z.object({
     .describe("Maximum number of entries"),
 });
 
-export const listDirTool: Tool = {
+export const listDirTool: ReadOnlyTool = {
   name: "list_dir",
   description: "List directory entries with their type and size.",
   schema,

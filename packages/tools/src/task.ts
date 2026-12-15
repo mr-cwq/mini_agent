@@ -7,6 +7,7 @@ import {
   type DelegationKind,
   emptyUsage,
   type Message,
+  type ReadOnlyTool,
   runAgent,
   SUBAGENT_TYPES,
   type SubagentBudgetKind,
@@ -50,7 +51,7 @@ const SUBAGENT_BEHAVIOR: Record<
   implementer: { kind: "exclusive", tools: createImplementerTools },
 };
 
-export const taskTool: Tool = {
+export const taskTool: ReadOnlyTool = {
   name: "task",
   description:
     "Delegate a bounded task to a subagent with a fresh context: explore to search, reviewer to inspect code or changes for defects, planner to produce an implementation plan, or implementer to carry out bounded changes. Read-only subagents run in parallel; implementers run exclusively. The subagent must call submit_result; the tool returns its structured result and transcript path.",

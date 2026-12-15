@@ -1,4 +1,4 @@
-import { countInProgress, type Tool } from "@mini-agent/core";
+import { countInProgress, type ReadOnlyTool } from "@mini-agent/core";
 import { z } from "zod";
 
 const itemSchema = z.object({
@@ -15,7 +15,7 @@ const schema = z.object({
     .describe("The complete todo list; replaces the previous list"),
 });
 
-export const todoWriteTool: Tool = {
+export const todoWriteTool: ReadOnlyTool = {
   name: "todo_write",
   description:
     "Replace the full todo list. At most one item may be in_progress.",

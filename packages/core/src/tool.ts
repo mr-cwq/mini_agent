@@ -66,25 +66,48 @@ export interface ToolContext {
   delegation?: DelegationHost;
 }
 
-export interface ApprovalPreviewContext {
-  workspaceRoot: string;
-}
-
-export interface Tool {
+interface ToolBase {
   name: string;
   description: string;
   schema: z.ZodType;
-  /**
-   * True when the tool does not change the workspace. Such tools are allowed in
-   * every permission mode and never prompt for approval.
-   */
-  readOnly: boolean;
-  preview?(
-    args: unknown,
-    context: ApprovalPreviewContext,
-  ): ApprovalPreview | Promise<ApprovalPreview>;
+}
+
+/**
+ * A tool that changes the workspace's source content or runs a command.
+ * Preparation validates the arguments and confines paths, reads any current
+ * content, and returns the preview a human approves together with an executor
+ * bound to exactly that prepared state.
+ */
+export interface StateChangingTool extends ToolBase {
+  readOnly: false;
+  prepare(args: unknown, context: ToolContext): Promise<PreparedToolCall>;
+}
+
+/**
+ * A tool that does not change the workspace's source content. Such tools are
+ * allowed in every permission mode and declare no preparation.
+ */
+export interface ReadOnlyTool extends ToolBase {
+  readOnly: true;
   execute(args: unknown, context: ToolContext): Promise<ToolResult>;
 }
+
+/**
+ * The result of preparing one state-changing call. The preview is what approval
+ * rules and the approver see; the executor applies exactly the prepared change.
+ * The executor takes no arguments and is invoked at most once per call.
+ */
+export interface PreparedToolCall {
+  preview: ApprovalPreview;
+  execute(): Promise<ToolResult>;
+}
+
+/**
+ * Every tool has exactly one execution shape: state-changing tools declare
+ * `prepare`, read-only and control tools declare `execute`. The union prevents
+ * a tool from declaring both.
+ */
+export type Tool = StateChangingTool | ReadOnlyTool;
 
 export function toToolDefinition(tool: Tool): ToolDefinition {
   return {

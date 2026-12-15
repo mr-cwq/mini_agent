@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { Tool } from "@mini-agent/core";
+import type { ReadOnlyTool } from "@mini-agent/core";
 import fg from "fast-glob";
 import { z } from "zod";
 import { resolveInsideWorkspace } from "./safe-path.js";
@@ -27,7 +27,7 @@ const IGNORED = [
   ".mini-agent/**",
 ];
 
-export const globTool: Tool = {
+export const globTool: ReadOnlyTool = {
   name: "glob",
   description: "Find files and directories by glob pattern.",
   schema,

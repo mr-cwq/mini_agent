@@ -4,7 +4,7 @@ import path from "node:path";
 import {
   ensurePrivateDirectory,
   FIXED_WORKSPACE_IGNORES,
-  type Tool,
+  type ReadOnlyTool,
 } from "@mini-agent/core";
 import ignore from "ignore";
 import { z } from "zod";
@@ -62,7 +62,7 @@ interface IgnoreMatchers {
   user: ReturnType<typeof ignore>;
 }
 
-export const repoMapTool: Tool = {
+export const repoMapTool: ReadOnlyTool = {
   name: "repo_map",
   description:
     "Show a compact structural map of the workspace: file tree plus top-level exported symbols for TS/JS files. Use refresh after significant changes.",

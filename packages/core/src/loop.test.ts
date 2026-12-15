@@ -1,10 +1,14 @@
 import { FakeProvider } from "@mini-agent/providers";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import type { ApprovalRequest } from "./approval.js";
 import { Compaction, type CompactionSummary } from "./compaction.js";
 import type { AgentEvent } from "./events.js";
 import { type AgentOptions, runAgent } from "./loop.js";
-import { createPermissionPolicy } from "./permissions.js";
+import {
+  createPermissionPolicy,
+  type PermissionPolicy,
+} from "./permissions.js";
 import type { Tool } from "./tool.js";
 import type { Message } from "./types.js";
 
@@ -26,8 +30,13 @@ const writeTool: Tool = {
   description: "Write a file.",
   schema: z.object({ path: z.string() }),
   readOnly: false,
-  async execute() {
-    return { content: "written" };
+  async prepare() {
+    return {
+      preview: { kind: "tool", summary: "write_file" },
+      async execute() {
+        return { content: "written" };
+      },
+    };
   },
 };
 
@@ -478,5 +487,41 @@ describe("runAgent", () => {
       },
     ]);
     expect(events.at(-1)).toEqual({ type: "done", reason: "completed" });
+  });
+
+  it("executes read-only tools without preparation and previews their summary", async () => {
+    const requests: ApprovalRequest[] = [];
+    const permissions: PermissionPolicy = {
+      mode: "ask",
+      evaluate() {
+        return { outcome: "needs_approval" };
+      },
+    };
+    const provider = new FakeProvider([
+      {
+        toolCalls: [{ id: "call_1", name: "echo", arguments: { value: "hi" } }],
+      },
+      { text: "done" },
+    ]);
+
+    const result = await runAgent(
+      "go",
+      makeOptions(provider, [echoTool], {
+        permissions,
+        approver: {
+          async request(request) {
+            requests.push(request);
+            return { scope: "once" };
+          },
+        },
+      }),
+    );
+
+    expect(result.reason).toBe("completed");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.preview).toEqual({ kind: "tool", summary: "echo" });
+    const toolPart = result.messages.find((message) => message.role === "tool")
+      ?.parts[0] as { content: string; isError: boolean } | undefined;
+    expect(toolPart).toMatchObject({ content: "echo:hi", isError: false });
   });
 });

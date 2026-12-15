@@ -770,4 +770,94 @@ describe("runAgent approval pipeline", () => {
       { content: "done", status: "completed" },
     ]);
   });
+
+  it("writes exactly the prepared content when the preview is truncated", async () => {
+    const content = `${"a".repeat(500)}\n`;
+    const requests: ApprovalRequest[] = [];
+    const provider = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_1",
+            name: "write_file",
+            arguments: { path: "long.txt", content },
+          },
+        ],
+      },
+      { text: "done" },
+    ]);
+
+    await runAgent("write", {
+      provider,
+      model: "test-model",
+      tools: [writeFileTool],
+      permissions: createPermissionPolicy("ask"),
+      workspaceRoot: workspace,
+      approver: {
+        async request(request) {
+          requests.push(request);
+          return { scope: "once" };
+        },
+      },
+    });
+
+    expect(requests).toHaveLength(1);
+    const preview = requests[0]?.preview as { contentPreview?: string };
+    expect(preview.contentPreview?.length).toBeLessThan(content.length);
+    await expect(
+      readFile(path.join(workspace, "long.txt"), "utf8"),
+    ).resolves.toBe(content);
+  });
+
+  it("reports preparation failures before approval and checkpoint", async () => {
+    let requests = 0;
+    let checkpoints = 0;
+    const provider = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_1",
+            name: "write_file",
+            arguments: { path: "binary.bin", content: "a\u0000b" },
+          },
+        ],
+      },
+      { text: "done" },
+    ]);
+
+    const result = await runAgent("write", {
+      provider,
+      model: "test-model",
+      tools: [writeFileTool],
+      permissions: createPermissionPolicy("ask"),
+      workspaceRoot: workspace,
+      approver: {
+        async request() {
+          requests += 1;
+          return { scope: "once" };
+        },
+      },
+      checkpoint: {
+        async createCheckpoint() {
+          checkpoints += 1;
+          return {
+            checkpointId: "cp_test",
+            complete: true,
+            fileCount: 0,
+            bytes: 0,
+          };
+        },
+      },
+    });
+
+    expect(requests).toBe(0);
+    expect(checkpoints).toBe(0);
+    const toolPart = result.messages.find((message) => message.role === "tool")
+      ?.parts[0] as { content: string; isError: boolean } | undefined;
+    expect(toolPart?.isError).toBe(true);
+    expect(toolPart?.content).toMatch(/binary/i);
+    await expect(
+      readFile(path.join(workspace, "binary.bin")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
 });
