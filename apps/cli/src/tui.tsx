@@ -140,7 +140,7 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
   const pendingWrites = useRef<Promise<void>[]>([]);
   const sessionContext = useRef<SessionContext>({
     messages: initialMessages,
-    system: runtime.system,
+    system: runtime.initialSystem ?? runtime.system,
   });
   const runDone = useRef<Promise<void> | null>(null);
 

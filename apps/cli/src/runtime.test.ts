@@ -13,7 +13,7 @@ import {
   SessionStore,
 } from "@mini-agent/core";
 import { FakeProvider } from "@mini-agent/providers";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadRuntime, type Runtime, runWithRuntime } from "./runtime.js";
 
 const config: MiniAgentConfig = {
@@ -432,5 +432,67 @@ describe("loadRuntime with resume", () => {
       expect(forced.sessionStore?.id).toBe(store.id);
       expect(forced.warnings.join("\n")).toMatch(/mismatch/i);
     });
+  });
+
+  it("resumes the compacted context without calling the compact model", async () => {
+    await configureWorkspace(profile.model);
+    const store = await createStore();
+    const keptPrompt = textMessage("user", "kept prompt");
+    const keptAnswer = textMessage("assistant", "kept answer");
+    const kept = [keptPrompt, keptAnswer];
+    await store.recordMessage(textMessage("user", "old prompt"));
+    await store.recordMessage(keptPrompt);
+    await store.recordMessage(keptAnswer);
+    await store.recordCompaction({
+      summary: {
+        goal: "finish the feature",
+        decisions: ["stay additive"],
+        files: ["packages/core/src/loop.ts"],
+        pending: ["tests"],
+        errors: [],
+      },
+      coveredCount: 3,
+      keptMessages: kept,
+    });
+    await store.recordMessage(textMessage("user", "after prompt"));
+
+    const compactSpy = vi.spyOn(Compaction.prototype, "compact");
+
+    try {
+      await withTestKey(async () => {
+        const runtime = await loadRuntime({
+          cwd: workspace,
+          persistSession: true,
+          resume: store.id,
+        });
+
+        expect(compactSpy).not.toHaveBeenCalled();
+        expect(runtime.initialMessages).toEqual([
+          ...kept,
+          textMessage("user", "after prompt"),
+        ]);
+        expect(runtime.initialSystem).toContain("## Compaction summary");
+        expect(runtime.initialSystem).toContain("finish the feature");
+        expect(runtime.initialSystem ?? "").toContain(runtime.system);
+
+        const provider = new FakeProvider([{ text: "next answer" }]);
+        runtime.provider = provider;
+
+        await runWithRuntime(runtime, "next prompt", {
+          signal: new AbortController().signal,
+          initialMessages: runtime.initialMessages,
+        });
+
+        expect(provider.requests[0]?.system).toContain("## Compaction summary");
+        expect(provider.requests[0]?.messages).toEqual([
+          ...kept,
+          textMessage("user", "after prompt"),
+          textMessage("user", "next prompt"),
+        ]);
+        expect(provider.requests).toHaveLength(1);
+      });
+    } finally {
+      compactSpy.mockRestore();
+    }
   });
 });
