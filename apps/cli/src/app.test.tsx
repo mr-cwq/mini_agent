@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -245,7 +245,12 @@ describe("App slash commands", () => {
       keepMessages: 2,
     });
     const store = await createStore();
-    const config = makeConfig();
+    const config = makeConfig({
+      models: {
+        main: mainProfile,
+        cheap: { ...cheapProfile, contextWindow: 2_000 },
+      },
+    });
     const runtime = {
       ...(await createRuntime({
         provider: initialProvider,
@@ -271,7 +276,9 @@ describe("App slash commands", () => {
     expect(runtime.profile.model).toBe("cheap-model");
     expect(runtime.provider).toBe(nextProvider);
     expect(runtime.subagentProvider).toBe(subagentProvider);
-    expect(runtime.compaction).toBe(compaction);
+    expect(runtime.compaction).not.toBe(compaction);
+    expect(runtime.compaction?.contextWindow).toBe(2_000);
+    expect(runtime.compaction?.keepMessages).toBe(2);
     await waitForFrame(instance, "cheap · plan");
 
     await submitInput(instance, "/model");
@@ -315,6 +322,7 @@ describe("App slash commands", () => {
     expect(runtime.system).toContain("Permission mode: auto");
     expect(runtime.system).toContain("## Compaction summary");
     expect(runtime.system).toContain("Goal: keep me");
+    expect(runtime.initialSystem).toBe(runtime.system);
     await waitForFrame(instance, "main · auto");
 
     await submitInput(instance, "/permissions nope");
@@ -485,6 +493,76 @@ describe("App slash commands", () => {
     await submitInput(instance, "/compact");
     await waitForOutput(instance, "compact failed:");
     await waitForOutput(instance, "summary exploded");
+    instance.unmount();
+  });
+
+  it("ignores a prompt while another command is still running", async () => {
+    const summary = {
+      goal: "finish",
+      decisions: [],
+      files: [],
+      pending: [],
+      errors: [],
+    };
+    const compactProvider = new FakeProvider([
+      { text: JSON.stringify(summary), delayMs: 200 },
+    ]);
+    const compaction = new Compaction({
+      provider: compactProvider,
+      model: "compact-model",
+      keepMessages: 1,
+    });
+    const provider = new FakeProvider([{ text: "should not run" }]);
+    const runtime = await createRuntime({
+      provider,
+      sessionStore: await createStore(),
+      compaction,
+      initialMessages: Array.from({ length: 3 }, (_, index) =>
+        textMessage("user", `message ${index}`),
+      ),
+    });
+    const instance = render(<App runtime={runtime} />);
+    await delay(10);
+
+    await submitInput(instance, "/compact");
+    await submitInput(instance, "go");
+    await waitForOutput(instance, "compact: summarized");
+    await delay(25);
+
+    expect(provider.requests).toHaveLength(0);
+    expect(output(instance)).not.toContain("should not run");
+    instance.unmount();
+  });
+
+  it("resumes a session from a path containing spaces", async () => {
+    const currentStore = await createStore();
+    const target = await createStore();
+    await target.recordMessage(textMessage("user", "prior prompt"));
+
+    const spacedDirectory = path.join(workspace, "my sessions");
+    await mkdir(spacedDirectory, { recursive: true });
+    const spacedPath = path.join(spacedDirectory, "prior.jsonl");
+    await writeFile(spacedPath, await readFile(target.path, "utf8"));
+
+    const provider = new FakeProvider([{ text: "continued answer" }]);
+    const runtime = await createRuntime({
+      provider,
+      sessionStore: currentStore,
+    });
+    const instance = render(<App runtime={runtime} />);
+    await delay(10);
+
+    await submitInput(instance, "/resume my sessions/prior.jsonl");
+    await waitForOutput(instance, "resumed session");
+
+    expect(runtime.sessionStore?.path).toBe(spacedPath);
+
+    await submitInput(instance, "continue");
+    await waitForOutput(instance, "continued answer");
+    expect(provider.requests[0]?.messages).toEqual([
+      textMessage("user", "prior prompt"),
+      textMessage("user", "continue"),
+    ]);
     instance.unmount();
   });
 });

@@ -3,8 +3,8 @@
 - Status: accepted
 - Date: 2026-12-14
 - Implementation: session continuity (#12), resume (#14), compaction core
-  (#15), and resume reconstruction from a compaction event (#16) ship. Slash
-  commands are #21.
+  (#15), resume reconstruction from a compaction event (#16), and the TUI slash
+  commands (#21) ship.
 
 ## Context
 
@@ -23,7 +23,10 @@ decisions that are expensive to change after sessions exist.
   run. Resuming appends to the same file rather than forking a new session.
 - `--resume <session-id|path>` loads the prior messages, validates the workspace
   and model profile, and refuses on mismatch unless `--force`. The TUI's
-  `/resume` loads a session as the current conversation.
+  `/resume` loads a session as the current context and rebinds the recorder.
+- The TUI's `/compact` records the same compaction event as an automatic
+  compaction. `/model` switches the orchestrator profile and its context window
+  for later runs while leaving the compact and subagent roles unchanged.
 - Compaction triggers at 80% of the model profile's `contextWindow`
   (configurable, default 128k when unspecified). It uses the `compact` model
   role to produce a summary with goal, settled decisions, relevant files,

@@ -9,6 +9,7 @@ import {
   buildSystemPrompt,
   composeCompactedSystem,
   createPermissionPolicy,
+  DEFAULT_CONTEXT_WINDOW,
   describeApprovalPreview,
   emptyUsage,
   errorMessage,
@@ -20,6 +21,7 @@ import {
   type PermissionMode,
   resolveModelProfile,
   SessionStore,
+  splitCompactedSystem,
   type TodoItem,
   type Usage,
 } from "@mini-agent/core";
@@ -38,6 +40,7 @@ import {
   parseSlashCommand,
   SLASH_HELP,
   type SlashCommand,
+  unquoteArgument,
 } from "./slash.js";
 
 export interface TranscriptEntry {
@@ -60,27 +63,18 @@ export function sessionContextAfterRun(
     : previous;
 }
 
-const COMPACTION_SUMMARY_MARKER = "## Compaction summary";
-
 /**
  * Rebuilds the prompt for a new permission mode while keeping any compaction
- * summary that the active conversation already carries.
+ * summary that the active session context already carries.
  */
 export function replaceSystemPromptBase(
   activeSystem: string | undefined,
   nextBase: string,
 ): string {
-  if (activeSystem === undefined) {
-    return nextBase;
-  }
-
-  const index = activeSystem.indexOf(COMPACTION_SUMMARY_MARKER);
-  if (index < 0) {
-    return nextBase;
-  }
-
-  const summary = activeSystem.slice(index).trim();
-  return [nextBase, summary].filter((section) => section !== "").join("\n\n");
+  const { summary } = splitCompactedSystem(activeSystem);
+  return summary === undefined
+    ? nextBase
+    : [nextBase, summary].filter((section) => section !== "").join("\n\n");
 }
 
 export function transcriptEntriesFromMessages(
@@ -196,6 +190,7 @@ export function App({
   >(null);
   const abortRef = useRef<AbortController | null>(null);
   const runningRef = useRef(false);
+  const commandBusyRef = useRef(false);
   const exitingRef = useRef(false);
   const pendingWrites = useRef<Promise<void>[]>([]);
   const sessionContext = useRef<SessionContext>({
@@ -318,9 +313,15 @@ export function App({
         try {
           const resolved = resolveModelProfile(runtime.config, requested);
           const provider = createProvider(resolved.profile);
+          const nextCompaction = runtime.compaction?.withContextWindow(
+            resolved.profile.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+          );
           runtime.profileName = resolved.profileName;
           runtime.profile = resolved.profile;
           runtime.provider = provider;
+          if (nextCompaction) {
+            runtime.compaction = nextCompaction;
+          }
           setProfileName(resolved.profileName);
           setActiveProfile(resolved.profile);
           append(
@@ -364,6 +365,7 @@ export function App({
           runtime.permissions = createPermissionPolicy({ mode: nextMode });
           runtime.config.permissions = nextMode;
           runtime.system = nextSystem;
+          runtime.initialSystem = nextSystem;
           sessionContext.current = {
             ...sessionContext.current,
             system: nextSystem,
@@ -376,7 +378,8 @@ export function App({
         return;
       }
       case "resume": {
-        if (command.args.length === 0) {
+        const reference = unquoteArgument(command.argument);
+        if (reference === "") {
           try {
             const sessions = await listRecentSessions(
               runtime.sessionDirectory,
@@ -389,7 +392,6 @@ export function App({
           return;
         }
 
-        const reference = command.args[0] ?? "";
         try {
           const loaded = await SessionStore.load(
             runtime.sessionDirectory,
@@ -410,6 +412,7 @@ export function App({
             messages: loaded.messages,
             system: nextSystem,
           };
+          runtime.initialSystem = nextSystem;
           runtime.sessionStore = loaded.store;
           nextId.current = nextEntries.length + 1;
           setEntries(nextEntries);
@@ -451,10 +454,15 @@ export function App({
             coveredCount: result.coveredCount,
             keptMessages: result.keptMessages,
           });
+          const nextSystem = composeCompactedSystem(
+            runtime.system,
+            result.summary,
+          );
           sessionContext.current = {
             messages: result.keptMessages,
-            system: composeCompactedSystem(runtime.system, result.summary),
+            system: nextSystem,
           };
+          runtime.initialSystem = nextSystem;
           setUsage((previous) => addUsage(previous, result.usage));
           setStatus("ready");
           append(
@@ -505,7 +513,7 @@ export function App({
 
   const submit = async (): Promise<void> => {
     const prompt = input.trim();
-    if (prompt === "" || runningRef.current) {
+    if (prompt === "" || runningRef.current || commandBusyRef.current) {
       return;
     }
 
@@ -515,7 +523,12 @@ export function App({
 
     const command = parseSlashCommand(prompt);
     if (command) {
-      await executeCommand(command);
+      commandBusyRef.current = true;
+      try {
+        await executeCommand(command);
+      } finally {
+        commandBusyRef.current = false;
+      }
       return;
     }
 

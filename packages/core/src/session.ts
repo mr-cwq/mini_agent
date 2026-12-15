@@ -39,7 +39,8 @@ export interface LoadedSession {
 
 export interface SessionSummary {
   id: string;
-  createdAt: string;
+  /** Missing when the session file has no timestamp and its mtime is unreadable. */
+  createdAt?: string;
   path: string;
   model?: string;
   profile?: string;
@@ -69,7 +70,9 @@ export async function listRecentSessions(
   }
 
   summaries.sort((left, right) => {
-    const byCreatedAt = right.createdAt.localeCompare(left.createdAt);
+    const byCreatedAt = (right.createdAt ?? "").localeCompare(
+      left.createdAt ?? "",
+    );
     return byCreatedAt === 0
       ? right.path.localeCompare(left.path)
       : byCreatedAt;
@@ -481,7 +484,7 @@ async function readSessionSummary(
 
   return {
     id,
-    createdAt,
+    ...(createdAt === "" ? {} : { createdAt }),
     path: filePath,
     messageCount,
     runCount,

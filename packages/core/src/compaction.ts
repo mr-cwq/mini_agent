@@ -10,9 +10,6 @@ export const DEFAULT_KEEP_MESSAGES = 6;
 export const COMPACTION_PROMPT_VERSION = "1";
 
 const COMPACTION_SUMMARY_HEADING = "## Compaction summary";
-const COMPACTION_SUMMARY_PATTERN = new RegExp(
-  `\\n*${COMPACTION_SUMMARY_HEADING}[\\s\\S]*$`,
-);
 
 export const compactionSummarySchema = z.object({
   goal: z.string(),
@@ -92,6 +89,29 @@ export function keepBoundary(
   return boundary;
 }
 
+export interface CompactedSystemParts {
+  base: string;
+  summary?: string;
+}
+
+/**
+ * Splits a system prompt into its base and any compaction summary section.
+ */
+export function splitCompactedSystem(
+  system: string | undefined,
+): CompactedSystemParts {
+  const value = system ?? "";
+  const index = value.indexOf(COMPACTION_SUMMARY_HEADING);
+  if (index < 0) {
+    return { base: value.trim() };
+  }
+
+  return {
+    base: value.slice(0, index).trim(),
+    summary: value.slice(index).trim(),
+  };
+}
+
 /**
  * Replaces any previous compaction section with the latest summary while
  * preserving the base system prompt.
@@ -109,9 +129,7 @@ export function composeCompactedSystem(
     ...listSection("Errors", summary.errors),
   ];
 
-  const base = (baseSystem ?? "")
-    .replace(COMPACTION_SUMMARY_PATTERN, "")
-    .trim();
+  const base = splitCompactedSystem(baseSystem).base;
 
   return [base, lines.join("\n")]
     .filter((section) => section !== "")
@@ -129,6 +147,14 @@ export class Compaction {
     this.contextWindow = options.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
     this.threshold = options.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
     this.keepMessages = options.keepMessages ?? DEFAULT_KEEP_MESSAGES;
+  }
+
+  /**
+   * Returns an equivalent compaction configuration for a different context
+   * window, leaving the summary model and other tuning unchanged.
+   */
+  withContextWindow(contextWindow: number): Compaction {
+    return new Compaction({ ...this.options, contextWindow });
   }
 
   shouldCompact(context: CompactionContext): boolean {

@@ -6,6 +6,7 @@ import {
   formatRecentSessions,
   parseSlashCommand,
   SLASH_HELP,
+  unquoteArgument,
 } from "./slash.js";
 
 describe("parseSlashCommand", () => {
@@ -19,11 +20,13 @@ describe("parseSlashCommand", () => {
     expect(parseSlashCommand("/help")).toEqual({
       name: "help",
       args: [],
+      argument: "",
       raw: "/help",
     });
     expect(parseSlashCommand("  /model cheap extra  ")).toEqual({
       name: "model",
       args: ["cheap", "extra"],
+      argument: "cheap extra",
       raw: "/model cheap extra",
     });
     expect(parseSlashCommand("/permissions\tplan")).toMatchObject({
@@ -44,14 +47,33 @@ describe("parseSlashCommand", () => {
       name: "unknown",
       command: "wat",
       args: ["now"],
+      argument: "now",
       raw: "/wat now",
     });
     expect(parseSlashCommand("/")).toEqual({
       name: "unknown",
       command: "",
       args: [],
+      argument: "",
       raw: "/",
     });
+  });
+
+  it("preserves interior spaces for path arguments", () => {
+    expect(parseSlashCommand("/resume my sessions/prior.jsonl")).toMatchObject({
+      name: "resume",
+      args: ["my", "sessions/prior.jsonl"],
+      argument: "my sessions/prior.jsonl",
+    });
+    expect(
+      parseSlashCommand('/resume "my sessions/prior.jsonl"'),
+    ).toMatchObject({ argument: '"my sessions/prior.jsonl"' });
+    expect(unquoteArgument('"my sessions/prior.jsonl"')).toBe(
+      "my sessions/prior.jsonl",
+    );
+    expect(unquoteArgument("'a b'")).toBe("a b");
+    expect(unquoteArgument("plain")).toBe("plain");
+    expect(unquoteArgument('"')).toBe('"');
   });
 });
 

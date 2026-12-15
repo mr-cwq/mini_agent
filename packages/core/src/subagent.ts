@@ -6,6 +6,10 @@ import { ensurePrivateDirectory } from "./private-dir.js";
 import { loadPrompt } from "./prompts.js";
 import type { Message, Usage } from "./types.js";
 
+/**
+ * Subagent types available through the task tool. `implementer` is documented
+ * but not wired yet.
+ */
 export const SUBAGENT_TYPES = ["explore", "reviewer", "planner"] as const;
 
 export type SubagentType = (typeof SUBAGENT_TYPES)[number];

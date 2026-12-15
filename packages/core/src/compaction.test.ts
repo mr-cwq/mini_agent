@@ -9,6 +9,7 @@ import {
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_KEEP_MESSAGES,
   keepBoundary,
+  splitCompactedSystem,
 } from "./compaction.js";
 import { CompactionError } from "./errors.js";
 import type { Message } from "./types.js";
@@ -58,6 +59,18 @@ describe("Compaction", () => {
     expect(DEFAULT_COMPACTION_THRESHOLD).toBe(0.8);
     expect(compaction.keepMessages).toBe(DEFAULT_KEEP_MESSAGES);
     expect(DEFAULT_KEEP_MESSAGES).toBe(6);
+  });
+
+  it("derives a copy for a new context window and keeps the other tuning", () => {
+    const compaction = makeCompaction(new FakeProvider([]));
+
+    const next = compaction.withContextWindow(2_000);
+
+    expect(next).not.toBe(compaction);
+    expect(next.contextWindow).toBe(2_000);
+    expect(next.threshold).toBe(compaction.threshold);
+    expect(next.keepMessages).toBe(compaction.keepMessages);
+    expect(compaction.contextWindow).toBe(1_000);
   });
 
   it("triggers from the latest provider input-token usage", () => {
@@ -289,5 +302,19 @@ describe("Compaction", () => {
     expect(composed).toContain("base instructions");
     expect(composed).toContain("continue from the compacted context");
     expect(composed).not.toContain("finish the feature");
+  });
+
+  it("splits the base prompt from an existing compaction summary", () => {
+    expect(splitCompactedSystem("base instructions")).toEqual({
+      base: "base instructions",
+    });
+    expect(splitCompactedSystem(undefined)).toEqual({ base: "" });
+
+    const composed = composeCompactedSystem("base instructions", summary);
+    const split = splitCompactedSystem(composed);
+
+    expect(split.base).toBe("base instructions");
+    expect(split.summary).toContain("## Compaction summary");
+    expect(split.summary).toContain(summary.goal);
   });
 });

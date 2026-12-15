@@ -714,4 +714,18 @@ describe("listRecentSessions", () => {
     const missing = path.join(workspace, "missing-sessions");
     expect(await listRecentSessions(missing, 10)).toEqual([]);
   });
+
+  it("falls back to the file mtime when a session has no timestamp", async () => {
+    await writeSession("no-timestamp.jsonl", [
+      { type: "session_start", id: "no-timestamp-id" },
+      { type: "message", message: textMessage("user", "hello") },
+    ]);
+
+    const [summary] = await listRecentSessions(sessions, 10);
+
+    expect(summary?.id).toBe("no-timestamp-id");
+    expect(summary?.createdAt).toBeDefined();
+    expect(Number.isNaN(Date.parse(summary?.createdAt ?? ""))).toBe(false);
+    expect(summary?.messageCount).toBe(1);
+  });
 });
