@@ -2,9 +2,9 @@
 
 - Status: accepted
 - Date: 2026-12-14
-- Implementation: the task contract and `explore` ship in #17. Per-delegation
-  budgets, cancellation, failure envelopes, and the missing-result reminder are
-  #18; other subagent types are #19.
+- Implementation: the task contract, `explore`, budgets, cancellation, failure
+  envelopes, and the missing-result reminder ship in #17 and #18. Other subagent
+  types are #19.
 
 ## Context
 

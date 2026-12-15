@@ -2,8 +2,8 @@
 
 - Status: accepted
 - Date: 2026-12-14
-- Implementation: session continuity (#12), resume (#14), and compaction core
-  (#15) ship first. Resume reconstruction from a compaction event is #16; slash
+- Implementation: session continuity (#12), resume (#14), compaction core
+  (#15), and resume reconstruction from a compaction event (#16) ship. Slash
   commands are #21.
 
 ## Context
