@@ -20,3 +20,4 @@ export * from "./types.js";
 export * from "./usage.js";
 export * from "./workspace-ignore.js";
 export * from "./workspace-path.js";
+export * from "./workspace-walker.js";

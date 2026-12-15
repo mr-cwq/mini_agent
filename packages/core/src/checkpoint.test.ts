@@ -215,6 +215,43 @@ describe("CheckpointManager", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "does not snapshot or restore through symlinks",
+    async () => {
+      await mkdir(path.join(workspace, "node_modules"));
+      await writeFile(path.join(workspace, "node_modules", "data.txt"), "one");
+      await writeFile(path.join(workspace, "tracked.txt"), "one");
+      await symlink(
+        path.join(workspace, "node_modules", "data.txt"),
+        path.join(workspace, "link.txt"),
+        "file",
+      );
+      await symlink(
+        path.join(workspace, "node_modules"),
+        path.join(workspace, "link-dir"),
+        "dir",
+      );
+
+      const manager = checkpointManager();
+      const snapshot = await manager.createCheckpoint();
+      expect(snapshot.complete).toBe(true);
+
+      await writeFile(path.join(workspace, "tracked.txt"), "two");
+      await writeFile(path.join(workspace, "node_modules", "data.txt"), "two");
+
+      await manager.restore(snapshot.checkpointId as string);
+
+      await expect(
+        readFile(path.join(workspace, "tracked.txt"), "utf8"),
+      ).resolves.toBe("one");
+      // The link target is outside the snapshot's tracked paths, so restore
+      // leaves it alone rather than dereferencing the link.
+      await expect(
+        readFile(path.join(workspace, "node_modules", "data.txt"), "utf8"),
+      ).resolves.toBe("two");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "refuses to restore through a symlink that escapes the workspace",
     async () => {
       await mkdir(path.join(workspace, "sub"));

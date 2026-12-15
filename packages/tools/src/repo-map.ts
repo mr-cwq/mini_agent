@@ -1,15 +1,14 @@
-import type { Dirent, Stats } from "node:fs";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import type { Stats } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import {
   ensurePrivateDirectory,
-  FIXED_WORKSPACE_IGNORES,
   type ReadOnlyTool,
+  walkWorkspace,
 } from "@mini-agent/core";
-import ignore from "ignore";
 import { z } from "zod";
 import { writeTextAtomically } from "./atomic-write.js";
-import { isInsideWorkspace, resolveInsideWorkspace } from "./safe-path.js";
+import { resolveInsideWorkspace } from "./safe-path.js";
 
 const schema = z.object({
   refresh: z
@@ -55,11 +54,6 @@ interface TreeNode {
   name: string;
   directory: boolean;
   children: Map<string, TreeNode>;
-}
-
-interface IgnoreMatchers {
-  fixed: ReturnType<typeof ignore>;
-  user: ReturnType<typeof ignore>;
 }
 
 export const repoMapTool: ReadOnlyTool = {
@@ -119,107 +113,43 @@ async function buildRepoMap(
   workspaceRoot: string,
   signal: AbortSignal,
 ): Promise<string> {
-  const matchers = await buildIgnoreMatchers(workspaceRoot);
   const entries: RepoEntry[] = [];
   const symbols = new Map<string, string[]>();
-  let fileCount = 0;
-  let stopped = false;
 
-  const stopWalking = (): void => {
-    stopped = true;
-  };
+  const result = await walkWorkspace(
+    {
+      workspaceRoot,
+      signal,
+      maxEntries: MAX_ENTRIES,
+      maxFiles: MAX_FILES,
+      ignoreReadErrors: true,
+    },
+    {
+      onDirectory(entry) {
+        entries.push({ path: entry.relativePath, directory: true });
+      },
+      async onFile(entry) {
+        entries.push({ path: entry.relativePath, directory: false });
 
-  const walk = async (
-    absoluteDirectory: string,
-    relativeDirectory: string,
-  ): Promise<void> => {
-    if (stopped) {
-      return;
-    }
-    signal.throwIfAborted();
-
-    let directoryEntries: Dirent[];
-    try {
-      directoryEntries = await readdir(absoluteDirectory, {
-        withFileTypes: true,
-      });
-    } catch {
-      return;
-    }
-
-    directoryEntries.sort((left, right) => left.name.localeCompare(right.name));
-
-    for (const entry of directoryEntries) {
-      if (stopped) {
-        return;
-      }
-      signal.throwIfAborted();
-
-      const relativePath =
-        relativeDirectory === ""
-          ? entry.name
-          : `${relativeDirectory}/${entry.name}`;
-      const isDirectory = entry.isDirectory() && !entry.isSymbolicLink();
-
-      if (isIgnored(matchers, relativePath, isDirectory)) {
-        continue;
-      }
-
-      if (entries.length >= MAX_ENTRIES) {
-        stopWalking();
-        return;
-      }
-
-      const absolutePath = path.join(absoluteDirectory, entry.name);
-
-      if (isDirectory) {
-        let resolved: string;
-        try {
-          resolved = await realpath(absolutePath);
-        } catch {
-          continue;
+        if (isTsJs(entry.relativePath)) {
+          const exported = await extractExportedSymbols(entry.absolutePath);
+          if (exported.length > 0) {
+            symbols.set(entry.relativePath, exported);
+          }
         }
-        if (!isInsideWorkspace(workspaceRoot, resolved)) {
-          continue;
-        }
-
-        entries.push({ path: relativePath, directory: true });
-        await walk(absolutePath, relativePath);
-        continue;
-      }
-
-      if (!entry.isFile() || entry.isSymbolicLink()) {
-        continue;
-      }
-
-      if (fileCount >= MAX_FILES) {
-        stopWalking();
-        return;
-      }
-      fileCount += 1;
-
-      entries.push({ path: relativePath, directory: false });
-
-      if (isTsJs(relativePath)) {
-        const exported = await extractExportedSymbols(absolutePath);
-        if (exported.length > 0) {
-          symbols.set(relativePath, exported);
-        }
-      }
-    }
-  };
-
-  await walk(workspaceRoot, "");
+      },
+    },
+  );
 
   const tree = renderTree(entries);
   const symbolLines = [...symbols.entries()].map(
     ([filePath, names]) => `${filePath}: ${names.join(", ")}`,
   );
   const header = [
-    `Repo map: ${fileCount} files, ${symbols.size} with exported symbols`,
+    `Repo map: ${result.files} files, ${symbols.size} with exported symbols`,
     `Generated: ${new Date().toISOString()}`,
   ];
-  if (stopped) {
+  if (result.stopped) {
     header.push(
       `Scan stopped at ${entries.length} entries; refresh after narrowing the workspace.`,
     );
@@ -231,36 +161,6 @@ async function buildRepoMap(
   }
 
   return truncateOutput(lines.join("\n"));
-}
-
-async function buildIgnoreMatchers(
-  workspaceRoot: string,
-): Promise<IgnoreMatchers> {
-  const fixed = ignore().add([...FIXED_WORKSPACE_IGNORES]);
-  const user = ignore();
-
-  try {
-    const gitignore = await readFile(
-      path.join(workspaceRoot, ".gitignore"),
-      "utf8",
-    );
-    user.add(gitignore);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw error;
-    }
-  }
-
-  return { fixed, user };
-}
-
-function isIgnored(
-  matchers: IgnoreMatchers,
-  relativePath: string,
-  isDirectory: boolean,
-): boolean {
-  const candidate = isDirectory ? `${relativePath}/` : relativePath;
-  return matchers.fixed.ignores(candidate) || matchers.user.ignores(candidate);
 }
 
 function isTsJs(filePath: string): boolean {
