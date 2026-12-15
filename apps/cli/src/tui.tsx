@@ -6,19 +6,39 @@ import {
   type Approver,
   acquireRunLock,
   addUsage,
+  buildSystemPrompt,
+  composeCompactedSystem,
+  createPermissionPolicy,
   describeApprovalPreview,
   emptyUsage,
   errorMessage,
+  keepBoundary,
+  type LLMProvider,
+  listRecentSessions,
   type Message,
   type ModelProfile,
   type PermissionMode,
+  resolveModelProfile,
+  SessionStore,
   type TodoItem,
   type Usage,
 } from "@mini-agent/core";
 import { Box, render, Static, Text, useApp, useInput } from "ink";
 import type React from "react";
 import { useRef, useState } from "react";
-import { type Runtime, runWithRuntime } from "./runtime.js";
+import {
+  createProviderForProfile,
+  type Runtime,
+  runWithRuntime,
+} from "./runtime.js";
+import {
+  formatModelProfiles,
+  formatPermissionMode,
+  formatRecentSessions,
+  parseSlashCommand,
+  SLASH_HELP,
+  type SlashCommand,
+} from "./slash.js";
 
 export interface TranscriptEntry {
   id: number;
@@ -38,6 +58,29 @@ export function sessionContextAfterRun(
   return result.reason === "completed"
     ? { messages: result.messages, system: result.system ?? previous.system }
     : previous;
+}
+
+const COMPACTION_SUMMARY_MARKER = "## Compaction summary";
+
+/**
+ * Rebuilds the prompt for a new permission mode while keeping any compaction
+ * summary that the active conversation already carries.
+ */
+export function replaceSystemPromptBase(
+  activeSystem: string | undefined,
+  nextBase: string,
+): string {
+  if (activeSystem === undefined) {
+    return nextBase;
+  }
+
+  const index = activeSystem.indexOf(COMPACTION_SUMMARY_MARKER);
+  if (index < 0) {
+    return nextBase;
+  }
+
+  const summary = activeSystem.slice(index).trim();
+  return [nextBase, summary].filter((section) => section !== "").join("\n\n");
 }
 
 export function transcriptEntriesFromMessages(
@@ -115,7 +158,16 @@ export function approvalDecisionForKey(
   }
 }
 
-function App({ runtime }: { runtime: Runtime }): React.ReactElement {
+export interface AppProps {
+  runtime: Runtime;
+  /** Test seam for `/model`; defaults to building a real provider. */
+  createProvider?: (profile: ModelProfile) => LLMProvider;
+}
+
+export function App({
+  runtime,
+  createProvider = createProviderForProfile,
+}: AppProps): React.ReactElement {
   const { exit } = useApp();
   const initialMessages = runtime.initialMessages ?? [];
   const [entries, setEntries] = useState<TranscriptEntry[]>(() =>
@@ -129,6 +181,14 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
   const [usage, setUsage] = useState<Usage>(emptyUsage);
   const [approval, setApproval] = useState<ApprovalRequest | null>(null);
   const [status, setStatus] = useState("ready");
+  const [profileName, setProfileName] = useState(runtime.profileName);
+  const [activeProfile, setActiveProfile] = useState<ModelProfile>(
+    runtime.profile,
+  );
+  const [mode, setMode] = useState<PermissionMode>(runtime.config.permissions);
+  const [sessionId, setSessionId] = useState<string | undefined>(
+    runtime.sessionStore?.id,
+  );
 
   const nextId = useRef(entries.length + 1);
   const approvalResolver = useRef<
@@ -231,6 +291,185 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
     }
   };
 
+  const executeCommand = async (command: SlashCommand): Promise<void> => {
+    switch (command.name) {
+      case "help": {
+        append("system", SLASH_HELP);
+        return;
+      }
+      case "unknown": {
+        const label = command.command === "" ? "/" : `/${command.command}`;
+        append("system", `Unknown command ${label}.\n${SLASH_HELP}`);
+        return;
+      }
+      case "model": {
+        if (command.args.length === 0) {
+          append(
+            "system",
+            formatModelProfiles(
+              Object.keys(runtime.config.models),
+              profileName,
+            ),
+          );
+          return;
+        }
+
+        const requested = command.args[0] ?? "";
+        try {
+          const resolved = resolveModelProfile(runtime.config, requested);
+          const provider = createProvider(resolved.profile);
+          runtime.profileName = resolved.profileName;
+          runtime.profile = resolved.profile;
+          runtime.provider = provider;
+          setProfileName(resolved.profileName);
+          setActiveProfile(resolved.profile);
+          append(
+            "system",
+            `model: ${resolved.profileName} (${resolved.profile.model}).`,
+          );
+        } catch (error) {
+          append("system", `model: ${errorMessage(error)}`);
+        }
+        return;
+      }
+      case "permissions": {
+        if (command.args.length === 0) {
+          append("system", formatPermissionMode(mode));
+          return;
+        }
+
+        const requested = (command.args[0] ?? "").toLowerCase();
+        if (
+          requested !== "plan" &&
+          requested !== "ask" &&
+          requested !== "auto"
+        ) {
+          append(
+            "system",
+            `permissions: unknown mode "${command.args[0] ?? ""}". ${formatPermissionMode(mode)}`,
+          );
+          return;
+        }
+
+        try {
+          const nextMode: PermissionMode = requested;
+          const baseSystem = await buildSystemPrompt({
+            workspaceRoot: runtime.cwd,
+            permissionMode: nextMode,
+          });
+          const nextSystem = replaceSystemPromptBase(
+            sessionContext.current.system,
+            baseSystem,
+          );
+          runtime.permissions = createPermissionPolicy({ mode: nextMode });
+          runtime.config.permissions = nextMode;
+          runtime.system = nextSystem;
+          sessionContext.current = {
+            ...sessionContext.current,
+            system: nextSystem,
+          };
+          setMode(nextMode);
+          append("system", `permissions: ${nextMode}.`);
+        } catch (error) {
+          append("system", `permissions: ${errorMessage(error)}`);
+        }
+        return;
+      }
+      case "resume": {
+        if (command.args.length === 0) {
+          try {
+            const sessions = await listRecentSessions(
+              runtime.sessionDirectory,
+              10,
+            );
+            append("system", formatRecentSessions(sessions));
+          } catch (error) {
+            append("system", `resume: ${errorMessage(error)}`);
+          }
+          return;
+        }
+
+        const reference = command.args[0] ?? "";
+        try {
+          const loaded = await SessionStore.load(
+            runtime.sessionDirectory,
+            reference,
+            {
+              cwd: runtime.cwd,
+              workspaceRoot: runtime.cwd,
+              model: runtime.profile.model,
+              profile: runtime.profileName,
+            },
+          );
+          const nextSystem = loaded.compactionSummary
+            ? composeCompactedSystem(runtime.system, loaded.compactionSummary)
+            : runtime.system;
+          const nextEntries = transcriptEntriesFromMessages(loaded.messages);
+
+          sessionContext.current = {
+            messages: loaded.messages,
+            system: nextSystem,
+          };
+          runtime.sessionStore = loaded.store;
+          nextId.current = nextEntries.length + 1;
+          setEntries(nextEntries);
+          setSessionId(loaded.id);
+          setUsage(loaded.usage);
+          append(
+            "system",
+            `resumed session ${loaded.id.slice(0, 8)} (${loaded.messages.length} message(s)).`,
+          );
+          for (const warning of loaded.warnings) {
+            append("system", `resume warning: ${warning}`);
+          }
+        } catch (error) {
+          append("system", `resume: ${errorMessage(error)}`);
+        }
+        return;
+      }
+      case "compact": {
+        const compaction = runtime.compaction;
+        const messages = sessionContext.current.messages;
+        if (
+          !compaction ||
+          keepBoundary(messages, compaction.keepMessages) <= 0
+        ) {
+          append("system", "compact: nothing to compact.");
+          return;
+        }
+
+        setStatus("compacting");
+        const controller = new AbortController();
+        try {
+          const result = await compaction.compact({
+            messages,
+            system: sessionContext.current.system,
+            signal: controller.signal,
+          });
+          await runtime.sessionStore?.recordCompaction({
+            summary: result.summary,
+            coveredCount: result.coveredCount,
+            keptMessages: result.keptMessages,
+          });
+          sessionContext.current = {
+            messages: result.keptMessages,
+            system: composeCompactedSystem(runtime.system, result.summary),
+          };
+          setUsage((previous) => addUsage(previous, result.usage));
+          setStatus("ready");
+          append(
+            "system",
+            `compact: summarized ${result.coveredCount} message(s), kept ${result.keptMessages.length}; in ${result.usage.inputTokens} out ${result.usage.outputTokens} tokens.`,
+          );
+        } catch (error) {
+          setStatus("ready");
+          append("system", `compact failed: ${errorMessage(error)}`);
+        }
+        return;
+      }
+    }
+  };
+
   const resolveApproval = (decision: ApprovalDecision): void => {
     const resolver = approvalResolver.current;
     approvalResolver.current = null;
@@ -270,6 +509,16 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
       return;
     }
 
+    setInput("");
+    setHistory((previous) => [...previous, prompt]);
+    setHistoryIndex(null);
+
+    const command = parseSlashCommand(prompt);
+    if (command) {
+      await executeCommand(command);
+      return;
+    }
+
     let finishRun!: () => void;
     runDone.current = new Promise<void>((resolve) => {
       finishRun = resolve;
@@ -278,9 +527,6 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
     runningRef.current = true;
     setRunning(true);
     setStatus("running");
-    setInput("");
-    setHistory((previous) => [...previous, prompt]);
-    setHistoryIndex(null);
     setUsage(emptyUsage());
     append("user", prompt);
 
@@ -441,12 +687,12 @@ function App({ runtime }: { runtime: Runtime }): React.ReactElement {
         <Text color="gray">▌</Text>
       </Box>
       <StatusBar
-        profileName={runtime.profileName}
-        mode={runtime.config.permissions}
+        profileName={profileName}
+        mode={mode}
         usage={usage}
-        sessionId={runtime.sessionStore?.id}
+        sessionId={sessionId}
         status={status}
-        pricing={runtime.profile.pricing}
+        pricing={activeProfile.pricing}
       />
     </Box>
   );
