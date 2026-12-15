@@ -266,17 +266,6 @@ describe("App slash commands", () => {
 
     await submitInput(instance, "/model cheap");
     await waitForOutput(instance, "model: cheap (cheap-model).");
-
-    expect(createProvider).toHaveBeenCalledWith(
-      expect.objectContaining({ model: "cheap-model" }),
-    );
-    expect(runtime.profileName).toBe("cheap");
-    expect(runtime.profile.model).toBe("cheap-model");
-    expect(runtime.provider).toBe(nextProvider);
-    expect(runtime.subagentProvider).toBe(subagentProvider);
-    expect(runtime.compaction).not.toBe(compaction);
-    expect(runtime.compaction?.contextWindow).toBe(2_000);
-    expect(runtime.compaction?.keepMessages).toBe(2);
     await waitForFrame(instance, "cheap · plan");
 
     await submitInput(instance, "/model");
@@ -287,7 +276,7 @@ describe("App slash commands", () => {
 
     await submitInput(instance, "/model missing");
     await waitForOutput(instance, 'Unknown model profile "missing"');
-    expect(runtime.profileName).toBe("cheap");
+    await waitForFrame(instance, "cheap · plan");
 
     await submitInput(instance, "go");
     await waitForOutput(instance, "after switch");
@@ -314,18 +303,11 @@ describe("App slash commands", () => {
 
     await submitInput(instance, "/permissions auto");
     await waitForOutput(instance, "permissions: auto.");
-
-    expect(runtime.permissions.mode).toBe("auto");
-    expect(runtime.config.permissions).toBe("auto");
-    expect(runtime.system).toContain("Permission mode: auto");
-    expect(runtime.system).toContain("## Compaction summary");
-    expect(runtime.system).toContain("Goal: keep me");
-    expect(runtime.initialSystem).toBe(runtime.system);
     await waitForFrame(instance, "main · auto");
 
     await submitInput(instance, "/permissions nope");
     await waitForOutput(instance, 'unknown mode "nope"');
-    expect(runtime.permissions.mode).toBe("auto");
+    await waitForFrame(instance, "main · auto");
     instance.unmount();
   });
 

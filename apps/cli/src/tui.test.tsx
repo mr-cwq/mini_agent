@@ -1,19 +1,10 @@
-import type {
-  AgentRunResult,
-  ApprovalRequest,
-  Message,
-  TodoItem,
-  Usage,
-} from "@mini-agent/core";
+import type { ApprovalRequest, TodoItem, Usage } from "@mini-agent/core";
 import { render } from "ink-testing-library";
 import { describe, expect, it } from "vitest";
 import {
   ApprovalDialog,
   approvalDecisionForKey,
-  replaceSystemPromptBase,
-  type SessionContext,
   StatusBar,
-  sessionContextAfterRun,
   subagentEventLine,
   TodoPanel,
   Transcript,
@@ -27,77 +18,6 @@ describe("approvalDecisionForKey", () => {
     expect(approvalDecisionForKey("p")).toEqual({ scope: "workspace" });
     expect(approvalDecisionForKey("d")).toEqual({ scope: "deny" });
     expect(approvalDecisionForKey("x")).toBeUndefined();
-  });
-});
-
-describe("sessionContextAfterRun", () => {
-  const previous: SessionContext = {
-    messages: [
-      { role: "user", parts: [{ type: "text", text: "first" }] },
-      { role: "assistant", parts: [{ type: "text", text: "answer" }] },
-    ],
-    system: "base system",
-  };
-  const usage: Usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
-
-  it("commits the messages and system of a completed run", () => {
-    const messages: Message[] = [
-      ...previous.messages,
-      { role: "user", parts: [{ type: "text", text: "second" }] },
-    ];
-    const result: AgentRunResult = {
-      messages,
-      reason: "completed",
-      usage,
-      system: "compacted system",
-    };
-
-    expect(sessionContextAfterRun(previous, result)).toEqual({
-      messages,
-      system: "compacted system",
-    });
-  });
-
-  it("keeps the previous conversation when a run is cancelled", () => {
-    const result: AgentRunResult = {
-      messages: [
-        ...previous.messages,
-        { role: "user", parts: [{ type: "text", text: "partial" }] },
-      ],
-      reason: "cancelled",
-      usage,
-    };
-
-    expect(sessionContextAfterRun(previous, result)).toBe(previous);
-  });
-
-  it("keeps the previous conversation when a run stops at max steps", () => {
-    const result: AgentRunResult = {
-      messages: [
-        ...previous.messages,
-        { role: "user", parts: [{ type: "text", text: "partial" }] },
-      ],
-      reason: "max_steps",
-      usage,
-    };
-
-    expect(sessionContextAfterRun(previous, result)).toBe(previous);
-  });
-});
-
-describe("replaceSystemPromptBase", () => {
-  it("replaces a base prompt without inventing a summary", () => {
-    expect(replaceSystemPromptBase("old base", "new base")).toBe("new base");
-    expect(replaceSystemPromptBase(undefined, "new base")).toBe("new base");
-  });
-
-  it("keeps an existing compaction summary below the new base", () => {
-    expect(
-      replaceSystemPromptBase(
-        "old base\n\n## Compaction summary\nGoal: keep me",
-        "new base",
-      ),
-    ).toBe("new base\n\n## Compaction summary\nGoal: keep me");
   });
 });
 

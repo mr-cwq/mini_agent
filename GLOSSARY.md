@@ -83,6 +83,11 @@ The single JSONL decoder used by resume, recent-Session listing, and id
 resolution.
 _Avoid_: session parser, log loader
 
+**Interactive Session**:
+The in-process owner of Session context, orchestrator profile, permission mode,
+usage, status, and Run submission for the TUI.
+_Avoid_: controller, app state
+
 **Context budget**:
 The token allowance for a step's context before compaction or a terminal outcome.
 _Avoid_: context window (the model's hard maximum)
