@@ -30,7 +30,7 @@ class RoutedProvider implements LLMProvider {
 
   constructor(
     readonly parent: FakeProvider,
-    readonly subagent: FakeProvider,
+    readonly subagent: LLMProvider,
   ) {}
 
   stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
@@ -64,7 +64,7 @@ interface Harness {
 
 function harness(
   parentTurns: FakeProvider,
-  subagentTurns: FakeProvider,
+  subagentTurns: LLMProvider,
 ): Harness {
   return {
     provider: new RoutedProvider(parentTurns, subagentTurns),
@@ -448,7 +448,9 @@ describe("task tool", () => {
 
     const result = await runAgent(
       "delegate",
-      options(test, { subagentMaxTokens: 100, subagentTimeoutMs: 10_000 }),
+      options(test, {
+        subagentBudget: { maxTokens: 100, timeoutMs: 10_000 },
+      }),
     );
 
     expect(result.reason).toBe("completed");
@@ -491,7 +493,9 @@ describe("task tool", () => {
 
     const result = await runAgent(
       "delegate",
-      options(test, { subagentMaxTokens: 100_000, subagentTimeoutMs: 50 }),
+      options(test, {
+        subagentBudget: { maxTokens: 100_000, timeoutMs: 50 },
+      }),
     );
 
     expect(result.reason).toBe("completed");
@@ -594,6 +598,37 @@ describe("task tool", () => {
       type: "subagent_result",
       result: { status: "cancelled" },
     });
+  });
+
+  it("reports an unrelated subagent abort as an error, not a missing result", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_task",
+            name: "task",
+            arguments: { type: "explore", prompt: "Look around." },
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent: LLMProvider = {
+      name: "aborting",
+      async *stream() {
+        yield* [] as ProviderEvent[];
+        throw new DOMException("The operation was aborted.", "AbortError");
+      },
+    };
+    const test = harness(parent, subagent);
+
+    const result = await runAgent("delegate", options(test));
+
+    const taskResult = toolResultFor(result.messages, "call_task");
+    const envelope = JSON.parse(taskResult?.content ?? "{}");
+    expect(taskResult).toMatchObject({ isError: true });
+    expect(envelope).toMatchObject({ status: "error" });
+    expect(envelope.error).toMatch(/cancelled/i);
   });
 
   it("does not write a transcript when session persistence is disabled", async () => {

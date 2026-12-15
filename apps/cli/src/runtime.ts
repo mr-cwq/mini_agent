@@ -161,7 +161,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
 
   let sessionStore: SessionStore | undefined;
   let initialMessages: Message[] = [];
-  let initialSystem = system;
+  let initialSystem: string | undefined;
   const resumeWarnings: string[] = [];
 
   if (options.resume !== undefined) {
@@ -264,8 +264,7 @@ export async function runWithRuntime(
         : {}),
       signal: hooks.signal,
       maxSteps: runtime.config.maxSteps,
-      subagentMaxTokens: runtime.config.subagents.maxTokens,
-      subagentTimeoutMs: runtime.config.subagents.timeoutMs,
+      subagentBudget: runtime.config.subagents,
       approvalRules: runtime.approvalRules,
       checkpoint: runtime.checkpoints,
       ...(runtime.compaction ? { compaction: runtime.compaction } : {}),

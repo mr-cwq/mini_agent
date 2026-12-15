@@ -32,6 +32,11 @@ export type SubagentResult = z.infer<typeof subagentResultSchema>;
 
 export type SubagentBudgetKind = "tokens" | "time";
 
+export interface SubagentBudget {
+  maxTokens: number;
+  timeoutMs: number;
+}
+
 export type SubagentTaskResult =
   | ({ status: "completed"; transcriptPath?: string } & SubagentResult)
   | {

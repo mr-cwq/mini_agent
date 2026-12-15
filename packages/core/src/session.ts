@@ -540,7 +540,11 @@ function parseCompaction(
   value: Record<string, unknown>,
 ): { summary: CompactionSummary; keptMessages: Message[] } | undefined {
   const summary = compactionSummarySchema.safeParse(value.summary);
-  if (!summary.success || !Array.isArray(value.keptMessages)) {
+  if (
+    !summary.success ||
+    !Array.isArray(value.keptMessages) ||
+    value.keptMessages.length === 0
+  ) {
     return undefined;
   }
 

@@ -600,6 +600,24 @@ describe("SessionStore.load", () => {
     expect(loaded.warnings.join("\n")).toMatch(/tool call/i);
   });
 
+  it("treats an empty keptMessages compaction as malformed", async () => {
+    const filePath = await writeSession("empty-kept.jsonl", [
+      sessionStart("empty-kept-id"),
+      { type: "message", message: textMessage("user", "raw one") },
+      compactionRecord("empty kept", 1, []),
+      { type: "message", message: textMessage("user", "after") },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath);
+
+    expect(loaded.messages).toEqual([
+      textMessage("user", "raw one"),
+      textMessage("user", "after"),
+    ]);
+    expect(loaded.compactionSummary).toBeUndefined();
+    expect(loaded.warnings.join("\n")).toMatch(/compaction/i);
+  });
+
   it("loads a session without compaction events unchanged", async () => {
     const filePath = await writeSession("plain.jsonl", [
       sessionStart("plain-id"),

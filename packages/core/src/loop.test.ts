@@ -234,8 +234,14 @@ describe("runAgent", () => {
       })),
     ];
     const provider = new FakeProvider([
-      { text: JSON.stringify(summary) },
-      { text: "done" },
+      {
+        text: JSON.stringify(summary),
+        usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+      },
+      {
+        text: "done",
+        usage: { inputTokens: 50, outputTokens: 5, totalTokens: 55 },
+      },
     ]);
     const compaction = new Compaction({
       provider,
@@ -286,6 +292,7 @@ describe("runAgent", () => {
       type: "text",
       text: "done",
     });
+    expect(result.usage.totalTokens).toBe(175);
   });
 
   it("compacts repeatedly as the context grows again", async () => {

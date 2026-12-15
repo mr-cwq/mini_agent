@@ -250,6 +250,22 @@ describe("Compaction", () => {
     ).rejects.toThrow(/contained no text/);
   });
 
+  it("returns the summary usage from the provider", async () => {
+    const usage = {
+      inputTokens: 120,
+      outputTokens: 30,
+      totalTokens: 150,
+    };
+    const provider = new FakeProvider([{ text: summaryJson, usage }]);
+    const compaction = makeCompaction(provider, { keepMessages: 2 });
+
+    const result = await compaction.compact({
+      messages: manyMessages(4),
+    });
+
+    expect(result.usage).toEqual(usage);
+  });
+
   it("injects the summary into the system prompt", () => {
     const composed = composeCompactedSystem("base instructions", summary);
 

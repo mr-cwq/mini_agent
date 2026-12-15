@@ -148,13 +148,16 @@ describe("loadConfig", () => {
 
     const layered = await loadConfig({
       cwd: root,
-      env: { MINI_AGENT_SUBAGENT_MAX_TOKENS: "25000" },
+      env: {
+        MINI_AGENT_SUBAGENT_MAX_TOKENS: "25000",
+        MINI_AGENT_SUBAGENT_TIMEOUT_MS: "30000",
+      },
       globalConfigPath: globalPath,
       projectConfigPath: projectPath,
     });
     expect(layered.config.subagents).toEqual({
       maxTokens: 25_000,
-      timeoutMs: 120_000,
+      timeoutMs: 30_000,
     });
   });
 

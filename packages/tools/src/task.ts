@@ -84,8 +84,10 @@ export const taskTool: Tool = {
 
     emitProgress("started", parsed.prompt);
 
-    const maxTokens = host.subagentMaxTokens ?? DEFAULT_SUBAGENT_MAX_TOKENS;
-    const timeoutMs = host.subagentTimeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS;
+    const maxTokens =
+      host.subagentBudget?.maxTokens ?? DEFAULT_SUBAGENT_MAX_TOKENS;
+    const timeoutMs =
+      host.subagentBudget?.timeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS;
     const startedAt = Date.now();
     const controller = new AbortController();
     const recordedMessages: Message[] = [];
@@ -248,14 +250,23 @@ export const taskTool: Tool = {
           onUsage: recordUsage,
         });
 
-      const result = await runChild(parsed.prompt);
+      let result = await runChild(parsed.prompt);
 
       if (
         submission.result === undefined &&
         !host.signal.aborted &&
         budget.kind === undefined
       ) {
-        await runChild(REMINDER_PROMPT, result.messages, 1);
+        if (result.reason === "cancelled") {
+          return await finish(
+            errorEnvelope(
+              new Error(
+                "Subagent run was cancelled before submitting a result.",
+              ),
+            ),
+          );
+        }
+        result = await runChild(REMINDER_PROMPT, result.messages, 1);
       }
 
       const envelope: SubagentTaskResult = host.signal.aborted
@@ -268,11 +279,18 @@ export const taskTool: Tool = {
                 ...submission.result,
                 ...(transcriptPath !== undefined ? { transcriptPath } : {}),
               }
-            : {
-                status: "error",
-                error: "Subagent finished without calling submit_result.",
-                ...(transcriptPath !== undefined ? { transcriptPath } : {}),
-              };
+            : result.reason === "cancelled"
+              ? {
+                  status: "error",
+                  error:
+                    "Subagent run was cancelled before submitting a result.",
+                  ...(transcriptPath !== undefined ? { transcriptPath } : {}),
+                }
+              : {
+                  status: "error",
+                  error: "Subagent finished without calling submit_result.",
+                  ...(transcriptPath !== undefined ? { transcriptPath } : {}),
+                };
 
       return await finish(envelope);
     } catch (error) {
