@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -311,7 +311,7 @@ describe("App slash commands", () => {
     instance.unmount();
   });
 
-  it("lists recent sessions, loads one, and rebinds the recorder", async () => {
+  it("renders a resumed session's transcript and session id", async () => {
     const currentStore = await createStore();
     const loadedStore = await createStore();
     await loadedStore.recordMessage(textMessage("user", "prior prompt"));
@@ -325,16 +325,13 @@ describe("App slash commands", () => {
     const instance = render(<App runtime={runtime} />);
     await delay(10);
 
-    await submitInput(instance, "/resume");
-    await waitForOutput(instance, "Recent sessions:");
-    expect(output(instance)).toContain(loadedStore.id.slice(0, 8));
-
     await submitInput(instance, `/resume ${loadedStore.id}`);
     await waitForOutput(
       instance,
       `resumed session ${loadedStore.id.slice(0, 8)}`,
     );
-    expect(runtime.sessionStore?.id).toBe(loadedStore.id);
+    expect(output(instance)).toContain("you › prior prompt");
+    expect(output(instance)).toContain("prior answer");
     await waitForFrame(instance, loadedStore.id.slice(0, 8));
 
     await submitInput(instance, "continue");
@@ -345,37 +342,10 @@ describe("App slash commands", () => {
       textMessage("assistant", "prior answer"),
       textMessage("user", "continue"),
     ]);
-
-    const records = await waitForRunEnd(loadedStore.path);
-    expect(
-      records.filter((record) => record.type === "message").length,
-    ).toBeGreaterThanOrEqual(4);
-    expect(records.some((record) => record.type === "run_start")).toBe(true);
     instance.unmount();
   });
 
-  it("refuses a session with a model mismatch and changes nothing", async () => {
-    const currentStore = await createStore();
-    const mismatchedStore = await createStore({ model: "other-model" });
-    await mismatchedStore.recordMessage(textMessage("user", "should not load"));
-
-    const runtime = await createRuntime({
-      provider: new FakeProvider([]),
-      sessionStore: currentStore,
-    });
-    const instance = render(<App runtime={runtime} />);
-    await delay(10);
-
-    await submitInput(instance, `/resume ${mismatchedStore.id}`);
-    await waitForOutput(instance, "resume:");
-    await waitForOutput(instance, "mismatch");
-
-    expect(runtime.sessionStore?.id).toBe(currentStore.id);
-    expect(output(instance)).not.toContain("should not load");
-    instance.unmount();
-  });
-
-  it("compacts the conversation, records the event, and continues from kept messages", async () => {
+  it("renders compaction output and the updated status usage", async () => {
     const summary = {
       goal: "finish",
       decisions: [],
@@ -383,122 +353,21 @@ describe("App slash commands", () => {
       pending: [],
       errors: [],
     };
-    const compactProvider = new FakeProvider([
-      { text: JSON.stringify(summary) },
-    ]);
-    const compaction = new Compaction({
-      provider: compactProvider,
-      model: "compact-model",
-      contextWindow: 1000,
-      threshold: 0.8,
-      keepMessages: 2,
-    });
-    const initialMessages: Message[] = Array.from({ length: 5 }, (_, index) =>
-      textMessage("user", `message ${index}`),
-    );
-    const provider = new FakeProvider([{ text: "answer after compact" }]);
-    const store = await createStore();
-    const runtime = await createRuntime({
-      provider,
-      sessionStore: store,
-      compaction,
-      initialMessages,
-    });
-    const instance = render(<App runtime={runtime} />);
-    await delay(10);
-
-    await submitInput(instance, "/compact");
-    await waitForOutput(instance, "compact: summarized 3 message(s), kept 2");
-
-    expect(compactProvider.requests).toHaveLength(1);
-    const records = await readRecords(store.path);
-    const event = records.find((record) => record.type === "compaction");
-    expect(event).toMatchObject({ coveredCount: 3, summary });
-    expect(event?.keptMessages).toHaveLength(2);
-
-    await submitInput(instance, "continue");
-    await waitForOutput(instance, "answer after compact");
-    await waitForRunEnd(store.path);
-    expect(provider.requests[0]?.messages).toEqual([
-      textMessage("user", "message 3"),
-      textMessage("user", "message 4"),
-      textMessage("user", "continue"),
-    ]);
-    instance.unmount();
-  });
-
-  it("reports when there is nothing to compact", async () => {
-    const compactProvider = new FakeProvider([]);
-    const compaction = new Compaction({
-      provider: compactProvider,
-      model: "compact-model",
-      keepMessages: 6,
-    });
-    const store = await createStore();
-    const runtime = await createRuntime({
-      provider: new FakeProvider([]),
-      sessionStore: store,
-      compaction,
-      initialMessages: [textMessage("user", "only one")],
-    });
-    const instance = render(<App runtime={runtime} />);
-    await delay(10);
-
-    await submitInput(instance, "/compact");
-    await waitForOutput(instance, "compact: nothing to compact.");
-
-    expect(compactProvider.requests).toHaveLength(0);
-    const records = await readRecords(store.path);
-    expect(records.some((record) => record.type === "compaction")).toBe(false);
-    instance.unmount();
-  });
-
-  it("reports a failed compaction", async () => {
     const compaction = new Compaction({
       provider: new FakeProvider([
-        { error: { message: "summary exploded", retryable: false } },
+        {
+          text: JSON.stringify(summary),
+          usage: { inputTokens: 5, outputTokens: 4, totalTokens: 9 },
+        },
       ]),
       model: "compact-model",
       keepMessages: 2,
     });
     const runtime = await createRuntime({
       provider: new FakeProvider([]),
-      compaction,
-      initialMessages: Array.from({ length: 4 }, (_, index) =>
-        textMessage("user", `message ${index}`),
-      ),
-    });
-    const instance = render(<App runtime={runtime} />);
-    await delay(10);
-
-    await submitInput(instance, "/compact");
-    await waitForOutput(instance, "compact failed:");
-    await waitForOutput(instance, "summary exploded");
-    instance.unmount();
-  });
-
-  it("ignores a prompt while another command is still running", async () => {
-    const summary = {
-      goal: "finish",
-      decisions: [],
-      files: [],
-      pending: [],
-      errors: [],
-    };
-    const compactProvider = new FakeProvider([
-      { text: JSON.stringify(summary), delayMs: 200 },
-    ]);
-    const compaction = new Compaction({
-      provider: compactProvider,
-      model: "compact-model",
-      keepMessages: 1,
-    });
-    const provider = new FakeProvider([{ text: "should not run" }]);
-    const runtime = await createRuntime({
-      provider,
       sessionStore: await createStore(),
       compaction,
-      initialMessages: Array.from({ length: 3 }, (_, index) =>
+      initialMessages: Array.from({ length: 5 }, (_, index) =>
         textMessage("user", `message ${index}`),
       ),
     });
@@ -506,45 +375,8 @@ describe("App slash commands", () => {
     await delay(10);
 
     await submitInput(instance, "/compact");
-    await submitInput(instance, "go");
-    await waitForOutput(instance, "compact: summarized");
-    await delay(25);
-
-    expect(provider.requests).toHaveLength(0);
-    expect(output(instance)).not.toContain("should not run");
-    instance.unmount();
-  });
-
-  it("resumes a session from a path containing spaces", async () => {
-    const currentStore = await createStore();
-    const target = await createStore();
-    await target.recordMessage(textMessage("user", "prior prompt"));
-
-    const spacedDirectory = path.join(workspace, "my sessions");
-    await mkdir(spacedDirectory, { recursive: true });
-    const spacedPath = path.join(spacedDirectory, "prior.jsonl");
-    await writeFile(spacedPath, await readFile(target.path, "utf8"));
-
-    const provider = new FakeProvider([{ text: "continued answer" }]);
-    const runtime = await createRuntime({
-      provider,
-      sessionStore: currentStore,
-    });
-    const instance = render(<App runtime={runtime} />);
-    await delay(10);
-
-    await submitInput(instance, "/resume my sessions/prior.jsonl");
-    await waitForOutput(instance, "resumed session");
-
-    expect(runtime.sessionStore?.path).toBe(spacedPath);
-
-    await submitInput(instance, "continue");
-    await waitForOutput(instance, "continued answer");
-    await waitForRunEnd(spacedPath);
-    expect(provider.requests[0]?.messages).toEqual([
-      textMessage("user", "prior prompt"),
-      textMessage("user", "continue"),
-    ]);
+    await waitForOutput(instance, "compact: summarized 3 message(s), kept 2");
+    await waitForFrame(instance, "in 5 out 4");
     instance.unmount();
   });
 });

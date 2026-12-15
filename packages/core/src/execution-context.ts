@@ -1,0 +1,58 @@
+import type { ApprovalResolution, Approver } from "./approval.js";
+import type { ApprovalRuleStore } from "./approval-rules.js";
+import type { CheckpointOutcome } from "./checkpoint.js";
+import type { Compaction } from "./compaction.js";
+import type { DelegationScheduler } from "./delegation.js";
+import type { AgentEvent } from "./events.js";
+import type { PermissionPolicy } from "./permissions.js";
+import type { LLMProvider } from "./provider.js";
+import type { SubagentBudget } from "./subagent.js";
+
+/** The Run's single checkpoint, created on first state change. */
+export interface RunCheckpoint {
+  createCheckpoint(): Promise<CheckpointOutcome>;
+}
+
+/**
+ * Configuration and dependencies shared by a parent Run and every child Run it
+ * delegates to. Adding a Run dependency belongs here, so the orchestrator and
+ * delegated tools read the same object instead of mirroring fields.
+ *
+ * Per-run values are deliberately absent: the AbortSignal, tools, session id,
+ * initial messages, system prompt, event and recording callbacks, and
+ * per-delegation approval attribution are supplied by each Run.
+ */
+export interface RunExecutionContext {
+  provider: LLMProvider;
+  model: string;
+  subagentProvider?: LLMProvider;
+  subagentModel?: string;
+  subagentBudget?: SubagentBudget;
+  permissions: PermissionPolicy;
+  workspaceRoot: string;
+  approvalRules?: ApprovalRuleStore;
+  approver?: Approver;
+  checkpoint?: RunCheckpoint;
+  compaction?: Compaction;
+  maxSteps?: number;
+  maxAttempts?: number;
+  retryBaseDelayMs?: number;
+  temperature?: number;
+  maxOutputTokens?: number;
+}
+
+/**
+ * The parent Run wiring a delegating tool needs: the shared execution context
+ * plus the parent Run's signal, the scheduler shared by every delegation in the
+ * Run, and the event sink.
+ *
+ * `onApprovalResolved` is per-run recording wiring, not shared configuration:
+ * a child Run reports its approvals to the same recorder as its parent.
+ */
+export interface DelegationContext {
+  execution: RunExecutionContext;
+  signal: AbortSignal;
+  scheduler: DelegationScheduler;
+  emit(event: AgentEvent): void;
+  onApprovalResolved?: (resolution: ApprovalResolution) => void;
+}

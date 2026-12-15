@@ -4,10 +4,11 @@ import {
   buildSubagentPrompt,
   DEFAULT_SUBAGENT_MAX_TOKENS,
   DEFAULT_SUBAGENT_TIMEOUT_MS,
-  type DelegationHost,
+  type DelegationContext,
   type DelegationKind,
   emptyUsage,
   type Message,
+  type RunExecutionContext,
   runAgent,
   type SubagentBudgetKind,
   type SubagentResult,
@@ -39,32 +40,28 @@ const SUBAGENT_BEHAVIOR: Record<
 export interface DelegationRequest {
   type: SubagentType;
   prompt: string;
-  workspaceRoot: string;
   /** Parent session id; when absent, no subagent transcript is written. */
   sessionId?: string;
   /** The parent task call: names the transcript and attributes approvals. */
   toolCallId: string;
 }
 
-/**
- * The parent-run wiring one delegation needs. This is the seam #36 replaces
- * with a shared Run execution context; the Delegation runner itself owns
- * budgets, cancellation, scheduling, reminders, transcripts, and envelopes.
- */
-export interface DelegationContext {
-  host: DelegationHost;
-}
+export type { DelegationContext } from "@mini-agent/core";
 
 /**
  * Run one subagent to a terminal outcome and return its tagged envelope. The
  * envelope carries the transcript path when the parent has a session.
+ *
+ * The child Run is built from the shared execution context; only the
+ * per-delegation attribution and its own abort signal are added here.
  */
 export async function runDelegation(
   request: DelegationRequest,
   context: DelegationContext,
 ): Promise<SubagentTaskResult> {
-  const { type, prompt, workspaceRoot, sessionId, toolCallId } = request;
-  const host = context.host;
+  const { type, prompt, sessionId, toolCallId } = request;
+  const { execution, signal, scheduler, emit } = context;
+  const workspaceRoot = execution.workspaceRoot;
   const behavior = SUBAGENT_BEHAVIOR[type];
   const submission: { result?: SubagentResult } = {};
   const transcript =
@@ -83,7 +80,7 @@ export async function runDelegation(
     phase: Extract<AgentEvent, { type: "subagent_event" }>["phase"],
     message: string,
   ): void => {
-    host.emit({
+    emit({
       type: "subagent_event",
       toolCallId,
       subagentType: type,
@@ -133,9 +130,9 @@ export async function runDelegation(
     emitProgress("started", prompt);
 
     const maxTokens =
-      host.subagentBudget?.maxTokens ?? DEFAULT_SUBAGENT_MAX_TOKENS;
+      execution.subagentBudget?.maxTokens ?? DEFAULT_SUBAGENT_MAX_TOKENS;
     const timeoutMs =
-      host.subagentBudget?.timeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS;
+      execution.subagentBudget?.timeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS;
     const startedAt = Date.now();
     const controller = new AbortController();
 
@@ -146,9 +143,9 @@ export async function runDelegation(
       budget.exceededBy = kind;
       controller.abort(new Error(`Subagent ${kind} budget exceeded.`));
     };
-    const onParentAbort = (): void => controller.abort(host.signal.reason);
-    host.signal.addEventListener("abort", onParentAbort, { once: true });
-    if (host.signal.aborted) {
+    const onParentAbort = (): void => controller.abort(signal.reason);
+    signal.addEventListener("abort", onParentAbort, { once: true });
+    if (signal.aborted) {
       onParentAbort();
     }
     const timer = setTimeout(() => abortForBudget("time"), timeoutMs);
@@ -158,7 +155,7 @@ export async function runDelegation(
       if (transcript) {
         void transcript.recordUsage(usage);
       }
-      if (budget.exceededBy !== undefined || host.signal.aborted) {
+      if (budget.exceededBy !== undefined || signal.aborted) {
         return;
       }
       if (Date.now() - startedAt >= timeoutMs) {
@@ -201,7 +198,16 @@ export async function runDelegation(
     try {
       const system = await buildSubagentPrompt(type, {
         workspaceRoot,
-        permissionMode: host.permissions.mode,
+        permissionMode: execution.permissions.mode,
+      });
+
+      const childExecution = (
+        maxSteps: number | undefined,
+      ): RunExecutionContext => ({
+        ...execution,
+        provider: execution.subagentProvider ?? execution.provider,
+        model: execution.subagentModel ?? execution.model,
+        ...(maxSteps !== undefined ? { maxSteps } : {}),
       });
 
       const runChild = (
@@ -210,8 +216,7 @@ export async function runDelegation(
         maxSteps?: number,
       ) =>
         runAgent(childPrompt, {
-          provider: host.subagentProvider ?? host.provider,
-          model: host.subagentModel ?? host.model,
+          execution: childExecution(maxSteps),
           system,
           tools: [
             ...behavior.tools(),
@@ -223,34 +228,11 @@ export async function runDelegation(
             type,
             taskCallId: toolCallId,
           },
-          permissions: host.permissions,
-          workspaceRoot,
           sessionId,
           signal: controller.signal,
           ...(initialMessages !== undefined ? { initialMessages } : {}),
-          ...(maxSteps !== undefined
-            ? { maxSteps }
-            : host.maxSteps !== undefined
-              ? { maxSteps: host.maxSteps }
-              : {}),
-          ...(host.approvalRules ? { approvalRules: host.approvalRules } : {}),
-          ...(host.approver ? { approver: host.approver } : {}),
-          ...(host.onApprovalResolved
-            ? { onApprovalResolved: host.onApprovalResolved }
-            : {}),
-          ...(host.checkpoint ? { checkpoint: host.checkpoint } : {}),
-          ...(host.compaction ? { compaction: host.compaction } : {}),
-          ...(host.maxAttempts !== undefined
-            ? { maxAttempts: host.maxAttempts }
-            : {}),
-          ...(host.retryBaseDelayMs !== undefined
-            ? { retryBaseDelayMs: host.retryBaseDelayMs }
-            : {}),
-          ...(host.temperature !== undefined
-            ? { temperature: host.temperature }
-            : {}),
-          ...(host.maxOutputTokens !== undefined
-            ? { maxOutputTokens: host.maxOutputTokens }
+          ...(context.onApprovalResolved
+            ? { onApprovalResolved: context.onApprovalResolved }
             : {}),
           onEvent: (event) => {
             if (event.type === "tool_call_start") {
@@ -272,7 +254,7 @@ export async function runDelegation(
 
       if (
         submission.result === undefined &&
-        !host.signal.aborted &&
+        !signal.aborted &&
         budget.exceededBy === undefined
       ) {
         if (result.reason === "cancelled") {
@@ -287,7 +269,7 @@ export async function runDelegation(
         result = await runChild(REMINDER_PROMPT, result.messages, 1);
       }
 
-      const envelope: SubagentTaskResult = host.signal.aborted
+      const envelope: SubagentTaskResult = signal.aborted
         ? cancelledEnvelope()
         : budget.exceededBy !== undefined
           ? budgetEnvelope()
@@ -312,7 +294,7 @@ export async function runDelegation(
 
       return await finish(envelope);
     } catch (error) {
-      const envelope: SubagentTaskResult = host.signal.aborted
+      const envelope: SubagentTaskResult = signal.aborted
         ? cancelledEnvelope()
         : budget.exceededBy !== undefined
           ? budgetEnvelope()
@@ -320,19 +302,15 @@ export async function runDelegation(
       return await finish(envelope);
     } finally {
       clearTimeout(timer);
-      host.signal.removeEventListener("abort", onParentAbort);
+      signal.removeEventListener("abort", onParentAbort);
     }
   };
 
   try {
-    return await host.delegationScheduler.run(
-      behavior.kind,
-      executeDelegation,
-      host.signal,
-    );
+    return await scheduler.run(behavior.kind, executeDelegation, signal);
   } catch (error) {
     return await finish(
-      host.signal.aborted ? cancelledEnvelope() : errorEnvelope(error),
+      signal.aborted ? cancelledEnvelope() : errorEnvelope(error),
     );
   }
 }

@@ -8,7 +8,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createPermissionPolicy, type ToolContext } from "@mini-agent/core";
+import type { ToolContext } from "@mini-agent/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { repoMapTool } from "./repo-map.js";
 import { createReadOnlyTools } from "./tools.js";
@@ -85,7 +85,6 @@ function context(): ToolContext {
   return {
     workspaceRoot: workspace,
     signal: new AbortController().signal,
-    permissions: createPermissionPolicy("plan"),
   };
 }
 

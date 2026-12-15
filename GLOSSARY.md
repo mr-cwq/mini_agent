@@ -33,6 +33,12 @@ The execution of an agent loop from one prompt or delegation until a terminal
 outcome.
 _Avoid_: conversation, request, turn
 
+**Run execution context**:
+The configuration and dependencies a Run shares with every child Run it
+delegates to: provider and model selection, budgets, permissions, approvals,
+checkpoint, compaction, and limits. Per-run values stay outside it.
+_Avoid_: run config, delegation host
+
 **Terminal outcome**:
 The condition that ends a run: completion, step limit, cancellation, budget
 exhaustion, or an unrecoverable error.

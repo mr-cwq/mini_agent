@@ -4,23 +4,23 @@ import type {
   ApprovalRequest,
   ApprovalResolution,
   ApprovalScope,
-  Approver,
   SubagentApproval,
 } from "./approval.js";
-import { type ApprovalRuleStore, ruleForRequest } from "./approval-rules.js";
+import { ruleForRequest } from "./approval-rules.js";
 import { CheckpointError, type CheckpointOutcome } from "./checkpoint.js";
-import { type Compaction, composeCompactedSystem } from "./compaction.js";
+import { composeCompactedSystem } from "./compaction.js";
 import { DelegationScheduler } from "./delegation.js";
 import { ProviderError } from "./errors.js";
 import type { AgentEvent, CompactionEvent } from "./events.js";
-import type { PermissionPolicy } from "./permissions.js";
-import type { LLMProvider, ProviderRequest } from "./provider.js";
-import type { SubagentBudget } from "./subagent.js";
+import type {
+  DelegationContext,
+  RunCheckpoint,
+  RunExecutionContext,
+} from "./execution-context.js";
+import type { ProviderRequest } from "./provider.js";
 import {
-  type DelegationHost,
   type PreparedToolCall,
   parseToolArguments,
-  type RunCheckpoint,
   type Tool,
   type ToolContext,
   type ToolResult,
@@ -43,36 +43,26 @@ const DEFAULT_RETRY_BASE_DELAY_MS = 500;
 const MAX_CONCURRENT_READ_ONLY_TOOLS = 4;
 const MAX_TOOL_RESULT_CHARS = 100_000;
 
+/**
+ * One Run's inputs: the shared execution context plus the values that belong
+ * to this Run alone. A delegated child Run receives the same execution context
+ * and supplies its own per-run values.
+ */
 export interface AgentOptions {
-  provider: LLMProvider;
-  model: string;
-  subagentProvider?: LLMProvider;
-  subagentModel?: string;
-  subagentBudget?: SubagentBudget;
+  execution: RunExecutionContext;
   tools: Tool[];
-  permissions: PermissionPolicy;
-  workspaceRoot: string;
   sessionId?: string;
   initialMessages?: Message[];
   system?: string;
-  maxSteps?: number;
   signal?: AbortSignal;
-  temperature?: number;
-  maxOutputTokens?: number;
   onEvent?: (event: AgentEvent) => void;
   onMessage?: (message: Message) => void;
   onUsage?: (usage: Usage) => void;
   onTodoUpdated?: (todos: TodoItem[]) => void;
-  maxAttempts?: number;
-  retryBaseDelayMs?: number;
-  approver?: Approver;
-  approvalRules?: ApprovalRuleStore;
   /** Attributes approvals requested by a subagent run to its parent task call. */
   approvalAttribution?: SubagentApproval;
   onApprovalResolved?: (resolution: ApprovalResolution) => void;
   onCheckpointCreated?: (outcome: CheckpointOutcome) => void;
-  checkpoint?: RunCheckpoint;
-  compaction?: Compaction;
   onCompaction?: (event: CompactionEvent) => void;
 }
 
@@ -136,10 +126,14 @@ export async function runAgent(
   prompt: string,
   options: AgentOptions,
 ): Promise<AgentRunResult> {
-  const maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
-  const maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
+  const { execution } = options;
+  const maxSteps = execution.maxSteps ?? DEFAULT_MAX_STEPS;
+  const maxAttempts = Math.max(
+    1,
+    execution.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
+  );
   const retryBaseDelayMs =
-    options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
+    execution.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
 
   const messages: Message[] = [...(options.initialMessages ?? [])];
   let system = options.system;
@@ -157,10 +151,10 @@ export async function runAgent(
   append({ role: "user", parts: [{ type: "text", text: prompt }] });
 
   const delegations = new DelegationScheduler();
-  const checkpoint = options.checkpoint
-    ? options.checkpoint instanceof RunCheckpointGate
-      ? options.checkpoint
-      : new RunCheckpointGate(options.checkpoint, (outcome) => {
+  const checkpoint = execution.checkpoint
+    ? execution.checkpoint instanceof RunCheckpointGate
+      ? execution.checkpoint
+      : new RunCheckpointGate(execution.checkpoint, (outcome) => {
           emit({ type: "checkpoint_created", outcome });
           options.onCheckpointCreated?.(outcome);
         })
@@ -174,13 +168,13 @@ export async function runAgent(
       throwIfAborted(options.signal);
 
       if (
-        options.compaction?.shouldCompact({
+        execution.compaction?.shouldCompact({
           messages,
           system,
           ...(lastInputTokens !== undefined ? { lastInputTokens } : {}),
         })
       ) {
-        const result = await options.compaction.compact({
+        const result = await execution.compaction.compact({
           messages,
           system,
           ...(options.signal ? { signal: options.signal } : {}),
@@ -314,19 +308,19 @@ async function streamOnce(
   };
 
   const request: ProviderRequest = {
-    model: options.model,
+    model: options.execution.model,
     messages: [...messages],
     tools: toolDefinitions,
     system,
-    temperature: options.temperature,
-    maxOutputTokens: options.maxOutputTokens,
+    temperature: options.execution.temperature,
+    maxOutputTokens: options.execution.maxOutputTokens,
     signal: options.signal,
   };
 
   let text = "";
   let usage = emptyUsage();
 
-  for await (const event of options.provider.stream(request)) {
+  for await (const event of options.execution.provider.stream(request)) {
     switch (event.type) {
       case "text_delta": {
         text += event.text;
@@ -457,7 +451,7 @@ async function executeToolCalls(
       return;
     }
 
-    const decision = options.permissions.evaluate(tool);
+    const decision = options.execution.permissions.evaluate(tool);
     if (decision.outcome === "deny") {
       results[index] = finishResult(
         call,
@@ -551,7 +545,7 @@ async function executeToolCalls(
       }
     }
 
-    if (options.permissions.mode === "auto" && !checkpoint) {
+    if (options.execution.permissions.mode === "auto" && !checkpoint) {
       results[entry.index] = finishResult(
         entry.call,
         `Tool "${entry.tool.name}" cannot run in auto mode because checkpoint support is not available.`,
@@ -564,7 +558,7 @@ async function executeToolCalls(
     if (checkpoint) {
       const outcome = await checkpoint.createCheckpoint();
 
-      if (!outcome.complete && options.permissions.mode === "auto") {
+      if (!outcome.complete && options.execution.permissions.mode === "auto") {
         throw new CheckpointError(
           outcome.reason ??
             "Checkpoint is incomplete; refusing to continue in auto mode.",
@@ -600,12 +594,14 @@ async function resolveApproval(
 ): Promise<ApprovalOutcome> {
   const request = buildApprovalRequest(entry, preview, options);
 
-  if (options.approvalRules?.matches(request)) {
+  const { approvalRules, approver } = options.execution;
+
+  if (approvalRules?.matches(request)) {
     recordApproval(options, emit, { request, outcome: "allowed-by-rule" });
     return { allowed: true };
   }
 
-  if (!options.approver) {
+  if (!approver) {
     recordApproval(options, emit, { request, outcome: "denied" });
     return {
       allowed: false,
@@ -614,7 +610,7 @@ async function resolveApproval(
   }
 
   emit({ type: "approval_requested", request });
-  const decision = await options.approver.request(request);
+  const decision = await approver.request(request);
 
   if (decision.scope === "deny") {
     recordApproval(options, emit, { request, outcome: "denied" });
@@ -622,17 +618,17 @@ async function resolveApproval(
   }
 
   let scope: Exclude<ApprovalScope, "deny"> = decision.scope;
-  if (scope !== "once" && !options.approvalRules) {
+  if (scope !== "once" && !approvalRules) {
     scope = "once";
   }
 
-  if (options.approvalRules) {
+  if (approvalRules) {
     const rule = ruleForRequest(request);
     if (scope === "session") {
-      options.approvalRules.addSessionRule(rule);
+      approvalRules.addSessionRule(rule);
     }
     if (scope === "workspace") {
-      await options.approvalRules.addWorkspaceRule(rule);
+      await approvalRules.addWorkspaceRule(rule);
     }
   }
 
@@ -677,48 +673,27 @@ function createToolContext(
   checkpoint: RunCheckpoint | undefined,
   delegations: DelegationScheduler,
 ): ToolContext {
-  const delegation: DelegationHost = {
-    provider: options.provider,
-    model: options.model,
-    ...(options.subagentProvider
-      ? { subagentProvider: options.subagentProvider }
-      : {}),
-    ...(options.subagentModel !== undefined
-      ? { subagentModel: options.subagentModel }
-      : {}),
-    permissions: options.permissions,
+  const { execution } = options;
+  // A child Run shares the parent's memoized checkpoint gate, so the first
+  // state-changing call in any delegation creates the run's one snapshot.
+  const sharedExecution: RunExecutionContext =
+    checkpoint === execution.checkpoint
+      ? execution
+      : { ...execution, checkpoint };
+
+  const delegation: DelegationContext = {
+    execution: sharedExecution,
     signal,
+    scheduler: delegations,
     emit,
-    ...(options.approvalRules ? { approvalRules: options.approvalRules } : {}),
-    ...(options.approver ? { approver: options.approver } : {}),
     ...(options.onApprovalResolved
       ? { onApprovalResolved: options.onApprovalResolved }
-      : {}),
-    ...(checkpoint ? { checkpoint } : {}),
-    delegationScheduler: delegations,
-    ...(options.compaction ? { compaction: options.compaction } : {}),
-    ...(options.maxSteps !== undefined ? { maxSteps: options.maxSteps } : {}),
-    ...(options.maxAttempts !== undefined
-      ? { maxAttempts: options.maxAttempts }
-      : {}),
-    ...(options.retryBaseDelayMs !== undefined
-      ? { retryBaseDelayMs: options.retryBaseDelayMs }
-      : {}),
-    ...(options.temperature !== undefined
-      ? { temperature: options.temperature }
-      : {}),
-    ...(options.maxOutputTokens !== undefined
-      ? { maxOutputTokens: options.maxOutputTokens }
-      : {}),
-    ...(options.subagentBudget
-      ? { subagentBudget: options.subagentBudget }
       : {}),
   };
 
   return {
-    workspaceRoot: options.workspaceRoot,
+    workspaceRoot: execution.workspaceRoot,
     signal,
-    permissions: options.permissions,
     sessionId: options.sessionId,
     toolCallId: entry.call.id,
     delegation,

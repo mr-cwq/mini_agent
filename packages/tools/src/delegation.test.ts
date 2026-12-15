@@ -5,18 +5,16 @@ import {
   type AgentEvent,
   type ApprovalRequest,
   createPermissionPolicy,
+  type DelegationContext,
   DelegationScheduler,
   type LLMProvider,
   type ProviderEvent,
   type ProviderRequest,
+  type RunExecutionContext,
 } from "@mini-agent/core";
 import { FakeProvider } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  type DelegationContext,
-  type DelegationRequest,
-  runDelegation,
-} from "./delegation.js";
+import { type DelegationRequest, runDelegation } from "./delegation.js";
 
 /**
  * Measures child runs that overlap. Read-only and implementer delegations use
@@ -88,31 +86,32 @@ afterEach(async () => {
   await rm(workspace, { recursive: true, force: true });
 });
 
-interface TestHost {
+interface DelegationFixture {
   context: DelegationContext;
   events: AgentEvent[];
   controller: AbortController;
 }
 
-function host(
+function delegationFixture(
   provider: LLMProvider,
-  overrides: Partial<DelegationContext["host"]> = {},
-): TestHost {
+  overrides: Partial<RunExecutionContext> = {},
+): DelegationFixture {
   const events: AgentEvent[] = [];
   const controller = new AbortController();
   return {
     events,
     controller,
     context: {
-      host: {
+      execution: {
         provider,
         model: "test-model",
         permissions: createPermissionPolicy("plan"),
-        signal: controller.signal,
-        emit: (event) => events.push(event),
-        delegationScheduler: new DelegationScheduler(),
+        workspaceRoot: workspace,
         ...overrides,
       },
+      signal: controller.signal,
+      emit: (event) => events.push(event),
+      scheduler: new DelegationScheduler(),
     },
   };
 }
@@ -123,7 +122,6 @@ function request(
   return {
     type: "explore",
     prompt: "Find the needle.",
-    workspaceRoot: workspace,
     sessionId: "session_1",
     toolCallId: "call_task",
     ...overrides,
@@ -167,7 +165,7 @@ function submitTurn(
 describe("runDelegation", () => {
   it("runs a subagent and returns a completed envelope with its transcript", async () => {
     const provider = new FakeProvider([submitTurn()]);
-    const test = host(provider);
+    const test = delegationFixture(provider);
 
     const envelope = await runDelegation(request(), test.context);
 
@@ -232,7 +230,7 @@ describe("runDelegation", () => {
       { text: "I found nothing." },
       { text: "Still nothing to report." },
     ]);
-    const test = host(provider);
+    const test = delegationFixture(provider);
 
     const envelope = await runDelegation(
       request({ prompt: "Look around." }),
@@ -270,7 +268,7 @@ describe("runDelegation", () => {
         usage: { inputTokens: 90, outputTokens: 60, totalTokens: 150 },
       },
     ]);
-    const test = host(provider, {
+    const test = delegationFixture(provider, {
       subagentBudget: { maxTokens: 100, timeoutMs: 10_000 },
     });
 
@@ -299,7 +297,7 @@ describe("runDelegation", () => {
     const provider = new FakeProvider([
       { text: "This response should be cancelled.", delayMs: 5_000 },
     ]);
-    const test = host(provider);
+    const test = delegationFixture(provider);
     const timer = setTimeout(
       () => test.controller.abort(new Error("parent cancelled")),
       20,
@@ -333,7 +331,7 @@ describe("runDelegation", () => {
     const provider = new FakeProvider([
       { error: { message: "subagent exploded", retryable: false } },
     ]);
-    const test = host(provider);
+    const test = delegationFixture(provider);
 
     const envelope = await runDelegation(
       request({ prompt: "Look around." }),
@@ -351,7 +349,7 @@ describe("runDelegation", () => {
 
   it("writes no transcript when the parent has no session", async () => {
     const provider = new FakeProvider([submitTurn()]);
-    const test = host(provider);
+    const test = delegationFixture(provider);
 
     const envelope = await runDelegation(
       request({ sessionId: undefined }),
@@ -376,7 +374,7 @@ describe("runDelegation", () => {
       submitTurn("Wrote src/b.ts.", ["src/b.ts now exports b"]),
     ]);
     const approvals: ApprovalRequest[] = [];
-    const test = host(provider, {
+    const test = delegationFixture(provider, {
       permissions: createPermissionPolicy("ask"),
       approver: {
         async request(approval) {
@@ -406,7 +404,7 @@ describe("runDelegation", () => {
     const provider = new ConcurrencyProbe(
       new FakeProvider(Array.from({ length: 4 }, () => submitTurn())),
     );
-    const test = host(provider);
+    const test = delegationFixture(provider);
 
     const envelopes = await Promise.all(
       Array.from({ length: 4 }, (_, index) =>
@@ -433,7 +431,7 @@ describe("runDelegation", () => {
     const provider = new ConcurrencyProbe(
       new FakeProvider(Array.from({ length: 3 }, () => submitTurn())),
     );
-    const test = host(provider);
+    const test = delegationFixture(provider);
 
     const envelopes = await Promise.all([
       runDelegation(

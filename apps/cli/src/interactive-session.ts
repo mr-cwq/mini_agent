@@ -5,17 +5,19 @@ import {
   acquireRunLock,
   addUsage,
   buildSystemPrompt,
-  type CompactionRecord,
+  composeCompactedSystem,
   createPermissionPolicy,
   DEFAULT_CONTEXT_WINDOW,
   emptyUsage,
   errorMessage,
+  keepBoundary,
   type LLMProvider,
+  listRecentSessions,
   type Message,
   type ModelProfile,
   type PermissionMode,
   resolveModelProfile,
-  type SessionStore,
+  SessionStore,
   splitCompactedSystem,
   type Usage,
 } from "@mini-agent/core";
@@ -28,9 +30,11 @@ import {
 import {
   formatModelProfiles,
   formatPermissionMode,
+  formatRecentSessions,
   parseSlashCommand,
   SLASH_HELP,
   type SlashCommand,
+  unquoteArgument,
 } from "./slash.js";
 
 export interface SessionContext {
@@ -97,64 +101,40 @@ export interface InteractiveRunView {
 }
 
 export interface CommandResult {
-  /** True when this module or its deferred handler executed the command. */
+  /** True when this module executed the command. */
   handled: boolean;
   /** True when a run or another command was already active. */
   ignored: boolean;
-  /** System transcript lines produced by commands this module owns. */
+  /** System transcript lines produced by the command. */
   messages: string[];
+  /** True when the adapter should rebuild the visible transcript. */
+  rebuildTranscript?: boolean;
 }
-
-export interface ExecuteCommandOptions {
-  /**
-   * Handles commands this slice does not own yet (`/resume` and `/compact`).
-   * Ticket #34 moves them into this module.
-   */
-  onDeferredCommand?: (command: SlashCommand) => Promise<void>;
-}
-
-export interface SubmitOptions
-  extends InteractiveRunView,
-    ExecuteCommandOptions {}
 
 export type SubmitResult =
   | { kind: "ignored" }
-  | { kind: "command"; command: SlashCommand; messages: string[] }
+  | {
+      kind: "command";
+      command: SlashCommand;
+      messages: string[];
+      rebuildTranscript: boolean;
+    }
   | { kind: "run"; prompt: string; result: AgentRunResult };
 
 /**
  * The interactive Session. It owns Session context, the active orchestrator
- * profile, permission mode, usage, status, and Run submission. Adapters submit
- * input and approvals and render the snapshot; they never mutate the runtime
- * for the commands this module owns.
- *
- * `/resume` and `/compact` stay with the adapter until ticket #34. The
- * `replaceSession`, `recordCompaction`, `setStatus`, and `addUsage` methods are
- * the transitional seam for those commands.
+ * profile, permission mode, usage, status, all five slash commands, and Run
+ * submission. Adapters submit input and approvals and render the snapshot; they
+ * never mutate the runtime for the commands this module owns.
  */
 export interface InteractiveSession {
   snapshot(): SessionSnapshot;
   subscribe(listener: (snapshot: SessionSnapshot) => void): () => void;
   context(): SessionContext;
-  submit(input: string, options: SubmitOptions): Promise<SubmitResult>;
+  submit(input: string, options: InteractiveRunView): Promise<SubmitResult>;
   run(prompt: string, view: InteractiveRunView): Promise<AgentRunResult>;
-  executeCommand(
-    command: SlashCommand,
-    options?: ExecuteCommandOptions,
-  ): Promise<CommandResult>;
+  executeCommand(command: SlashCommand): Promise<CommandResult>;
   flush(): Promise<void>;
-  replaceSession(state: ReplaceSessionState): void;
-  recordCompaction(record: CompactionRecord): Promise<void>;
-  setStatus(status: string): void;
-  addUsage(usage: Usage): void;
-}
-
-export interface ReplaceSessionState {
-  context: SessionContext;
-  initialSystem?: string;
-  sessionStore?: SessionStore;
-  sessionId?: string;
-  usage?: Usage;
 }
 
 export function createInteractiveSession(
@@ -222,7 +202,10 @@ class CliInteractiveSession implements InteractiveSession {
     return this.contextState;
   }
 
-  async submit(input: string, options: SubmitOptions): Promise<SubmitResult> {
+  async submit(
+    input: string,
+    options: InteractiveRunView,
+  ): Promise<SubmitResult> {
     const prompt = input.trim();
     if (prompt === "" || this.running || this.commandBusy) {
       return { kind: "ignored" };
@@ -230,9 +213,14 @@ class CliInteractiveSession implements InteractiveSession {
 
     const command = parseSlashCommand(prompt);
     if (command) {
-      const result = await this.executeCommand(command, options);
+      const result = await this.executeCommand(command);
       return result.handled
-        ? { kind: "command", command, messages: result.messages }
+        ? {
+            kind: "command",
+            command,
+            messages: result.messages,
+            rebuildTranscript: result.rebuildTranscript === true,
+          }
         : { kind: "ignored" };
     }
 
@@ -294,10 +282,7 @@ class CliInteractiveSession implements InteractiveSession {
     }
   }
 
-  async executeCommand(
-    command: SlashCommand,
-    options: ExecuteCommandOptions = {},
-  ): Promise<CommandResult> {
+  async executeCommand(command: SlashCommand): Promise<CommandResult> {
     if (this.running || this.commandBusy) {
       return { handled: false, ignored: true, messages: [] };
     }
@@ -331,13 +316,11 @@ class CliInteractiveSession implements InteractiveSession {
             messages: await this.switchPermissions(command),
           };
         }
-        case "resume":
+        case "resume": {
+          return await this.resume(command);
+        }
         case "compact": {
-          if (!options.onDeferredCommand) {
-            return { handled: false, ignored: false, messages: [] };
-          }
-          await options.onDeferredCommand(command);
-          return { handled: true, ignored: false, messages: [] };
+          return await this.compact();
         }
       }
     } finally {
@@ -350,35 +333,133 @@ class CliInteractiveSession implements InteractiveSession {
     await this.runSession.flush();
   }
 
-  replaceSession(state: ReplaceSessionState): void {
-    this.contextState = state.context;
-    if (state.initialSystem !== undefined) {
-      this.runtime.initialSystem = state.initialSystem;
+  /**
+   * Loads a recent Session by id, id prefix, or path and makes it the current
+   * context. The recorder is rebound so later runs append to the loaded file.
+   */
+  private async resume(command: SlashCommand): Promise<CommandResult> {
+    const reference = unquoteArgument(command.argument);
+    if (reference === "") {
+      try {
+        const sessions = await listRecentSessions(
+          this.runtime.sessionDirectory,
+          10,
+        );
+        return {
+          handled: true,
+          ignored: false,
+          messages: [formatRecentSessions(sessions)],
+        };
+      } catch (error) {
+        return {
+          handled: true,
+          ignored: false,
+          messages: [`resume: ${errorMessage(error)}`],
+        };
+      }
     }
-    if (state.sessionStore !== undefined) {
-      this.runtime.sessionStore = state.sessionStore;
-      this.sessionIdState = state.sessionId ?? state.sessionStore.id;
-    } else if (state.sessionId !== undefined) {
-      this.sessionIdState = state.sessionId;
+
+    try {
+      const loaded = await SessionStore.load(
+        this.runtime.sessionDirectory,
+        reference,
+        {
+          cwd: this.runtime.cwd,
+          workspaceRoot: this.runtime.cwd,
+          model: this.profileState.model,
+          profile: this.profileNameState,
+        },
+      );
+      const nextSystem = loaded.compactionSummary
+        ? composeCompactedSystem(this.runtime.system, loaded.compactionSummary)
+        : this.runtime.system;
+
+      this.contextState = {
+        messages: loaded.messages,
+        system: nextSystem,
+      };
+      this.runtime.initialSystem = nextSystem;
+      this.runtime.initialMessages = loaded.messages;
+      this.runtime.sessionStore = loaded.store;
+      this.sessionIdState = loaded.id;
+      this.usageState = loaded.usage;
+
+      return {
+        handled: true,
+        ignored: false,
+        rebuildTranscript: true,
+        messages: [
+          `resumed session ${loaded.id.slice(0, 8)} (${loaded.messages.length} message(s)).`,
+          ...loaded.warnings.map((warning) => `resume warning: ${warning}`),
+        ],
+      };
+    } catch (error) {
+      return {
+        handled: true,
+        ignored: false,
+        messages: [`resume: ${errorMessage(error)}`],
+      };
     }
-    if (state.usage !== undefined) {
-      this.usageState = state.usage;
-    }
-    this.notify();
   }
 
-  async recordCompaction(record: CompactionRecord): Promise<void> {
-    await this.runSession.recordCompaction(record);
-  }
+  /**
+   * Compacts the current context, records the event, and replaces the context
+   * with the summary and kept messages. Reports empty and failed cases without
+   * changing the context.
+   */
+  private async compact(): Promise<CommandResult> {
+    const compaction = this.runtime.compaction;
+    const messages = this.contextState.messages;
+    if (!compaction || keepBoundary(messages, compaction.keepMessages) <= 0) {
+      return {
+        handled: true,
+        ignored: false,
+        messages: ["compact: nothing to compact."],
+      };
+    }
 
-  setStatus(status: string): void {
-    this.statusState = status;
+    this.statusState = "compacting";
     this.notify();
-  }
-
-  addUsage(usage: Usage): void {
-    this.usageState = addUsage(this.usageState, usage);
-    this.notify();
+    const controller = new AbortController();
+    try {
+      const result = await compaction.compact({
+        messages,
+        system: this.contextState.system,
+        signal: controller.signal,
+      });
+      await this.runSession.recordCompaction({
+        summary: result.summary,
+        coveredCount: result.coveredCount,
+        keptMessages: result.keptMessages,
+      });
+      const nextSystem = composeCompactedSystem(
+        this.runtime.system,
+        result.summary,
+      );
+      this.contextState = {
+        messages: result.keptMessages,
+        system: nextSystem,
+      };
+      this.runtime.initialSystem = nextSystem;
+      this.usageState = addUsage(this.usageState, result.usage);
+      this.statusState = "ready";
+      this.notify();
+      return {
+        handled: true,
+        ignored: false,
+        messages: [
+          `compact: summarized ${result.coveredCount} message(s), kept ${result.keptMessages.length}; in ${result.usage.inputTokens} out ${result.usage.outputTokens} tokens.`,
+        ],
+      };
+    } catch (error) {
+      this.statusState = "ready";
+      this.notify();
+      return {
+        handled: true,
+        ignored: false,
+        messages: [`compact failed: ${errorMessage(error)}`],
+      };
+    }
   }
 
   private switchModel(command: SlashCommand): string[] {

@@ -6,6 +6,7 @@ export * from "./config.js";
 export * from "./delegation.js";
 export * from "./errors.js";
 export * from "./events.js";
+export * from "./execution-context.js";
 export * from "./loop.js";
 export * from "./permissions.js";
 export * from "./private-dir.js";

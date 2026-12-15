@@ -24,9 +24,9 @@ export const taskTool: ReadOnlyTool = {
   readOnly: true,
   async execute(args, context) {
     const parsed = schema.parse(args);
-    const host = context.delegation;
+    const delegation = context.delegation;
 
-    if (!host) {
+    if (!delegation) {
       return {
         content: JSON.stringify({
           status: "error",
@@ -40,13 +40,12 @@ export const taskTool: ReadOnlyTool = {
       {
         type: parsed.type,
         prompt: parsed.prompt,
-        workspaceRoot: context.workspaceRoot,
         ...(context.sessionId !== undefined
           ? { sessionId: context.sessionId }
           : {}),
         toolCallId: context.toolCallId ?? "delegation",
       },
-      { host },
+      delegation,
     );
 
     return {

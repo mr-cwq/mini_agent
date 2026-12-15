@@ -3,17 +3,13 @@ import {
   type ApprovalDecision,
   type ApprovalRequest,
   type Approver,
-  composeCompactedSystem,
   describeApprovalAttribution,
   describeApprovalPreview,
   errorMessage,
-  keepBoundary,
   type LLMProvider,
-  listRecentSessions,
   type Message,
   type ModelProfile,
   type PermissionMode,
-  SessionStore,
   type TodoItem,
   type Usage,
 } from "@mini-agent/core";
@@ -26,11 +22,6 @@ import {
   type SessionSnapshot,
 } from "./interactive-session.js";
 import { createProviderForProfile, type Runtime } from "./runtime.js";
-import {
-  formatRecentSessions,
-  type SlashCommand,
-  unquoteArgument,
-} from "./slash.js";
 
 export interface TranscriptEntry {
   id: number;
@@ -222,124 +213,6 @@ export function App({
     }
   };
 
-  /**
-   * `/resume` and `/compact` remain with the view until ticket #34 moves them
-   * into the interactive Session. They go through the Session's transitional
-   * state seam rather than mutating App state.
-   */
-  const executeDeferredCommand = async (
-    command: SlashCommand,
-  ): Promise<void> => {
-    switch (command.name) {
-      case "resume": {
-        const reference = unquoteArgument(command.argument);
-        if (reference === "") {
-          try {
-            const sessions = await listRecentSessions(
-              runtime.sessionDirectory,
-              10,
-            );
-            append("system", formatRecentSessions(sessions));
-          } catch (error) {
-            append("system", `resume: ${errorMessage(error)}`);
-          }
-          return;
-        }
-
-        try {
-          const loaded = await SessionStore.load(
-            runtime.sessionDirectory,
-            reference,
-            {
-              cwd: runtime.cwd,
-              workspaceRoot: runtime.cwd,
-              model: runtime.profile.model,
-              profile: runtime.profileName,
-            },
-          );
-          const nextSystem = loaded.compactionSummary
-            ? composeCompactedSystem(runtime.system, loaded.compactionSummary)
-            : runtime.system;
-          const nextEntries = transcriptEntriesFromMessages(loaded.messages);
-
-          session.replaceSession({
-            context: {
-              messages: loaded.messages,
-              system: nextSystem,
-            },
-            initialSystem: nextSystem,
-            sessionStore: loaded.store,
-            sessionId: loaded.id,
-            usage: loaded.usage,
-          });
-          nextId.current = nextEntries.length + 1;
-          setEntries(nextEntries);
-          append(
-            "system",
-            `resumed session ${loaded.id.slice(0, 8)} (${loaded.messages.length} message(s)).`,
-          );
-          for (const warning of loaded.warnings) {
-            append("system", `resume warning: ${warning}`);
-          }
-        } catch (error) {
-          append("system", `resume: ${errorMessage(error)}`);
-        }
-        return;
-      }
-      case "compact": {
-        const compaction = runtime.compaction;
-        const context = session.context();
-        const messages = context.messages;
-        if (
-          !compaction ||
-          keepBoundary(messages, compaction.keepMessages) <= 0
-        ) {
-          append("system", "compact: nothing to compact.");
-          return;
-        }
-
-        session.setStatus("compacting");
-        const controller = new AbortController();
-        try {
-          const result = await compaction.compact({
-            messages,
-            system: context.system,
-            signal: controller.signal,
-          });
-          await session.recordCompaction({
-            summary: result.summary,
-            coveredCount: result.coveredCount,
-            keptMessages: result.keptMessages,
-          });
-          const nextSystem = composeCompactedSystem(
-            runtime.system,
-            result.summary,
-          );
-          session.replaceSession({
-            context: {
-              messages: result.keptMessages,
-              system: nextSystem,
-            },
-            initialSystem: nextSystem,
-          });
-          session.addUsage(result.usage);
-          session.setStatus("ready");
-          append(
-            "system",
-            `compact: summarized ${result.coveredCount} message(s), kept ${result.keptMessages.length}; in ${result.usage.inputTokens} out ${result.usage.outputTokens} tokens.`,
-          );
-        } catch (error) {
-          session.setStatus("ready");
-          append("system", `compact failed: ${errorMessage(error)}`);
-        }
-        return;
-      }
-      default: {
-        return;
-      }
-    }
-  };
-
   const resolveApproval = (decision: ApprovalDecision): void => {
     const resolver = approvalResolver.current;
     approvalResolver.current = null;
@@ -400,7 +273,6 @@ export function App({
         approver,
         onEvent: handleEvent,
         onSystemMessage: (text) => append("system", text),
-        onDeferredCommand: executeDeferredCommand,
         onRunStart: () => {
           runDone.current = new Promise<void>((resolve) => {
             finishRun = resolve;
@@ -411,6 +283,13 @@ export function App({
       });
 
       if (result.kind === "command") {
+        if (result.rebuildTranscript) {
+          const nextEntries = transcriptEntriesFromMessages(
+            session.context().messages,
+          );
+          nextId.current = nextEntries.length + 1;
+          setEntries(nextEntries);
+        }
         for (const message of result.messages) {
           append("system", message);
         }

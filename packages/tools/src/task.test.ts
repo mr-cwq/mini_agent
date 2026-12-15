@@ -21,6 +21,7 @@ import {
   type Message,
   type ProviderEvent,
   type ProviderRequest,
+  type RunExecutionContext,
   runAgent,
   SUBAGENT_TYPES,
 } from "@mini-agent/core";
@@ -138,21 +139,55 @@ function harness(
   };
 }
 
+type OptionOverrides = Partial<RunExecutionContext> & {
+  tools?: Parameters<typeof runAgent>[1]["tools"];
+  system?: string;
+  sessionId?: string;
+  initialMessages?: Message[];
+  signal?: AbortSignal;
+  onEvent?: (event: AgentEvent) => void;
+  onMessage?: (message: Message) => void;
+  approvalAttribution?: Parameters<typeof runAgent>[1]["approvalAttribution"];
+  onApprovalResolved?: Parameters<typeof runAgent>[1]["onApprovalResolved"];
+  onCheckpointCreated?: Parameters<typeof runAgent>[1]["onCheckpointCreated"];
+};
+
 function options(
   test: Harness,
-  overrides: Partial<Parameters<typeof runAgent>[1]> = {},
-) {
+  overrides: OptionOverrides = {},
+): Parameters<typeof runAgent>[1] {
+  const {
+    tools,
+    system,
+    sessionId,
+    initialMessages,
+    signal,
+    onEvent,
+    onMessage,
+    approvalAttribution,
+    onApprovalResolved,
+    onCheckpointCreated,
+    ...execution
+  } = overrides;
+
   return {
-    provider: test.provider,
-    model: "test-model",
-    tools: [taskTool],
-    permissions: createPermissionPolicy("plan"),
-    workspaceRoot: workspace,
-    system: "parent system",
-    sessionId: "session_1",
-    onEvent: (event: AgentEvent) => test.events.push(event),
-    onMessage: (message: Message) => test.messages.push(message),
-    ...overrides,
+    execution: {
+      provider: test.provider,
+      model: "test-model",
+      permissions: createPermissionPolicy("plan"),
+      workspaceRoot: workspace,
+      ...execution,
+    },
+    tools: tools ?? [taskTool],
+    system: system ?? "parent system",
+    sessionId: sessionId ?? "session_1",
+    ...(initialMessages !== undefined ? { initialMessages } : {}),
+    ...(signal !== undefined ? { signal } : {}),
+    ...(approvalAttribution !== undefined ? { approvalAttribution } : {}),
+    ...(onApprovalResolved !== undefined ? { onApprovalResolved } : {}),
+    ...(onCheckpointCreated !== undefined ? { onCheckpointCreated } : {}),
+    onEvent: onEvent ?? ((event: AgentEvent) => test.events.push(event)),
+    onMessage: onMessage ?? ((message: Message) => test.messages.push(message)),
   };
 }
 
@@ -328,6 +363,64 @@ describe("task tool", () => {
           event.message.includes("read_file"),
       ),
     ).toBe(true);
+  });
+
+  it("builds parent and child Runs from one execution context", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_task",
+            name: "task",
+            arguments: { type: "explore", prompt: "Find the needle." },
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([
+      {
+        text: "Partial finding.",
+        usage: { inputTokens: 90, outputTokens: 60, totalTokens: 150 },
+      },
+    ]);
+    const execution: RunExecutionContext = {
+      provider: parent,
+      model: "parent-model",
+      subagentProvider: subagent,
+      subagentModel: "subagent-model",
+      permissions: createPermissionPolicy("ask"),
+      workspaceRoot: workspace,
+      subagentBudget: { maxTokens: 100, timeoutMs: 10_000 },
+    };
+
+    const result = await runAgent("delegate", {
+      execution,
+      tools: [taskTool],
+      sessionId: "session_execution",
+    });
+
+    // The parent Run used the context's provider and model.
+    expect(result.reason).toBe("completed");
+    expect(parent.requests.map((request) => request.model)).toEqual([
+      "parent-model",
+      "parent-model",
+    ]);
+
+    // The child Run selected its provider and model, and enforced its budget,
+    // from the same execution context.
+    expect(subagent.requests).toHaveLength(1);
+    expect(subagent.requests[0]?.model).toBe("subagent-model");
+    expect(subagent.requests[0]?.system).toContain("Permission mode: ask");
+
+    const envelope = JSON.parse(
+      toolResultFor(result.messages, "call_task")?.content ?? "{}",
+    );
+    expect(envelope).toMatchObject({
+      status: "budget_exceeded",
+      summary: "Partial finding.",
+      findings: [],
+    });
   });
 
   it("rejects an invalid submit_result and keeps the subagent running", async () => {
@@ -1252,16 +1345,18 @@ describe("task tool", () => {
       {
         workspaceRoot: workspace,
         signal: controller.signal,
-        permissions: createPermissionPolicy("plan"),
         sessionId: "session_queued",
         toolCallId: "call_queued",
         delegation: {
-          provider: new FakeProvider([]),
-          model: "test-model",
-          permissions: createPermissionPolicy("plan"),
+          execution: {
+            provider: new FakeProvider([]),
+            model: "test-model",
+            permissions: createPermissionPolicy("plan"),
+            workspaceRoot: workspace,
+          },
           signal: controller.signal,
           emit: (event) => events.push(event),
-          delegationScheduler: scheduler,
+          scheduler,
         },
       },
     );
