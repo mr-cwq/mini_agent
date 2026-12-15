@@ -1,3 +1,5 @@
+import type { SubagentType } from "./subagent.js";
+
 export type ApprovalScope = "once" | "session" | "workspace" | "deny";
 
 export type ApprovalPreview =
@@ -11,10 +13,19 @@ export type ApprovalPreview =
   | { kind: "command"; command: string; cwd: string; timeoutMs: number }
   | { kind: "tool"; summary: string };
 
+export interface SubagentApproval {
+  /** The subagent type that requested the approval. */
+  type: SubagentType;
+  /** The parent `task` tool call that started the subagent. */
+  taskCallId: string;
+}
+
 export interface ApprovalRequest {
   toolName: string;
   callId: string;
   preview: ApprovalPreview;
+  /** Present when the request comes from a subagent. */
+  subagent?: SubagentApproval;
 }
 
 export interface ApprovalDecision {
@@ -32,6 +43,15 @@ export type ApprovalResolution =
 
 export interface Approver {
   request(request: ApprovalRequest): Promise<ApprovalDecision>;
+}
+
+/** A one-line attribution for approvals requested by a subagent. */
+export function describeApprovalAttribution(
+  request: ApprovalRequest,
+): string | undefined {
+  return request.subagent
+    ? `subagent ${request.subagent.type} · ${request.subagent.taskCallId}`
+    : undefined;
 }
 
 export function describeApprovalPreview(request: ApprovalRequest): string {

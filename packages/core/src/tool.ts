@@ -1,9 +1,14 @@
 import type { z } from "zod";
 import { z as zod } from "zod";
-import type { ApprovalPreview, Approver } from "./approval.js";
+import type {
+  ApprovalPreview,
+  ApprovalResolution,
+  Approver,
+} from "./approval.js";
 import type { ApprovalRuleStore } from "./approval-rules.js";
 import type { CheckpointOutcome } from "./checkpoint.js";
 import type { Compaction } from "./compaction.js";
+import type { DelegationScheduler } from "./delegation.js";
 import type { AgentEvent } from "./events.js";
 import type { PermissionPolicy } from "./permissions.js";
 import type { LLMProvider } from "./provider.js";
@@ -40,7 +45,10 @@ export interface DelegationHost {
   emit(event: AgentEvent): void;
   approvalRules?: ApprovalRuleStore;
   approver?: Approver;
+  onApprovalResolved?: (resolution: ApprovalResolution) => void;
   checkpoint?: RunCheckpoint;
+  /** Shared by every delegation in the parent run. */
+  delegationScheduler: DelegationScheduler;
   compaction?: Compaction;
   maxSteps?: number;
   maxAttempts?: number;

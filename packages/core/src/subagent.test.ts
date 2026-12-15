@@ -3,7 +3,12 @@ import { buildSubagentPrompt, SUBAGENT_TYPES } from "./subagent.js";
 
 describe("buildSubagentPrompt", () => {
   it("ships every built-in subagent type", () => {
-    expect(SUBAGENT_TYPES).toEqual(["explore", "reviewer", "planner"]);
+    expect(SUBAGENT_TYPES).toEqual([
+      "explore",
+      "reviewer",
+      "planner",
+      "implementer",
+    ]);
   });
 
   it("gives each type a distinct prompt with interpolated context", async () => {

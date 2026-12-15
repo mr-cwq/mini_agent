@@ -10,7 +10,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   type AgentEvent,
+  type ApprovalRequest,
+  type ApprovalResolution,
+  ApprovalRuleStore,
+  CheckpointManager,
+  type CheckpointOutcome,
   createPermissionPolicy,
+  DelegationScheduler,
   type LLMProvider,
   type Message,
   type ProviderEvent,
@@ -20,8 +26,10 @@ import {
 } from "@mini-agent/core";
 import { FakeProvider } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createImplementerTools } from "./implementer.js";
 import { createReadOnlyTools } from "./read-only.js";
 import { taskTool } from "./task.js";
+import { writeFileTool } from "./write-file.js";
 
 /**
  * Routes parent turns and subagent turns to separate scripted providers. The
@@ -40,6 +48,61 @@ class RoutedProvider implements LLMProvider {
       ? this.parent
       : this.subagent;
     return target.stream(request);
+  }
+}
+
+/**
+ * Measures how many child runs are active at once and whether a writable
+ * implementer ever overlaps a read-only delegation.
+ */
+class ConcurrencyProbe implements LLMProvider {
+  readonly name = "concurrency-probe";
+  maxReadOnly = 0;
+  maxImplementer = 0;
+  overlap = false;
+  private activeReadOnly = 0;
+  private activeImplementer = 0;
+
+  constructor(private readonly inner: LLMProvider) {}
+
+  stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
+    const kind = request.tools.some((tool) => tool.name === "write_file")
+      ? "implementer"
+      : "read-only";
+    return this.probe(kind, request);
+  }
+
+  private async *probe(
+    kind: "read-only" | "implementer",
+    request: ProviderRequest,
+  ): AsyncIterable<ProviderEvent> {
+    if (kind === "implementer") {
+      if (this.activeReadOnly > 0 || this.activeImplementer > 0) {
+        this.overlap = true;
+      }
+      this.activeImplementer += 1;
+      this.maxImplementer = Math.max(
+        this.maxImplementer,
+        this.activeImplementer,
+      );
+    } else {
+      if (this.activeImplementer > 0) {
+        this.overlap = true;
+      }
+      this.activeReadOnly += 1;
+      this.maxReadOnly = Math.max(this.maxReadOnly, this.activeReadOnly);
+    }
+
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      yield* this.inner.stream(request);
+    } finally {
+      if (kind === "implementer") {
+        this.activeImplementer -= 1;
+      } else {
+        this.activeReadOnly -= 1;
+      }
+    }
   }
 }
 
@@ -679,7 +742,7 @@ describe("task tool", () => {
     ).rejects.toThrow();
   });
 
-  it("accepts every read-only subagent type and rejects unwired types", () => {
+  it("accepts every wired subagent type and rejects unknown types", () => {
     for (const type of SUBAGENT_TYPES) {
       expect(
         taskTool.schema.safeParse({ type, prompt: "Inspect the repo." })
@@ -687,7 +750,7 @@ describe("task tool", () => {
       ).toBe(true);
     }
     expect(
-      taskTool.schema.safeParse({ type: "implementer", prompt: "Write it." })
+      taskTool.schema.safeParse({ type: "unknown", prompt: "Write it." })
         .success,
     ).toBe(false);
   });
@@ -789,6 +852,449 @@ describe("task tool", () => {
       });
     },
   );
+
+  it("routes an implementer with writable tools and attributed approvals", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_task",
+            name: "task",
+            arguments: { type: "implementer", prompt: "Write src/b.ts." },
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_write",
+            name: "write_file",
+            arguments: { path: "src/b.ts", content: "export const b = 2;\n" },
+          },
+        ],
+      },
+      {
+        toolCalls: [
+          {
+            id: "call_submit",
+            name: "submit_result",
+            arguments: {
+              summary: "Wrote src/b.ts.",
+              findings: ["src/b.ts now exports b"],
+              files_touched: ["src/b.ts"],
+            },
+          },
+        ],
+      },
+    ]);
+    const approvals: ApprovalRequest[] = [];
+    const resolutions: ApprovalResolution[] = [];
+    const test = harness(parent, subagent);
+
+    const result = await runAgent(
+      "delegate",
+      options(test, {
+        permissions: createPermissionPolicy("ask"),
+        approver: {
+          async request(request) {
+            approvals.push(request);
+            return { scope: "once" };
+          },
+        },
+        onApprovalResolved: (resolution) => resolutions.push(resolution),
+      }),
+    );
+
+    expect(result.reason).toBe("completed");
+    expect(subagent.requests).toHaveLength(2);
+
+    const system = subagent.requests[0]?.system ?? "";
+    expect(system).toContain("# mini-agent implementer subagent");
+    expect(system).toContain("Permission mode: ask");
+
+    const expectedTools = [
+      ...createImplementerTools().map((tool) => tool.name),
+      "submit_result",
+    ].sort();
+    const toolNames = subagent.requests[0]?.tools.map((tool) => tool.name);
+    expect(toolNames?.sort()).toEqual(expectedTools);
+    expect(toolNames).toContain("write_file");
+    expect(toolNames).toContain("edit_file");
+    expect(toolNames).toContain("shell");
+    expect(toolNames).not.toContain("todo_write");
+    expect(toolNames).not.toContain("task");
+
+    await expect(
+      readFile(path.join(workspace, "src", "b.ts"), "utf8"),
+    ).resolves.toBe("export const b = 2;\n");
+
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]).toMatchObject({
+      toolName: "write_file",
+      subagent: { type: "implementer", taskCallId: "call_task" },
+    });
+    expect(resolutions).toHaveLength(1);
+    expect(resolutions[0]).toMatchObject({
+      outcome: "allowed",
+      request: {
+        toolName: "write_file",
+        subagent: { type: "implementer", taskCallId: "call_task" },
+      },
+    });
+
+    const taskResult = toolResultFor(result.messages, "call_task");
+    expect(taskResult).toMatchObject({ isError: false });
+    expect(JSON.parse(taskResult?.content ?? "{}")).toMatchObject({
+      status: "completed",
+      summary: "Wrote src/b.ts.",
+    });
+    const transcript = await readTranscript("session_1", "call_task");
+    expect(transcript[0]).toMatchObject({
+      type: "subagent_start",
+      subagentType: "implementer",
+    });
+  });
+
+  it("inherits the parent approval rules for implementer writes", async () => {
+    const rules = await ApprovalRuleStore.load();
+    rules.addSessionRule({ match: "path", value: "src/d.ts" });
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_task",
+            name: "task",
+            arguments: { type: "implementer", prompt: "Write src/d.ts." },
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_write",
+            name: "write_file",
+            arguments: { path: "src/d.ts", content: "export const d = 4;\n" },
+          },
+        ],
+      },
+      {
+        toolCalls: [
+          {
+            id: "call_submit",
+            name: "submit_result",
+            arguments: { summary: "Wrote src/d.ts.", findings: [] },
+          },
+        ],
+      },
+    ]);
+    const approvals: ApprovalRequest[] = [];
+    const test = harness(parent, subagent);
+
+    const result = await runAgent(
+      "delegate",
+      options(test, {
+        permissions: createPermissionPolicy("ask"),
+        approvalRules: rules,
+        approver: {
+          async request(request) {
+            approvals.push(request);
+            return { scope: "once" };
+          },
+        },
+      }),
+    );
+
+    expect(result.reason).toBe("completed");
+    expect(approvals).toHaveLength(0);
+    await expect(
+      readFile(path.join(workspace, "src", "d.ts"), "utf8"),
+    ).resolves.toBe("export const d = 4;\n");
+  });
+
+  it("inherits the parent permission mode for implementer writes", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_task",
+            name: "task",
+            arguments: { type: "implementer", prompt: "Write src/c.ts." },
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_write",
+            name: "write_file",
+            arguments: { path: "src/c.ts", content: "export const c = 3;\n" },
+          },
+        ],
+      },
+      {
+        toolCalls: [
+          {
+            id: "call_submit",
+            name: "submit_result",
+            arguments: { summary: "Could not write.", findings: [] },
+          },
+        ],
+      },
+    ]);
+    const test = harness(parent, subagent);
+
+    const result = await runAgent("delegate", options(test));
+
+    expect(result.reason).toBe("completed");
+    await expect(
+      readFile(path.join(workspace, "src", "c.ts"), "utf8"),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+
+    const transcript = JSON.stringify(
+      await readTranscript("session_1", "call_task"),
+    );
+    expect(transcript).toContain("blocked in plan mode");
+  });
+
+  it("shares one checkpoint between the orchestrator and an implementer", async () => {
+    const checkpoints = new CheckpointManager({ workspaceRoot: workspace });
+    const created: CheckpointOutcome[] = [];
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_task",
+            name: "task",
+            arguments: { type: "implementer", prompt: "Write src/sub.ts." },
+          },
+        ],
+      },
+      {
+        toolCalls: [
+          {
+            id: "call_parent_write",
+            name: "write_file",
+            arguments: {
+              path: "src/parent.ts",
+              content: "export const parent = true;\n",
+            },
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_write",
+            name: "write_file",
+            arguments: {
+              path: "src/sub.ts",
+              content: "export const sub = true;\n",
+            },
+          },
+        ],
+      },
+      {
+        toolCalls: [
+          {
+            id: "call_submit",
+            name: "submit_result",
+            arguments: { summary: "Wrote src/sub.ts.", findings: [] },
+          },
+        ],
+      },
+    ]);
+    const test = harness(parent, subagent);
+
+    const result = await runAgent(
+      "delegate",
+      options(test, {
+        tools: [taskTool, writeFileTool],
+        permissions: createPermissionPolicy("auto"),
+        checkpoint: checkpoints,
+        onCheckpointCreated: (outcome) => created.push(outcome),
+      }),
+    );
+
+    expect(result.reason).toBe("completed");
+    expect(created).toHaveLength(1);
+
+    const checkpointsOnDisk = (
+      await readdir(path.join(workspace, ".mini-agent", "checkpoints"))
+    ).filter((name) => name.startsWith("cp_"));
+    expect(checkpointsOnDisk).toHaveLength(1);
+
+    await expect(
+      readFile(path.join(workspace, "src", "sub.ts"), "utf8"),
+    ).resolves.toBe("export const sub = true;\n");
+    await expect(
+      readFile(path.join(workspace, "src", "parent.ts"), "utf8"),
+    ).resolves.toBe("export const parent = true;\n");
+
+    const checkpointId = created[0]?.checkpointId;
+    expect(checkpointId).toBeDefined();
+    await checkpoints.restore(checkpointId as string);
+
+    await expect(
+      readFile(path.join(workspace, "src", "sub.ts"), "utf8"),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(
+      readFile(path.join(workspace, "src", "parent.ts"), "utf8"),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("caps concurrent read-only delegations at three", async () => {
+    const submitTurns = Array.from({ length: 8 }, (_, index) => ({
+      toolCalls: [
+        {
+          id: `call_submit_${index}`,
+          name: "submit_result",
+          arguments: { summary: "done", findings: [] },
+        },
+      ],
+    }));
+    const probe = new ConcurrencyProbe(new FakeProvider(submitTurns));
+    const parent = new FakeProvider([
+      {
+        toolCalls: Array.from({ length: 4 }, (_, index) => ({
+          id: `call_task_${index}`,
+          name: "task",
+          arguments: { type: "explore", prompt: `Find ${index}.` },
+        })),
+      },
+      { text: "parent done" },
+    ]);
+    const test = harness(parent, probe);
+
+    const result = await runAgent("delegate", options(test));
+
+    expect(result.reason).toBe("completed");
+    expect(probe.maxReadOnly).toBe(3);
+  });
+
+  it("keeps implementer delegations exclusive", async () => {
+    const submitTurns = Array.from({ length: 8 }, (_, index) => ({
+      toolCalls: [
+        {
+          id: `call_submit_${index}`,
+          name: "submit_result",
+          arguments: { summary: "done", findings: [] },
+        },
+      ],
+    }));
+    const probe = new ConcurrencyProbe(new FakeProvider(submitTurns));
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_readonly",
+            name: "task",
+            arguments: { type: "explore", prompt: "Find something." },
+          },
+          {
+            id: "call_impl_1",
+            name: "task",
+            arguments: { type: "implementer", prompt: "Change one thing." },
+          },
+          {
+            id: "call_impl_2",
+            name: "task",
+            arguments: { type: "implementer", prompt: "Change another thing." },
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const test = harness(parent, probe);
+
+    const result = await runAgent(
+      "delegate",
+      options(test, {
+        permissions: createPermissionPolicy("ask"),
+        approver: {
+          async request() {
+            return { scope: "once" };
+          },
+        },
+      }),
+    );
+
+    expect(result.reason).toBe("completed");
+    expect(probe.maxImplementer).toBe(1);
+    expect(probe.overlap).toBe(false);
+  });
+
+  it("returns a cancelled envelope when the parent aborts a queued delegation", async () => {
+    const scheduler = new DelegationScheduler();
+    let releaseBlocker!: () => void;
+    const blocker = scheduler.run("exclusive", async () => {
+      await new Promise<void>((resolve) => {
+        releaseBlocker = resolve;
+      });
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const controller = new AbortController();
+    const events: AgentEvent[] = [];
+    const pending = taskTool.execute(
+      { type: "implementer", prompt: "Write something." },
+      {
+        workspaceRoot: workspace,
+        signal: controller.signal,
+        permissions: createPermissionPolicy("plan"),
+        sessionId: "session_queued",
+        toolCallId: "call_queued",
+        delegation: {
+          provider: new FakeProvider([]),
+          model: "test-model",
+          permissions: createPermissionPolicy("plan"),
+          signal: controller.signal,
+          emit: (event) => events.push(event),
+          delegationScheduler: scheduler,
+        },
+      },
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    controller.abort(new Error("parent cancelled"));
+    const result = await pending;
+
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content)).toMatchObject({
+      status: "cancelled",
+      error: "Subagent cancelled because the parent run was cancelled.",
+    });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "subagent_event",
+        phase: "error",
+      }),
+    );
+
+    const transcript = await readTranscript("session_queued", "call_queued");
+    expect(transcript.map((record) => record.type)).toEqual([
+      "subagent_start",
+      "subagent_result",
+    ]);
+    expect(transcript.at(-1)).toMatchObject({
+      type: "subagent_result",
+      result: { status: "cancelled" },
+    });
+
+    releaseBlocker();
+    await blocker;
+  });
 
   it("applies the shared budget envelope to a planner delegation", async () => {
     const parent = new FakeProvider([

@@ -1,6 +1,7 @@
 export * from "./edit-file.js";
 export * from "./glob.js";
 export * from "./grep.js";
+export * from "./implementer.js";
 export * from "./list-dir.js";
 export * from "./read-file.js";
 export * from "./repo-map.js";

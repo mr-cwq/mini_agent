@@ -10,6 +10,7 @@ import {
   composeCompactedSystem,
   createPermissionPolicy,
   DEFAULT_CONTEXT_WINDOW,
+  describeApprovalAttribution,
   describeApprovalPreview,
   emptyUsage,
   errorMessage,
@@ -764,6 +765,8 @@ export function ApprovalDialog({
 }: {
   request: ApprovalRequest;
 }): React.ReactElement {
+  const attribution = describeApprovalAttribution(request);
+
   return (
     <Box
       flexDirection="column"
@@ -775,6 +778,7 @@ export function ApprovalDialog({
       <Text color="yellow" bold>
         Approval required: {request.toolName}
       </Text>
+      {attribution ? <Text color="gray">{attribution}</Text> : null}
       <Text>{describeApprovalPreview(request)}</Text>
       <Text color="gray">
         [a] once [s] session [p] workspace [d]/Esc deny (default: deny)
