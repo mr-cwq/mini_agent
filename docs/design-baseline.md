@@ -84,28 +84,66 @@ packages/tools           -> @mini-agent/tools: built-in tools
 
 ## 6. Multi-agent model
 
-- The orchestrator spawns subagents through the `task` tool.
+- The orchestrator spawns subagents through the `task` tool. Its input is
+  `{ type, prompt }`; relevant paths go in the prompt, and budgets come from
+  configuration rather than the model.
 - Subagents get a fresh context and a filtered tool set.
 - Built-in types: `explore`, `reviewer`, `planner` (read-only), `implementer` (writable).
+- `explore`, `reviewer`, and `planner` get `read_file`, `list_dir`, `glob`,
+  `grep`, and `repo_map`. `implementer` gets the read-only tools plus
+  `write_file`, `edit_file`, and `shell`. No subagent gets `todo_write` or
+  `task`; the orchestrator owns the todo list and delegation.
 - Only read-only subagents may run in parallel; writable subagents are serialized.
-- Maximum nesting depth 1, concurrency 3, per-subagent token/time budget.
-- Result contract: `{ summary, findings[], files_touched?, next_steps? }`;
-  budget exhaustion returns partial results with `status: budget_exceeded`.
-- Cancellation propagates through AbortSignal; transcripts are persisted.
+- Maximum nesting depth 1, concurrency 3.
+- Each subagent has a token and time budget, default 100k tokens and 10 minutes,
+  configurable. Exhaustion stops the subagent and returns partial results with
+  `status: budget_exceeded`.
+- A subagent failure returns a structured error result to the orchestrator; the
+  orchestrator decides how to continue.
+- Subagents inherit the run's permission mode and approval rules; approvals are
+  attributed to the subagent.
+- A subagent finishes by calling `submit_result` with
+  `{ summary, findings[], files_touched?, next_steps? }`, validated against a
+  schema. If it ends without calling it, it gets one reminder, then returns a
+  structured error.
+- Cancellation propagates through AbortSignal. Each delegation writes its own
+  JSONL under `.mini-agent/subagents/<session-id>/<tool-call-id>.jsonl`; the
+  parent session records only the `task` call and result.
 
 ## 7. Context and persistence
 
+- One session may contain multiple runs that share one message history; each new
+  prompt continues the prior messages. `runAgent` accepts initial messages so the
+  TUI and `--resume` share the same path.
 - Token accounting from provider usage with an estimation fallback.
-- Automatic compaction at 80% of the budget, using a cheap model to produce a
-  structured summary.
-- Sessions persist as JSONL under `.mini-agent/sessions/`; `--resume` replays them.
+- Automatic compaction at 80% of the model's context window (configurable;
+  default 128k when a profile does not specify one), using the `compact` role to
+  produce a structured summary (goal, settled decisions, relevant files, pending
+  work, errors). Keep the system prompt, the summary, and the last 6 messages;
+  never split a tool call from its result.
+- A failed summary aborts the run rather than truncating context silently.
+- Compaction records a `compaction` event carrying the summary and the range of
+  messages it covers. `--resume` reconstructs the compacted context from that
+  event instead of summarizing again; the original messages remain in the JSONL.
+- Sessions persist as JSONL under `.mini-agent/sessions/`. One file has one
+  `session_start`, then a `run_start`/`run_end` pair per run. `--resume
+  <session-id|path>` loads prior messages, validates the workspace and model
+  profile, and refuses on mismatch unless `--force`.
 - `AGENTS.md` and `CLAUDE.md` load at startup.
+- The repo map is a read-only `repo_map` tool, not automatic prompt injection.
+  It scans lazily, caches to `.mini-agent/repo-map.json`, returns a file tree
+  plus top-level exported TS/JS symbols (regex-based approximation), respects
+  `.gitignore`, excludes `node_modules`, `dist`, and `.mini-agent`, and caps
+  output at 2–4k tokens. The system prompt only mentions that the tool exists.
 - Retrieval is glob + grep + repo map. No vector store in v1; learned memory later.
 
 ## 8. CLI and configuration
 
 - Ink TUI plus `-p/--print` headless mode and `--output-format text|json|stream-json`.
-- Slash commands: `/help /model /permissions /compact /resume`.
+- Slash commands: `/help /model /permissions /compact /resume`. They run only
+  while idle; unknown commands show help. `/model` and `/permissions` affect
+  later runs (roles stay fixed), `/compact` compacts the current conversation,
+  and `/resume` replaces it with a loaded session.
 - Approval dialogs default to deny; `Esc` denies and `Ctrl+C` denies during
   approval or cancels the run during streaming.
 - Ctrl+C aborts the current tool but keeps the session.
@@ -119,6 +157,9 @@ packages/tools           -> @mini-agent/tools: built-in tools
 
 - vitest; pure-logic unit tests for core; scripted fake provider for integration
   tests; fixture repositories with golden JSONL transcripts; `-p` CLI smoke tests.
+- M3 test seams: `runAgent` remains the primary integration seam; `Compaction`,
+  `SessionStore`, and `RepoMap` get module seams; slash commands and approval
+  dialogs are tested through TUI components.
 - CI runs on `ubuntu-latest` and `windows-latest`, Node 26, typecheck + Biome +
   test + build + pack.
 - CI never accesses the real network; live smoke tests are env-gated.
@@ -146,8 +187,8 @@ M1 Definition of Done:
 
 ## 11. Release
 
-- Publish `mini-agent@0.0.1` immediately after M1 (README marked experimental)
-  to reserve the package name, then release `0.x` through Changesets.
+- Not published publicly (user decision 2026-12-14). Changesets still version
+  internal builds; no npm publish.
 
 ## 12. Deferred to v1.1 / v2
 

@@ -18,6 +18,8 @@ must stay debuggable and safe for a coding workspace.
   (writable).
 - Only read-only subagents run in parallel; writable subagents are serialized.
 - Maximum depth 1, concurrency 3, with per-subagent token/time budgets.
+- Subagents inherit the run's permission mode and approval rules; state-changing
+  calls surface for approval attributed to the subagent.
 - Results are structured: `{ summary, findings[], files_touched?, next_steps? }`.
 - Cancellation propagates via AbortSignal; transcripts are persisted.
 - Shared workspace in v1; worktree isolation is deferred.
