@@ -13,6 +13,7 @@ import {
   Compaction,
   type CompactionEvent,
   ConfigError,
+  composeCompactedSystem,
   createPermissionPolicy,
   DEFAULT_CONTEXT_WINDOW,
   ensurePrivateDirectory,
@@ -56,7 +57,10 @@ export interface Runtime {
   subagentProvider?: LLMProvider;
   subagentModel?: string;
   permissions: PermissionPolicy;
+  /** Base system prompt built from workspace instructions and permission mode. */
   system: string;
+  /** System prompt for the first resumed run, including any compaction summary. */
+  initialSystem?: string;
   approvalRules: ApprovalRuleStore;
   checkpoints: CheckpointManager;
   sessionStore?: SessionStore;
@@ -157,6 +161,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
 
   let sessionStore: SessionStore | undefined;
   let initialMessages: Message[] = [];
+  let initialSystem: string | undefined;
   const resumeWarnings: string[] = [];
 
   if (options.resume !== undefined) {
@@ -175,6 +180,9 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     });
     sessionStore = loaded.store;
     initialMessages = loaded.messages;
+    if (loaded.compactionSummary) {
+      initialSystem = composeCompactedSystem(system, loaded.compactionSummary);
+    }
     resumeWarnings.push(...loaded.warnings);
   } else if (options.persistSession) {
     sessionStore = await SessionStore.create(sessionDirectory, {
@@ -202,6 +210,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     subagentModel: subagentProfile.profile.model,
     permissions,
     system,
+    initialSystem,
     approvalRules,
     checkpoints,
     sessionStore,
@@ -241,7 +250,7 @@ export async function runWithRuntime(
     result = await runAgent(prompt, {
       provider: runtime.provider,
       model: runtime.profile.model,
-      system: hooks.system ?? runtime.system,
+      system: hooks.system ?? runtime.initialSystem ?? runtime.system,
       tools: createBuiltinTools(),
       permissions: runtime.permissions,
       workspaceRoot: runtime.cwd,
@@ -255,6 +264,7 @@ export async function runWithRuntime(
         : {}),
       signal: hooks.signal,
       maxSteps: runtime.config.maxSteps,
+      subagentBudget: runtime.config.subagents,
       approvalRules: runtime.approvalRules,
       checkpoint: runtime.checkpoints,
       ...(runtime.compaction ? { compaction: runtime.compaction } : {}),

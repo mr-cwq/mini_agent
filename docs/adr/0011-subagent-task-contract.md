@@ -2,9 +2,9 @@
 
 - Status: accepted
 - Date: 2026-12-14
-- Implementation: the task contract and `explore` ship in #17. Per-delegation
-  budgets, cancellation, failure envelopes, and the missing-result reminder are
-  #18; other subagent types are #19.
+- Implementation: the task contract, `explore`, budgets, cancellation, failure
+  envelopes, and the missing-result reminder ship in #17 and #18. Other subagent
+  types are #19.
 
 ## Context
 
@@ -37,11 +37,15 @@ and failures hard to diagnose.
 - Each delegation has a token and time budget (default 100k tokens and 10
   minutes). Exhaustion stops the subagent and returns its partial result with
   `status: budget_exceeded`.
+- Delegation results are tagged: `completed`, `budget_exceeded`, `cancelled`, or
+  `error`. The task tool marks every non-completed envelope as an error result
+  while still including the partial payload.
 - Subagents inherit the run's permission mode and approval rules; any approval
   is attributed to the subagent.
-- Cancellation propagates through `AbortSignal`. Each delegation writes its own
-  JSONL under `.mini-agent/subagents/<session-id>/<tool-call-id>.jsonl`; the
-  parent session records only the `task` call and its result.
+- Cancellation propagates through `AbortSignal`; an aborted child returns a
+  `cancelled` envelope. Each delegation writes its own JSONL under
+  `.mini-agent/subagents/<session-id>/<tool-call-id>.jsonl`; the parent session
+  records only the `task` call and its result.
 
 ## Consequences
 

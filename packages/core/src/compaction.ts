@@ -2,7 +2,7 @@ import { z } from "zod";
 import { CompactionError, errorMessage } from "./errors.js";
 import { loadPrompt } from "./prompts.js";
 import type { LLMProvider, ProviderRequest } from "./provider.js";
-import type { ContentPart, Message } from "./types.js";
+import type { ContentPart, Message, Usage } from "./types.js";
 
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
 export const DEFAULT_COMPACTION_THRESHOLD = 0.8;
@@ -51,6 +51,7 @@ export interface CompactionResult {
   coveredCount: number;
   keptMessages: Message[];
   promptVersion: string;
+  usage: Usage;
 }
 
 /**
@@ -153,13 +154,18 @@ export class Compaction {
 
     const covered = input.messages.slice(0, boundary);
     const keptMessages = input.messages.slice(boundary);
-    const summary = await this.summarize(covered, input.system, input.signal);
+    const summarized = await this.summarize(
+      covered,
+      input.system,
+      input.signal,
+    );
 
     return {
-      summary,
+      summary: summarized.summary,
       coveredCount: covered.length,
       keptMessages,
       promptVersion: COMPACTION_PROMPT_VERSION,
+      usage: summarized.usage,
     };
   }
 
@@ -167,7 +173,7 @@ export class Compaction {
     covered: Message[],
     currentSystem: string | undefined,
     signal: AbortSignal | undefined,
-  ): Promise<CompactionSummary> {
+  ): Promise<{ summary: CompactionSummary; usage: Usage }> {
     const template = await loadPrompt("compact");
     const system = template.replaceAll(
       "{{version}}",
@@ -199,10 +205,13 @@ export class Compaction {
     };
 
     let text = "";
+    let providerUsage: Usage | undefined;
     try {
       for await (const event of this.options.provider.stream(request)) {
         if (event.type === "text_delta") {
           text += event.text;
+        } else if (event.type === "usage") {
+          providerUsage = event.usage;
         }
       }
     } catch (error) {
@@ -235,8 +244,37 @@ export class Compaction {
       );
     }
 
-    return parsed.data;
+    return {
+      summary: parsed.data,
+      usage: normalizeSummaryUsage(providerUsage, request, text),
+    };
   }
+}
+
+function normalizeSummaryUsage(
+  usage: Usage | undefined,
+  request: ProviderRequest,
+  output: string,
+): Usage {
+  if (
+    usage !== undefined &&
+    (usage.totalTokens > 0 || usage.inputTokens > 0 || usage.outputTokens > 0)
+  ) {
+    return usage.totalTokens > 0
+      ? usage
+      : {
+          ...usage,
+          totalTokens: usage.inputTokens + usage.outputTokens,
+        };
+  }
+
+  const inputTokens = estimateContextTokens(request.system, request.messages);
+  const outputTokens = Math.ceil(output.length / 4);
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens: inputTokens + outputTokens,
+  };
 }
 
 function parseSummaryJson(text: string): unknown {

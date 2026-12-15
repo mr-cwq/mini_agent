@@ -7,6 +7,7 @@ import type { Compaction } from "./compaction.js";
 import type { AgentEvent } from "./events.js";
 import type { PermissionPolicy } from "./permissions.js";
 import type { LLMProvider } from "./provider.js";
+import type { SubagentBudget } from "./subagent.js";
 import type { TodoItem, ToolDefinition } from "./types.js";
 
 export interface ToolResult {
@@ -33,6 +34,7 @@ export interface DelegationHost {
   model: string;
   subagentProvider?: LLMProvider;
   subagentModel?: string;
+  subagentBudget?: SubagentBudget;
   permissions: PermissionPolicy;
   signal: AbortSignal;
   emit(event: AgentEvent): void;

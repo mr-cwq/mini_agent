@@ -99,6 +99,8 @@ packages/tools           -> @mini-agent/tools: built-in tools
 - Each subagent has a token and time budget, default 100k tokens and 10 minutes,
   configurable. Exhaustion stops the subagent and returns partial results with
   `status: budget_exceeded`.
+- Delegation results are tagged `completed`, `budget_exceeded`, `cancelled`, or
+  `error`; non-completed envelopes are tool errors with the partial payload.
 - A subagent failure returns a structured error result to the orchestrator; the
   orchestrator decides how to continue.
 - Subagents inherit the run's permission mode and approval rules; approvals are

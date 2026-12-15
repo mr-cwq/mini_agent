@@ -8,6 +8,10 @@ import {
 } from "./compaction.js";
 import { ConfigError } from "./errors.js";
 import type { PermissionMode } from "./permissions.js";
+import {
+  DEFAULT_SUBAGENT_MAX_TOKENS,
+  DEFAULT_SUBAGENT_TIMEOUT_MS,
+} from "./subagent.js";
 
 export const modelProfileSchema = z.object({
   provider: z.literal("openai-compatible").default("openai-compatible"),
@@ -41,12 +45,25 @@ export const compactionConfigSchema = z
 
 export type CompactionConfig = z.infer<typeof compactionConfigSchema>;
 
+export const subagentConfigSchema = z
+  .object({
+    maxTokens: z.number().int().positive().default(DEFAULT_SUBAGENT_MAX_TOKENS),
+    timeoutMs: z.number().int().positive().default(DEFAULT_SUBAGENT_TIMEOUT_MS),
+  })
+  .default({
+    maxTokens: DEFAULT_SUBAGENT_MAX_TOKENS,
+    timeoutMs: DEFAULT_SUBAGENT_TIMEOUT_MS,
+  });
+
+export type SubagentConfig = z.infer<typeof subagentConfigSchema>;
+
 export const configSchema = z.object({
   models: z.record(z.string(), modelProfileSchema).default({}),
   roles: z.record(z.string(), z.string()).default({}),
   maxSteps: z.number().int().positive().default(50),
   permissions: z.enum(["plan", "ask", "auto"]).default("plan"),
   compaction: compactionConfigSchema,
+  subagents: subagentConfigSchema,
 });
 
 export type MiniAgentConfig = z.infer<typeof configSchema>;
@@ -130,6 +147,10 @@ function mergeConfig(
       ...asRecord(base.compaction),
       ...asRecord(next.compaction),
     },
+    subagents: {
+      ...asRecord(base.subagents),
+      ...asRecord(next.subagents),
+    },
   };
 }
 
@@ -145,6 +166,20 @@ function applyEnvironment(
 
   if (env.MINI_AGENT_MAX_STEPS) {
     merged.maxSteps = Number(env.MINI_AGENT_MAX_STEPS);
+  }
+
+  if (env.MINI_AGENT_SUBAGENT_MAX_TOKENS) {
+    merged.subagents = {
+      ...asRecord(merged.subagents),
+      maxTokens: Number(env.MINI_AGENT_SUBAGENT_MAX_TOKENS),
+    };
+  }
+
+  if (env.MINI_AGENT_SUBAGENT_TIMEOUT_MS) {
+    merged.subagents = {
+      ...asRecord(merged.subagents),
+      timeoutMs: Number(env.MINI_AGENT_SUBAGENT_TIMEOUT_MS),
+    };
   }
 
   const baseURL = env.MINI_AGENT_BASE_URL;

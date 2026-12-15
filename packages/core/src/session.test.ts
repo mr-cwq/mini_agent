@@ -62,6 +62,35 @@ function textMessage(role: "user" | "assistant", text: string): Message {
   return { role, parts: [{ type: "text", text }] };
 }
 
+function summary(goal: string): {
+  goal: string;
+  decisions: string[];
+  files: string[];
+  pending: string[];
+  errors: string[];
+} {
+  return {
+    goal,
+    decisions: [`decision:${goal}`],
+    files: [`file:${goal}`],
+    pending: [`pending:${goal}`],
+    errors: [],
+  };
+}
+
+function compactionRecord(
+  goal: string,
+  coveredCount: number,
+  keptMessages: Message[],
+): Record<string, unknown> {
+  return {
+    type: "compaction",
+    summary: summary(goal),
+    coveredCount,
+    keptMessages,
+  };
+}
+
 async function writeSession(
   name: string,
   records: Array<Record<string, unknown> | string>,
@@ -473,5 +502,135 @@ describe("SessionStore.load", () => {
       "message",
       "run_end",
     ]);
+  });
+
+  it("reconstructs messages from a compaction event and later records", async () => {
+    const kept = [
+      textMessage("user", "kept prompt"),
+      textMessage("assistant", "kept answer"),
+    ];
+    const after = [
+      textMessage("user", "after prompt"),
+      textMessage("assistant", "after answer"),
+    ];
+    const filePath = await writeSession("compacted.jsonl", [
+      sessionStart("compacted-id"),
+      { type: "message", message: textMessage("user", "old prompt") },
+      { type: "message", message: textMessage("assistant", "old answer") },
+      { type: "message", message: kept[0] },
+      { type: "message", message: kept[1] },
+      compactionRecord("first compaction", 4, kept),
+      { type: "message", message: after[0] },
+      { type: "message", message: after[1] },
+    ]);
+    const before = await readFile(filePath, "utf8");
+
+    const loaded = await SessionStore.load(sessions, filePath);
+
+    expect(loaded.messages).toEqual([...kept, ...after]);
+    expect(loaded.compactionSummary).toEqual(summary("first compaction"));
+    expect(loaded.warnings).toEqual([]);
+
+    // Reconstruction never rewrites the raw records.
+    expect(await readFile(filePath, "utf8")).toBe(before);
+    const records = await readRecords(filePath);
+    expect(records.filter((record) => record.type === "message")).toHaveLength(
+      6,
+    );
+    expect(records.some((record) => record.type === "compaction")).toBe(true);
+  });
+
+  it("lets the latest compaction event supersede earlier ones", async () => {
+    const firstKept = [textMessage("user", "first kept")];
+    const secondKept = [
+      textMessage("user", "second kept prompt"),
+      textMessage("assistant", "second kept answer"),
+    ];
+    const filePath = await writeSession("twice-compacted.jsonl", [
+      sessionStart("twice-compacted-id"),
+      { type: "message", message: textMessage("user", "old prompt") },
+      { type: "message", message: textMessage("assistant", "old answer") },
+      { type: "message", message: firstKept[0] },
+      compactionRecord("first compaction", 3, firstKept),
+      { type: "message", message: textMessage("user", "between") },
+      { type: "message", message: secondKept[0] },
+      { type: "message", message: secondKept[1] },
+      compactionRecord("second compaction", 5, secondKept),
+      { type: "message", message: textMessage("user", "after") },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath);
+
+    expect(loaded.messages).toEqual([
+      ...secondKept,
+      textMessage("user", "after"),
+    ]);
+    expect(loaded.compactionSummary).toEqual(summary("second compaction"));
+  });
+
+  it("trims an incomplete trailing tool call from the reconstructed tail", async () => {
+    const kept = [textMessage("user", "kept")];
+    const filePath = await writeSession("compacted-trailing.jsonl", [
+      sessionStart("compacted-trailing-id"),
+      { type: "message", message: textMessage("user", "old") },
+      compactionRecord("compacted", 1, kept),
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          parts: [
+            { type: "text", text: "reading" },
+            {
+              type: "tool_call",
+              id: "call_1",
+              name: "read_file",
+              arguments: "{}",
+            },
+          ],
+        },
+      },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath);
+
+    expect(loaded.messages).toEqual([
+      textMessage("user", "kept"),
+      { role: "assistant", parts: [{ type: "text", text: "reading" }] },
+    ]);
+    expect(loaded.warnings.join("\n")).toMatch(/tool call/i);
+  });
+
+  it("treats an empty keptMessages compaction as malformed", async () => {
+    const filePath = await writeSession("empty-kept.jsonl", [
+      sessionStart("empty-kept-id"),
+      { type: "message", message: textMessage("user", "raw one") },
+      compactionRecord("empty kept", 1, []),
+      { type: "message", message: textMessage("user", "after") },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath);
+
+    expect(loaded.messages).toEqual([
+      textMessage("user", "raw one"),
+      textMessage("user", "after"),
+    ]);
+    expect(loaded.compactionSummary).toBeUndefined();
+    expect(loaded.warnings.join("\n")).toMatch(/compaction/i);
+  });
+
+  it("loads a session without compaction events unchanged", async () => {
+    const filePath = await writeSession("plain.jsonl", [
+      sessionStart("plain-id"),
+      { type: "message", message: textMessage("user", "hello") },
+      { type: "message", message: textMessage("assistant", "hi") },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath);
+
+    expect(loaded.messages).toEqual([
+      textMessage("user", "hello"),
+      textMessage("assistant", "hi"),
+    ]);
+    expect(loaded.compactionSummary).toBeUndefined();
   });
 });

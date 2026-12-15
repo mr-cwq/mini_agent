@@ -3,6 +3,10 @@ import { appendFile, readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { ApprovalResolution } from "./approval.js";
 import type { CheckpointOutcome } from "./checkpoint.js";
+import {
+  type CompactionSummary,
+  compactionSummarySchema,
+} from "./compaction.js";
 import { MiniAgentError } from "./errors.js";
 import type { CompactionEvent, DoneReason } from "./events.js";
 import type { PermissionMode } from "./permissions.js";
@@ -30,6 +34,14 @@ export interface LoadedSession {
   messages: Message[];
   usage: Usage;
   warnings: string[];
+  compactionSummary?: CompactionSummary;
+}
+
+interface ParsedCompaction {
+  summary: CompactionSummary;
+  keptMessages: Message[];
+  /** Number of message records that preceded the compaction event. */
+  messageIndex: number;
 }
 
 interface ParsedSession {
@@ -42,6 +54,7 @@ interface ParsedSession {
   messages: Message[];
   usage: Usage;
   warnings: string[];
+  compaction?: ParsedCompaction;
 }
 
 interface SessionCandidate {
@@ -129,7 +142,16 @@ export class SessionStore {
     );
     const parsed = await parseSessionFile(filePath);
     const warnings = [...parsed.warnings];
-    const messages = trimIncompleteTail(parsed.messages, warnings);
+    // The latest compaction event supersedes earlier ones: its kept messages
+    // plus every message recorded after it are the context the run actually
+    // used. Raw records stay in the file for audit.
+    const activeMessages = parsed.compaction
+      ? [
+          ...parsed.compaction.keptMessages,
+          ...parsed.messages.slice(parsed.compaction.messageIndex),
+        ]
+      : parsed.messages;
+    const messages = trimIncompleteTail(activeMessages, warnings);
 
     const mismatches = collectMismatches(parsed, options);
     if (mismatches.length > 0) {
@@ -153,6 +175,9 @@ export class SessionStore {
       messages,
       usage: parsed.usage,
       warnings,
+      ...(parsed.compaction
+        ? { compactionSummary: parsed.compaction.summary }
+        : {}),
     };
   }
 
@@ -396,6 +421,20 @@ async function parseSessionFile(filePath: string): Promise<ParsedSession> {
         }
         break;
       }
+      case "compaction": {
+        const compaction = parseCompaction(record);
+        if (compaction) {
+          parsed.compaction = {
+            ...compaction,
+            messageIndex: parsed.messages.length,
+          };
+        } else {
+          parsed.warnings.push(
+            `Skipped malformed compaction record at line ${index + 1}.`,
+          );
+        }
+        break;
+      }
       case "usage": {
         const usage = parseUsage(record.usage);
         if (usage) {
@@ -495,6 +534,30 @@ function parseMessage(value: unknown): Message | undefined {
   }
 
   return { role, parts };
+}
+
+function parseCompaction(
+  value: Record<string, unknown>,
+): { summary: CompactionSummary; keptMessages: Message[] } | undefined {
+  const summary = compactionSummarySchema.safeParse(value.summary);
+  if (
+    !summary.success ||
+    !Array.isArray(value.keptMessages) ||
+    value.keptMessages.length === 0
+  ) {
+    return undefined;
+  }
+
+  const keptMessages: Message[] = [];
+  for (const entry of value.keptMessages) {
+    const message = parseMessage(entry);
+    if (!message) {
+      return undefined;
+    }
+    keptMessages.push(message);
+  }
+
+  return { summary: summary.data, keptMessages };
 }
 
 function parseUsage(value: unknown): Usage | undefined {

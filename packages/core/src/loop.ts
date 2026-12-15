@@ -12,6 +12,7 @@ import { ProviderError } from "./errors.js";
 import type { AgentEvent, CompactionEvent } from "./events.js";
 import type { PermissionPolicy } from "./permissions.js";
 import type { LLMProvider, ProviderRequest } from "./provider.js";
+import type { SubagentBudget } from "./subagent.js";
 import {
   type DelegationHost,
   parseToolArguments,
@@ -42,6 +43,7 @@ export interface AgentOptions {
   model: string;
   subagentProvider?: LLMProvider;
   subagentModel?: string;
+  subagentBudget?: SubagentBudget;
   tools: Tool[];
   permissions: PermissionPolicy;
   workspaceRoot: string;
@@ -156,6 +158,9 @@ export async function runAgent(
         };
         emit(event);
         options.onCompaction?.(event);
+        usage = addUsage(usage, result.usage);
+        emit({ type: "usage", usage: result.usage });
+        options.onUsage?.(result.usage);
       }
 
       const state: StreamState = { emitted: false };
@@ -629,6 +634,9 @@ async function executeOne(
       : {}),
     ...(options.maxOutputTokens !== undefined
       ? { maxOutputTokens: options.maxOutputTokens }
+      : {}),
+    ...(options.subagentBudget
+      ? { subagentBudget: options.subagentBudget }
       : {}),
   };
 
