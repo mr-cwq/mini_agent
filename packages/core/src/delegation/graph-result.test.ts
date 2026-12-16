@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   type GraphNodeResultInput,
+  GraphResultError,
   type GraphResultInput,
   projectGraphResult,
 } from "./graph-result.js";
@@ -216,10 +217,7 @@ describe("projectGraphResult", () => {
     expect(entry.omitted?.findings).toBeGreaterThan(0);
     expect(entry.omitted?.filesTouched).toBeGreaterThan(0);
     expect(entry.omitted?.nextSteps).toBeGreaterThan(0);
-    expect(result.truncation?.applied).toBe(true);
-    expect(result.truncation?.rounds.some((round) => round.includes("a"))).toBe(
-      true,
-    );
+    expect(result.truncation).toBeUndefined();
   });
 
   it("caps node and apply error messages", () => {
@@ -316,6 +314,41 @@ describe("projectGraphResult", () => {
     expect(JSON.stringify(first)).toBe(JSON.stringify(second));
   });
 
+  it("reduces identically when only ids, timestamps, and transcripts differ", () => {
+    const base = input();
+    const variant = input({
+      nodes: base.nodes.map((entry, index) => ({
+        ...entry,
+        id: index === 0 ? "c" : "d",
+        timings: {
+          ...entry.timings,
+          startedAt: "2027-01-01T00:00:00.000Z",
+          finishedAt: "2027-01-01T00:00:01.000Z",
+        },
+        transcriptPath: entry.transcriptPath
+          ? entry.transcriptPath.replace("plan_x", "plan_y")
+          : null,
+      })),
+    });
+
+    const first = projectGraphResult(base);
+    const second = projectGraphResult(variant);
+    const stable = (entry: (typeof first.nodes)[number]) => ({
+      type: entry.type,
+      status: entry.status,
+      apply: entry.apply,
+      usage: entry.usage,
+      envelope: entry.envelope,
+      error: entry.error,
+      ...(entry.blockedBy !== undefined ? { blockedBy: entry.blockedBy } : {}),
+      ...(entry.omitted !== undefined ? { omitted: entry.omitted } : {}),
+    });
+
+    expect(second.counts).toEqual(first.counts);
+    expect(second.truncation).toEqual(first.truncation);
+    expect(second.nodes.map(stable)).toEqual(first.nodes.map(stable));
+  });
+
   it("keeps the summary within 4,000 code points", () => {
     const nodes = Array.from({ length: 8 }, (_, index) =>
       node({
@@ -329,14 +362,37 @@ describe("projectGraphResult", () => {
     expect(Array.from(result.summary).length).toBeLessThanOrEqual(4_000);
   });
 
+  it("records summary line drops when the summary cannot fit", () => {
+    const nodes = Array.from({ length: 8 }, (_, index) =>
+      node({ id: `n-${index}`, type: "explore" }),
+    );
+    const result = projectGraphResult(
+      input({
+        planId: `plan_${"p".repeat(3_800)}`,
+        nodes,
+      }),
+    );
+
+    expect(result.truncation?.rounds).toContain("summary_drop_lines");
+    expect(Array.from(result.summary).length).toBeLessThanOrEqual(4_000);
+    expect(result.summary).toContain("node lines omitted");
+  });
+
   it("stays valid and bounded across generated pathological outcomes", () => {
     let seed = 0x1234_5678;
     const random = (): number => {
       seed = (seed * 1_664_525 + 1_013_904_223) >>> 0;
       return seed / 0x1_0000_0000;
     };
-    const text = (max: number): string =>
-      "x".repeat(Math.floor(random() * max));
+    const alphabet = ["x", "é", "😀", "中", "\n", "\t", "\u0000"];
+    const text = (max: number): string => {
+      const length = Math.floor(random() * max);
+      let value = "";
+      for (let index = 0; index < length; index += 1) {
+        value += alphabet[Math.floor(random() * alphabet.length)] ?? "x";
+      }
+      return value;
+    };
 
     for (let caseIndex = 0; caseIndex < 40; caseIndex += 1) {
       const nodeCount = 1 + Math.floor(random() * 8);
@@ -354,12 +410,12 @@ describe("projectGraphResult", () => {
                   status: random() < 0.5 ? "applied" : "conflict",
                   error: {
                     code: "apply_conflict",
-                    message: text(1_500),
+                    message: text(600),
                   },
-                  conflictRef: "conflict-ref",
+                  conflictRef: text(200),
                 },
           transcriptPath:
-            random() < 0.5 ? null : `.mini-agent/${text(2_000)}.jsonl`,
+            random() < 0.5 ? null : `.mini-agent/${text(400)}.jsonl`,
           envelope:
             random() < 0.2
               ? null
@@ -374,7 +430,7 @@ describe("projectGraphResult", () => {
           error:
             random() < 0.5
               ? null
-              : { code: "subagent_error", message: text(1_500) },
+              : { code: "subagent_error", message: text(600) },
           blockedBy: status === "blocked" ? ["upstream"] : undefined,
         });
       });
@@ -383,6 +439,8 @@ describe("projectGraphResult", () => {
         input({
           status: random() < 0.7 ? "completed" : "partial",
           nodes,
+          warnings:
+            random() < 0.5 ? [] : Array.from({ length: 12 }, () => text(600)),
         }),
       );
 
@@ -405,5 +463,34 @@ describe("projectGraphResult", () => {
         ),
       ).toBe(nodeCount);
     }
+  });
+
+  it("rejects a running status", () => {
+    expect(() => projectGraphResult(input({ status: "running" }))).toThrow(
+      GraphResultError,
+    );
+  });
+
+  it("throws when a node cannot fit without truncatable content", () => {
+    const transcriptPath = `.mini-agent/${"p".repeat(9_000)}.jsonl`;
+
+    expect(() =>
+      projectGraphResult(
+        input({
+          nodes: [node({ id: "a", type: "explore", transcriptPath })],
+        }),
+      ),
+    ).toThrow(GraphResultError);
+  });
+
+  it("throws when the whole result cannot fit", () => {
+    const transcriptPath = `.mini-agent/${"p".repeat(6_000)}.jsonl`;
+    const nodes = Array.from({ length: 8 }, (_, index) =>
+      node({ id: `n-${index}`, type: "explore", transcriptPath }),
+    );
+
+    expect(() => projectGraphResult(input({ nodes }))).toThrow(
+      GraphResultError,
+    );
   });
 });

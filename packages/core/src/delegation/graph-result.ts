@@ -6,14 +6,13 @@ import {
   type GraphCounts,
   type GraphStatus,
   type NodeStatus,
+  PLAN_LIMITS,
   PROTOCOL_VERSION,
 } from "./protocol.js";
 import { codePointLength, jsonByteLength, truncateCodePoints } from "./text.js";
 
 // Caps are measured on compact JSON, but the projector only builds objects;
 // it never slices serialized text, so the final serialization is valid JSON.
-const NODE_ENTRY_CAP_BYTES = 8_192;
-const GRAPH_RESULT_CAP_BYTES = 49_152;
 const GRAPH_SUMMARY_CODE_POINTS = 4_000;
 const ENVELOPE_SUMMARY_CODE_POINTS = 2_000;
 const ENVELOPE_FINDINGS = 20;
@@ -147,13 +146,6 @@ export interface GraphResult {
   truncation?: GraphTruncation;
 }
 
-interface OmittedDraft {
-  findings: number;
-  filesTouched: number;
-  nextSteps: number;
-  summaryShortened: boolean;
-}
-
 /**
  * Projects the engine's terminal facts into the model-facing Graph result.
  * The input node order is the plan order and is preserved.
@@ -165,8 +157,7 @@ export function projectGraphResult(input: GraphResultInput): GraphResult {
     );
   }
 
-  const projected = input.nodes.map((node) => projectNode(node));
-  const nodes = projected.map((node) => node.entry);
+  const nodes = input.nodes.map((node) => projectNode(node));
   const counts = countGraphStatuses(
     nodes.map((node) => ({
       status: node.status,
@@ -181,9 +172,7 @@ export function projectGraphResult(input: GraphResultInput): GraphResult {
     nodes,
     GRAPH_SUMMARY_CODE_POINTS,
   );
-  const rounds = projected.flatMap((entry) =>
-    entry.rounds.map((round) => `node:${entry.entry.id}:${round}`),
-  );
+  const rounds: string[] = [];
   if (summary.dropped > 0) {
     rounds.push("summary_drop_lines");
   }
@@ -203,23 +192,26 @@ export function projectGraphResult(input: GraphResultInput): GraphResult {
     ...(warnings.length > 0 ? { warnings } : {}),
   };
 
-  if (rounds.length > 0 || jsonByteLength(result) > GRAPH_RESULT_CAP_BYTES) {
+  if (
+    rounds.length > 0 ||
+    jsonByteLength(result) > PLAN_LIMITS.maxGraphResultBytes
+  ) {
     const truncation: GraphTruncation = {
       applied: true,
-      capBytes: GRAPH_RESULT_CAP_BYTES,
+      capBytes: PLAN_LIMITS.maxGraphResultBytes,
       // A fixed 5-digit placeholder keeps the measured width stable once the
       // real final byte count replaces it.
       finalBytes: 99_999,
       rounds,
     };
     result.truncation = truncation;
-    if (jsonByteLength(result) > GRAPH_RESULT_CAP_BYTES) {
+    if (jsonByteLength(result) > PLAN_LIMITS.maxGraphResultBytes) {
       reduceGraphResult(result, truncation);
     }
     truncation.finalBytes = jsonByteLength(result);
-    if (jsonByteLength(result) > GRAPH_RESULT_CAP_BYTES) {
+    if (jsonByteLength(result) > PLAN_LIMITS.maxGraphResultBytes) {
       throw new GraphResultError(
-        `Graph result exceeds the ${GRAPH_RESULT_CAP_BYTES}-byte cap without removable content.`,
+        `Graph result exceeds the ${PLAN_LIMITS.maxGraphResultBytes}-byte cap without removable content.`,
       );
     }
   }
@@ -231,7 +223,8 @@ function reduceGraphResult(
   result: GraphResult,
   truncation: GraphTruncation,
 ): void {
-  const fits = (): boolean => jsonByteLength(result) <= GRAPH_RESULT_CAP_BYTES;
+  const fits = (): boolean =>
+    jsonByteLength(result) <= PLAN_LIMITS.maxGraphResultBytes;
 
   const round = (name: string, mutate: () => boolean): boolean => {
     if (!mutate()) {
@@ -245,15 +238,15 @@ function reduceGraphResult(
     ["drop_next_steps", () => dropEnvelopeField(result, "next_steps")],
     ["drop_files_touched", () => dropEnvelopeField(result, "files_touched")],
     ["drop_findings", () => dropEnvelopeField(result, "findings")],
-    ["shorten_envelopes_1000", () => shortenEnvelopes(result, 1_000)],
-    ["shorten_envelopes_500", () => shortenEnvelopes(result, 500)],
-    ["shorten_envelopes_200", () => shortenEnvelopes(result, 200)],
-    ["minimal_envelopes", () => minimalEnvelopes(result)],
+    ["shorten_summary", () => shortenEnvelopes(result, 1_000)],
+    ["shorten_summary_500", () => shortenEnvelopes(result, 500)],
+    ["shorten_summary_200", () => shortenEnvelopes(result, 200)],
+    ["minimal_envelope", () => minimalEnvelopes(result)],
     ["graph_summary_2000", () => shortenGraphSummary(result, 2_000)],
     ["graph_summary_1000", () => shortenGraphSummary(result, 1_000)],
     ["shorten_node_errors", () => shortenNodeErrors(result, 200)],
     ["minimal_all_envelopes", () => minimalEnvelopes(result)],
-    ["graph_summary_1000", () => shortenGraphSummary(result, 1_000)],
+    ["graph_summary_final_1000", () => shortenGraphSummary(result, 1_000)],
   ];
 
   for (const [name, mutate] of rounds) {
@@ -368,11 +361,8 @@ function ensureOmitted(entry: GraphNodeResultEntry): NodeOmitted {
   return entry.omitted;
 }
 
-function projectNode(node: GraphNodeResultInput): {
-  entry: GraphNodeResultEntry;
-  rounds: string[];
-} {
-  const omitted: OmittedDraft = {
+function projectNode(node: GraphNodeResultInput): GraphNodeResultEntry {
+  const omitted: NodeOmitted = {
     findings: 0,
     filesTouched: 0,
     nextSteps: 0,
@@ -385,8 +375,6 @@ function projectNode(node: GraphNodeResultInput): {
     APPLY_ERROR_CODE_POINTS,
   );
   let envelope = cappedEnvelope.envelope;
-  const fieldCapped =
-    cappedEnvelope.changed || nodeError.changed || applyError.changed;
 
   const makeEntry = (): GraphNodeResultEntry => ({
     id: node.id,
@@ -408,77 +396,65 @@ function projectNode(node: GraphNodeResultInput): {
     ...(hasOmitted(omitted) ? { omitted: { ...omitted } } : {}),
   });
 
-  const rounds: string[] = fieldCapped ? ["field_caps"] : [];
   let entry = makeEntry();
-  if (jsonByteLength(entry) <= NODE_ENTRY_CAP_BYTES) {
-    return { entry, rounds };
+  if (jsonByteLength(entry) <= PLAN_LIMITS.maxNodeResultBytes) {
+    return entry;
   }
 
-  const mutations: Array<[string, () => boolean]> = [
-    [
-      "drop_next_steps",
-      () => {
-        if (!envelope?.next_steps) {
-          return false;
-        }
-        omitted.nextSteps += envelope.next_steps.length;
-        delete envelope.next_steps;
-        return true;
-      },
-    ],
-    [
-      "drop_files_touched",
-      () => {
-        if (!envelope?.files_touched) {
-          return false;
-        }
-        omitted.filesTouched += envelope.files_touched.length;
-        delete envelope.files_touched;
-        return true;
-      },
-    ],
-    [
-      "drop_findings",
-      () => {
-        if (!envelope?.findings) {
-          return false;
-        }
-        omitted.findings += envelope.findings.length;
-        delete envelope.findings;
-        return true;
-      },
-    ],
-    ["shorten_summary_1000", () => shortenEnvelopeSummary(1_000, omitted)],
-    ["shorten_summary_500", () => shortenEnvelopeSummary(500, omitted)],
-    ["shorten_summary_200", () => shortenEnvelopeSummary(200, omitted)],
-    [
-      "minimal_envelope",
-      () => {
-        if (!envelope || envelope.omitted === true) {
-          return false;
-        }
-        envelope = { status: envelope.status, omitted: true };
-        return true;
-      },
-    ],
+  const mutations: Array<() => boolean> = [
+    () => {
+      if (!envelope?.next_steps) {
+        return false;
+      }
+      omitted.nextSteps += envelope.next_steps.length;
+      delete envelope.next_steps;
+      return true;
+    },
+    () => {
+      if (!envelope?.files_touched) {
+        return false;
+      }
+      omitted.filesTouched += envelope.files_touched.length;
+      delete envelope.files_touched;
+      return true;
+    },
+    () => {
+      if (!envelope?.findings) {
+        return false;
+      }
+      omitted.findings += envelope.findings.length;
+      delete envelope.findings;
+      return true;
+    },
+    () => shortenEnvelopeSummary(1_000, omitted),
+    () => shortenEnvelopeSummary(500, omitted),
+    () => shortenEnvelopeSummary(200, omitted),
+    () => {
+      if (!envelope || envelope.omitted === true) {
+        return false;
+      }
+      envelope = { status: envelope.status, omitted: true };
+      return true;
+    },
   ];
 
-  for (const [round, mutate] of mutations) {
+  for (const mutate of mutations) {
     if (!mutate()) {
       continue;
     }
-    rounds.push(round);
     entry = makeEntry();
-    if (jsonByteLength(entry) <= NODE_ENTRY_CAP_BYTES) {
-      return { entry, rounds };
+    if (jsonByteLength(entry) <= PLAN_LIMITS.maxNodeResultBytes) {
+      return entry;
     }
   }
 
+  // transcriptPath and conflictRef are never truncated; fail closed rather
+  // than emit a misleading pointer.
   throw new GraphResultError(
-    `Node "${node.id}" exceeds the ${NODE_ENTRY_CAP_BYTES}-byte cap without truncatable content.`,
+    `Node "${node.id}" exceeds the ${PLAN_LIMITS.maxNodeResultBytes}-byte cap without truncatable content.`,
   );
 
-  function shortenEnvelopeSummary(limit: number, draft: OmittedDraft): boolean {
+  function shortenEnvelopeSummary(limit: number, draft: NodeOmitted): boolean {
     if (!envelope?.summary) {
       return false;
     }
@@ -494,7 +470,7 @@ function projectNode(node: GraphNodeResultInput): {
 
 function capEnvelope(
   input: NodeEnvelopeInput | null,
-  omitted: OmittedDraft,
+  omitted: NodeOmitted,
 ): { envelope: NodeEnvelope | null; changed: boolean } {
   if (!input) {
     return { envelope: null, changed: false };
@@ -622,7 +598,7 @@ function cloneEnvelope(envelope: NodeEnvelope): NodeEnvelope {
   };
 }
 
-function hasOmitted(omitted: OmittedDraft): boolean {
+function hasOmitted(omitted: NodeOmitted): boolean {
   return (
     omitted.findings > 0 ||
     omitted.filesTouched > 0 ||
@@ -665,11 +641,19 @@ function buildSummary(
     lines.pop();
     dropped += 1;
   }
-  if (dropped > 0) {
-    lines.push(`… ${dropped} node lines omitted`);
+  const note = dropped > 0 ? `… ${dropped} node lines omitted` : "";
+  let body = lines.join("\n");
+  if (note !== "") {
+    const available = Math.max(0, maxCodePoints - codePointLength(note) - 1);
+    const fittedBody = truncateCodePoints(body, available);
+    if (fittedBody !== body) {
+      shortened = true;
+    }
+    body = fittedBody;
+    return { summary: `${body}\n${note}`, dropped, shortened };
   }
 
-  let summary = lines.join("\n");
+  let summary = body;
   if (codePointLength(summary) > maxCodePoints) {
     summary = truncateCodePoints(summary, maxCodePoints);
     shortened = true;

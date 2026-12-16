@@ -2,6 +2,8 @@ import { z } from "zod";
 
 export const PROTOCOL_VERSION = 1;
 
+const MAX_RESULT_BYTES = 49_152;
+
 /** The v1 protocol limits. Safety-only parser caps are separate. */
 export const PLAN_LIMITS = {
   minNodes: 1,
@@ -9,7 +11,9 @@ export const PLAN_LIMITS = {
   maxNodeIdCodePoints: 64,
   maxPromptCodePoints: 8_000,
   maxPlanPromptCodePoints: 32_000,
-  maxRejectionBytes: 49_152,
+  maxRejectionBytes: MAX_RESULT_BYTES,
+  maxGraphResultBytes: MAX_RESULT_BYTES,
+  maxNodeResultBytes: 8_192,
   maxErrorMessageCodePoints: 1_000,
   maxInputNodes: 256,
   maxInputDependencies: 64,
