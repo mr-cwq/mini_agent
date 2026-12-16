@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  type ApplyOutcome,
-  createAcceptedPlan,
-  GraphState,
-} from "./graph-state.js";
+import { createAcceptedPlan, GraphState } from "./graph-state.js";
 
 function acceptedPlan() {
   return createAcceptedPlan({
@@ -205,36 +201,45 @@ describe("blocked propagation", () => {
     expect(state.node("b").status).toBe("pending");
   });
 
-  it("blocks dependents when an apply fails or is skipped for a non-empty reason", () => {
-    const outcomes: ApplyOutcome[] = [
-      { status: "failed" },
-      { status: "skipped", reason: "approval_denied" },
-    ];
+  it("blocks dependents when an apply fails", () => {
+    const state = new GraphState(
+      createAcceptedPlan({
+        planId: "plan_x",
+        nodes: [
+          { id: "build", type: "implementer", prompt: "A", dependsOn: [] },
+          { id: "review", type: "reviewer", prompt: "B", dependsOn: ["build"] },
+        ],
+      }),
+      { applyMode: "pending" },
+    );
+    state.refreshReadiness();
+    state.startNode("build");
+    state.finishNode("build", "completed");
+    state.startApply("build");
 
-    for (const outcome of outcomes) {
-      const state = new GraphState(
-        createAcceptedPlan({
-          planId: "plan_x",
-          nodes: [
-            { id: "build", type: "implementer", prompt: "A", dependsOn: [] },
-            {
-              id: "review",
-              type: "reviewer",
-              prompt: "B",
-              dependsOn: ["build"],
-            },
-          ],
-        }),
-        { applyMode: "pending" },
-      );
-      state.refreshReadiness();
-      state.startNode("build");
-      state.finishNode("build", "completed");
-      state.startApply("build");
+    expect(state.finishApply("build", { status: "failed" })).toEqual([
+      "review",
+    ]);
+    expect(state.node("review").status).toBe("blocked");
+  });
 
-      expect(state.finishApply("build", outcome)).toEqual(["review"]);
-      expect(state.node("review").status).toBe("blocked");
-    }
+  it("blocks dependents when approval is denied before the apply starts", () => {
+    const state = new GraphState(
+      createAcceptedPlan({
+        planId: "plan_x",
+        nodes: [
+          { id: "build", type: "implementer", prompt: "A", dependsOn: [] },
+          { id: "review", type: "reviewer", prompt: "B", dependsOn: ["build"] },
+        ],
+      }),
+      { applyMode: "pending" },
+    );
+    state.refreshReadiness();
+    state.startNode("build");
+    state.finishNode("build", "completed");
+
+    expect(state.skipApply("build", "approval_denied")).toEqual(["review"]);
+    expect(state.node("review").status).toBe("blocked");
   });
 
   it("blocks dependents when a completed implementer fails to apply", () => {
@@ -435,11 +440,7 @@ describe("finalization", () => {
     state.refreshReadiness();
     state.startNode("build");
     state.finishNode("build", "completed");
-    state.startApply("build");
-    state.finishApply("build", {
-      status: "skipped",
-      reason: "empty_patch",
-    });
+    expect(state.skipApply("build", "empty_patch")).toEqual([]);
     state.refreshReadiness();
     state.startNode("review");
     state.finishNode("review", "completed");
@@ -543,11 +544,13 @@ describe("forbidden transitions", () => {
     state.startNode("build");
 
     expect(() => state.startApply("build")).toThrow();
+    expect(() => state.skipApply("build", "empty_patch")).toThrow();
     state.finishNode("build", "completed");
     expect(() => state.finishApply("build", { status: "applied" })).toThrow();
 
     state.startApply("build");
     expect(() => state.startApply("build")).toThrow();
+    expect(() => state.skipApply("build", "empty_patch")).toThrow();
     state.finishApply("build", { status: "applied" });
     expect(() => state.finishApply("build", { status: "applied" })).toThrow();
   });

@@ -47,9 +47,7 @@ export type NodeOutcome =
   "completed" | "failed" | "budget_exceeded" | "cancelled";
 
 export type ApplyOutcome =
-  | { status: "applied" }
-  | { status: "conflict" | "failed" }
-  | { status: "skipped"; reason: ApplySkipReason };
+  { status: "applied" } | { status: "conflict" | "failed" };
 
 export interface NodeSnapshot {
   readonly id: string;
@@ -247,10 +245,36 @@ export class GraphState {
     }
 
     node.applyStatus = outcome.status;
-    if (outcome.status === "skipped") {
-      node.applyReason = outcome.reason;
-    }
     return applyOutcomeSucceeded(outcome) ? [] : this.blockDependents(id);
+  }
+
+  /**
+   * Skips an owed apply before it starts. Node failures, blocking, and
+   * cancellation set their own skip reasons through the lifecycle methods.
+   */
+  skipApply(id: string, reason: ApplySkipReason): readonly string[] {
+    this.assertRunning();
+    if (reason !== "empty_patch" && reason !== "approval_denied") {
+      throw new GraphStateError(
+        `"${reason}" is not a manual apply skip reason.`,
+      );
+    }
+
+    const node = this.requireNode(id);
+    if (node.status !== "completed") {
+      throw new GraphStateError(
+        `Cannot skip an apply for node "${id}" before it completes.`,
+      );
+    }
+    if (node.applyStatus !== "pending") {
+      throw new GraphStateError(
+        `Node "${id}" has no pending apply; it is "${node.applyStatus}".`,
+      );
+    }
+
+    node.applyStatus = "skipped";
+    node.applyReason = reason;
+    return reason === "empty_patch" ? [] : this.blockDependents(id);
   }
 
   /** Records cancellation intent; false when every node and apply is terminal. */
@@ -480,10 +504,7 @@ function applySucceeded(node: MutableNodeState): boolean {
 }
 
 function applyOutcomeSucceeded(outcome: ApplyOutcome): boolean {
-  return (
-    outcome.status === "applied" ||
-    (outcome.status === "skipped" && outcome.reason === "empty_patch")
-  );
+  return outcome.status === "applied";
 }
 
 function initialApplyStatus(
