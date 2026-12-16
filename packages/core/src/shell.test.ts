@@ -145,6 +145,25 @@ describe("shell", () => {
     expect(result.content).toMatch(/exit code: 3/);
   });
 
+  it("reports a missing bash executable with an actionable message", async () => {
+    const previous = process.env.BASH;
+    process.env.BASH = "mini-agent-missing-bash";
+
+    try {
+      const result = await runShell("echo hello");
+
+      expect(result.isError).toBe(true);
+      expect(result.content).toMatch(/bash was not found/i);
+      expect(result.content).toContain("BASH");
+    } finally {
+      if (previous === undefined) {
+        delete process.env.BASH;
+      } else {
+        process.env.BASH = previous;
+      }
+    }
+  });
+
   it("blocks deny-listed commands without prompting or checkpointing", async () => {
     let requests = 0;
     let checkpoints = 0;

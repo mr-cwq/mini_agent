@@ -133,6 +133,12 @@ export const shellTool: StateChangingTool = {
           if (isAbortError(error)) {
             throw error;
           }
+          if (isMissingExecutable(error)) {
+            return {
+              content: missingBashMessage(bash),
+              isError: true,
+            };
+          }
           return {
             content: `Failed to run the command: ${errorMessage(error)}`,
             isError: true,
@@ -196,22 +202,41 @@ function deniedReason(command: string): string | undefined {
 }
 
 function resolveBash(): string {
+  const override = process.env.BASH?.trim();
+  if (override) {
+    return override;
+  }
+
   if (process.platform !== "win32") {
     return "bash";
   }
 
   const candidates = [
-    process.env.BASH,
     "C:\\Program Files\\Git\\bin\\bash.exe",
     "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
     "C:\\Program Files (x86)\\Git\\bin\\bash.exe",
-  ].filter((candidate): candidate is string => Boolean(candidate));
+  ];
 
   return (
     candidates.find(
       (candidate) => !candidate.includes(path.sep) || existsSync(candidate),
     ) ?? "bash"
   );
+}
+
+function isMissingExecutable(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as NodeJS.ErrnoException).code === "ENOENT"
+  );
+}
+
+function missingBashMessage(bash: string): string {
+  const hint =
+    process.platform === "win32"
+      ? "Install Git Bash, or set the BASH environment variable to bash.exe."
+      : "Ensure bash is on PATH, or set the BASH environment variable.";
+  return `Failed to run the command: bash was not found ("${bash}"). ${hint}`;
 }
 
 function filteredEnvironment(): NodeJS.ProcessEnv {

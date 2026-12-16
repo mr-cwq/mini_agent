@@ -148,6 +148,8 @@ describe("repo_map", () => {
     expect(result.content.length).toBeLessThan(20_000);
   });
 
+  // Windows needs privileges to create symlinks; see the support matrix in
+  // README.md.
   it.skipIf(process.platform === "win32")(
     "skips symlinks instead of surfacing or following them",
     async () => {
@@ -175,6 +177,8 @@ describe("repo_map", () => {
     },
   );
 
+  // Windows needs privileges to create symlinks; see the support matrix in
+  // README.md.
   it.skipIf(process.platform === "win32")(
     "does not follow symlinks outside the workspace",
     async () => {
