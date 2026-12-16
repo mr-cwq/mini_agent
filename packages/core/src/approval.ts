@@ -16,8 +16,10 @@ export type ApprovalPreview =
 export interface SubagentApproval {
   /** The subagent type that requested the approval. */
   type: SubagentType;
-  /** The parent `task` tool call that started the subagent. */
+  /** The parent `task` or `task_plan` call that started the subagent. */
   taskCallId: string;
+  /** The Delegation node, when the call came from a graph. */
+  nodeId?: string;
 }
 
 export interface ApprovalRequest {
@@ -49,9 +51,13 @@ export interface Approver {
 export function describeApprovalAttribution(
   request: ApprovalRequest,
 ): string | undefined {
-  return request.subagent
-    ? `subagent ${request.subagent.type} · ${request.subagent.taskCallId}`
-    : undefined;
+  if (!request.subagent) {
+    return undefined;
+  }
+  const { type, taskCallId, nodeId } = request.subagent;
+  return nodeId === undefined
+    ? `subagent ${type} · ${taskCallId}`
+    : `subagent ${type} · ${taskCallId} · node ${nodeId}`;
 }
 
 export function describeApprovalPreview(request: ApprovalRequest): string {

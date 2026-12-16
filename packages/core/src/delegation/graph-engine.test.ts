@@ -1,0 +1,485 @@
+import { describe, expect, it } from "vitest";
+import type { SubagentType } from "../subagent.js";
+import type { Usage } from "../types.js";
+import {
+  type GraphClock,
+  type RunGraphOptions,
+  runGraph,
+} from "./graph-engine.js";
+import { type AcceptedPlan, createAcceptedPlan } from "./graph-state.js";
+import type {
+  DelegationExecutionFacts,
+  DelegationFailureCode,
+  NodeExecutionInput,
+  NodeExecutor,
+} from "./node-executor.js";
+import type { GraphRecord } from "./records.js";
+
+const PLAN_ID = "plan_0123456789ABCDEFGHJKMNPQRS";
+const USAGE: Usage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
+
+/** Advances one second and ten monotonic milliseconds per read. */
+class StepClock implements GraphClock {
+  private millis = Date.parse("2026-12-16T00:00:00.000Z");
+  private mono = 0;
+
+  nowIso(): string {
+    const iso = new Date(this.millis).toISOString();
+    this.millis += 1_000;
+    return iso;
+  }
+
+  monotonicMs(): number {
+    const value = this.mono;
+    this.mono += 10;
+    return value;
+  }
+}
+
+interface NodeSpec {
+  id: string;
+  type?: SubagentType;
+  dependsOn?: string[];
+}
+
+function planOf(nodes: NodeSpec[]): AcceptedPlan {
+  return createAcceptedPlan({
+    planId: PLAN_ID,
+    nodes: nodes.map((node) => ({
+      id: node.id,
+      type: node.type ?? "explore",
+      prompt: `Work on ${node.id}.`,
+      dependsOn: node.dependsOn ?? [],
+    })),
+  });
+}
+
+type Handler = (
+  input: NodeExecutionInput,
+) => DelegationExecutionFacts | Promise<DelegationExecutionFacts>;
+
+function executorOf(handlers: Record<string, Handler>) {
+  const calls: NodeExecutionInput[] = [];
+  const harness = { overlap: false };
+  let active = 0;
+
+  const executor: NodeExecutor = {
+    async execute(input) {
+      calls.push(input);
+      active += 1;
+      if (active > 1) {
+        harness.overlap = true;
+      }
+      try {
+        // Yield so any accidental concurrency becomes observable.
+        await Promise.resolve();
+        const handler = handlers[input.nodeId];
+        if (!handler) {
+          throw new Error(`No handler for node "${input.nodeId}".`);
+        }
+        return await handler(input);
+      } finally {
+        active -= 1;
+      }
+    },
+  };
+
+  return { executor, calls, harness };
+}
+
+function completed(summary = "done"): DelegationExecutionFacts {
+  return {
+    envelope: {
+      status: "completed",
+      summary,
+      findings: [`${summary} finding`],
+      files_touched: [`${summary}.ts`],
+    },
+    usage: USAGE,
+  };
+}
+
+function failedExecution(
+  code: DelegationFailureCode,
+  message: string,
+): DelegationExecutionFacts {
+  return {
+    envelope: { status: "error", error: message },
+    usage: USAGE,
+    failure: { code, message },
+  };
+}
+
+function recordSink(options: { failAt?: number } = {}) {
+  const records: GraphRecord[] = [];
+  let attempts = 0;
+
+  const sink = async (record: GraphRecord): Promise<void> => {
+    attempts += 1;
+    if (attempts === options.failAt) {
+      throw new Error("append failed");
+    }
+    records.push(record);
+  };
+
+  return { records, sink };
+}
+
+function run(
+  plan: AcceptedPlan,
+  executor: NodeExecutor,
+  overrides: Partial<RunGraphOptions> = {},
+) {
+  return runGraph({
+    plan,
+    executor,
+    signal: new AbortController().signal,
+    permissionMode: "ask",
+    clock: new StepClock(),
+    ...overrides,
+  });
+}
+
+describe("runGraph", () => {
+  it("runs dependencies first and reports nodes in plan order", async () => {
+    const plan = planOf([
+      { id: "report", dependsOn: ["scan"] },
+      { id: "scan" },
+    ]);
+    const { executor, calls } = executorOf({
+      scan: () => completed("scanned"),
+      report: () => completed("reported"),
+    });
+
+    const result = await run(plan, executor);
+
+    expect(calls.map((call) => call.nodeId)).toEqual(["scan", "report"]);
+    expect(result.nodes.map((node) => node.id)).toEqual(["report", "scan"]);
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "completed",
+      "completed",
+    ]);
+    expect(result.status).toBe("completed");
+    expect(calls[0]).toMatchObject({
+      planId: PLAN_ID,
+      attempt: 1,
+      type: "explore",
+      prompt: "Work on scan.",
+    });
+  });
+
+  it("runs independent ready nodes one at a time in plan order", async () => {
+    const plan = planOf([{ id: "first" }, { id: "second" }]);
+    const { executor, calls, harness } = executorOf({
+      first: () => completed("first"),
+      second: () => completed("second"),
+    });
+
+    await run(plan, executor);
+
+    expect(calls.map((call) => call.nodeId)).toEqual(["first", "second"]);
+    expect(harness.overlap).toBe(false);
+  });
+
+  it("aggregates usage, timings, transcripts, and the record lifecycle", async () => {
+    const { records, sink } = recordSink();
+    const { executor, calls } = executorOf({
+      a: () => ({
+        ...completed("a"),
+        transcriptPath: ".mini-agent/subagents/session_1/a/attempt-1.jsonl",
+      }),
+      b: () => completed("b"),
+    });
+
+    const result = await run(planOf([{ id: "a" }, { id: "b" }]), executor, {
+      recordSink: sink,
+      sessionId: "session_1",
+    });
+
+    expect(calls[0]?.sessionId).toBe("session_1");
+    expect(result.usage).toEqual({
+      inputTokens: 20,
+      outputTokens: 10,
+      totalTokens: 30,
+    });
+    expect(result.nodes[0]).toMatchObject({
+      transcriptPath: ".mini-agent/subagents/session_1/a/attempt-1.jsonl",
+      timings: { durationMs: 10 },
+      usage: USAGE,
+      envelope: { status: "completed", summary: "a" },
+    });
+    expect(result.nodes[0]?.timings.startedAt).not.toBeNull();
+    expect(result.nodes[0]?.timings.finishedAt).not.toBeNull();
+    expect(result.timings.durationMs).toBe(50);
+
+    expect(records.map((record) => record.type)).toEqual([
+      "plan_started",
+      "node_started",
+      "node_finished",
+      "node_started",
+      "node_finished",
+      "graph_finished",
+    ]);
+    expect(records.map((record) => record.graphSeq)).toEqual([
+      1, 2, 3, 4, 5, 6,
+    ]);
+    for (const record of records) {
+      expect(record).toMatchObject({
+        recordVersion: 1,
+        planId: PLAN_ID,
+        graphAttempt: 1,
+      });
+      expect(Number.isNaN(Date.parse(record.at))).toBe(false);
+    }
+
+    const started = records[0];
+    expect(started).toMatchObject({
+      type: "plan_started",
+      protocolVersion: 1,
+      permissionMode: "ask",
+    });
+    expect(
+      started?.type === "plan_started"
+        ? started.nodes.map((node) => node.id)
+        : [],
+    ).toEqual(["a", "b"]);
+
+    const finished = records.at(-1);
+    expect(finished).toMatchObject({
+      type: "graph_finished",
+      status: "completed",
+      counts: { total: 2, nodes: { completed: 2 } },
+    });
+    expect(
+      finished?.type === "graph_finished" ? finished.summary : "",
+    ).toContain(PLAN_ID);
+  });
+
+  it("blocks dependents of a failed node while independent work continues", async () => {
+    const plan = planOf([
+      { id: "scan" },
+      { id: "report", dependsOn: ["scan"] },
+      { id: "outline" },
+    ]);
+    const { records, sink } = recordSink();
+    const { executor, calls } = executorOf({
+      scan: () => failedExecution("subagent_error", "scan blew up"),
+      outline: () => completed("outline"),
+      report: () => {
+        throw new Error("a blocked node must not run");
+      },
+    });
+
+    const result = await run(plan, executor, { recordSink: sink });
+
+    expect(calls.map((call) => call.nodeId)).toEqual(["scan", "outline"]);
+    expect(result.status).toBe("partial");
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "failed",
+      "blocked",
+      "completed",
+    ]);
+    expect(result.nodes[0]?.error).toEqual({
+      code: "subagent_error",
+      message: "scan blew up",
+    });
+    expect(result.nodes[1]).toMatchObject({
+      status: "blocked",
+      blockedBy: ["scan"],
+      envelope: null,
+      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+    });
+    expect(result.counts).toMatchObject({
+      total: 3,
+      nodes: { failed: 1, blocked: 1, completed: 1 },
+    });
+
+    const blocked = records.find(
+      (record) =>
+        record.type === "node_finished" && record.status === "blocked",
+    );
+    expect(blocked).toMatchObject({
+      type: "node_finished",
+      nodeId: "report",
+      blockedBy: ["scan"],
+      startedAt: null,
+    });
+    expect(
+      records.some(
+        (record) =>
+          record.type === "node_started" && record.nodeId === "report",
+      ),
+    ).toBe(false);
+  });
+
+  it("turns an executor throw into a failed node with a stable code", async () => {
+    const { executor } = executorOf({});
+
+    const result = await run(planOf([{ id: "only" }]), executor);
+
+    expect(result.status).toBe("failed");
+    expect(result.nodes[0]?.status).toBe("failed");
+    expect(result.nodes[0]?.error?.code).toBe("internal_error");
+    expect(result.nodes[0]?.error?.message).toContain(
+      'No handler for node "only"',
+    );
+    expect(result.nodes[0]?.envelope?.status).toBe("error");
+  });
+
+  it("keeps the adapter's failure code for a missing result", async () => {
+    const { executor } = executorOf({
+      only: () =>
+        failedExecution(
+          "missing_subagent_result",
+          "Subagent finished without calling submit_result.",
+        ),
+    });
+
+    const result = await run(planOf([{ id: "only" }]), executor);
+
+    expect(result.status).toBe("failed");
+    expect(result.nodes[0]?.error).toEqual({
+      code: "missing_subagent_result",
+      message: "Subagent finished without calling submit_result.",
+    });
+  });
+
+  it("maps node budget exhaustion to budget_exceeded and blocks dependents", async () => {
+    const plan = planOf([
+      { id: "scan" },
+      { id: "report", dependsOn: ["scan"] },
+    ]);
+    const { executor } = executorOf({
+      scan: () => ({
+        envelope: {
+          status: "budget_exceeded",
+          summary: "partial scan",
+          findings: [],
+        },
+        usage: USAGE,
+        budgetExceededBy: "tokens",
+      }),
+      report: () => completed("report"),
+    });
+
+    const result = await run(plan, executor);
+
+    // No node completed, so the documented precedence is `failed`, not `partial`.
+    expect(result.status).toBe("failed");
+    expect(result.nodes[0]).toMatchObject({
+      status: "budget_exceeded",
+      error: { code: "node_budget_exceeded" },
+      envelope: { status: "budget_exceeded", summary: "partial scan" },
+    });
+    expect(result.nodes[0]?.error?.message).toContain("tokens");
+    expect(result.nodes[1]?.status).toBe("blocked");
+  });
+
+  it("cancels every unstarted node when the parent aborts", async () => {
+    const controller = new AbortController();
+    const plan = planOf([
+      { id: "first" },
+      { id: "second", dependsOn: ["first"] },
+    ]);
+    const { records, sink } = recordSink();
+    const { executor, calls } = executorOf({
+      first: () => {
+        controller.abort();
+        return completed("first");
+      },
+      second: () => {
+        throw new Error("an unstarted node must not run");
+      },
+    });
+
+    const result = await run(plan, executor, {
+      signal: controller.signal,
+      recordSink: sink,
+    });
+
+    expect(calls.map((call) => call.nodeId)).toEqual(["first"]);
+    expect(result.status).toBe("cancelled");
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "completed",
+      "cancelled",
+    ]);
+    expect(result.nodes[0]?.envelope?.status).toBe("completed");
+    expect(result.nodes[1]?.envelope).toBeNull();
+    expect(records.at(-1)).toMatchObject({
+      type: "graph_finished",
+      status: "cancelled",
+    });
+    expect(
+      records.some(
+        (record) =>
+          record.type === "node_finished" &&
+          record.nodeId === "second" &&
+          record.status === "cancelled",
+      ),
+    ).toBe(true);
+  });
+
+  it("does not relabel a graph whose work is already terminal", async () => {
+    const controller = new AbortController();
+    const { executor } = executorOf({
+      only: () => {
+        controller.abort();
+        return completed("only");
+      },
+    });
+
+    const result = await run(planOf([{ id: "only" }]), executor, {
+      signal: controller.signal,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.nodes[0]?.status).toBe("completed");
+  });
+
+  it("warns about a failed record append and leaves a sequence gap", async () => {
+    const { records, sink } = recordSink({ failAt: 3 });
+    const { executor } = executorOf({ only: () => completed("only") });
+
+    const result = await run(planOf([{ id: "only" }]), executor, {
+      recordSink: sink,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(records.map((record) => record.graphSeq)).toEqual([1, 2, 4]);
+    expect(result.warnings?.some((warning) => warning.includes("record"))).toBe(
+      true,
+    );
+  });
+
+  it("returns a terminal result instead of throwing when projection fails", async () => {
+    const { executor } = executorOf({
+      only: () => ({
+        ...completed("only"),
+        // Longer than the 8,192-byte node cap and untruncatable.
+        transcriptPath: "x".repeat(9_000),
+      }),
+    });
+
+    const result = await run(planOf([{ id: "only" }]), executor);
+
+    // A run whose finalization is unusable is `failed`, even if a node
+    // completed before the engine failed.
+    expect(result.status).toBe("failed");
+    expect(
+      result.warnings?.some((warning) =>
+        warning.includes("Internal delegation engine failure"),
+      ),
+    ).toBe(true);
+    expect(result.nodes[0]?.status).toBe("completed");
+  });
+
+  it("keeps caller warnings in the result", async () => {
+    const { executor } = executorOf({ only: () => completed("only") });
+
+    const result = await run(planOf([{ id: "only" }]), executor, {
+      warnings: ["implementer isolation disabled"],
+    });
+
+    expect(result.warnings).toEqual(["implementer isolation disabled"]);
+  });
+});

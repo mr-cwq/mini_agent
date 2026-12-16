@@ -154,3 +154,25 @@ export type ValidationErrorCode =
   | "unknown_dependency"
   | "dependency_cycle"
   | "plan_mode_implementer_forbidden";
+
+/** Codes a preflight check reports after semantic validation passes. */
+export type PreflightErrorCode = "isolation_unavailable";
+
+/** Codes a control check reports before a plan is admitted. */
+export type ControlErrorCode =
+  | "delegation_unavailable"
+  | "nested_delegation_forbidden"
+  | "graph_already_active";
+
+/** Every stable rejection code the tool can return. */
+export type ProtocolErrorCode =
+  ValidationErrorCode | PreflightErrorCode | ControlErrorCode;
+
+/** One reason a plan or a control check was refused. */
+export interface RejectionIssue {
+  code: ProtocolErrorCode;
+  message: string;
+  path?: string;
+  nodeId?: string;
+  details?: Record<string, unknown>;
+}

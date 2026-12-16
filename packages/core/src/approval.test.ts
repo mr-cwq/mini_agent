@@ -12,7 +12,11 @@ import path from "node:path";
 import { FakeProvider } from "@mini-agent/providers";
 import { readFileTool, todoWriteTool, writeFileTool } from "@mini-agent/tools";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ApprovalRequest, Approver } from "./approval.js";
+import {
+  type ApprovalRequest,
+  type Approver,
+  describeApprovalAttribution,
+} from "./approval.js";
 import { ApprovalRuleStore } from "./approval-rules.js";
 import type { AgentEvent } from "./events.js";
 import type { RunExecutionContext } from "./execution-context.js";
@@ -105,6 +109,34 @@ async function writeOnce(
     | { content: string; isError: boolean }
     | undefined;
 }
+
+describe("describeApprovalAttribution", () => {
+  it("names the graph call and node when the approval came from a plan", () => {
+    const request: ApprovalRequest = {
+      toolName: "write_file",
+      callId: "call_1",
+      preview: { kind: "tool", summary: "write_file" },
+      subagent: {
+        type: "implementer",
+        taskCallId: "call_plan",
+        nodeId: "change",
+      },
+    };
+
+    expect(describeApprovalAttribution(request)).toBe(
+      "subagent implementer · call_plan · node change",
+    );
+    expect(
+      describeApprovalAttribution({
+        ...request,
+        subagent: { type: "implementer", taskCallId: "call_task" },
+      }),
+    ).toBe("subagent implementer · call_task");
+    expect(
+      describeApprovalAttribution({ ...request, subagent: undefined }),
+    ).toBeUndefined();
+  });
+});
 
 describe("runAgent approval pipeline", () => {
   // Windows needs privileges to create symlinks; see the support matrix in

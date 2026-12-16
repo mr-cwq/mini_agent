@@ -1,12 +1,12 @@
+import type { RejectionIssue } from "./protocol.js";
 import { PLAN_LIMITS, PROTOCOL_VERSION } from "./protocol.js";
 import { jsonByteLength, truncateCodePoints } from "./text.js";
-import type { ValidationIssue } from "./validate.js";
 
 export interface RejectionEnvelope {
   protocolVersion: typeof PROTOCOL_VERSION;
   planId: string | null;
   status: "rejected";
-  errors: ValidationIssue[];
+  errors: RejectionIssue[];
   errorsOmitted?: number;
 }
 
@@ -14,7 +14,7 @@ export interface RejectionProjection {
   /** The bounded model-facing envelope. */
   envelope: RejectionEnvelope;
   /** The complete error list for the durable `plan_rejected` record. */
-  allErrors: ValidationIssue[];
+  allErrors: RejectionIssue[];
 }
 
 const MESSAGE_STAGES = [200, 80, 40] as const;
@@ -28,7 +28,7 @@ const FALLBACK_MESSAGE = "Validation failed.";
  */
 export function projectRejection(
   planId: string | null,
-  errors: ValidationIssue[],
+  errors: RejectionIssue[],
 ): RejectionProjection {
   if (errors.length === 0) {
     throw new Error("A rejection requires at least one error.");
@@ -77,8 +77,8 @@ export function projectRejection(
 
 function largestFittingPrefix(
   planId: string | null,
-  errors: ValidationIssue[],
-): ValidationIssue[] {
+  errors: RejectionIssue[],
+): RejectionIssue[] {
   const total = errors.length;
   let low = 1;
   let high = total;
@@ -118,7 +118,7 @@ function largestFittingPrefix(
 
 function buildEnvelope(
   planId: string | null,
-  errors: ValidationIssue[],
+  errors: RejectionIssue[],
   omitted?: number,
 ): RejectionEnvelope {
   return {

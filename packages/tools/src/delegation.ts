@@ -9,6 +9,7 @@ import {
   type DelegationFailureCode,
   type DelegationKind,
   emptyUsage,
+  type GraphNodeKey,
   type Message,
   type RunExecutionContext,
   runAgent,
@@ -46,6 +47,8 @@ export interface DelegationRequest {
   sessionId?: string;
   /** The parent task call: names the transcript and attributes approvals. */
   toolCallId: string;
+  /** Graph-node identity; selects the plan/node transcript layout. */
+  graphNode?: GraphNodeKey;
 }
 
 export type { DelegationContext } from "@mini-agent/core";
@@ -73,7 +76,7 @@ export async function runDelegationExecution(
   request: DelegationRequest,
   context: DelegationContext,
 ): Promise<DelegationExecutionFacts> {
-  const { type, prompt, sessionId, toolCallId } = request;
+  const { type, prompt, sessionId, toolCallId, graphNode } = request;
   const { execution, signal, runtime, emit } = context;
   const workspaceRoot = execution.workspaceRoot;
   const behavior = SUBAGENT_BEHAVIOR[type];
@@ -81,13 +84,21 @@ export async function runDelegationExecution(
   const transcript =
     sessionId === undefined
       ? undefined
-      : await SubagentTranscript.create({
-          workspaceRoot,
-          sessionId,
-          toolCallId,
-          subagentType: type,
-          prompt,
-        });
+      : graphNode !== undefined
+        ? await SubagentTranscript.createForGraphNode({
+            workspaceRoot,
+            sessionId,
+            subagentType: type,
+            prompt,
+            ...graphNode,
+          })
+        : await SubagentTranscript.create({
+            workspaceRoot,
+            sessionId,
+            toolCallId,
+            subagentType: type,
+            prompt,
+          });
   const transcriptPath = transcript?.relativePath;
 
   const emitProgress = (
@@ -260,6 +271,7 @@ export async function runDelegationExecution(
           approvalAttribution: {
             type,
             taskCallId: toolCallId,
+            ...(graphNode !== undefined ? { nodeId: graphNode.nodeId } : {}),
           },
           sessionId,
           delegationDepth: context.runtime.depth + 1,

@@ -3,6 +3,7 @@ import { editFileTool } from "./edit-file.js";
 import { createReadOnlyTools } from "./read-only.js";
 import { shellTool } from "./shell.js";
 import { taskTool } from "./task.js";
+import { taskPlanTool } from "./task-plan.js";
 import { todoWriteTool } from "./todo-write.js";
 import { writeFileTool } from "./write-file.js";
 
@@ -16,5 +17,6 @@ export function createBuiltinTools(): Tool[] {
     shellTool,
     todoWriteTool,
     taskTool,
+    taskPlanTool,
   ];
 }

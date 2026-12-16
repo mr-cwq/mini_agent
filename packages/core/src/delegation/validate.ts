@@ -5,21 +5,13 @@ import {
   PLAN_LIMITS,
   type PlanShape,
   PROTOCOL_VERSION,
-  type ValidationErrorCode,
+  type RejectionIssue,
 } from "./protocol.js";
 import { codePointLength, truncateCodePoints } from "./text.js";
 
-export interface ValidationIssue {
-  code: ValidationErrorCode;
-  message: string;
-  path?: string;
-  nodeId?: string;
-  details?: Record<string, unknown>;
-}
-
 export interface ValidationResult {
   ok: boolean;
-  errors: ValidationIssue[];
+  errors: RejectionIssue[];
 }
 
 export interface ValidatePlanOptions {
@@ -35,7 +27,7 @@ export function validatePlan(
   plan: PlanShape,
   options: ValidatePlanOptions = {},
 ): ValidationResult {
-  const errors: ValidationIssue[] = [];
+  const errors: RejectionIssue[] = [];
 
   if (plan.protocolVersion !== PROTOCOL_VERSION) {
     errors.push({
