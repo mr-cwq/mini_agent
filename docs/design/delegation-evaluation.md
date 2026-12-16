@@ -1,0 +1,101 @@
+# Delegation evaluation: conformance, failure injection, and live graph
+
+- Status: Stage 0 design for #61. Parent spec: #54.
+- Companions: [protocol](./delegation-protocol.md), [state machines](./delegation-state-machine.md), [persistence](./delegation-persistence.md), [isolation/apply](./delegation-isolation-apply.md), [threat model](./delegation-threat-model.md).
+- Read when: implementing or reviewing Delegation Engine tests, CI gates, or the live graph scenario.
+
+## Rules and seams
+
+- Test external behavior only: tool input/output, statuses, envelopes, events, session records, workspace/worktree state, and apply facts. Never assert private scheduler state or call counts except where a retry budget is the behavior.
+- Offline tests use scripted providers and fixture workspaces, make no model request, are deterministic, and never retry. A flake is a bug.
+- Live tests are manual, credential-gated, and never run in CI.
+- Every failure in the state-machine failure matrix (`F-01`–`F-18`) maps to at least one test below.
+- Preferred seams, highest first: `runAgent` + `task_plan`; CLI Run interface; session reader/resume; graph event/stream-json; workspace/worktree outcome; TUI component; eval harness.
+
+## CI topology
+
+| Job          | Scope                                                                             | Platform         |
+| ------------ | --------------------------------------------------------------------------------- | ---------------- |
+| verify       | existing unit/integration suites, including new scheduler and protocol unit seams | ubuntu + windows |
+| offline eval | conformance scenarios in `pnpm eval`, `EVAL-01`                                   | ubuntu           |
+| packed smoke | installed artifact, tool-call round trip                                          | ubuntu + windows |
+| live eval    | `EVAL-02`, manual only                                                            | local            |
+
+The offline suite must stay under 2 minutes; the live graph under 15 minutes.
+
+## Conformance matrix
+
+| Ids                        | Seam               | Scenario                                                            | Expected observable                                                                                                    | CI  |
+| -------------------------- | ------------------ | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | --- |
+| VC-01..07, F-01            | `task_plan`        | duplicate/unknown/self/cycle/type/empty/cap violations              | one rejection, every error, no child, no record beyond rejection, workspace untouched                                  | yes |
+| VC-08, VC-09               | `task_plan`        | mixed invalid plan                                                  | all errors in stable order; no side effects                                                                            | yes |
+| VC-10, F-02                | `task_plan`        | implementer node in plan mode                                       | whole graph rejected before any node/worktree                                                                          | yes |
+| VC-11, F-02                | `task_plan`        | non-git default and opt-in                                          | reject by default; opt-in runs serialised with warning and no apply journal                                            | yes |
+| VC-12, F-02                | `task_plan`        | second concurrent call                                              | `graph_already_active`; active plan id reported; no queue                                                              | yes |
+| TR-01                      | `task`             | existing task schema/result/prompts                                 | unchanged behavior and result shape                                                                                    | yes |
+| TR-02, PROTO-01            | Graph result       | 8-node max envelopes and deterministic reduction                    | valid JSON, caps respected, omissions recorded, identity/status/transcripts preserved                                  | yes |
+| SP-01, SP-02               | property           | random DAGs, read-only mixes                                        | dependencies start first; ≤3 read-only running                                                                         | yes |
+| SP-03, SP-04               | property           | implementer + read-only + applies                                   | no implementer overlap; exclusivity includes apply; FIFO/no starvation                                                 | yes |
+| SP-05, SP-06, SP-07, SP-08 | property           | cancel, stall, classification, reservations                         | no starts after cancel; no stall; deterministic graph status; reservations never oversubscribe                         | yes |
+| FL-01..08, F-04..07        | `runAgent`         | provider, tool, invalid result, step limit, worktree failure        | node status/reason; dependents blocked; independent branches continue; graph partial/failed split                      | yes |
+| BG-01..08, F-08..11        | `runAgent`         | node/graph token and time exhaustion, race                          | admitted nodes finish; unstarted budget_exceeded; no blocked cascade for graph budget; owed applies settle             | yes |
+| CN-01..06, F-12            | `runAgent`         | cancel while pending/running/applying                               | pending/ready cancelled, running aborted, completed preserved, running apply settles, no same-tick start               | yes |
+| IS-01, F-03                | `task_plan`        | baseline incomplete                                                 | graph rejected fail-closed; no worktree/node                                                                           | yes |
+| IS-02, IS-03               | workspace          | worktree create/reuse/cleanup/preserve, confinement, non-git        | no debris; paths confined; non-git fails closed without opt-in                                                         | yes |
+| AP-01..07, F-13..16        | workspace          | clean apply, conflict, drift, I/O failure, approval, rollback audit | correct apply status/facts; worktree preserved on conflict; dependents gated; apply status stays `applied` on rollback | yes |
+| CR-01..07, F-17..18        | session reader     | crash, interrupted, half-written, resume                            | completed/applied preserved; interrupted deterministically restarted; conflicting final fails closed to interrupted    | yes |
+| EV-01..07                  | event stream / TUI | lifecycle events, ordering, stream-json, TUI panel                  | one final event; graphSeq total order; per-node order; records reconstruct; TUI matches snapshot                       | yes |
+| COMPAT-01                  | session reader     | old session without delegation records                              | loads with warning; no fabricated graph                                                                                | yes |
+| PERF-01..03                | eval harness       | 8 nodes, max prompts, 10 MB/5,000-file patch, transcript volume     | offline graph <5s; CI eval <2 min; bounded memory; no timeout cascade                                                  | yes |
+| EVAL-02                    | live model         | graph: two parallel explores, dependent implementer, reviewer       | completed; expected statuses; apply applied; transcripts; recorded evidence                                            | no  |
+
+## Property-based tests
+
+- Generator: 1–8 node DAGs with acyclic random edges, mixed types, random readiness order, random capacities/timeouts. Shrink failures; log seed.
+- Invariants: no node starts before dependencies complete and upstream applies land; read-only running ≤3; no implementer overlaps a child Run or apply; no read-only overlaps an implementer/apply; no start/apply after cancellation; every attempt reaches a terminal status or quiescent interruption; graph terminal classification is deterministic; reserved ≤ graph allowance.
+- Prior art: existing scheduler/delegation tests; new suite lives at the `runAgent` + `task_plan` seam.
+
+## Failure injection map
+
+| Failure                         | Injection                                      | Test         |
+| ------------------------------- | ---------------------------------------------- | ------------ |
+| F-01 static validation          | malformed plans                                | VC-01..09    |
+| F-02 preflight                  | plan mode, non-git, active lease               | VC-10..12    |
+| F-03 baseline incomplete        | unreadable/oversized/secret file, dirty race   | IS-01        |
+| F-04 worktree/root failure      | unwritable path, forced `worktree add` failure | FL-04, IS-02 |
+| F-05 provider terminal          | 429/5xx after retries, auth failure            | FL-01        |
+| F-06 tool/engine error          | tool throws, child Run internal error          | FL-02        |
+| F-07 invalid result/step limit  | missing/invalid `submit_result`, max steps     | FL-03        |
+| F-08/F-09 node budget           | scripted usage, delayed provider               | BG-01/02     |
+| F-10/F-11 graph budget          | capacity exhausted before admission            | BG-03/04     |
+| F-12 cancellation               | abort during pending/running/apply             | CN-01..06    |
+| F-13 apply conflict             | overlapping patch, rejected hunk               | AP-02        |
+| F-14 apply I/O failure          | unwritable path, forced git error              | AP-04        |
+| F-15 baseline drift             | external edit after approval                   | AP-03        |
+| F-16 approval denied            | approver deny                                  | AP-05        |
+| F-17 crash/lock loss            | kill after node/apply start, stale lock        | CR-01..05    |
+| F-18 half-written/contradictory | torn line, bad final record                    | CR-04, CR-07 |
+
+## Live graph scenario (`EVAL-02`)
+
+- Fixture: small repo with two independent read areas and one editable file.
+- Plan: `explore` A and B (parallel), `implementer` C depends on A, `reviewer` D depends on C.
+- Expected: graph `completed`; A/B completed; C apply `applied`; D completed; graph result caps respected; transcripts exist; workspace contains C's change.
+- Environment: `MINI_AGENT_BASE_URL`, `MINI_AGENT_MODEL`, `MINI_AGENT_API_KEY_ENV`; default model in release evidence is recorded, never the credential.
+- Run: `pnpm eval:live --scenario live-graph`; manual only.
+- Release notes record date, provider/model, pass/fail, tokens, and any limitation. A missing credential is a documented skip, not a pass.
+
+## Performance and determinism budgets
+
+- Offline 8-node scripted graph: under 5 s on CI-class hardware; full offline eval under 2 min.
+- No unbounded retention in the graph path: envelopes bounded by protocol caps; transcripts and patches are pointers; memory grows with active nodes, not completed transcript bytes.
+- Patch limit: 10 MB compressed or 5,000 files → `conflict(patch_too_large)` before apply.
+- No offline retries. Live retries are not automatic; a failed live run is recorded as failed.
+
+## Open
+
+- Exact CI wall-clock thresholds and memory ceiling (#61/Stage 7).
+- Fault-injection harness placement: unit seam vs eval fixture (#61).
+- TUI graph-panel test depth (#61/Stage 6).
+- Live graph determinism and provider variation; record, do not score (#61).
+- Transcript/artifact retention affects fixture cleanup assertions (#58/#59).

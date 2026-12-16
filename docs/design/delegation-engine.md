@@ -85,6 +85,6 @@ Stages 1–7 merged and CI green on Windows and Linux; conformance/failure-injec
 
 ## References
 
-- [Protocol v1](./delegation-protocol.md), [state machines and failure matrix](./delegation-state-machine.md), [persistence and resume](./delegation-persistence.md), [isolation and apply](./delegation-isolation-apply.md), [threat model](./delegation-threat-model.md).
+- [Protocol v1](./delegation-protocol.md), [state machines and failure matrix](./delegation-state-machine.md), [persistence and resume](./delegation-persistence.md), [isolation and apply](./delegation-isolation-apply.md), [threat model](./delegation-threat-model.md), [evaluation matrix](./delegation-evaluation.md).
 - ADR-0011 (subagent task contract), ADR-0012 (session continuity/compaction/resume), ADR-0013 (prepared tools/module boundaries), ADR-0014 (distribution/eval), ADR-0015 (Delegation Engine).
 - Glossary: Delegation plan, Delegation node, Delegation graph, Graph result, Worktree baseline, Apply conflict, Blocked node.
