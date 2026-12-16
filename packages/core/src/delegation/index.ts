@@ -6,6 +6,7 @@ export * from "./node-executor.js";
 export * from "./plan-id.js";
 export * from "./preflight.js";
 export * from "./protocol.js";
+export * from "./reconstruct.js";
 export * from "./recorder.js";
 export * from "./records.js";
 export * from "./rejection.js";

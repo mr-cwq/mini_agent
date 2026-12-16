@@ -15,6 +15,7 @@ import {
   errorMessage,
 } from "@mini-agent/core";
 import { Command } from "commander";
+import { registerGraphCommands } from "./graph-command.js";
 import { createRunSession, loadRuntime } from "./runtime.js";
 import { startTui } from "./tui.js";
 
@@ -83,6 +84,8 @@ program
       await restoreCommand(checkpointId, restoreOptions);
     },
   );
+
+registerGraphCommands(program);
 
 async function main(): Promise<void> {
   const options = program.opts<CliOptions>();
