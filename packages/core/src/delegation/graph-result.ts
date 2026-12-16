@@ -10,6 +10,8 @@ import {
 } from "./protocol.js";
 import { codePointLength, jsonByteLength, truncateCodePoints } from "./text.js";
 
+// Caps are measured on compact JSON, but the projector only builds objects;
+// it never slices serialized text, so the final serialization is valid JSON.
 const NODE_ENTRY_CAP_BYTES = 8_192;
 const GRAPH_RESULT_CAP_BYTES = 49_152;
 const GRAPH_SUMMARY_CODE_POINTS = 4_000;
@@ -184,6 +186,9 @@ export function projectGraphResult(input: GraphResultInput): GraphResult {
   );
   if (summary.dropped > 0) {
     rounds.push("summary_drop_lines");
+  }
+  if (summary.shortened) {
+    rounds.push("summary_truncated");
   }
 
   const result: GraphResult = {
@@ -632,11 +637,12 @@ function buildSummary(
   counts: GraphCounts,
   nodes: readonly GraphNodeResultEntry[],
   maxCodePoints: number,
-): { summary: string; dropped: number } {
+): { summary: string; dropped: number; shortened: boolean } {
   const lines = [
     `Plan ${planId}: ${status}`,
     `Nodes: ${counts.total} total, ${counts.nodes.completed} completed, ${counts.nodes.failed} failed, ${counts.nodes.blocked} blocked, ${counts.nodes.cancelled} cancelled, ${counts.nodes.budget_exceeded} budget exceeded, ${counts.nodes.interrupted} interrupted`,
   ];
+  let shortened = false;
 
   for (const node of nodes) {
     let line = `- ${node.id} ${node.type}: ${node.status}`;
@@ -644,7 +650,9 @@ function buildSummary(
       line += `; apply ${node.apply.status}`;
     }
     if (node.error) {
-      line += `; ${truncateCodePoints(node.error.code, 64)}`;
+      const code = truncateCodePoints(node.error.code, 64);
+      shortened = shortened || code !== node.error.code;
+      line += `; ${code}`;
     }
     lines.push(line);
   }
@@ -664,18 +672,18 @@ function buildSummary(
   let summary = lines.join("\n");
   if (codePointLength(summary) > maxCodePoints) {
     summary = truncateCodePoints(summary, maxCodePoints);
+    shortened = true;
   }
 
-  return { summary, dropped };
+  return { summary, dropped, shortened };
 }
 
 function boundWarnings(warnings: readonly string[]): string[] {
   const bounded = warnings
-    .slice(0, 10)
+    .slice(0, 9)
     .map((warning) => truncateCodePoints(warning, 500));
-  if (warnings.length > 10) {
-    bounded[bounded.length - 1] =
-      `${warnings.length - 10} more warnings omitted.`;
+  if (warnings.length > 9) {
+    bounded.push(`${warnings.length - 9} more warnings omitted.`);
   }
   return bounded;
 }

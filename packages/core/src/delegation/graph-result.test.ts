@@ -303,7 +303,7 @@ describe("projectGraphResult", () => {
     const result = projectGraphResult(input({ warnings }));
 
     expect(result.warnings).toHaveLength(10);
-    expect(result.warnings?.at(-1)).toBe("2 more warnings omitted.");
+    expect(result.warnings?.at(-1)).toBe("3 more warnings omitted.");
     expect(
       result.warnings?.every((warning) => Array.from(warning).length <= 500),
     ).toBe(true);
