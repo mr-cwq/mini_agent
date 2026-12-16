@@ -322,6 +322,9 @@ not promise API stability.
 
 - Parent spec: #54
 - Companion Stage 0 tickets: #56–#62
+- Protocol v1: `docs/design/delegation-protocol.md`
+- State machines and failure matrix: `docs/design/delegation-state-machine.md`
+- Worktree isolation and apply: `docs/design/delegation-isolation-apply.md`
 - Design baseline: `docs/design-baseline.md`
 - Related decisions: ADR-0011 (subagent task contract), ADR-0012 (session
   continuity, compaction, resume), ADR-0013 (prepared tools and module
@@ -329,3 +332,11 @@ not promise API stability.
 - Future decision record: ADR-0015 (Delegation Engine)
 - Glossary terms: Delegation plan, Delegation node, Delegation graph, Graph
   result, Worktree baseline, Apply conflict, Blocked node
+
+### Baseline clarification
+
+The parent spec's phrase "from the same baseline" is refined by the isolation
+and apply design: an implementer node starts from the baseline in force at node
+start — the graph baseline for the first implementer, and the graph baseline
+plus prior applies for later implementers. This baseline chain is required by
+invariant I8: a dependent must see the applied state of its dependencies.

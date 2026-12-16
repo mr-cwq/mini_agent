@@ -1099,3 +1099,14 @@ are `blocked`.
 | Should a `failed` graph result be marked `isError: true`?                         | `task` marks non-completed envelopes as errors; the Graph result has different synthesis semantics. This document chooses `isError: false` for any accepted graph. | Confirm during the design gate; changing it later would be a v1 result-semantics change. |
 | Is an `interrupted` Graph result ever returned by a live `task_plan` call?        | Interruption ends the Run, so the original tool call may not return; reconstruction is #58. The result shape supports the status either way.                       | #58.                                                                                     |
 | How long do conflict artifacts and transcripts remain addressable?                | The protocol needs `transcriptPath` and `conflictRef` to stay valid; retention policy is not fixed.                                                                | #58/#61.                                                                                 |
+
+### Resolved during Stage 0 integration
+
+- A graph and a concurrent `task` call share the Run's delegation gate. An
+  implementer graph node and a `task` implementer are mutually exclusive;
+  read-only work shares the read-only cap. This is recorded as decision 11 in
+  `delegation-state-machine.md`.
+- An accepted graph result uses `isError: false` even when the graph is
+  `failed`, `partial`, or `cancelled`. Only a rejection is a tool error. The
+  graph result is an orchestration outcome the model is expected to inspect and
+  act on, not a failed invocation.

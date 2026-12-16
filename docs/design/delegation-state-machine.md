@@ -871,6 +871,11 @@ is additive.
    to `applied`, `conflict`, or `failed`; only a pending apply is skipped.
 10. **Empty-patch skip is a success.** `skipped(empty_patch)` satisfies
     dependents and can still yield a `completed` graph. Every other skip blocks.
+11. **A graph and `task` share the Run's delegation gate.** An implementer
+    graph node and a `task` implementer are mutually exclusive; read-only graph
+    nodes and read-only `task` calls share the read-only cap. The graph does not
+    create a second scheduler, so exclusivity and fairness hold across both
+    delegation surfaces.
 
 ## 15. References
 
