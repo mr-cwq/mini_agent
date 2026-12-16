@@ -133,7 +133,7 @@ export const shellTool: StateChangingTool = {
           if (isAbortError(error)) {
             throw error;
           }
-          if (isMissingExecutable(error)) {
+          if (isEnoentError(error)) {
             return {
               content: missingBashMessage(bash),
               isError: true,
@@ -224,10 +224,8 @@ function resolveBash(): string {
   );
 }
 
-function isMissingExecutable(error: unknown): boolean {
-  return (
-    error instanceof Error && (error as NodeJS.ErrnoException).code === "ENOENT"
-  );
+function isEnoentError(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
 function missingBashMessage(bash: string): string {
