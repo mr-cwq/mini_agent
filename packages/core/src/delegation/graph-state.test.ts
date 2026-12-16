@@ -509,6 +509,40 @@ describe("finalization", () => {
     expect(state.finalize()).toBe("failed");
   });
 
+  it("finalizes failed when every node failed or was blocked", () => {
+    const state = new GraphState(
+      createAcceptedPlan({
+        planId: "plan_x",
+        nodes: [
+          { id: "a", type: "explore", prompt: "A", dependsOn: [] },
+          { id: "b", type: "reviewer", prompt: "B", dependsOn: ["a"] },
+          { id: "c", type: "explore", prompt: "C", dependsOn: [] },
+        ],
+      }),
+    );
+    state.refreshReadiness();
+    state.startNode("a");
+    state.finishNode("a", "failed");
+    state.startNode("c");
+    state.finishNode("c", "budget_exceeded");
+
+    expect(state.node("b").status).toBe("blocked");
+    expect(state.finalize()).toBe("failed");
+  });
+
+  it("finalizes cancelled when cancellation wins over a failure", () => {
+    const state = new GraphState(branchingPlan());
+    state.refreshReadiness();
+    state.startNode("a");
+    state.finishNode("a", "failed");
+    expect(state.node("d").status).toBe("ready");
+
+    expect(state.requestCancellation()).toBe(true);
+    expect(state.cancelNonTerminal()).toEqual(["d"]);
+    expect(state.node("a").status).toBe("failed");
+    expect(state.finalize()).toBe("cancelled");
+  });
+
   it("treats an empty-patch skip as a successful apply", () => {
     const state = new GraphState(buildAndReview(), { applyMode: "pending" });
     state.refreshReadiness();

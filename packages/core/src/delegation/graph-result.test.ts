@@ -243,6 +243,71 @@ describe("projectGraphResult", () => {
     expect(result.nodes[0]?.apply.error?.message).toHaveLength(1_000);
   });
 
+  it("preserves structured node error details", () => {
+    const result = projectGraphResult(
+      input({
+        status: "failed",
+        nodes: [
+          node({
+            id: "a",
+            type: "explore",
+            status: "budget_exceeded",
+            envelope: null,
+            error: {
+              code: "node_budget_exceeded",
+              message: "Node exhausted its budget.",
+              details: { dimension: "tokens" },
+            },
+          }),
+          node({
+            id: "b",
+            type: "explore",
+            status: "blocked",
+            envelope: null,
+            blockedBy: ["a"],
+            error: {
+              code: "blocked_by_dependency",
+              message: "Node was blocked.",
+              details: { upstreamIds: ["a"] },
+            },
+          }),
+        ],
+      }),
+    );
+
+    expect(result.nodes[0]?.error?.details).toEqual({ dimension: "tokens" });
+    expect(result.nodes[1]?.error?.details).toEqual({ upstreamIds: ["a"] });
+  });
+
+  it("keeps error details when whole-result reduction shortens messages", () => {
+    const transcriptPath = `.mini-agent/${"p".repeat(5_000)}.jsonl`;
+    const nodes = Array.from({ length: 8 }, (_, index) =>
+      node({
+        id: `n-${index}`,
+        type: "explore",
+        status: "budget_exceeded",
+        transcriptPath,
+        envelope: null,
+        error: {
+          code: "node_budget_exceeded",
+          message: "m".repeat(1_000),
+          details: { dimension: "time" },
+        },
+      }),
+    );
+
+    const result = projectGraphResult(input({ status: "failed", nodes }));
+
+    expect(result.truncation?.rounds).toContain("shorten_node_errors");
+    expect(
+      result.nodes.every((entry) => entry.error?.message.length === 200),
+    ).toBe(true);
+    expect(
+      result.nodes.every((entry) => entry.error?.details?.dimension === "time"),
+    ).toBe(true);
+    expect(jsonByteLength(result)).toBeLessThanOrEqual(49_152);
+  });
+
   it("never truncates the transcript path", () => {
     const transcriptPath = `.mini-agent/subagents/${"p".repeat(4_000)}.jsonl`;
     const result = projectGraphResult(
