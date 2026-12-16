@@ -1,11 +1,5 @@
 import assert from "node:assert/strict";
-import {
-  type AgentEvent,
-  type Approver,
-  createPermissionPolicy,
-  runAgent,
-} from "@mini-agent/core";
-import { createBuiltinTools } from "@mini-agent/tools";
+import type { AgentEvent, Approver } from "@mini-agent/core";
 import {
   expectApprovalOutcomes,
   expectFile,
@@ -13,12 +7,14 @@ import {
   expectNoErrors,
   expectToolSequence,
 } from "../assertions.ts";
+import { createEvalRuntime } from "../cli-runtime.ts";
 import { scriptedProvider, textTurn, toolTurn } from "../provider.ts";
 import type { EvalScenario } from "../scenario.ts";
 
 /**
- * Ask mode asks for every write. The scenario allows the first write, denies
- * the second, and proves only the allowed file reached the workspace.
+ * Ask mode asks for every write through the CLI Run interface. The scenario
+ * allows the first write, denies the second, and proves only the allowed file
+ * reached the workspace.
  */
 export const askModeApprovalsScenario: EvalScenario = {
   name: "ask-mode-approvals",
@@ -47,16 +43,15 @@ export const askModeApprovalsScenario: EvalScenario = {
       ),
       textTurn("One write was approved and one was denied."),
     );
+    const { runSession } = await createEvalRuntime({
+      workspace,
+      provider,
+      mode: "ask",
+    });
 
-    const result = await runAgent("Write two files.", {
-      execution: {
-        provider,
-        model: "fake",
-        permissions: createPermissionPolicy("ask"),
-        workspaceRoot: workspace,
-        approver,
-      },
-      tools: createBuiltinTools(),
+    const result = await runSession.run("Write two files.", {
+      signal: new AbortController().signal,
+      approver,
       onEvent: (event) => events.push(event),
     });
 

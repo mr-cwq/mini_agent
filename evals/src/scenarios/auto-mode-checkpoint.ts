@@ -1,26 +1,21 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import {
-  type AgentEvent,
-  CheckpointManager,
-  createPermissionPolicy,
-  runAgent,
-} from "@mini-agent/core";
-import { createBuiltinTools } from "@mini-agent/tools";
+import type { AgentEvent } from "@mini-agent/core";
 import {
   expectFile,
   expectFileMissing,
   expectNoErrors,
   expectToolSequence,
 } from "../assertions.ts";
+import { createEvalRuntime } from "../cli-runtime.ts";
 import { scriptedProvider, textTurn, toolTurn } from "../provider.ts";
 import type { EvalScenario } from "../scenario.ts";
 
 /**
  * Auto mode takes one run-level checkpoint before the first state change even
  * though the run writes twice. Restoring that checkpoint returns the workspace
- * to its starting content.
+ * to its starting content. The run goes through the CLI Run interface.
  */
 export const autoModeCheckpointScenario: EvalScenario = {
   name: "auto-mode-checkpoint",
@@ -28,9 +23,7 @@ export const autoModeCheckpointScenario: EvalScenario = {
   async run({ workspace }) {
     const fixtureFile = path.join(workspace, "src", "greeting.ts");
     const startingContent = await readFile(fixtureFile, "utf8");
-    const checkpoint = new CheckpointManager({ workspaceRoot: workspace });
     const events: AgentEvent[] = [];
-
     const provider = scriptedProvider(
       toolTurn(
         "write_file",
@@ -47,16 +40,14 @@ export const autoModeCheckpointScenario: EvalScenario = {
       ),
       textTurn("Wrote both files in auto mode."),
     );
+    const { runtime, runSession } = await createEvalRuntime({
+      workspace,
+      provider,
+      mode: "auto",
+    });
 
-    const result = await runAgent("Update the greeting and add notes.", {
-      execution: {
-        provider,
-        model: "fake",
-        permissions: createPermissionPolicy("auto"),
-        workspaceRoot: workspace,
-        checkpoint,
-      },
-      tools: createBuiltinTools(),
+    const result = await runSession.run("Update the greeting and add notes.", {
+      signal: new AbortController().signal,
       onEvent: (event) => events.push(event),
     });
 
@@ -92,7 +83,7 @@ export const autoModeCheckpointScenario: EvalScenario = {
       throw new Error("Expected the checkpoint outcome to carry an id.");
     }
 
-    const restored = await checkpoint.restore(checkpointId);
+    const restored = await runtime.checkpoints.restore(checkpointId);
     assert.ok(restored.restored >= 1, "Expected at least one restored file.");
     assert.ok(
       restored.deleted >= 1,

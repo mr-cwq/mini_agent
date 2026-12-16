@@ -12,6 +12,7 @@ import {
 } from "@mini-agent/core";
 import type { FakeTurn } from "@mini-agent/providers";
 import { createBuiltinTools } from "@mini-agent/tools";
+import { allowOnceApprover } from "../approvers.ts";
 import {
   delegationEnvelopes,
   expectDelegationStatuses,
@@ -360,11 +361,7 @@ async function runDelegation(
       ...(options.budget ? { subagentBudget: options.budget } : {}),
       ...(mode === "ask"
         ? {
-            approver: {
-              async request() {
-                return { scope: "once" as const };
-              },
-            },
+            approver: allowOnceApprover,
           }
         : {}),
     },

@@ -16,7 +16,11 @@ import {
 } from "../live.ts";
 
 const DEFAULT_LIVE_MAX_STEPS = 30;
-const STATE_CHANGING_TOOLS = new Set(["write_file", "edit_file", "shell"]);
+const STATE_CHANGING_TOOLS = new Set(
+  createBuiltinTools()
+    .filter((tool) => !tool.readOnly)
+    .map((tool) => tool.name),
+);
 
 type ToolResultEvent = Extract<AgentEvent, { type: "tool_result" }>;
 
@@ -30,12 +34,7 @@ export interface LiveAgentOptions {
   onEvent?: (event: AgentEvent) => void;
 }
 
-/** Approves each state-changing call once; live scenarios run unattended. */
-export const allowOnceApprover: Approver = {
-  async request() {
-    return { scope: "once" };
-  },
-};
+export { allowOnceApprover } from "../approvers.ts";
 
 /**
  * Runs one live prompt through `runAgent` with the real provider. Provider

@@ -1,15 +1,12 @@
-import {
-  type AgentEvent,
-  createPermissionPolicy,
-  runAgent,
-} from "@mini-agent/core";
-import { createBuiltinTools } from "@mini-agent/tools";
+import type { AgentEvent } from "@mini-agent/core";
+import { allowOnceApprover } from "../approvers.ts";
 import {
   expectFile,
   expectNoErrors,
   expectToolResult,
   expectToolSequence,
 } from "../assertions.ts";
+import { createEvalRuntime } from "../cli-runtime.ts";
 import { scriptedProvider, textTurn, toolTurn } from "../provider.ts";
 import type { EvalScenario } from "../scenario.ts";
 
@@ -41,21 +38,17 @@ export const editAndShellVerificationScenario: EvalScenario = {
       textTurn("Updated the greeting and verified it with Node."),
     );
 
-    const result = await runAgent(
+    const { runSession } = await createEvalRuntime({
+      workspace,
+      provider,
+      mode: "ask",
+    });
+
+    const result = await runSession.run(
       "Change the greeting and verify it with the Node check.",
       {
-        execution: {
-          provider,
-          model: "fake",
-          permissions: createPermissionPolicy("ask"),
-          workspaceRoot: workspace,
-          approver: {
-            async request() {
-              return { scope: "once" };
-            },
-          },
-        },
-        tools: createBuiltinTools(),
+        signal: new AbortController().signal,
+        approver: allowOnceApprover,
         onEvent: (event) => events.push(event),
       },
     );

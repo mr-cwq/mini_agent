@@ -117,8 +117,11 @@ export function createRunSession(runtime: Runtime): RunSession {
 
 class CliRunSession implements RunSession {
   private pendingWrites: Promise<void>[] = [];
+  private readonly runtime: Runtime;
 
-  constructor(private readonly runtime: Runtime) {}
+  constructor(runtime: Runtime) {
+    this.runtime = runtime;
+  }
 
   async run(prompt: string, view: RunView): Promise<AgentRunResult> {
     // Bind the record target once: a run's facts all belong to one session.

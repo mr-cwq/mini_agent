@@ -1,12 +1,5 @@
 import assert from "node:assert/strict";
-import path from "node:path";
-import {
-  type AgentEvent,
-  createPermissionPolicy,
-  runAgent,
-  SessionStore,
-} from "@mini-agent/core";
-import { createBuiltinTools } from "@mini-agent/tools";
+import type { AgentEvent } from "@mini-agent/core";
 import {
   expectFileMissing,
   expectNoErrors,
@@ -16,38 +9,19 @@ import {
   readSessionRecords,
   recordTypes,
 } from "../assertions.ts";
+import { createEvalRuntime } from "../cli-runtime.ts";
 import { scriptedProvider, textTurn, toolTurn } from "../provider.ts";
 import type { EvalScenario } from "../scenario.ts";
 
 /**
  * Plan mode allows the read-only tool, denies the write with a tool error, and
- * still finishes the run. The run is recorded to a session JSONL through the
- * public callbacks.
+ * still finishes the run. The scenario uses the CLI Run interface, so the
+ * session recording path under test is the one the headless CLI uses.
  */
 export const planModeReadOnlyScenario: EvalScenario = {
   name: "plan-mode-read-only",
   fixture: "basic-project",
   async run({ workspace }) {
-    const sessions = path.join(workspace, ".mini-agent", "sessions");
-    const store = await SessionStore.create(sessions, {
-      model: "fake",
-      profile: "main",
-      permissionMode: "plan",
-      workspaceRoot: workspace,
-      cwd: workspace,
-    });
-    const runId = "run_plan_mode";
-    const writes: Promise<void>[] = [];
-    const events: AgentEvent[] = [];
-
-    await store.recordRunStart({
-      runId,
-      startedAt: new Date().toISOString(),
-      model: "fake",
-      profile: "main",
-      permissionMode: "plan",
-    });
-
     const provider = scriptedProvider(
       toolTurn("read_file", { path: "README.md" }, "read-1"),
       toolTurn(
@@ -57,29 +31,20 @@ export const planModeReadOnlyScenario: EvalScenario = {
       ),
       textTurn("The plan is read-only."),
     );
+    const { runtime, runSession } = await createEvalRuntime({
+      workspace,
+      provider,
+      mode: "plan",
+    });
+    const events: AgentEvent[] = [];
 
-    const result = await runAgent("Inspect the project and try a write.", {
-      execution: {
-        provider,
-        model: "fake",
-        permissions: createPermissionPolicy("plan"),
-        workspaceRoot: workspace,
+    const result = await runSession.run(
+      "Inspect the project and try a write.",
+      {
+        signal: new AbortController().signal,
+        onEvent: (event) => events.push(event),
       },
-      tools: createBuiltinTools(),
-      onEvent: (event) => events.push(event),
-      onMessage: (message) => {
-        writes.push(store.recordMessage(message));
-      },
-      onUsage: (usage) => {
-        writes.push(store.recordUsage(usage));
-      },
-    });
-    await Promise.all(writes);
-    await store.recordRunEnd({
-      runId,
-      endedAt: new Date().toISOString(),
-      reason: "completed",
-    });
+    );
 
     assert.equal(result.reason, "completed");
     expectNoErrors(events);
@@ -95,6 +60,10 @@ export const planModeReadOnlyScenario: EvalScenario = {
       text: "The plan is read-only.",
     });
 
+    const store = runtime.sessionStore;
+    if (!store) {
+      throw new Error("Expected the CLI runtime to persist a session.");
+    }
     const { records, malformedLines } = await readSessionRecords(store.path);
     assert.equal(malformedLines, 0);
     const types = recordTypes(records);

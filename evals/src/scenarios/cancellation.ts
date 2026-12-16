@@ -5,6 +5,7 @@ import {
   runAgent,
 } from "@mini-agent/core";
 import { createBuiltinTools } from "@mini-agent/tools";
+import { allowOnceApprover } from "../approvers.ts";
 import { expectNoErrors } from "../assertions.ts";
 import {
   delayedTurn,
@@ -69,11 +70,7 @@ export const cancellationScenario: EvalScenario = {
         model: "fake",
         permissions: createPermissionPolicy("ask"),
         workspaceRoot: workspace,
-        approver: {
-          async request() {
-            return { scope: "once" as const };
-          },
-        },
+        approver: allowOnceApprover,
       },
       tools: createBuiltinTools(),
       signal: toolController.signal,
