@@ -1,5 +1,5 @@
 import { PLAN_LIMITS, PROTOCOL_VERSION } from "./protocol.js";
-import { truncateCodePoints } from "./text.js";
+import { jsonByteLength, truncateCodePoints } from "./text.js";
 import type { ValidationIssue } from "./validate.js";
 
 export interface RejectionEnvelope {
@@ -43,7 +43,7 @@ export function projectRejection(
   }));
 
   let envelope = buildEnvelope(planId, capped);
-  if (measure(envelope) <= PLAN_LIMITS.maxRejectionBytes) {
+  if (jsonByteLength(envelope) <= PLAN_LIMITS.maxRejectionBytes) {
     return { envelope, allErrors: errors };
   }
 
@@ -54,14 +54,14 @@ export function projectRejection(
       message: truncateCodePoints(error.message, limit),
     }));
     envelope = buildEnvelope(planId, shortened);
-    if (measure(envelope) <= PLAN_LIMITS.maxRejectionBytes) {
+    if (jsonByteLength(envelope) <= PLAN_LIMITS.maxRejectionBytes) {
       return { envelope, allErrors: errors };
     }
   }
 
   const kept = largestFittingPrefix(planId, shortened);
   envelope = buildEnvelope(planId, kept, errors.length - kept.length);
-  if (measure(envelope) <= PLAN_LIMITS.maxRejectionBytes) {
+  if (jsonByteLength(envelope) <= PLAN_LIMITS.maxRejectionBytes) {
     return { envelope, allErrors: errors };
   }
 
@@ -88,7 +88,7 @@ function largestFittingPrefix(
     const middle = Math.floor((low + high) / 2);
     const candidate = errors.slice(0, middle);
     const envelope = buildEnvelope(planId, candidate, total - middle);
-    if (measure(envelope) <= PLAN_LIMITS.maxRejectionBytes) {
+    if (jsonByteLength(envelope) <= PLAN_LIMITS.maxRejectionBytes) {
       best = middle;
       low = middle + 1;
     } else {
@@ -99,7 +99,7 @@ function largestFittingPrefix(
   while (best < total) {
     const candidate = errors.slice(0, best + 1);
     const envelope = buildEnvelope(planId, candidate, total - best - 1);
-    if (measure(envelope) > PLAN_LIMITS.maxRejectionBytes) {
+    if (jsonByteLength(envelope) > PLAN_LIMITS.maxRejectionBytes) {
       break;
     }
     best += 1;
@@ -107,7 +107,7 @@ function largestFittingPrefix(
   while (best > 1) {
     const candidate = errors.slice(0, best);
     const envelope = buildEnvelope(planId, candidate, total - best);
-    if (measure(envelope) <= PLAN_LIMITS.maxRejectionBytes) {
+    if (jsonByteLength(envelope) <= PLAN_LIMITS.maxRejectionBytes) {
       break;
     }
     best -= 1;
@@ -128,8 +128,4 @@ function buildEnvelope(
     errors,
     ...(omitted !== undefined && omitted > 0 ? { errorsOmitted: omitted } : {}),
   };
-}
-
-function measure(value: unknown): number {
-  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
 }

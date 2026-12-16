@@ -2,6 +2,8 @@ import { z } from "zod";
 
 export const PROTOCOL_VERSION = 1;
 
+const MAX_RESULT_BYTES = 49_152;
+
 /** The v1 protocol limits. Safety-only parser caps are separate. */
 export const PLAN_LIMITS = {
   minNodes: 1,
@@ -9,7 +11,9 @@ export const PLAN_LIMITS = {
   maxNodeIdCodePoints: 64,
   maxPromptCodePoints: 8_000,
   maxPlanPromptCodePoints: 32_000,
-  maxRejectionBytes: 49_152,
+  maxRejectionBytes: MAX_RESULT_BYTES,
+  maxGraphResultBytes: MAX_RESULT_BYTES,
+  maxNodeResultBytes: 8_192,
   maxErrorMessageCodePoints: 1_000,
   maxInputNodes: 256,
   maxInputDependencies: 64,
@@ -109,6 +113,31 @@ export type ApplySkipReason =
   | "node_not_completed"
   | "graph_cancelled"
   | "approval_denied";
+
+export interface GraphCounts {
+  readonly total: number;
+  readonly nodes: Readonly<Record<NodeStatus, number>>;
+  readonly apply: Readonly<Record<ApplyStatus, number>>;
+}
+
+/** Counts every node and apply status; both maps sum to the total. */
+export function countGraphStatuses(
+  entries: readonly { status: NodeStatus; applyStatus: ApplyStatus }[],
+): GraphCounts {
+  const nodes = Object.fromEntries(
+    NODE_STATUSES.map((status) => [status, 0]),
+  ) as Record<NodeStatus, number>;
+  const apply = Object.fromEntries(
+    APPLY_STATUSES.map((status) => [status, 0]),
+  ) as Record<ApplyStatus, number>;
+
+  for (const entry of entries) {
+    nodes[entry.status] += 1;
+    apply[entry.applyStatus] += 1;
+  }
+
+  return { total: entries.length, nodes, apply };
+}
 
 export type ValidationErrorCode =
   | "protocol_version_unsupported"

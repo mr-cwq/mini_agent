@@ -132,6 +132,13 @@ code points, included in the cap. `truncation` uses
 cap through the separate `rejection.ts` projector: messages shorten first, then the error
 suffix is dropped, `errorsOmitted` counts it, and the full list remains in `plan_rejected`.
 
+Top-level `truncation` reports whole-result or summary reductions; a node's field and
+envelope reductions are reported by that node's `omitted`. Round names follow the protocol,
+with `summary_truncated`/`summary_drop_lines` for summary-only reductions and
+`graph_summary_final_1000` for the final summary pass. `transcriptPath` and `conflictRef`
+are never truncated; if a pathological value makes a cap unsatisfiable, projection fails
+closed with `GraphResultError` instead of emitting a misleading pointer.
+
 ## Records
 
 Stage 1 writes `plan_started`, `plan_rejected`, `node_started`, `node_finished`, and
