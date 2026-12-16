@@ -103,6 +103,13 @@ export const TERMINAL_APPLY_STATUSES = [
   "skipped",
 ] as const satisfies readonly ApplyStatus[];
 
+/** Terminal node statuses whose dependents are blocked. */
+export function nodeStatusBlocksDependents(status: NodeStatus): boolean {
+  return (
+    status === "failed" || status === "blocked" || status === "budget_exceeded"
+  );
+}
+
 export type ApplySkipReason =
   | "empty_patch"
   | "node_failed"

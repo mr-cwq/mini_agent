@@ -707,6 +707,165 @@ describe("graph budget exhaustion", () => {
   });
 });
 
+describe("GraphState seeding", () => {
+  function seededPlan() {
+    return createAcceptedPlan({
+      planId: "plan_x",
+      nodes: [
+        { id: "a", type: "explore", prompt: "A", dependsOn: [] },
+        { id: "b", type: "reviewer", prompt: "B", dependsOn: ["a"] },
+        { id: "c", type: "explore", prompt: "C", dependsOn: ["b", "d"] },
+        { id: "d", type: "explore", prompt: "D", dependsOn: [] },
+        { id: "e", type: "reviewer", prompt: "E", dependsOn: ["d"] },
+      ],
+    });
+  }
+
+  it("keeps terminal seeds, advances interrupted attempts, and blocks dependents", () => {
+    const state = new GraphState(seededPlan(), {
+      seed: {
+        nodes: [
+          { id: "a", status: "completed", attempt: 1 },
+          { id: "b", status: "interrupted", attempt: 2 },
+          { id: "d", status: "failed", attempt: 1 },
+        ],
+      },
+    });
+
+    expect(state.node("a").status).toBe("completed");
+    expect(state.attemptOf("a")).toBe(1);
+    expect(state.node("b").status).toBe("pending");
+    expect(state.attemptOf("b")).toBe(3);
+    expect(state.node("c").status).toBe("blocked");
+    expect(state.node("c").blockedBy).toEqual(["d"]);
+    expect(state.node("d").status).toBe("failed");
+    expect(state.node("e").status).toBe("blocked");
+    expect(state.node("e").blockedBy).toEqual(["d"]);
+
+    expect(state.refreshReadiness()).toEqual(["b"]);
+    state.startNode("b");
+    expect(state.attemptOf("b")).toBe(3);
+  });
+
+  it("gives never-started interrupted nodes attempt 1", () => {
+    const state = new GraphState(seededPlan(), {
+      seed: {
+        nodes: [{ id: "b", status: "interrupted", attempt: null }],
+      },
+    });
+
+    expect(state.node("b").status).toBe("pending");
+    expect(state.attemptOf("b")).toBe(1);
+  });
+
+  it("keeps started interrupted nodes on a cancel seed and sweeps the rest", () => {
+    const state = new GraphState(seededPlan(), {
+      seed: {
+        nodes: [
+          { id: "a", status: "completed", attempt: 1 },
+          { id: "b", status: "interrupted", attempt: 2 },
+        ],
+        cancellationEffective: true,
+      },
+    });
+
+    expect(state.node("b").status).toBe("interrupted");
+    expect(state.attemptOf("b")).toBe(2);
+    expect(state.refreshReadiness()).toEqual([]);
+    expect(state.cancelNonTerminal()).toEqual(["c", "d", "e"]);
+    expect(state.node("b").status).toBe("interrupted");
+    expect(state.isFinalizable()).toBe(true);
+    expect(state.finalize()).toBe("cancelled");
+    expect(state.counts().nodes).toMatchObject({
+      completed: 1,
+      interrupted: 1,
+      cancelled: 3,
+    });
+  });
+
+  it("skips owed applies on terminal and preserved-interrupted seeds", () => {
+    const plan = createAcceptedPlan({
+      planId: "plan_x",
+      nodes: [
+        { id: "failed", type: "implementer", prompt: "F", dependsOn: [] },
+        { id: "cancelled", type: "implementer", prompt: "C", dependsOn: [] },
+        { id: "budget", type: "implementer", prompt: "B", dependsOn: [] },
+        { id: "blocked", type: "implementer", prompt: "L", dependsOn: [] },
+        { id: "interrupted", type: "implementer", prompt: "I", dependsOn: [] },
+      ],
+    });
+    const state = new GraphState(plan, {
+      applyMode: "pending",
+      seed: {
+        nodes: [
+          { id: "failed", status: "failed", attempt: 1 },
+          { id: "cancelled", status: "cancelled", attempt: 1 },
+          { id: "budget", status: "budget_exceeded", attempt: 1 },
+          { id: "blocked", status: "blocked", attempt: 1, blockedBy: [] },
+          { id: "interrupted", status: "interrupted", attempt: 1 },
+        ],
+        cancellationEffective: true,
+      },
+    });
+
+    expect(state.node("failed")).toMatchObject({
+      applyStatus: "skipped",
+      applyReason: "node_failed",
+    });
+    expect(state.node("cancelled")).toMatchObject({
+      applyStatus: "skipped",
+      applyReason: "node_cancelled",
+    });
+    expect(state.node("budget")).toMatchObject({
+      applyStatus: "skipped",
+      applyReason: "node_budget_exceeded",
+    });
+    expect(state.node("blocked")).toMatchObject({
+      applyStatus: "skipped",
+      applyReason: "node_blocked",
+    });
+    expect(state.node("interrupted")).toMatchObject({
+      status: "interrupted",
+      applyStatus: "skipped",
+      applyReason: "node_interrupted",
+    });
+  });
+
+  it("rejects malformed or unknown seeds", () => {
+    expect(
+      () =>
+        new GraphState(seededPlan(), {
+          seed: { nodes: [{ id: "missing", status: "completed", attempt: 1 }] },
+        }),
+    ).toThrow();
+    expect(
+      () =>
+        new GraphState(seededPlan(), {
+          seed: {
+            nodes: [
+              { id: "a", status: "completed", attempt: 1 },
+              { id: "a", status: "failed", attempt: 1 },
+            ],
+          },
+        }),
+    ).toThrow();
+    expect(
+      () =>
+        new GraphState(seededPlan(), {
+          seed: {
+            nodes: [{ id: "a", status: "pending" as never, attempt: null }],
+          },
+        }),
+    ).toThrow();
+    expect(
+      () =>
+        new GraphState(seededPlan(), {
+          seed: { nodes: [{ id: "a", status: "failed", attempt: 0 }] },
+        }),
+    ).toThrow();
+  });
+});
+
 describe("forbidden transitions", () => {
   it("rejects starting or finishing a node out of order", () => {
     const state = new GraphState(

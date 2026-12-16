@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Usage } from "../types.js";
 import type { GraphResult } from "./graph-result.js";
+import { countGraphStatuses } from "./protocol.js";
 import {
   planIdsInRecords,
   reconstructGraph,
@@ -1098,6 +1099,252 @@ describe("reconstructGraph", () => {
     };
 
     const reconstructed = reconstructGraph([planStarted(), badStart], PLAN_ID);
+    expect(reconstructed).toMatchObject({
+      status: "interrupted",
+      resumable: false,
+      reason: "record_corrupt",
+    });
+  });
+
+  it("accepts a resumed no-start finish for graph budget exhaustion", () => {
+    const counts = countGraphStatuses([
+      { status: "completed", applyStatus: "not_applicable" },
+      { status: "budget_exceeded", applyStatus: "not_applicable" },
+    ]);
+    const records: GraphRecord[] = [
+      planStarted(),
+      nodeStarted(2, "scan", 1, 1),
+      nodeFinished(3, "scan", "completed", { graphAttempt: 1 }),
+      nodeStarted(4, "report", 1, 1),
+      {
+        ...base(5, 2),
+        type: "graph_resumed",
+        priorGraphAttempt: 1,
+        resumeAction: "continue",
+      },
+      nodeFinished(6, "report", "budget_exceeded", {
+        attempt: 2,
+        graphAttempt: 2,
+        startedAt: null,
+        durationMs: 0,
+        usage: zeroUsage(),
+        reason: "graph_tokens",
+        error: {
+          code: "graph_budget_exceeded",
+          message: "Graph budget cannot fund another node.",
+        },
+      }),
+      graphFinished(7, "partial", {
+        graphAttempt: 2,
+        usage: USAGE,
+        counts,
+        startedAt: at(5),
+        finishedAt: at(7),
+        durationMs: 2_000,
+      }),
+    ];
+
+    const reconstructed = reconstructGraph(records, PLAN_ID);
+
+    expect(reconstructed).toMatchObject({
+      status: "partial",
+      graphAttempt: 2,
+      resumable: false,
+    });
+    expect(reconstructed.nodes?.[1]).toMatchObject({
+      id: "report",
+      status: "budget_exceeded",
+      attempt: 2,
+      started: false,
+      error: { code: "graph_budget_exceeded" },
+    });
+  });
+
+  it("rejects a resumed no-start completed finish", () => {
+    const records: GraphRecord[] = [
+      planStarted(),
+      nodeStarted(2, "scan", 1, 1),
+      {
+        ...base(3, 2),
+        type: "graph_resumed",
+        priorGraphAttempt: 1,
+        resumeAction: "continue",
+      },
+      nodeFinished(4, "scan", "completed", {
+        attempt: 2,
+        graphAttempt: 2,
+        startedAt: null,
+      }),
+    ];
+
+    const reconstructed = reconstructGraph(records, PLAN_ID);
+    expect(reconstructed).toMatchObject({
+      status: "interrupted",
+      resumable: false,
+      reason: "record_corrupt",
+    });
+  });
+
+  it("accepts a cancelled final with interrupted nodes after a cancel resume", () => {
+    const counts = countGraphStatuses([
+      { status: "interrupted", applyStatus: "not_applicable" },
+      { status: "cancelled", applyStatus: "not_applicable" },
+    ]);
+    const records: GraphRecord[] = [
+      planStarted(),
+      nodeStarted(2, "scan", 1, 1),
+      {
+        ...base(3, 2),
+        type: "graph_resumed",
+        priorGraphAttempt: 1,
+        resumeAction: "cancel",
+      },
+      nodeFinished(4, "report", "cancelled", {
+        graphAttempt: 2,
+        startedAt: null,
+        durationMs: 0,
+        usage: zeroUsage(),
+        reason: "graph_cancelled",
+      }),
+      graphFinished(5, "cancelled", {
+        graphAttempt: 2,
+        counts,
+        usage: zeroUsage(),
+        startedAt: at(3),
+        finishedAt: at(5),
+        durationMs: 2_000,
+      }),
+    ];
+
+    const reconstructed = reconstructGraph(records, PLAN_ID);
+
+    expect(reconstructed).toMatchObject({
+      status: "cancelled",
+      graphAttempt: 2,
+      resumable: false,
+    });
+    expect(reconstructed.nodes?.map((node) => node.status)).toEqual([
+      "interrupted",
+      "cancelled",
+    ]);
+    expect(reconstructed.nodes?.[1]).toMatchObject({
+      attempt: 1,
+      started: false,
+    });
+  });
+
+  it("rejects interrupted nodes in a cancelled final without cancel intent", () => {
+    const counts = countGraphStatuses([
+      { status: "interrupted", applyStatus: "not_applicable" },
+      { status: "cancelled", applyStatus: "not_applicable" },
+    ]);
+    const records: GraphRecord[] = [
+      planStarted(),
+      nodeStarted(2, "scan", 1, 1),
+      {
+        ...base(3, 2),
+        type: "graph_resumed",
+        priorGraphAttempt: 1,
+        resumeAction: "continue",
+      },
+      nodeFinished(4, "report", "cancelled", {
+        graphAttempt: 2,
+        startedAt: null,
+        durationMs: 0,
+        usage: zeroUsage(),
+        reason: "graph_cancelled",
+      }),
+      graphFinished(5, "cancelled", {
+        graphAttempt: 2,
+        counts,
+        usage: zeroUsage(),
+        startedAt: at(3),
+        finishedAt: at(5),
+        durationMs: 2_000,
+      }),
+    ];
+
+    const reconstructed = reconstructGraph(records, PLAN_ID);
+    expect(reconstructed).toMatchObject({
+      status: "interrupted",
+      resumable: false,
+      reason: "record_corrupt",
+    });
+  });
+
+  it("accepts a cancelled final on an all-terminal graph with cancel intent", () => {
+    const records: GraphRecord[] = [
+      planStarted(),
+      nodeStarted(2, "scan", 1, 1),
+      nodeFinished(3, "scan", "completed", { graphAttempt: 1 }),
+      nodeStarted(4, "report", 1, 1),
+      nodeFinished(5, "report", "completed", { graphAttempt: 1 }),
+      {
+        ...base(6, 2),
+        type: "graph_resumed",
+        priorGraphAttempt: 1,
+        resumeAction: "cancel",
+      },
+      graphFinished(7, "cancelled", {
+        graphAttempt: 2,
+        usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+        startedAt: at(6),
+        finishedAt: at(7),
+        durationMs: 1_000,
+      }),
+    ];
+
+    const reconstructed = reconstructGraph(records, PLAN_ID);
+    expect(reconstructed).toMatchObject({
+      status: "cancelled",
+      graphAttempt: 2,
+      resumable: false,
+    });
+  });
+
+  it("rejects a cancelled final when cancellation never swept a node", () => {
+    const records: GraphRecord[] = [
+      planStarted(),
+      nodeStarted(2, "scan", 1, 1),
+      nodeFinished(3, "scan", "completed", { graphAttempt: 1 }),
+      nodeStarted(4, "report", 1, 1),
+      nodeFinished(5, "report", "completed", { graphAttempt: 1 }),
+      { ...base(6), type: "cancel_requested", source: "parent_run" },
+      graphFinished(7, "cancelled"),
+    ];
+
+    const reconstructed = reconstructGraph(records, PLAN_ID);
+    expect(reconstructed).toMatchObject({
+      status: "interrupted",
+      resumable: false,
+      reason: "record_corrupt",
+    });
+
+    const natural = reconstructGraph(
+      [...records.slice(0, 6), graphFinished(7, "completed")],
+      PLAN_ID,
+    );
+    expect(natural).toMatchObject({
+      status: "completed",
+      resumable: false,
+    });
+  });
+
+  it("rejects a continue resume after cancellation intent", () => {
+    const records: GraphRecord[] = [
+      planStarted(),
+      nodeStarted(2, "scan", 1, 1),
+      nodeFinished(3, "scan", "completed", { graphAttempt: 1 }),
+      { ...base(4), type: "cancel_requested", source: "parent_run" },
+      {
+        ...base(5, 2),
+        type: "graph_resumed",
+        priorGraphAttempt: 1,
+        resumeAction: "continue",
+      },
+    ];
+
+    const reconstructed = reconstructGraph(records, PLAN_ID);
     expect(reconstructed).toMatchObject({
       status: "interrupted",
       resumable: false,
