@@ -65,7 +65,7 @@ Stdout is one JSON object after the Run:
 
 ```json
 {
-  "text": "final assistant text",
+  "text": "final text response",
   "reason": "completed",
   "usage": { "inputTokens": 1200, "outputTokens": 300, "totalTokens": 1500 },
   "sessionId": "…",
@@ -90,7 +90,7 @@ Stdout is newline-delimited JSON: one object per agent event, then one
 | `0`   | The Run completed.                                                        |
 | `1`   | Configuration, provider, or unrecoverable execution error.                |
 | `2`   | The Run hit `max_steps`, or interactive mode was requested without a TTY. |
-| `130` | The user cancelled or a restore confirmation was declined.                |
+| `130` | The user cancelled or a restore approval was declined.                    |
 
 ## Sessions and resume
 
@@ -110,7 +110,7 @@ loaded context anyway and records a warning.
 changes both the lookup and the write location.
 
 The interactive `/resume` command lists recent sessions and loads one into the
-current conversation.
+current session context.
 
 ## Interactive TUI
 
@@ -132,7 +132,7 @@ Slash commands and their effects:
 | `/model`       | List profiles; `/model <name>` switches the orchestrator profile. |
 | `/permissions` | Show the mode; `/permissions <mode>` switches it.                 |
 | `/resume`      | List recent sessions; `/resume <id                                | path>` loads one. |
-| `/compact`     | Compact the current conversation immediately.                     |
+| `/compact`     | Compact the current session context immediately.                  |
 
 Commands run only while idle. `/model` and `/permissions` affect later Runs;
 roles stay fixed. `/compact` records a `compaction` event in the session.
@@ -147,7 +147,7 @@ mini-agent restore 1f3c9a2b
 ```
 
 - Restore previews the diff counts first.
-- Without `--force`, an interactive confirmation is required. A non-TTY
+- Without `--force`, an interactive approval is required. A non-TTY
   restore refuses to proceed without `--force`.
 - Restore takes a safety checkpoint first, so it can be undone.
 - Restore refuses while a Run lock is live.
