@@ -1,47 +1,37 @@
 # mini-agent
 
-A production-grade, from-scratch multi-agent coding agent.
+A production-minded, from-scratch multi-agent coding agent.
 
-> **Status: experimental (M1).** The API and command-line surface are unstable.
-> Do not use this in unattended production workflows yet.
+> **Status: experimental (0.1).** The command-line surface and configuration
+> may still change. Do not use it in unattended production workflows.
 
 ## Why
 
-Coding agents are one of the most interesting applications of LLMs: they combine a
-tool loop, context management, permissions, and orchestration. mini-agent builds
-those pieces in the open as a long-term, maintainable project.
-
-## Architecture
-
-```
-apps/cli                 mini-agent, the user-facing binary
-packages/core            agent loop, context, permissions, tool registry, subagents
-packages/providers       LLM provider interface, OpenAI-compatible adapter, fake provider
-packages/tools           built-in filesystem and search tools
-```
-
-Design decisions are recorded in [`docs/adr/`](docs/adr/) and summarized in
-[`docs/design-baseline.md`](docs/design-baseline.md). Terminology is defined in
-[`GLOSSARY.md`](GLOSSARY.md).
+Coding agents combine a tool loop, context management, permissions, and
+orchestration. mini-agent builds those pieces in the open as a long-term,
+maintainable TypeScript project, without an agent framework.
 
 ## Requirements
 
 - Node.js >= 26
-- pnpm >= 12
-- ripgrep (`rg`) on `PATH` is used by the `grep` tool when available; otherwise a
-  built-in scanner is used
-- Windows: Git Bash on `PATH` (required by the shell tool in M2)
+- `bash` on `PATH` (Git Bash on Windows)
+- `pnpm` >= 12 only when building from source
+- `ripgrep` (`rg`) is optional; `grep` falls back to a built-in scanner
 
-## Development
+## Install
+
+Download the release tarball (`mini-agent-0.1.0.tgz` for 0.1.0) from the GitHub
+Releases page and install it with npm:
 
 ```bash
-pnpm install
-pnpm typecheck
-pnpm test
-pnpm build
+npm install --global ./mini-agent-0.1.0.tgz
+mini-agent --version
 ```
 
-## Quick start (M1)
+The tarball bundles the internal packages. npm installs the public runtime
+dependencies (`commander`, `ink`, `react`). No private registry is required.
+
+## Quick start
 
 Create `.mini-agent/config.json` in your project:
 
@@ -53,87 +43,126 @@ Create `.mini-agent/config.json` in your project:
       "baseURL": "https://api.deepseek.com",
       "model": "deepseek-chat",
       "apiKeyEnv": "DEEPSEEK_API_KEY"
+    },
+    "cheap": {
+      "provider": "openai-compatible",
+      "baseURL": "https://api.deepseek.com",
+      "model": "deepseek-chat",
+      "apiKeyEnv": "DEEPSEEK_API_KEY"
     }
   },
   "roles": {
-    "orchestrator": "main"
+    "orchestrator": "main",
+    "subagent": "cheap",
+    "compact": "cheap"
   },
-  "permissions": "plan"
+  "permissions": "ask"
 }
 ```
 
-Then run:
+Then run a headless prompt:
 
 ```bash
 DEEPSEEK_API_KEY=... mini-agent -p "Explain the structure of this repository" --permission-mode plan
 ```
 
-Use `--permission-mode ask` to approve state-changing calls interactively. Runs
-without a TTY have no approver, so state-changing calls are denied. `auto` mode
-creates a run-level checkpoint before the first state-changing call and refuses
-to continue if that checkpoint is incomplete.
+Without `-p`, mini-agent starts the interactive terminal UI when both stdin and
+stdout are a TTY. See [docs/cli.md](docs/cli.md) for every command and flag.
+
+## What it does
+
+- Streams an OpenAI Chat Completions tool loop with retries, step limits, and
+  cancellation.
+- Reads, writes, edits, searches, and runs commands inside a workspace jail.
+- Three permission modes: `plan` (read-only), `ask` (approve state changes), and
+  `auto` (checkpoint first, then run).
+- Takes a run-level checkpoint before the first state-changing call and can
+  restore the workspace to it.
+- Persists sessions as JSONL, resumes them, and compacts long contexts with a
+  structured summary.
+- Delegates bounded work to `explore`, `reviewer`, `planner`, and `implementer`
+  subagents with budgets, transcripts, and concurrency limits.
+- Ships an Ink TUI with streaming output, a todo panel, approval dialogs, slash
+  commands, and a status bar.
+
+## Configuration
 
 Configuration layers, from lowest to highest precedence:
 
 1. `~/.config/mini-agent/config.json`
 2. `<project>/.mini-agent/config.json`
-3. Environment variables (`MINI_AGENT_*`)
+3. `MINI_AGENT_*` environment variables
 4. CLI flags
 
 Secrets are read from the environment variable named by `apiKeyEnv`, never from
-config files.
+config files. See [docs/configuration.md](docs/configuration.md) for the full
+reference.
 
-Model profiles may also include optional `pricing` fields
-(`inputPerMillion`, `outputPerMillion`, `currency`) to show cost in the TUI
-status bar.
+## Supported platforms
 
-## Interactive TUI
+| Platform | Tier        | Notes                                                      |
+| -------- | ----------- | ---------------------------------------------------------- |
+| Linux    | First-class | Tested on `ubuntu-latest` in CI.                           |
+| Windows  | First-class | Tested on `windows-latest`; the shell tool needs Git Bash. |
+| macOS    | Best-effort | Expected to work, but not covered by CI.                   |
+| Other    | Unsupported | No guarantee; only Linux and Windows are tested.           |
 
-Run `mini-agent` with no `-p` in a terminal to start the Ink TUI:
+Windows cannot create symlinks without privileges and does not expose Unix file
+modes. Tests that require either are skipped on Windows; that is a documented
+capability boundary, not a claim that the behavior is verified there.
 
-- streaming transcript, one-line tool summaries, and a todo panel
-- approval dialog with the diff or command, defaulting to deny
-- status bar with profile, permission mode, tokens, optional cost, and session id
-- `Ctrl+C` cancels the current run and keeps the session; `Ctrl+D` exits
+## Known limitations
 
-## CLI
+- MCP, hooks, `web_fetch`, Anthropic/Responses adapters, learned memory, and
+  worktrees are not implemented.
+- The workspace jail is path enforcement, not an OS sandbox. The catastrophic
+  command deny list is defense in depth, not a sandbox claim.
+- `plan` mode is the default for non-interactive runs. Runs without a TTY have
+  no approver, so state-changing calls are denied.
+- Windows symlink and Unix-mode guarantees are untested.
+- 0.1 is an experimental release; config and CLI changes may be breaking.
 
-```
-mini-agent -p <prompt> [options]
+Troubleshooting:
 
-  --permission-mode <mode>   plan | ask | auto (default: plan)
-  --model <profile>          model profile name (default: orchestrator role)
-  --output-format <format>   text | json | stream-json
-  --session-dir <dir>        session transcript directory
-  --no-session               disable session persistence
-  --max-steps <n>            maximum agent steps
-```
+- `bash was not found`: install Git Bash and make sure `bash` is on `PATH`, or
+  set `BASH` to the executable.
+- `grep` is slow: install ripgrep and put `rg` on `PATH`.
+- Interactive mode refuses to start: use `-p` when stdin or stdout is not a TTY.
+- A run was blocked in `plan` mode: pass `--permission-mode ask` or `auto`.
 
-M2 is complete: `write_file`, `edit_file`, `shell`, `todo_write`, approvals,
-run checkpoints, and the interactive TUI are available. M3 adds subagents,
-context compaction, `--resume`, and slash commands.
+## Documentation
 
-### Restoring a checkpoint
+- [docs/cli.md](docs/cli.md) — commands, flags, output formats, slash commands
+- [docs/configuration.md](docs/configuration.md) — configuration and environment
+- [docs/architecture.md](docs/architecture.md) — modules, run lifecycle, extension points
+- [docs/design-baseline.md](docs/design-baseline.md) — agreed design decisions
+- [docs/adr/](docs/adr/) — architecture decision records
+- [GLOSSARY.md](GLOSSARY.md) — domain vocabulary
+- [CONTRIBUTING.md](CONTRIBUTING.md) — development, eval, and release process
 
-Checkpoint ids appear in `[checkpoint] ...` output and in the session transcript.
+## Development
 
 ```bash
-mini-agent restore <checkpoint-id> --dry-run
-mini-agent restore <checkpoint-id>
+pnpm install
+pnpm typecheck
+pnpm test
+pnpm lint
+pnpm build
+pnpm eval          # deterministic offline eval suite
+pnpm eval:live     # manual live scenarios; never part of CI
 ```
 
-Restore takes a safety checkpoint first, refuses while a run is active, and
-restores the workspace to the run's starting files. Gitignored, secret-like, and
-oversized files are not restored; headless restore requires `--force`.
+The eval suite is described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Roadmap
 
-| Milestone | Scope                                                             |
-| --------- | ----------------------------------------------------------------- |
-| M1        | Read-only loop: providers, read tools, headless CLI, sessions, CI |
-| M2        | Write tools, permission approval UI, checkpoints, basic TUI       |
-| M3        | Subagents, context compaction, `--resume`, slash commands         |
-| M4        | Evaluation suite, 0.1 release, docs, cross-platform hardening     |
+| Milestone | Scope                                                                      | State   |
+| --------- | -------------------------------------------------------------------------- | ------- |
+| M1        | Read-only loop, providers, read tools, headless CLI, sessions, CI          | Done    |
+| M2        | Write tools, approvals, checkpoints, basic TUI                             | Done    |
+| M3        | Subagents, compaction, `--resume`, repo map, slash commands                | Done    |
+| M4        | Prepared tools, one Run recorder, one Session reader, one workspace walker | Done    |
+| M5        | Eval suite, self-contained packaging, docs, cross-platform hardening, 0.1  | Current |
 
 ## License
 

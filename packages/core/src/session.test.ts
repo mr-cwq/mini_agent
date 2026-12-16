@@ -347,6 +347,45 @@ describe("SessionStore.load", () => {
     expect(forced.warnings.join("\n")).toMatch(/mismatch/i);
   });
 
+  it("resolves a case-different workspace path on Windows and rejects it elsewhere", async () => {
+    const store = await createStore();
+    await store.recordMessage(textMessage("user", "hello"));
+    const caseVariant = workspace.toUpperCase();
+
+    if (process.platform === "win32") {
+      const loaded = await SessionStore.load(sessions, store.id, {
+        workspaceRoot: caseVariant,
+      });
+      expect(loaded.messages).toHaveLength(1);
+      return;
+    }
+
+    const error = await loadFailure(store.id, {
+      workspaceRoot: caseVariant,
+    });
+    expect(error.message).toMatch(/mismatch/i);
+  });
+
+  it("loads a CRLF session file and warns about a malformed line", async () => {
+    await mkdir(sessions, { recursive: true });
+    const filePath = path.join(sessions, "crlf.jsonl");
+    const lines = [
+      JSON.stringify(sessionStart("crlf-id")),
+      JSON.stringify({
+        type: "message",
+        message: textMessage("user", "hello"),
+      }),
+      "{not json",
+    ];
+    await writeFile(filePath, `${lines.join("\r\n")}\r\n`, "utf8");
+
+    const loaded = await SessionStore.load(sessions, "crlf-id");
+
+    expect(loaded.messages).toHaveLength(1);
+    expect(loaded.messages[0]).toMatchObject({ role: "user" });
+    expect(loaded.warnings.join("\n")).toMatch(/malformed/i);
+  });
+
   it("refuses a model profile mismatch using the latest run", async () => {
     const store = await createStore({ model: "start-model", profile: "main" });
     await store.recordRunStart({

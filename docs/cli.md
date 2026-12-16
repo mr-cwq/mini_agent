@@ -1,0 +1,173 @@
+# CLI reference
+
+```
+mini-agent [options]
+mini-agent restore <checkpoint-id> [--dry-run] [--force]
+```
+
+Without `-p/--print`, mini-agent starts the interactive terminal UI. It requires
+both stdin and stdout to be a TTY; otherwise it exits with code 2 and points at
+`-p`. With `-p`, the prompt runs headlessly, streams output, and exits when the
+Run reaches a terminal outcome.
+
+## Options
+
+| Option                     | Default                | Meaning                                                               |
+| -------------------------- | ---------------------- | --------------------------------------------------------------------- |
+| `-p, --print <prompt>`     | none                   | Run one prompt non-interactively.                                     |
+| `--permission-mode <mode>` | config, else `plan`    | `plan`, `ask`, or `auto`.                                             |
+| `--model <profile>`        | orchestrator role      | Select a named model profile for the orchestrator.                    |
+| `--output-format <format>` | `text`                 | `text`, `json`, or `stream-json`.                                     |
+| `--session-dir <dir>`      | `.mini-agent/sessions` | Session transcript directory.                                         |
+| `--no-session`             | sessions enabled       | Disable session persistence for this process.                         |
+| `--resume <session>`       | none                   | Resume by full id, unique id prefix, or `.jsonl` path.                |
+| `--force`                  | off                    | Resume despite a workspace or model profile mismatch. Only with `-p`. |
+| `--max-steps <n>`          | config, else `50`      | Maximum model steps.                                                  |
+| `-V, --version`            |                        | Print the version.                                                    |
+| `-h, --help`               |                        | Print help.                                                           |
+
+`--force` requires `--resume` and `--print`; interactive resume refuses a
+mismatch instead of overriding it.
+
+## Permission modes
+
+| Mode   | Read-only tools | State-changing tools                        |
+| ------ | --------------- | ------------------------------------------- |
+| `plan` | Allowed         | Denied with a tool error                    |
+| `ask`  | Allowed         | Approval required                           |
+| `auto` | Allowed         | Allowed after the run checkpoint is created |
+
+Headless runs without a TTY have no approver. In `ask` mode, a state-changing
+call is then denied. In `auto` mode it runs after the checkpoint. In `plan` mode
+it is always denied.
+
+When `-p` runs in a TTY, approval prompts appear on stderr:
+
+```
+[o] once  [s] session  [w] workspace  [d] deny (default: deny):
+```
+
+## Output formats
+
+### `text`
+
+Assistant text goes to stdout. Tool, approval, todo, checkpoint, and completion
+summaries go to stderr. The final stderr line reports the terminal reason,
+token usage, and session id.
+
+```bash
+mini-agent -p "Summarize src/loop.ts" --permission-mode plan
+```
+
+### `json`
+
+Stdout is one JSON object after the Run:
+
+```json
+{
+  "text": "final text response",
+  "reason": "completed",
+  "usage": { "inputTokens": 1200, "outputTokens": 300, "totalTokens": 1500 },
+  "sessionId": "…",
+  "sessionPath": ".mini-agent/sessions/…jsonl"
+}
+```
+
+Errors produce `{ "error": "message" }`.
+
+### `stream-json`
+
+Stdout is newline-delimited JSON: one object per agent event, then one
+`{ "type": "result", ... }` record. Event types include `text_delta`,
+`tool_call_start`, `tool_call_end`, `tool_result`, `usage`, `todo_updated`,
+`checkpoint_created`, `approval_requested`, `approval_resolved`,
+`subagent_event`, `compaction`, `error`, and `done`.
+
+## Exit codes
+
+| Code  | Meaning                                                                   |
+| ----- | ------------------------------------------------------------------------- |
+| `0`   | The Run completed.                                                        |
+| `1`   | Configuration, provider, or unrecoverable execution error.                |
+| `2`   | The Run hit `max_steps`, or interactive mode was requested without a TTY. |
+| `130` | The user cancelled or a restore approval was declined.                    |
+
+## Sessions and resume
+
+Sessions are JSONL files under `.mini-agent/sessions/` by default. One file
+holds one `session_start` and one `run_start`/`run_end` pair per Run.
+
+```bash
+mini-agent -p "Continue the refactor" --resume 1a2b3c4d --permission-mode ask
+mini-agent -p "Continue" --resume .mini-agent/sessions/2026-12-16T10-00-00.000Z-1a2b3c4d.jsonl
+```
+
+Resume validates the recorded workspace root, model, and profile. A mismatch
+fails with a readable error unless `--force` is passed. `--force` applies the
+loaded context anyway and records a warning.
+
+`--no-session` runs without reading or writing a session. `--session-dir`
+changes both the lookup and the write location.
+
+The interactive `/resume` command lists recent sessions and loads one into the
+current session context.
+
+## Interactive TUI
+
+- Type a prompt and press Enter to submit.
+- `Ctrl+C` cancels the active Run; it also denies an open approval dialog.
+- `Ctrl+D` exits.
+- While idle, `/help`, `/model`, `/permissions`, `/resume`, and `/compact` are
+  available. Unknown slash commands show help instead of running as a prompt.
+- The status bar shows the active profile, permission mode, token usage,
+  optional cost, and session id.
+- The approval dialog shows the prepared file preview or command and defaults to
+  deny: `a` once, `s` session, `p` workspace, `d` or `Esc` deny.
+
+Slash commands and their effects:
+
+| Command        | Effect                                                            |
+| -------------- | ----------------------------------------------------------------- |
+| `/help`        | Show command help.                                                |
+| `/model`       | List profiles; `/model <name>` switches the orchestrator profile. |
+| `/permissions` | Show the mode; `/permissions <mode>` switches it.                 |
+| `/resume`      | List recent sessions; `/resume <id                                | path>` loads one. |
+| `/compact`     | Compact the current session context immediately.                  |
+
+Commands run only while idle. `/model` and `/permissions` affect later Runs;
+roles stay fixed. `/compact` records a `compaction` event in the session.
+
+## Restore
+
+Checkpoint ids appear in `[checkpoint] …` output and in session records.
+
+```bash
+mini-agent restore 1f3c9a2b --dry-run
+mini-agent restore 1f3c9a2b
+```
+
+- Restore previews the diff counts first.
+- Without `--force`, an interactive approval is required. A non-TTY
+  restore refuses to proceed without `--force`.
+- Restore takes a safety checkpoint first, so it can be undone.
+- Restore refuses while a Run lock is live.
+- Gitignored, secret-like, and oversized files are not restored.
+
+## Examples
+
+```bash
+# Read-only investigation
+mini-agent -p "Where is the session reader used?" --permission-mode plan
+
+# Approve writes interactively
+mini-agent -p "Fix the failing test" --permission-mode ask
+
+# Unattended run with a checkpoint
+mini-agent -p "Apply the migration" --permission-mode auto
+
+# Machine-readable stream
+mini-agent -p "Review this change" --output-format stream-json
+
+# Resume with a different profile
+mini-agent -p "Continue" --resume 1a2b3c4d --model cheap
+```

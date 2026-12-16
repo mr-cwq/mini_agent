@@ -203,6 +203,8 @@ describe("CheckpointManager", () => {
     ).rejects.toThrow(/run lock/i);
   });
 
+  // Windows needs privileges to create symlinks and does not expose Unix file
+  // modes; see the support matrix in README.md.
   it.skipIf(process.platform === "win32")(
     "creates .mini-agent with mode 0700",
     async () => {
@@ -214,6 +216,8 @@ describe("CheckpointManager", () => {
     },
   );
 
+  // Windows needs privileges to create symlinks and does not expose Unix file
+  // modes; see the support matrix in README.md.
   it.skipIf(process.platform === "win32")(
     "does not snapshot or restore through symlinks",
     async () => {
@@ -251,6 +255,8 @@ describe("CheckpointManager", () => {
     },
   );
 
+  // Windows needs privileges to create symlinks and does not expose Unix file
+  // modes; see the support matrix in README.md.
   it.skipIf(process.platform === "win32")(
     "refuses to restore through a symlink that escapes the workspace",
     async () => {
@@ -277,6 +283,8 @@ describe("CheckpointManager", () => {
     },
   );
 
+  // Windows needs privileges to create symlinks and does not expose Unix file
+  // modes; see the support matrix in README.md.
   it.skipIf(process.platform === "win32")(
     "restores a changed mode even when content is unchanged",
     async () => {
@@ -295,6 +303,8 @@ describe("CheckpointManager", () => {
     },
   );
 
+  // Windows needs privileges to create symlinks and does not expose Unix file
+  // modes; see the support matrix in README.md.
   it.skipIf(process.platform === "win32")(
     "restores file modes and directories",
     async () => {

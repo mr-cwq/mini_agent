@@ -116,6 +116,8 @@ describe("walkWorkspace", () => {
     ]);
   });
 
+  // Windows needs privileges to create symlinks; see the support matrix in
+  // README.md.
   it.skipIf(process.platform === "win32")(
     "skips symlinked entries and never descends through them",
     async () => {

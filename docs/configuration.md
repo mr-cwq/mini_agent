@@ -1,0 +1,187 @@
+# Configuration
+
+mini-agent reads JSON configuration from three layers and applies CLI flags on
+top. Secrets come from environment variables, never from configuration files.
+
+## Layers and precedence
+
+From lowest to highest precedence:
+
+1. `~/.config/mini-agent/config.json`
+2. `<workspace>/.mini-agent/config.json`
+3. `MINI_AGENT_*` environment variables
+4. CLI flags
+
+Files are merged, not replaced: `models` merges per profile, `roles` merges per
+role, and `compaction` and `subagents` merge per key. Other top-level keys take
+the higher layer's value.
+
+A missing file is not an error. Invalid JSON, an unknown shape, or a failed
+validation produces a readable error that names the offending path.
+
+## Full schema
+
+```json
+{
+  "models": {
+    "main": {
+      "provider": "openai-compatible",
+      "baseURL": "https://api.deepseek.com",
+      "model": "deepseek-chat",
+      "apiKeyEnv": "DEEPSEEK_API_KEY",
+      "headers": { "X-Example": "value" },
+      "contextWindow": 128000,
+      "temperature": 0.2,
+      "maxOutputTokens": 8192,
+      "pricing": {
+        "inputPerMillion": 0.27,
+        "outputPerMillion": 1.1,
+        "currency": "USD"
+      }
+    }
+  },
+  "roles": {
+    "orchestrator": "main",
+    "subagent": "main",
+    "compact": "main"
+  },
+  "maxSteps": 50,
+  "permissions": "plan",
+  "compaction": {
+    "threshold": 0.8,
+    "keepMessages": 6
+  },
+  "subagents": {
+    "maxTokens": 100000,
+    "timeoutMs": 600000
+  }
+}
+```
+
+### `models`
+
+A record of named **model profiles**. Every profile uses the
+`openai-compatible` provider.
+
+| Key               | Type    | Default                | Meaning                                               |
+| ----------------- | ------- | ---------------------- | ----------------------------------------------------- |
+| `provider`        | string  | `openai-compatible`    | The only v1 wire format.                              |
+| `baseURL`         | URL     | required               | API base URL, for example `https://api.deepseek.com`. |
+| `model`           | string  | required               | Model name sent to the provider.                      |
+| `apiKeyEnv`       | string  | `MINI_AGENT_API_KEY`   | Environment variable that holds the API key.          |
+| `headers`         | object  | none                   | Extra HTTP headers.                                   |
+| `contextWindow`   | integer | 128000 when compacting | The model's hard context limit, in tokens.            |
+| `temperature`     | number  | provider default       | 0 to 2.                                               |
+| `maxOutputTokens` | integer | provider default       | Output token cap per response.                        |
+| `pricing`         | object  | none                   | Optional status-bar cost display.                     |
+
+The API key itself is never read from JSON. `apiKeyEnv` names the environment
+variable; a missing variable fails startup with a clear error.
+
+### `roles`
+
+Maps three roles to profile names:
+
+| Role           | Used for              | Fallback                                           |
+| -------------- | --------------------- | -------------------------------------------------- |
+| `orchestrator` | The top-level agent.  | `models.main`, else first profile                  |
+| `subagent`     | Delegated subagents.  | The orchestrator profile                           |
+| `compact`      | Compaction summaries. | The `subagent` role, then the orchestrator profile |
+
+A reviewer is a subagent **type**, not a model role.
+
+### Other keys
+
+| Key                       | Default  | Meaning                                                  |
+| ------------------------- | -------- | -------------------------------------------------------- |
+| `maxSteps`                | `50`     | Maximum model steps in one Run.                          |
+| `permissions`             | `plan`   | `plan`, `ask`, or `auto`.                                |
+| `compaction.threshold`    | `0.8`    | Fraction of the context window that triggers compaction. |
+| `compaction.keepMessages` | `6`      | Recent messages kept after compaction.                   |
+| `subagents.maxTokens`     | `100000` | Token budget for one subagent.                           |
+| `subagents.timeoutMs`     | `600000` | Time budget for one subagent, in milliseconds.           |
+
+## Environment variables
+
+| Variable                         | Effect                                                  |
+| -------------------------------- | ------------------------------------------------------- |
+| `MINI_AGENT_PERMISSION_MODE`     | Overrides `permissions`.                                |
+| `MINI_AGENT_MAX_STEPS`           | Overrides `maxSteps`.                                   |
+| `MINI_AGENT_SUBAGENT_MAX_TOKENS` | Overrides `subagents.maxTokens`.                        |
+| `MINI_AGENT_SUBAGENT_TIMEOUT_MS` | Overrides `subagents.timeoutMs`.                        |
+| `MINI_AGENT_BASE_URL`            | Sets `models.main.baseURL`.                             |
+| `MINI_AGENT_MODEL`               | Sets `models.main.model`.                               |
+| `MINI_AGENT_API_KEY_ENV`         | Sets `models.main.apiKeyEnv`.                           |
+| `<apiKeyEnv>`                    | The API key read by the selected profile.               |
+| `BASH`                           | Overrides the `bash` executable used by the shell tool. |
+
+`MINI_AGENT_BASE_URL`, `MINI_AGENT_MODEL`, and `MINI_AGENT_API_KEY_ENV` create or
+update the `main` profile. That makes a configuration file optional when those
+three variables are set.
+
+## CLI overrides
+
+These flags win over every configuration layer:
+
+- `--permission-mode <plan|ask|auto>`
+- `--max-steps <n>`
+- `--model <profile>`
+
+See [cli.md](cli.md).
+
+## Permissions and approval rules
+
+Permission modes:
+
+- `plan` — read-only tools only.
+- `ask` — state-changing calls need approval.
+- `auto` — state-changing calls run after the run checkpoint.
+
+Workspace approval rules persist in `.mini-agent/permissions.json`:
+
+```json
+{
+  "version": 1,
+  "rules": [
+    { "match": "path", "value": "src/generated.ts" },
+    { "match": "command", "value": "pnpm test" },
+    { "match": "tool", "value": "shell" }
+  ]
+}
+```
+
+- `path` matches one exact workspace-relative file path.
+- `command` matches one exact trimmed command string.
+- `tool` matches every call to one tool.
+
+A matching rule skips the approval prompt. Rules created with the “session”
+scope live in memory only; “workspace” scope rewrites this file. A malformed
+rules file is ignored with a warning rather than failing the run.
+
+## Agent state and on-disk layout
+
+All generated state lives under `.mini-agent/` in the workspace:
+
+| Path                                            | Contents                     |
+| ----------------------------------------------- | ---------------------------- |
+| `sessions/<timestamp>-<id>.jsonl`               | Session records              |
+| `checkpoints/<checkpoint-id>/`                  | File snapshots and manifests |
+| `permissions.json`                              | Workspace approval rules     |
+| `run.lock`                                      | Marker for an active Run     |
+| `subagents/<session-id>/<tool-call-id>.jsonl`   | Per-delegation transcripts   |
+| `tool-output/<session-id>/<tool-call-id>.*.log` | Full shell output            |
+| `repo-map.json`                                 | Cached repo map              |
+
+These files are agent state, not source content. They are excluded from
+checkpoint snapshots and the repo map.
+
+## Secrets
+
+- Accept model API keys only from environment variables.
+- The shell tool removes environment variables whose names look like secrets
+  (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`) from child processes.
+- Known secret values are redacted from shell output.
+- Configuration files must not contain credentials.
+
+This is secret containment, not a guarantee that a determined command cannot
+read a secret. See [ADR-0008](adr/0008-secret-containment.md).

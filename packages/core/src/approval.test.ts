@@ -107,6 +107,8 @@ async function writeOnce(
 }
 
 describe("runAgent approval pipeline", () => {
+  // Windows needs privileges to create symlinks; see the support matrix in
+  // README.md.
   it.skipIf(process.platform === "win32")(
     "re-confines a prepared write after an approval-time path swap",
     async () => {
