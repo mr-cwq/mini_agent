@@ -49,9 +49,9 @@ jobs:
 
       - name: Write checksums
         run: |
-          TARBALL="apps/cli/mini-agent-$VERSION.tgz"
-          test -f "$TARBALL"
-          sha256sum "$TARBALL" > SHA256SUMS
+          TARBALL="mini-agent-$VERSION.tgz"
+          test -f "apps/cli/$TARBALL"
+          (cd apps/cli && sha256sum "$TARBALL") > SHA256SUMS
           cat SHA256SUMS
 
       - name: Create GitHub Release
