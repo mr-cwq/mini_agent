@@ -1,0 +1,67 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: publish release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify tag and release notes
+        run: |
+          VERSION=$(node -p "require('./apps/cli/package.json').version")
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package version $VERSION."
+            exit 1
+          fi
+          if [ ! -f "docs/releases/$VERSION.md" ]; then
+            echo "::error::Missing release notes at docs/releases/$VERSION.md."
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Verify
+        run: |
+          pnpm lint
+          pnpm typecheck
+          pnpm test
+          pnpm build
+          pnpm eval
+          pnpm smoke:packed
+
+      - name: Write checksums
+        run: |
+          TARBALL="apps/cli/mini-agent-$VERSION.tgz"
+          test -f "$TARBALL"
+          sha256sum "$TARBALL" > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "apps/cli/mini-agent-$VERSION.tgz" \
+            SHA256SUMS \
+            --title "mini-agent $GITHUB_REF_NAME" \
+            --notes-file "docs/releases/$VERSION.md" \
+            --verify-tag \
+            --latest
