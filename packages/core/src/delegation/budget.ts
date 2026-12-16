@@ -81,6 +81,11 @@ export class TokenLedger {
   /** Returns a reservation for an admitted node that never reported usage. */
   release(reservation: number): void {
     assertAmount(reservation, "reservation");
+    if (reservation > this.reservedTokens) {
+      throw new RangeError(
+        `Cannot release ${reservation} reserved tokens; only ${this.reservedTokens} are held.`,
+      );
+    }
     this.reservedTokens -= reservation;
   }
 
@@ -92,6 +97,9 @@ export class TokenLedger {
 
   /** Termination: release the unused allowance, then charge observed usage. */
   settle(reservation: number, observed: number): void {
+    // Validate both amounts before mutating, so a bad call changes nothing.
+    assertAmount(reservation, "reservation");
+    assertAmount(observed, "observed usage");
     this.release(reservation);
     this.charge(observed);
   }

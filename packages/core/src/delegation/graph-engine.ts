@@ -169,6 +169,25 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     });
   };
 
+  const exhaust = async (dimension: GraphBudgetDimension): Promise<void> => {
+    // The shortfall is graph-scoped: every unstarted node is refused with the
+    // same dimension and there is no blocked cascade.
+    const finishedAt = clock.nowIso();
+    const error = graphBudgetError(dimension);
+    for (const { id, reason } of state.markUnstartedBudgetExceeded(dimension)) {
+      facts.set(id, {
+        usage: emptyUsage(),
+        startedAt: null,
+        finishedAt: null,
+        durationMs: null,
+        transcriptPath: null,
+        envelope: null,
+        error,
+      });
+      await recordFinished(id, "budget_exceeded", finishedAt, { reason });
+    }
+  };
+
   try {
     await writer.record({
       type: "plan_started",
@@ -226,27 +245,18 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         deadlineMs: deadlineMono,
       });
       if (refusal !== null) {
-        // The shortfall is graph-scoped: every unstarted node is refused with
-        // the same dimension and there is no blocked cascade.
-        const finishedAt = clock.nowIso();
-        const error = graphBudgetError(refusal);
-        for (const exhaustedId of state.exhaustUnstarted(refusal)) {
-          facts.set(exhaustedId, {
-            usage: emptyUsage(),
-            startedAt: null,
-            finishedAt: null,
-            durationMs: null,
-            transcriptPath: null,
-            envelope: null,
-            error,
-          });
-          await recordFinished(exhaustedId, "budget_exceeded", finishedAt, {
-            reason: state.node(exhaustedId).reason,
-          });
-        }
+        await exhaust(refusal);
         break;
       }
       ledger.reserve(nodeAllowance.maxTokens);
+
+      // The deadline can pass between the decision and the start; a full node
+      // timeout must still fit immediately before the node starts.
+      if (clock.monotonicMs() + nodeAllowance.timeoutMs > deadlineMono) {
+        ledger.release(nodeAllowance.maxTokens);
+        await exhaust("time");
+        break;
+      }
 
       state.startNode(node.id);
       await writer.record({

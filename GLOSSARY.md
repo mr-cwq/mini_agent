@@ -325,6 +325,12 @@ The token and time allowances for one Delegation graph that bound admissions,
 distinct from a node's own subagent budget.
 _Avoid_: plan limit, global budget
 
+**Capacity lease**:
+The right to run one delegation under the Run's shared capacity: up to three
+read-only leases at once, or one exclusive lease that excludes every read-only
+lease. Held from admission until that delegation finishes.
+_Avoid_: queue slot, worker
+
 **Graph lease**:
 The one Delegation graph a Run may own at a time. A second plan is refused
 while the lease is held; it is never queued behind the active graph.

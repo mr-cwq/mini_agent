@@ -623,7 +623,9 @@ describe("graph budget exhaustion", () => {
     const state = new GraphState(branchingPlan());
     expect(state.refreshReadiness()).toEqual(["a", "d"]);
 
-    expect(state.exhaustUnstarted("tokens")).toEqual(["a", "b", "c", "d"]);
+    expect(
+      state.markUnstartedBudgetExceeded("tokens").map((entry) => entry.id),
+    ).toEqual(["a", "b", "c", "d"]);
 
     for (const id of ["a", "b", "c", "d"]) {
       expect(state.node(id)).toMatchObject({
@@ -642,7 +644,9 @@ describe("graph budget exhaustion", () => {
     const state = new GraphState(branchingPlan());
     state.refreshReadiness();
 
-    expect(state.exhaustUnstarted("time")).toEqual(["a", "b", "c", "d"]);
+    expect(
+      state.markUnstartedBudgetExceeded("time").map((entry) => entry.id),
+    ).toEqual(["a", "b", "c", "d"]);
     expect(state.node("a").reason).toBe("graph_time");
   });
 
@@ -660,7 +664,9 @@ describe("graph budget exhaustion", () => {
     state.startNode("a");
     state.finishNode("a", "completed");
 
-    expect(state.exhaustUnstarted("tokens")).toEqual(["b"]);
+    expect(
+      state.markUnstartedBudgetExceeded("tokens").map((entry) => entry.id),
+    ).toEqual(["b"]);
     expect(state.node("a").status).toBe("completed");
     expect(state.finalize()).toBe("partial");
   });
@@ -670,7 +676,9 @@ describe("graph budget exhaustion", () => {
     state.refreshReadiness();
     state.startNode("a");
 
-    expect(state.exhaustUnstarted("time")).toEqual(["b", "c", "d"]);
+    expect(
+      state.markUnstartedBudgetExceeded("time").map((entry) => entry.id),
+    ).toEqual(["b", "c", "d"]);
     expect(state.node("a").status).toBe("running");
     expect(state.isFinalizable()).toBe(false);
   });
@@ -688,7 +696,9 @@ describe("graph budget exhaustion", () => {
     );
     state.refreshReadiness();
 
-    expect(state.exhaustUnstarted("tokens")).toEqual(["build", "review"]);
+    expect(
+      state.markUnstartedBudgetExceeded("tokens").map((entry) => entry.id),
+    ).toEqual(["build", "review"]);
     expect(state.node("build")).toMatchObject({
       status: "budget_exceeded",
       applyStatus: "not_applicable",

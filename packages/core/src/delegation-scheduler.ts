@@ -66,6 +66,8 @@ export class DelegationScheduler {
         const index = this.queue.indexOf(entry);
         if (index >= 0) {
           this.queue.splice(index, 1);
+          // An aborted head may have been the only thing blocking later work.
+          this.drain();
         }
         reject(abortReason(signal));
       };

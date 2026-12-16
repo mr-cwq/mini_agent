@@ -12,7 +12,7 @@ packages/core/src/delegation/
   scheduler.ts    pure admission decision over a snapshot
   budget.ts       graph token ledger and admission deadline
   graph-engine.ts concurrent loop, in-flight tracking, records, result
-  graph-state.ts  + exhaustUnstarted(dimension)
+  graph-state.ts  + markUnstartedBudgetExceeded(dimension)
   delegation-scheduler.ts (../)  lease-based acquire/release shared with `task`
   runtime.ts      routes the lease
 packages/tools/src/delegation.ts  accepts a pre-acquired lease per node
@@ -63,8 +63,8 @@ decision. Identical outcomes therefore produce identical statuses and record ord
   in-flight node remains that could release a reservation. Time exhaustion is immediate when
   a full node allowance no longer fits before the deadline.
 - On exhaustion, every unstarted node becomes `budget_exceeded` with
-  `graph_budget_exceeded` and `details.dimension: "tokens" | "time"`; there is no blocked
-  cascade. `graph-state.exhaustUnstarted` owns the transition and sets
+  `graph_budget_exceeded` and `details.dimension: "tokens" | "time"` and apply
+  `not_applicable`; there is no blocked cascade. `graph-state.markUnstartedBudgetExceeded` owns the transition and sets
   `reason: graph_tokens | graph_time`.
 - The deadline starts at acceptance, before `plan_started`; `plan_started` records
   `budgets: { tokens, timeMs }`.
@@ -102,7 +102,7 @@ decision. Identical outcomes therefore produce identical statuses and record ord
 
 | #   | Issue | Ticket                                     | Blocked by | Outcome                                        |
 | --- | ----- | ------------------------------------------ | ---------- | ---------------------------------------------- |
-| 1   | #84   | Lease-based shared delegation gate         | —          | Capacity is held before a node is `running`    |
+| 1   | #84   | Lease-based shared delegation gate         | —          | Lease seam; graph wiring lands in #86          |
 | 2   | #85   | Graph budgets and exhaustion semantics     | —          | Token/time limits, records, stable code        |
 | 3   | #86   | Concurrent admission and fairness          | #84, #85   | Read-only parallelism, implementer exclusivity |
 | 4   | #87   | Cancellation under concurrency             | #86        | Abort drains in-flight work and stays terminal |

@@ -8,9 +8,10 @@
 
 ## Decision
 
-1. **Lease-based shared gate.** `DelegationScheduler` exposes `acquire(kind)` / `release(kind)`.
-   The engine acquires the node's kind before marking it `running` and releases on every
-   termination path; a node is `running` only while it holds capacity. The graph and `task`
+1. **Lease-based shared gate.** `DelegationScheduler.acquire(kind)` returns a lease whose
+   idempotent `release()` returns that capacity. The engine acquires the node's kind before
+   marking it `running` and releases on every termination path; a node is `running` only
+   while it holds capacity. The graph and `task`
    share one gate, so read-only work never exceeds three and an implementer never overlaps
    read-only work across both tools.
 2. **Pure admission and ledger.** A pure scheduler decides admissions from a snapshot (states,
@@ -45,6 +46,8 @@
 - Capacity, statuses, and timings have one source of truth; `task` behavior is unchanged.
 - A cancellation's latency is bounded by how quickly child Runs observe the abort.
 - Graph budgets are configuration-only; plans and prompts cannot raise them.
+- A node the graph budget never admits has no apply phase and reports
+  `not_applicable`, even when it is an implementer.
 - The ledger is an internal accounting device, not a billing record; overshoot is visible in
   `available`, not clamped.
 - Stage 3 must persist cancellation intent and reconcile a crash during the drain.

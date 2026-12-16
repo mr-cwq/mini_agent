@@ -229,6 +229,35 @@ describe("DelegationScheduler", () => {
     (await fourth).release();
   });
 
+  it("admits work queued behind an aborted exclusive head", async () => {
+    const scheduler = new DelegationScheduler();
+    const blocker = await scheduler.acquire("read-only");
+    const controller = new AbortController();
+    const exclusive = scheduler.acquire("exclusive", controller.signal);
+    let readOnlyAcquired = false;
+    const readOnly = scheduler.acquire("read-only").then((lease) => {
+      readOnlyAcquired = true;
+      return lease;
+    });
+
+    await tick();
+    expect(readOnlyAcquired).toBe(false);
+
+    controller.abort(new Error("give up"));
+    await expect(exclusive).rejects.toThrow("give up");
+
+    const lease = await Promise.race([
+      readOnly,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("the queue did not drain")), 1_000),
+      ),
+    ]);
+    expect(readOnlyAcquired).toBe(true);
+
+    lease.release();
+    blocker.release();
+  });
+
   it("keeps release idempotent and never leaks capacity on throw or abort", async () => {
     const scheduler = new DelegationScheduler();
 

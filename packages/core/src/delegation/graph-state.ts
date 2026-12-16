@@ -1,5 +1,9 @@
 import type { SubagentType } from "../subagent.js";
-import { type GraphBudgetDimension, graphBudgetReason } from "./budget.js";
+import {
+  type GraphBudgetDimension,
+  type GraphBudgetReason,
+  graphBudgetReason,
+} from "./budget.js";
 import {
   type ApplySkipReason,
   type ApplyStatus,
@@ -70,8 +74,8 @@ export interface NodeView
   readonly applyStatus: ApplyStatus;
   readonly applyReason?: ApplySkipReason;
   readonly blockedBy?: readonly string[];
-  /** State-machine reason set by a sweep; budget reasons are graph-scoped. */
-  readonly reason?: string;
+  /** Budget reason set by the graph-budget sweep. */
+  readonly reason?: GraphBudgetReason;
 }
 
 interface MutableNodeState
@@ -80,7 +84,7 @@ interface MutableNodeState
   applyStatus: ApplyStatus;
   applyReason?: ApplySkipReason;
   blockedBy?: readonly string[];
-  reason?: string;
+  reason?: GraphBudgetReason;
 }
 
 /**
@@ -367,7 +371,9 @@ export class GraphState {
    * `budget_exceeded` with the graph-scoped reason. There is no blocked
    * cascade: the whole remaining graph is out of budget.
    */
-  exhaustUnstarted(dimension: GraphBudgetDimension): readonly string[] {
+  markUnstartedBudgetExceeded(
+    dimension: GraphBudgetDimension,
+  ): readonly { id: string; reason: GraphBudgetReason }[] {
     this.assertRunning();
     if (this.cancellationEffective) {
       throw new GraphStateError(
@@ -375,20 +381,21 @@ export class GraphState {
       );
     }
 
-    const exhausted: MutableNodeState[] = [];
+    const reason = graphBudgetReason(dimension);
+    const exhausted: { id: string; reason: GraphBudgetReason }[] = [];
     for (const id of this.order) {
       const node = this.requireNode(id);
       if (node.status !== "pending" && node.status !== "ready") {
         continue;
       }
       node.status = "budget_exceeded";
-      node.reason = graphBudgetReason(dimension);
+      node.reason = reason;
       // An unstarted node owes no apply, even when it is an implementer.
       node.applyStatus = "not_applicable";
       node.applyReason = undefined;
-      exhausted.push(node);
+      exhausted.push({ id, reason });
     }
-    return exhausted.map((node) => node.id);
+    return exhausted;
   }
 
   get finalized(): boolean {

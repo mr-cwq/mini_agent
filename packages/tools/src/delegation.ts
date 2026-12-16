@@ -75,17 +75,43 @@ export async function runDelegation(
  *
  * A caller that already holds capacity for the delegation's kind passes the
  * lease and execution runs under it instead of entering the Run's scheduler
- * queue again. The lease is released exactly once on every path.
+ * queue again. Ownership transfers to this call: the lease is released on every
+ * path, including transcript setup failures and a kind mismatch.
  */
 export async function runDelegationExecution(
   request: DelegationRequest,
   context: DelegationContext,
   lease?: DelegationLease,
 ): Promise<DelegationExecutionFacts> {
+  const behavior = SUBAGENT_BEHAVIOR[request.type];
+  if (lease !== undefined && lease.kind !== behavior.kind) {
+    lease.release();
+    const message = `A ${lease.kind} lease cannot run a ${behavior.kind} delegation.`;
+    return {
+      envelope: { status: "error", error: message },
+      usage: emptyUsage(),
+      failure: { code: "subagent_error", message },
+    };
+  }
+
+  try {
+    return await runDelegationUnderLease(request, context, behavior, lease);
+  } finally {
+    lease?.release();
+  }
+}
+
+type DelegationBehavior = (typeof SUBAGENT_BEHAVIOR)[SubagentType];
+
+async function runDelegationUnderLease(
+  request: DelegationRequest,
+  context: DelegationContext,
+  behavior: DelegationBehavior,
+  lease: DelegationLease | undefined,
+): Promise<DelegationExecutionFacts> {
   const { type, prompt, sessionId, toolCallId, graphNode } = request;
   const { execution, signal, runtime, emit } = context;
   const workspaceRoot = execution.workspaceRoot;
-  const behavior = SUBAGENT_BEHAVIOR[type];
   const submission: { result?: SubagentResult } = {};
   const transcript =
     sessionId === undefined
@@ -366,19 +392,9 @@ export async function runDelegationExecution(
   };
 
   try {
-    if (lease !== undefined) {
-      try {
-        if (lease.kind !== behavior.kind) {
-          throw new Error(
-            `A ${lease.kind} lease cannot run a ${behavior.kind} delegation.`,
-          );
-        }
-        return await executeDelegation();
-      } finally {
-        lease.release();
-      }
-    }
-    return await runtime.run(behavior.kind, executeDelegation, signal);
+    return lease === undefined
+      ? await runtime.run(behavior.kind, executeDelegation, signal)
+      : await executeDelegation();
   } catch (error) {
     return await finish(
       signal.aborted ? cancelledEnvelope() : errorEnvelope(error),

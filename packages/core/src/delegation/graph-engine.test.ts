@@ -219,13 +219,13 @@ describe("runGraph", () => {
     });
     expect(result.nodes[0]).toMatchObject({
       transcriptPath: ".mini-agent/subagents/session_1/a/attempt-1.jsonl",
-      timings: { durationMs: 10 },
+      timings: { durationMs: 20 },
       usage: USAGE,
       envelope: { status: "completed", summary: "a" },
     });
     expect(result.nodes[0]?.timings.startedAt).not.toBeNull();
     expect(result.nodes[0]?.timings.finishedAt).not.toBeNull();
-    expect(result.timings.durationMs).toBe(50);
+    expect(result.timings.durationMs).toBe(70);
 
     expect(records.map((record) => record.type)).toEqual([
       "plan_started",
@@ -850,6 +850,29 @@ describe("graph budgets", () => {
       status: "budget_exceeded",
       reason: "graph_time",
       startedAt: null,
+    });
+  });
+
+  it("rechecks the deadline immediately before starting a node", async () => {
+    const { executor, calls } = executorOf({ only: () => completed("only") });
+
+    const result = await run(planOf([{ id: "only" }]), executor, {
+      // The first admission check fits; the second no longer does.
+      graphBudget: {
+        maxTokens: 500_000,
+        timeMs: NODE_ALLOWANCE.timeoutMs + 15,
+      },
+      nodeAllowance: NODE_ALLOWANCE,
+    });
+
+    expect(calls).toEqual([]);
+    expect(result.status).toBe("failed");
+    expect(result.nodes[0]).toMatchObject({
+      status: "budget_exceeded",
+      error: {
+        code: "graph_budget_exceeded",
+        details: { dimension: "time" },
+      },
     });
   });
 

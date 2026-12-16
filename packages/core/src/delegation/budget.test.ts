@@ -73,6 +73,23 @@ describe("TokenLedger", () => {
     expect(ledger.canReserve(1)).toBe(false);
   });
 
+  it("refuses to release more than is reserved", () => {
+    const ledger = new TokenLedger(500);
+    ledger.reserve(100);
+
+    expect(() => ledger.release(200)).toThrow(RangeError);
+    expect(ledger.reserved).toBe(100);
+  });
+
+  it("does not mutate when settle is given bad observed usage", () => {
+    const ledger = new TokenLedger(500);
+    ledger.reserve(100);
+
+    expect(() => ledger.settle(100, -1)).toThrow();
+    expect(ledger.reserved).toBe(100);
+    expect(ledger.consumed).toBe(0);
+  });
+
   it("rejects malformed limits and amounts", () => {
     expect(() => new TokenLedger(0)).toThrow();
     expect(() => new TokenLedger(-1)).toThrow();
