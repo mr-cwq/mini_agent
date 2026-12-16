@@ -12,6 +12,7 @@ import {
   type AcceptedPlanNode,
   GraphState,
   type NodeOutcome,
+  type NodeView,
 } from "./graph-state.js";
 import type {
   DelegationExecutionFacts,
@@ -295,10 +296,26 @@ function resultNodes(
       },
       transcriptPath: nodeFacts?.transcriptPath ?? null,
       envelope: nodeFacts?.envelope ?? null,
-      error: nodeFacts?.error ?? null,
+      error: nodeFacts?.error ?? blockedNodeError(view),
       ...(view.blockedBy !== undefined ? { blockedBy: view.blockedBy } : {}),
     };
   });
+}
+
+/**
+ * Blocked nodes never ran, so they have no execution facts. Their result entry
+ * still carries the protocol's stable blocked code and the blocking ids.
+ */
+function blockedNodeError(view: NodeView): NodeError | null {
+  if (view.status !== "blocked") {
+    return null;
+  }
+  const upstreamIds = [...(view.blockedBy ?? [])];
+  return {
+    code: "blocked_by_dependency",
+    message: "Node was blocked by an upstream dependency.",
+    ...(upstreamIds.length > 0 ? { details: { upstreamIds } } : {}),
+  };
 }
 
 function warningsFor(
@@ -354,7 +371,8 @@ function projectExecution(execution: DelegationExecutionFacts): NodeProjection {
         },
         error: failure ?? null,
       };
-    case "budget_exceeded":
+    case "budget_exceeded": {
+      const dimension = execution.budgetExceededBy;
       return {
         outcome: failure ? "failed" : "budget_exceeded",
         envelope: {
@@ -364,9 +382,11 @@ function projectExecution(execution: DelegationExecutionFacts): NodeProjection {
         },
         error: failure ?? {
           code: "node_budget_exceeded",
-          message: `Node ${execution.budgetExceededBy ?? "resource"} budget exceeded.`,
+          message: "Node exhausted its budget before producing a result.",
+          ...(dimension !== undefined ? { details: { dimension } } : {}),
         },
       };
+    }
     // Graph-scoped cancellation settles a running node through the sweep, so a
     // cancelled envelope without a parent abort is an adapter failure.
     case "cancelled":
@@ -447,7 +467,11 @@ function internalErrorResult(input: InternalErrorInput): GraphResult {
       envelope: nodeFacts?.envelope ?? null,
       error:
         nodeFacts?.error ??
-        (status === "failed" ? { code: "internal_error", message } : null),
+        (status === "failed"
+          ? { code: "internal_error", message }
+          : view
+            ? blockedNodeError(view)
+            : null),
     };
   });
   // An engine failure is a failed graph even when earlier nodes completed:
