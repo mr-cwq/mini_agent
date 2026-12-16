@@ -110,6 +110,31 @@ export type ApplySkipReason =
   | "graph_cancelled"
   | "approval_denied";
 
+export interface GraphCounts {
+  readonly total: number;
+  readonly nodes: Readonly<Record<NodeStatus, number>>;
+  readonly apply: Readonly<Record<ApplyStatus, number>>;
+}
+
+/** Counts every node and apply status; both maps sum to the total. */
+export function countGraphStatuses(
+  entries: readonly { status: NodeStatus; applyStatus: ApplyStatus }[],
+): GraphCounts {
+  const nodes = Object.fromEntries(
+    NODE_STATUSES.map((status) => [status, 0]),
+  ) as Record<NodeStatus, number>;
+  const apply = Object.fromEntries(
+    APPLY_STATUSES.map((status) => [status, 0]),
+  ) as Record<ApplyStatus, number>;
+
+  for (const entry of entries) {
+    nodes[entry.status] += 1;
+    apply[entry.applyStatus] += 1;
+  }
+
+  return { total: entries.length, nodes, apply };
+}
+
 export type ValidationErrorCode =
   | "protocol_version_unsupported"
   | "plan_empty"

@@ -1,10 +1,10 @@
 import type { SubagentType } from "../subagent.js";
 import {
-  APPLY_STATUSES,
   type ApplySkipReason,
   type ApplyStatus,
+  countGraphStatuses,
+  type GraphCounts,
   type GraphStatus,
-  NODE_STATUSES,
   type NodeStatus,
   TERMINAL_APPLY_STATUSES,
   TERMINAL_NODE_STATUSES,
@@ -69,12 +69,6 @@ export interface NodeView
   readonly applyStatus: ApplyStatus;
   readonly applyReason?: ApplySkipReason;
   readonly blockedBy?: readonly string[];
-}
-
-export interface GraphCounts {
-  readonly total: number;
-  readonly nodes: Readonly<Record<NodeStatus, number>>;
-  readonly apply: Readonly<Record<ApplyStatus, number>>;
 }
 
 interface MutableNodeState
@@ -416,15 +410,12 @@ export class GraphState {
   }
 
   counts(): GraphCounts {
-    const nodes = zeroCounts(NODE_STATUSES);
-    const apply = zeroCounts(APPLY_STATUSES);
-
-    for (const node of this.nodesById.values()) {
-      nodes[node.status] += 1;
-      apply[node.applyStatus] += 1;
-    }
-
-    return { total: this.order.length, nodes, apply };
+    return countGraphStatuses(
+      [...this.nodesById.values()].map((node) => ({
+        status: node.status,
+        applyStatus: node.applyStatus,
+      })),
+    );
   }
 
   private requireNode(id: string): MutableNodeState {
@@ -544,8 +535,4 @@ function initialApplyStatus(
   return type === "implementer" && applyMode === "pending"
     ? "pending"
     : "not_applicable";
-}
-
-function zeroCounts<K extends string>(keys: readonly K[]): Record<K, number> {
-  return Object.fromEntries(keys.map((key) => [key, 0])) as Record<K, number>;
 }
