@@ -16,6 +16,7 @@ import type {
   NodeExecutor,
 } from "./node-executor.js";
 import type { GraphRecord } from "./records.js";
+import { countingGate, openGate, settleTasks } from "./test-support.js";
 
 const PLAN_ID = "plan_0123456789ABCDEFGHJKMNPQRS";
 const USAGE: Usage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
@@ -161,9 +162,7 @@ function recordSink(options: { failAt?: number } = {}) {
 }
 
 /** Most engine tests do not exercise the gate; grants are unbounded and free. */
-const OPEN_GATE: DelegationGate = {
-  acquire: async (kind) => ({ kind, release: () => undefined }),
-};
+const OPEN_GATE = openGate();
 
 function run(
   plan: AcceptedPlan,
@@ -180,13 +179,6 @@ function run(
     gate: OPEN_GATE,
     ...overrides,
   });
-}
-
-/** Lets every pending microtask and macrotask in the engine settle. */
-async function flush(rounds = 2): Promise<void> {
-  for (let index = 0; index < rounds; index += 1) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  }
 }
 
 interface DeferredNode {
@@ -315,7 +307,7 @@ describe("runGraph", () => {
       harness.executor,
     );
 
-    await flush();
+    await settleTasks();
     expect(harness.started).toEqual(["first", "second"]);
 
     harness.resolve("first");
@@ -790,10 +782,14 @@ describe("runGraph", () => {
   it("does not call the executor when the abort lands during the start append", async () => {
     const controller = new AbortController();
     const { executor, calls } = executorOf({ only: () => completed("only") });
+    const { gate, acquired, released } = countingGate();
+    const { records, sink } = recordSink();
 
     const result = await run(planOf([{ id: "only" }]), executor, {
       signal: controller.signal,
+      gate,
       recordSink: async (record) => {
+        await sink(record);
         if (record.type === "node_started") {
           controller.abort();
         }
@@ -803,6 +799,14 @@ describe("runGraph", () => {
     expect(calls).toEqual([]);
     expect(result.status).toBe("cancelled");
     expect(result.nodes[0]?.status).toBe("cancelled");
+    // The start evidence is kept even though the child never ran.
+    expect(result.nodes[0]?.timings.startedAt).toEqual(expect.any(String));
+    expect(
+      records.find((record) => record.type === "node_finished"),
+    ).toMatchObject({ status: "cancelled", startedAt: expect.any(String) });
+    // The lease was taken before the start append; the abort path returns it.
+    expect(acquired).toEqual(["read-only"]);
+    expect(released).toEqual(["read-only"]);
   });
 
   it("does not relabel a graph whose work is already terminal", async () => {
@@ -1087,13 +1091,13 @@ describe("concurrent admission", () => {
       harness.executor,
     );
 
-    await flush();
+    await settleTasks();
     expect(harness.started).toEqual(["a", "b", "c"]);
     expect(harness.peak.readOnly).toBe(3);
     expect(harness.peak.total).toBe(3);
 
     harness.resolve("a");
-    await flush();
+    await settleTasks();
     expect(harness.started).toEqual(["a", "b", "c", "d"]);
 
     harness.resolve("b");
@@ -1113,11 +1117,11 @@ describe("concurrent admission", () => {
       harness.executor,
     );
 
-    await flush();
+    await settleTasks();
     expect(harness.started).toEqual(["change"]);
 
     harness.resolve("change");
-    await flush();
+    await settleTasks();
     expect(harness.started).toEqual(["change", "a", "b"]);
 
     harness.resolve("a");
@@ -1136,15 +1140,15 @@ describe("concurrent admission", () => {
       harness.executor,
     );
 
-    await flush();
+    await settleTasks();
     expect(harness.started).toEqual(["a", "b"]);
 
     harness.resolve("a");
-    await flush();
+    await settleTasks();
     expect(harness.started).toEqual(["a", "b"]);
 
     harness.resolve("b");
-    await flush();
+    await settleTasks();
     expect(harness.started).toEqual(["a", "b", "change"]);
 
     harness.resolve("change");
@@ -1163,7 +1167,7 @@ describe("concurrent admission", () => {
       { recordSink: sink },
     );
 
-    await flush();
+    await settleTasks();
     expect(harness.started).toEqual(["a", "b", "c"]);
 
     // Settle out of plan order within one event-loop turn: the batch still
@@ -1194,11 +1198,11 @@ describe("concurrent admission", () => {
       },
     );
 
-    await flush();
+    await settleTasks();
     expect(harness.started).toEqual(["a"]);
 
     harness.resolve("a", usageFacts(15));
-    await flush();
+    await settleTasks();
     expect(harness.started).toEqual(["a", "b"]);
 
     harness.resolve("b", usageFacts(15));
@@ -1220,7 +1224,7 @@ describe("concurrent admission", () => {
       },
     );
 
-    await flush();
+    await settleTasks();
     expect(harness.started).toEqual(["a"]);
 
     harness.resolve("a", usageFacts(50));
@@ -1251,12 +1255,12 @@ describe("concurrent admission", () => {
       },
     );
 
-    await flush();
+    await settleTasks();
     expect(harness.started).toEqual(["a", "c"]);
 
     clock.advance(70_000);
     harness.resolve("a");
-    await flush();
+    await settleTasks();
     // "b" is ready now, but a full node timeout no longer fits; "c" finishes.
     expect(harness.started).toEqual(["a", "c"]);
     expect(harness.running()).toEqual(["c"]);
@@ -1278,25 +1282,7 @@ describe("concurrent admission", () => {
   });
 
   it("holds the shared gate lease for every running node and releases it (S12)", async () => {
-    const acquired: string[] = [];
-    const released: string[] = [];
-    const gate: DelegationGate = {
-      async acquire(kind) {
-        acquired.push(kind);
-        let done = false;
-        return {
-          kind,
-          release: () => {
-            // Leases are idempotent by contract; count the real release once.
-            if (done) {
-              return;
-            }
-            done = true;
-            released.push(kind);
-          },
-        };
-      },
-    };
+    const { gate, acquired, released } = countingGate();
     const harness = deferredExecutor();
     const resultPromise = run(
       planOf([{ id: "a" }, { id: "b" }, { id: "change", type: "implementer" }]),
@@ -1304,7 +1290,7 @@ describe("concurrent admission", () => {
       { gate },
     );
 
-    await flush();
+    await settleTasks();
     expect(acquired).toEqual(["read-only", "read-only"]);
     expect(released).toEqual([]);
     expect(harness.calls.map((call) => call.lease?.kind)).toEqual([
@@ -1314,7 +1300,7 @@ describe("concurrent admission", () => {
 
     harness.resolve("a");
     harness.resolve("b");
-    await flush();
+    await settleTasks();
     expect(acquired).toEqual(["read-only", "read-only", "exclusive"]);
     expect(released).toEqual(["read-only", "read-only"]);
 
@@ -1337,16 +1323,16 @@ describe("concurrent admission", () => {
       { gate: scheduler },
     );
 
-    await flush();
+    await settleTasks();
     // Two of the three read-only slots belong to callers outside the graph.
     expect(harness.started).toEqual(["a"]);
 
     harness.resolve("a");
-    await flush();
+    await settleTasks();
     expect(harness.started).toEqual(["a", "b"]);
 
     held[0]?.release();
-    await flush();
+    await settleTasks();
     expect(harness.started).toEqual(["a", "b", "c"]);
 
     harness.resolve("b");
@@ -1375,13 +1361,13 @@ describe("concurrent admission", () => {
       gate,
     });
 
-    await flush();
+    await settleTasks();
     expect(harness.started).toEqual([]);
     const queuedAt = clock.monotonicMs();
 
     clock.advance(5_000);
     openGate();
-    await flush();
+    await settleTasks();
     expect(harness.started).toEqual(["a"]);
 
     harness.resolve("a");
@@ -1394,5 +1380,295 @@ describe("concurrent admission", () => {
     expect(result.timings.durationMs).toBeGreaterThanOrEqual(
       clock.monotonicMs() - queuedAt,
     );
+  });
+});
+
+describe("cancellation under concurrency", () => {
+  it("drains in-flight nodes with their partial usage and transcripts (CN-02)", async () => {
+    const controller = new AbortController();
+    const { records, sink } = recordSink();
+    const { gate, released } = countingGate();
+    const harness = deferredExecutor();
+    const resultPromise = run(
+      planOf([{ id: "a" }, { id: "b" }, { id: "c" }]),
+      harness.executor,
+      { signal: controller.signal, recordSink: sink, gate },
+    );
+
+    await settleTasks();
+    expect(harness.started).toEqual(["a", "b", "c"]);
+
+    // "a" completes and is applied before the abort; it must be preserved.
+    harness.resolve("a", {
+      ...completed("a"),
+      transcriptPath: ".mini-agent/subagents/session/a.jsonl",
+    });
+    await settleTasks();
+    expect(released).toEqual(["read-only"]);
+
+    controller.abort();
+    // "b" would have failed and "c" would have exhausted its node budget;
+    // cancellation relabels both but keeps their partial evidence.
+    harness.resolve("b", {
+      ...budgetExecution("tokens"),
+      usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
+      transcriptPath: ".mini-agent/subagents/session/b.jsonl",
+    });
+    harness.resolve("c", {
+      envelope: { status: "cancelled", error: "child observed the abort" },
+      usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 },
+      transcriptPath: ".mini-agent/subagents/session/c.jsonl",
+    });
+
+    const result = await resultPromise;
+
+    expect(result.status).toBe("cancelled");
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "completed",
+      "cancelled",
+      "cancelled",
+    ]);
+    expect(result.nodes[0]).toMatchObject({
+      status: "completed",
+      transcriptPath: ".mini-agent/subagents/session/a.jsonl",
+    });
+    expect(result.nodes[1]).toMatchObject({
+      status: "cancelled",
+      error: null,
+      envelope: { status: "cancelled", summary: "partial tokens" },
+      usage: { totalTokens: 7 },
+      transcriptPath: ".mini-agent/subagents/session/b.jsonl",
+      timings: { startedAt: expect.any(String) },
+    });
+    expect(result.nodes[2]).toMatchObject({
+      status: "cancelled",
+      error: null,
+      envelope: { status: "cancelled" },
+      usage: { totalTokens: 3 },
+      transcriptPath: ".mini-agent/subagents/session/c.jsonl",
+    });
+    expect(result.counts.nodes).toMatchObject({
+      completed: 1,
+      cancelled: 2,
+      failed: 0,
+      budget_exceeded: 0,
+    });
+
+    // Every lease is released exactly once on the cancellation path.
+    expect(released).toEqual(["read-only", "read-only", "read-only"]);
+
+    const cancelled = records.filter(
+      (record) =>
+        record.type === "node_finished" && record.status === "cancelled",
+    );
+    expect(
+      cancelled.map((record) =>
+        record.type === "node_finished"
+          ? [record.nodeId, record.reason, record.usage.totalTokens]
+          : [],
+      ),
+    ).toEqual([
+      ["b", "graph_cancelled", 7],
+      ["c", "graph_cancelled", 3],
+    ]);
+  });
+
+  it("relabels failures from the same settlement batch as cancelled (F-12)", async () => {
+    const controller = new AbortController();
+    const harness = deferredExecutor();
+    const resultPromise = run(
+      planOf([{ id: "failed" }, { id: "budget" }, { id: "threw" }]),
+      harness.executor,
+      { signal: controller.signal },
+    );
+
+    await settleTasks();
+    expect(harness.started).toEqual(["failed", "budget", "threw"]);
+
+    controller.abort();
+    harness.resolve("failed", failedExecution("subagent_error", "boom"));
+    harness.resolve("budget", budgetExecution("time"));
+    harness.reject("threw", new Error("adapter crashed"));
+
+    const result = await resultPromise;
+
+    expect(result.status).toBe("cancelled");
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "cancelled",
+      "cancelled",
+      "cancelled",
+    ]);
+    for (const node of result.nodes) {
+      expect(node).toMatchObject({
+        status: "cancelled",
+        error: null,
+        envelope: { status: "cancelled" },
+      });
+    }
+    expect(result.counts.nodes.failed).toBe(0);
+    expect(result.counts.nodes.budget_exceeded).toBe(0);
+  });
+
+  it("does not start a node whose gate lease resolves after the abort (CN-04)", async () => {
+    const controller = new AbortController();
+    const { records, sink } = recordSink();
+    const released: string[] = [];
+    let grant!: () => void;
+    const granted = new Promise<void>((resolve) => {
+      grant = resolve;
+    });
+    const gate: DelegationGate = {
+      async acquire(kind) {
+        await granted;
+        return { kind, release: () => released.push(kind) };
+      },
+    };
+    const harness = deferredExecutor();
+    const resultPromise = run(planOf([{ id: "a" }]), harness.executor, {
+      signal: controller.signal,
+      recordSink: sink,
+      gate,
+    });
+
+    await settleTasks();
+    expect(harness.started).toEqual([]);
+
+    controller.abort();
+    grant();
+    const result = await resultPromise;
+
+    expect(harness.calls).toEqual([]);
+    expect(released).toEqual(["read-only"]);
+    expect(result.status).toBe("cancelled");
+    expect(result.nodes[0]).toMatchObject({
+      status: "cancelled",
+      usage: { totalTokens: 0 },
+      timings: { startedAt: null },
+      error: null,
+    });
+    expect(records.some((record) => record.type === "node_started")).toBe(
+      false,
+    );
+    expect(records.at(-1)).toMatchObject({
+      type: "graph_finished",
+      status: "cancelled",
+      reason: "graph_cancelled",
+    });
+  });
+
+  it("keeps a committed status and cancels the rest when the abort lands mid-batch", async () => {
+    const controller = new AbortController();
+    const harness = deferredExecutor();
+    const resultPromise = run(
+      planOf([{ id: "a" }, { id: "b" }]),
+      harness.executor,
+      {
+        signal: controller.signal,
+        recordSink: async (record) => {
+          if (record.type === "node_finished") {
+            controller.abort();
+          }
+        },
+      },
+    );
+
+    await settleTasks();
+    harness.resolve("a", failedExecution("subagent_error", "a failed"));
+    harness.resolve("b", failedExecution("subagent_error", "b failed"));
+
+    const result = await resultPromise;
+
+    // "a" was already terminal when the abort took effect, so its failure
+    // stands; "b" was still running, so cancellation wins for it.
+    expect(result.status).toBe("cancelled");
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "failed",
+      "cancelled",
+    ]);
+  });
+
+  it("cannot relabel a graph whose work is terminal when the abort lands on the last append", async () => {
+    const controller = new AbortController();
+    let finishes = 0;
+    const { executor } = executorOf({
+      a: () => failedExecution("subagent_error", "a failed"),
+      b: () => failedExecution("subagent_error", "b failed"),
+    });
+
+    const result = await run(planOf([{ id: "a" }, { id: "b" }]), executor, {
+      signal: controller.signal,
+      recordSink: async (record) => {
+        if (record.type === "node_finished") {
+          finishes += 1;
+          if (finishes === 2) {
+            controller.abort();
+          }
+        }
+      },
+    });
+
+    // Both nodes were terminal before the abort; the graph keeps its status.
+    expect(result.status).toBe("failed");
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "failed",
+      "failed",
+    ]);
+  });
+
+  it("cancels settlements that complete in the same tick as the abort (F-12)", async () => {
+    const controller = new AbortController();
+    const harness = deferredExecutor();
+    const resultPromise = run(
+      planOf([{ id: "done" }, { id: "failed" }]),
+      harness.executor,
+      { signal: controller.signal },
+    );
+
+    await settleTasks();
+    // Both children settle, and the abort lands before the batch is applied.
+    harness.resolve("done", completed("done"));
+    harness.resolve("failed", failedExecution("subagent_error", "too late"));
+    controller.abort();
+
+    const result = await resultPromise;
+
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "completed",
+      "cancelled",
+    ]);
+    expect(result.status).toBe("cancelled");
+    expect(result.counts.nodes.failed).toBe(0);
+    expect(result.nodes[0]?.envelope?.status).toBe("completed");
+    expect(result.nodes[1]).toMatchObject({
+      status: "cancelled",
+      error: null,
+      envelope: { status: "cancelled" },
+    });
+  });
+
+  it("leaves no unhandled settlement when a child rejects during the drain", async () => {
+    const controller = new AbortController();
+    const harness = deferredExecutor();
+    const resultPromise = run(
+      planOf([{ id: "a" }, { id: "b" }]),
+      harness.executor,
+      {
+        signal: controller.signal,
+      },
+    );
+
+    await settleTasks();
+    controller.abort();
+    harness.reject("a", new Error("child crashed after the abort"));
+    harness.reject("b", new Error("second child crashed"));
+
+    const result = await resultPromise;
+
+    expect(result.status).toBe("cancelled");
+    expect(result.nodes.map((node) => node.error)).toEqual([null, null]);
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "cancelled",
+      "cancelled",
+    ]);
   });
 });

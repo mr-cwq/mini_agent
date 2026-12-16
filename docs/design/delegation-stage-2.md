@@ -78,8 +78,16 @@ Identical outcomes therefore produce identical statuses and record order.
 - The engine waits on completions raced with the parent abort. Once aborted it admits nothing,
   drains every in-flight node (`allSettled`), records each as `cancelled` with its partial
   usage, transcript, and evidence, then cancels every unstarted node and finalizes.
-- A genuinely completed node is preserved. Cancellation wins over a concurrently observed
-  failure or budget outcome. Cancellation after all work is terminal is a no-op.
+- Each settlement commits as it is applied: a node whose terminal status already committed
+  keeps it, while a settlement that is still `running` when the abort is observed is
+  relabeled `cancelled` and left to the sweep. Cancellation therefore depends on the node's
+  state at the abort, not on when its promise resolved.
+- A genuinely completed node is preserved. Cancellation wins over a failure or budget outcome
+  for work still running when the abort is observed. An abort after all work is terminal is
+  a no-op.
+- A capacity lease is released at settlement; an admission lease taken for a node that aborts
+  before it starts is released before the sweep. Settlement promises never reject, and the
+  drain uses `allSettled`, so a broken child cannot leave an unhandled rejection.
 - No settlement timeout is introduced; child Runs already observe the parent signal. Stage 3
   owns durable cancellation intent and crash-time semantics.
 
@@ -100,7 +108,7 @@ Identical outcomes therefore produce identical statuses and record order.
 | Budget      | ledger + deadline                         | reserve/charge/release, overshoot, both exhaustions    |
 | Engine      | deferred executors, fake clock, fake sink | concurrency, batching, blocking, cancellation, records |
 | Tool / eval | scripted providers through `runAgent`     | overlap peak, order, statuses, budgets                 |
-| Property    | random DAGs, capacities, outcomes         | invariants and determinism                             |
+| Property    | random graphs, capacities, outcomes       | invariants and determinism                             |
 
 ## Ticket map
 
@@ -109,5 +117,5 @@ Identical outcomes therefore produce identical statuses and record order.
 | 1   | #84   | Lease-based shared delegation gate         | —          | Lease seam; graph wiring lands in #86                                  |
 | 2   | #85   | Graph budgets and exhaustion semantics     | —          | Token/time limits, records, stable code                                |
 | 3   | #86   | Concurrent admission and fairness          | #84, #85   | Pure `delegation/scheduler.ts`, shared-gate leases, plan-order batches |
-| 4   | #87   | Cancellation under concurrency             | #86        | Abort drains in-flight work and stays terminal                         |
+| 4   | #87   | Cancellation under concurrency             | #86        | Batch-sampled cancellation, partial evidence, lease release            |
 | 5   | #88   | Stage 2 conformance gate and alpha release | #86, #87   | Evidence, docs, `0.2.0-alpha.1`                                        |

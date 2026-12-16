@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { SubagentType } from "../subagent.js";
-import type { Usage } from "../types.js";
 import { runGraph } from "./graph-engine.js";
 import { type AcceptedPlan, createAcceptedPlan } from "./graph-state.js";
 import type {
@@ -10,16 +9,17 @@ import type {
 } from "./node-executor.js";
 import type { NodeStatus } from "./protocol.js";
 import type { GraphRecord } from "./records.js";
+import {
+  READ_ONLY_SUBAGENT_TYPES,
+  randomSource,
+  TEST_PLAN_ID,
+  TEST_USAGE,
+} from "./test-support.js";
 
-const PLAN_ID = "plan_0123456789ABCDEFGHJKMNPQRS";
-const USAGE: Usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+const PLAN_ID = TEST_PLAN_ID;
+const USAGE = TEST_USAGE;
 const CASES = 80;
 const FIRST_SEED = 0x5eed_0000;
-const READ_ONLY_TYPES: readonly SubagentType[] = [
-  "explore",
-  "reviewer",
-  "planner",
-];
 
 type Outcome =
   "completed" | "failed" | "missing_result" | "budget_tokens" | "budget_time";
@@ -36,18 +36,6 @@ interface GeneratedCase {
   seed: number;
   nodes: GeneratedNode[];
   outcomes: Map<string, Outcome>;
-}
-
-/** Mulberry32: small, deterministic, and adequate for property generation. */
-function randomSource(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let value = state;
-    value = Math.imul(value ^ (value >>> 15), value | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return ((value ^ (value >>> 14)) >>> 0) / 0x1_0000_0000;
-  };
 }
 
 /**
@@ -68,7 +56,8 @@ function generateCase(seed: number): GeneratedCase {
         dependsOn.push(`n-${earlier}`);
       }
     }
-    const readOnly = READ_ONLY_TYPES[Math.floor(random() * 3)] ?? "explore";
+    const readOnly =
+      READ_ONLY_SUBAGENT_TYPES[Math.floor(random() * 3)] ?? "explore";
     nodes.push({
       id: `n-${index}`,
       type: random() < 0.25 ? "implementer" : readOnly,
