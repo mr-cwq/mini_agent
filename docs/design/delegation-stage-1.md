@@ -111,9 +111,12 @@ rejections (`delegation_unavailable`, `nested_delegation_forbidden`,
 7. An executor throw becomes `failed(internal_error)`. An unexpected engine failure still
    produces a terminal `failed` result; an accepted graph never returns a tool error.
 
-`graph-state.ts` owns every status change and finalization precedence; the engine only
-sequences calls and awaits I/O. Stage 2 replaces the single-loop admission rule with the
-concurrent scheduler without changing state transitions, results, or records.
+`graph-state.ts` owns every live status change and finalization precedence; the engine only
+sequences calls and awaits I/O. A ready node may fail before start when its execution root
+cannot be prepared. `interrupted`, graph-budget exhaustion, and resume are not live Stage 1
+transitions: the session reader derives interruption (#58) and the scheduler adds budgets
+(Stage 2). Stage 2 replaces the single-loop admission rule with the concurrent scheduler
+without changing state transitions, results, or records.
 
 ## Result projection
 

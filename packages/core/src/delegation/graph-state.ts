@@ -41,18 +41,30 @@ export interface CreateAcceptedPlanInput {
   }[];
 }
 
+/**
+ * How an implementer's apply dimension starts. `not_applicable` means the node
+ * runs unisolated and owes no apply (Stage 1); `pending` means an apply must
+ * settle after the node completes.
+ */
 export type ApplyMode = "not_applicable" | "pending";
 
-export type NodeOutcome =
-  "completed" | "failed" | "budget_exceeded" | "cancelled";
+/**
+ * The terminal statuses a live engine may assign to a running node.
+ * `interrupted` is derived by the session reader (#58), never assigned live.
+ */
+export const LIVE_NODE_OUTCOMES = [
+  "completed",
+  "failed",
+  "budget_exceeded",
+] as const satisfies readonly NodeStatus[];
+
+export type NodeOutcome = (typeof LIVE_NODE_OUTCOMES)[number];
 
 export type ApplyOutcome =
   { status: "applied" } | { status: "conflict" | "failed" };
 
-export interface NodeSnapshot {
-  readonly id: string;
-  readonly type: SubagentType;
-  readonly index: number;
+export interface NodeView
+  extends Pick<AcceptedPlanNode, "id" | "type" | "index"> {
   readonly status: NodeStatus;
   readonly applyStatus: ApplyStatus;
   readonly applyReason?: ApplySkipReason;
@@ -65,10 +77,8 @@ export interface GraphCounts {
   readonly apply: Readonly<Record<ApplyStatus, number>>;
 }
 
-interface MutableNodeState {
-  readonly id: string;
-  readonly type: SubagentType;
-  readonly index: number;
+interface MutableNodeState
+  extends Pick<AcceptedPlanNode, "id" | "type" | "index"> {
   status: NodeStatus;
   applyStatus: ApplyStatus;
   applyReason?: ApplySkipReason;
@@ -82,6 +92,8 @@ interface MutableNodeState {
 export function createAcceptedPlan(
   input: CreateAcceptedPlanInput,
 ): AcceptedPlan {
+  // Domain invariant guards. Protocol errors (plan_empty, duplicate_node_id)
+  // are reported by validatePlan before this factory runs.
   if (input.nodes.length === 0) {
     throw new GraphStateError("An accepted plan requires at least one node.");
   }
@@ -122,6 +134,18 @@ export class GraphState {
   private readonly order: readonly string[];
 
   constructor(plan: AcceptedPlan, options: { applyMode?: ApplyMode } = {}) {
+    if (
+      !Object.isFrozen(plan) ||
+      !Object.isFrozen(plan.nodes) ||
+      plan.nodes.some(
+        (node) => !Object.isFrozen(node) || !Object.isFrozen(node.dependsOn),
+      )
+    ) {
+      throw new GraphStateError(
+        "GraphState requires an accepted, immutable plan.",
+      );
+    }
+
     this.plan = plan;
     this.applyMode = options.applyMode ?? "not_applicable";
     this.order = plan.nodes.map((node) => node.id);
@@ -143,12 +167,12 @@ export class GraphState {
     return this.graphStatus;
   }
 
-  get nodes(): readonly NodeSnapshot[] {
-    return this.order.map((id) => this.snapshot(this.requireNode(id)));
+  get nodes(): readonly NodeView[] {
+    return this.order.map((id) => this.view(this.requireNode(id)));
   }
 
-  node(id: string): NodeSnapshot {
-    return this.snapshot(this.requireNode(id));
+  node(id: string): NodeView {
+    return this.view(this.requireNode(id));
   }
 
   /** Marks newly eligible pending nodes ready and returns them in plan order. */
@@ -168,11 +192,11 @@ export class GraphState {
     return ready;
   }
 
-  readyNodes(): readonly NodeSnapshot[] {
+  readyNodes(): readonly NodeView[] {
     return this.order
       .map((id) => this.requireNode(id))
       .filter((node) => node.status === "ready")
-      .map((node) => this.snapshot(node));
+      .map((node) => this.view(node));
   }
 
   startNode(id: string): void {
@@ -187,9 +211,27 @@ export class GraphState {
     node.status = "running";
   }
 
+  /** Fails a ready node before its child Run starts (execution-root setup). */
+  failReadyNode(id: string): readonly string[] {
+    this.assertRunning();
+    if (this.cancellationEffective) {
+      throw new GraphStateError(
+        "Cannot fail a node after cancellation took effect.",
+      );
+    }
+    const node = this.requireNode(id);
+    this.assertStatus(node, "ready", "fail");
+    node.status = "failed";
+    if (node.applyStatus === "pending") {
+      node.applyStatus = "skipped";
+      node.applyReason = "node_failed";
+    }
+    return this.blockDependents(id);
+  }
+
   finishNode(id: string, status: NodeOutcome): readonly string[] {
     this.assertRunning();
-    if (!LIVE_NODE_OUTCOMES.has(status)) {
+    if (!LIVE_NODE_OUTCOME_SET.has(status)) {
       throw new GraphStateError(`"${status}" is not a live node outcome.`);
     }
     const node = this.requireNode(id);
@@ -199,14 +241,7 @@ export class GraphState {
     if (status !== "completed" && node.applyStatus === "pending") {
       node.applyStatus = "skipped";
       node.applyReason =
-        status === "failed"
-          ? "node_failed"
-          : status === "budget_exceeded"
-            ? "node_budget_exceeded"
-            : "node_cancelled";
-    }
-    if (status === "cancelled") {
-      this.cancellationEffective = true;
+        status === "failed" ? "node_failed" : "node_budget_exceeded";
     }
 
     return status === "failed" || status === "budget_exceeded"
@@ -304,7 +339,7 @@ export class GraphState {
           node.status = "cancelled";
           if (node.applyStatus === "pending") {
             node.applyStatus = "skipped";
-            node.applyReason = "graph_cancelled";
+            node.applyReason = "node_cancelled";
           }
           cancelled.push(node);
           break;
@@ -400,7 +435,7 @@ export class GraphState {
     return node;
   }
 
-  private snapshot(node: MutableNodeState): NodeSnapshot {
+  private view(node: MutableNodeState): NodeView {
     return Object.freeze({
       id: node.id,
       type: node.type,
@@ -488,12 +523,7 @@ export class GraphState {
   }
 }
 
-const LIVE_NODE_OUTCOMES = new Set<string>([
-  "completed",
-  "failed",
-  "budget_exceeded",
-  "cancelled",
-]);
+const LIVE_NODE_OUTCOME_SET = new Set<string>(LIVE_NODE_OUTCOMES);
 
 function applySucceeded(node: MutableNodeState): boolean {
   return (

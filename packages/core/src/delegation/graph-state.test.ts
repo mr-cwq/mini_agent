@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createAcceptedPlan, GraphState } from "./graph-state.js";
+import {
+  type AcceptedPlan,
+  createAcceptedPlan,
+  GraphState,
+} from "./graph-state.js";
 
 function acceptedPlan() {
   return createAcceptedPlan({
@@ -33,9 +37,25 @@ describe("accepted plan", () => {
     expect(Object.isFrozen(plan.nodes[0])).toBe(true);
     expect(Object.isFrozen(plan.nodes[0]?.dependsOn)).toBe(true);
 
-    expect(() => {
-      (plan.nodes[0] as { prompt: string }).prompt = "changed";
-    }).toThrow();
+    const first = plan.nodes[0];
+    expect(first).toBeDefined();
+    if (!first) {
+      throw new Error("Expected an accepted node.");
+    }
+
+    expect(Reflect.set(first, "prompt", "changed")).toBe(false);
+    expect(first.prompt).toBe("A");
+  });
+
+  it("requires a frozen accepted plan", () => {
+    const mutable: AcceptedPlan = {
+      planId: "plan_x",
+      nodes: [
+        { id: "a", type: "explore", prompt: "A", dependsOn: [], index: 0 },
+      ],
+    };
+
+    expect(() => new GraphState(mutable)).toThrow();
   });
 
   it("rejects an empty plan and duplicate node ids", () => {
@@ -139,6 +159,20 @@ describe("readiness", () => {
     expect(state.readyNodes().map((node) => node.id)).toEqual(["b"]);
   });
 
+  it("lets dependents proceed after an unisolated implementer completes", () => {
+    const state = new GraphState(acceptedPlan());
+
+    state.refreshReadiness();
+    state.startNode("a");
+    state.finishNode("a", "completed");
+    expect(state.refreshReadiness()).toEqual(["b"]);
+
+    state.startNode("b");
+    state.finishNode("b", "completed");
+    expect(state.node("b").applyStatus).toBe("not_applicable");
+    expect(state.refreshReadiness()).toEqual(["c"]);
+  });
+
   it("waits for an implementer dependency's apply", () => {
     const state = new GraphState(
       createAcceptedPlan({
@@ -192,13 +226,53 @@ describe("blocked propagation", () => {
     expect(state.finishNode("a", "budget_exceeded")).toEqual(["b", "c"]);
   });
 
-  it("does not fabricate blocked edges for cancellation", () => {
+  it("cancels dependents through the graph sweep instead of blocking them", () => {
     const state = new GraphState(branchingPlan());
     state.refreshReadiness();
     state.startNode("a");
 
-    expect(state.finishNode("a", "cancelled")).toEqual([]);
-    expect(state.node("b").status).toBe("pending");
+    expect(state.requestCancellation()).toBe(true);
+    expect(state.cancelNonTerminal()).toEqual(["a", "b", "c", "d"]);
+    expect(state.node("b").status).toBe("cancelled");
+    expect(state.node("b").blockedBy).toBeUndefined();
+  });
+
+  it("uses node_cancelled for a never-started implementer apply", () => {
+    const state = new GraphState(
+      createAcceptedPlan({
+        planId: "plan_x",
+        nodes: [
+          { id: "build", type: "implementer", prompt: "A", dependsOn: [] },
+          { id: "review", type: "reviewer", prompt: "B", dependsOn: ["build"] },
+        ],
+      }),
+      { applyMode: "pending" },
+    );
+    state.refreshReadiness();
+
+    expect(state.requestCancellation()).toBe(true);
+    expect(state.cancelNonTerminal()).toEqual(["build", "review"]);
+    expect(state.node("build")).toMatchObject({
+      applyStatus: "skipped",
+      applyReason: "node_cancelled",
+    });
+  });
+
+  it("fails a ready node before start and blocks dependents", () => {
+    const state = new GraphState(
+      createAcceptedPlan({
+        planId: "plan_x",
+        nodes: [
+          { id: "a", type: "explore", prompt: "A", dependsOn: [] },
+          { id: "b", type: "reviewer", prompt: "B", dependsOn: ["a"] },
+        ],
+      }),
+    );
+    state.refreshReadiness();
+
+    expect(state.failReadyNode("a")).toEqual(["b"]);
+    expect(state.node("a").status).toBe("failed");
+    expect(state.node("b").status).toBe("blocked");
   });
 
   it("blocks dependents when an apply fails", () => {
