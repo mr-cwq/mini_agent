@@ -2,13 +2,13 @@ import {
   createAcceptedPlan,
   createPlanId,
   type DelegationContext,
-  GraphRecordWriter,
   type NodeExecutor,
   type PlanRejectionStage,
   planShapeSchema,
   preflightImplementers,
   projectRejection,
   type ReadOnlyTool,
+  type RejectionEnvelope,
   type RejectionIssue,
   runGraph,
   type SubagentType,
@@ -156,27 +156,21 @@ async function rejectAndRecord(
   errors: RejectionIssue[],
 ): Promise<ToolResult> {
   const projection = projectRejection(planId, errors);
-  const sink = delegation.runtime.recordSink;
-  if (sink) {
-    const writer = new GraphRecordWriter({
-      planId,
-      clock: { nowIso: () => new Date().toISOString() },
-      sink,
-    });
-    await writer.record({
-      type: "plan_rejected",
-      stage,
-      errors: projection.allErrors,
-    });
-  }
-
-  return { content: JSON.stringify(projection.envelope), isError: true };
+  await delegation.runtime.recordPlanRejection(
+    planId,
+    stage,
+    projection.allErrors,
+  );
+  return rejectionResult(projection.envelope);
 }
 
 function rejection(
   planId: string | null,
   errors: RejectionIssue[],
 ): ToolResult {
-  const { envelope } = projectRejection(planId, errors);
+  return rejectionResult(projectRejection(planId, errors).envelope);
+}
+
+function rejectionResult(envelope: RejectionEnvelope): ToolResult {
   return { content: JSON.stringify(envelope), isError: true };
 }

@@ -98,7 +98,8 @@ export interface RunView {
 /**
  * The CLI Run interface. Executes prompts against a runtime and owns the
  * session record for run boundaries, messages, usage, approvals, todos,
- * checkpoints, and compaction. Run facts are recorded best-effort: a failed
+ * checkpoints, compaction, and delegation graphs. Run facts are recorded
+ * best-effort: a failed
  * write never fails a completed Run. `recordCompaction` reports its write
  * failure so the command can surface it. `flush` is the one wait point for
  * every pending write.
@@ -192,7 +193,7 @@ class CliRunSession implements RunSession {
               // Delegation records reach this sink fully stamped. A failed
               // append must reach the engine's writer so it can warn, while the
               // same write is tracked for the run's flush.
-              onDelegationRecord: (record: unknown) =>
+              onDelegationRecord: (record) =>
                 this.recordDelegation(store, record),
             }
           : {}),
@@ -238,9 +239,9 @@ class CliRunSession implements RunSession {
    */
   private recordDelegation(
     store: SessionStore,
-    record: unknown,
+    record: GraphRecord,
   ): Promise<void> {
-    const write = store.recordDelegation(record as GraphRecord);
+    const write = store.recordDelegation(record);
     this.track(write);
     return write;
   }

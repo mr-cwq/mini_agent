@@ -1,5 +1,6 @@
 ---
 "@mini-agent/core": minor
+"@mini-agent/tools": minor
 "mini-agent": minor
 ---
 
