@@ -16,6 +16,8 @@
     "test:watch": "vitest",
     "eval": "pnpm build && node evals/src/cli.ts",
     "eval:live": "pnpm build && node evals/src/cli.ts --live",
+    "pack:artifact": "pnpm --dir apps/cli pack",
+    "smoke:packed": "pnpm build && pnpm pack:artifact && node scripts/packed-artifact-smoke.mjs",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",

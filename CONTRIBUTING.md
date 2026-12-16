@@ -17,7 +17,12 @@ pnpm test
 pnpm build
 pnpm eval
 pnpm pack:check
+pnpm smoke:packed
 ```
+
+`pnpm smoke:packed` builds, packs, installs the tarball into a clean temporary
+prefix, and runs it against a local mock OpenAI-compatible server. It needs
+registry access for the public runtime dependencies and makes no model request.
 
 - `pnpm test` runs unit and integration tests with the fake provider.
 - `pnpm eval` builds the product and runs the deterministic offline eval suite.
