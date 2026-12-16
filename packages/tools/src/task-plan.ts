@@ -71,19 +71,22 @@ export const taskPlanTool: ReadOnlyTool = {
       const permissionMode = delegation.execution.permissions.mode;
       const validation = validatePlan(plan, { permissionMode });
       if (!validation.ok) {
-        await recordRejection(
+        return await rejectAndRecord(
           delegation,
           planId,
           "validation",
           validation.errors,
         );
-        return rejection(planId, validation.errors);
       }
 
       const preflight = preflightImplementers(plan.nodes);
       if (preflight.length > 0) {
-        await recordRejection(delegation, planId, "preflight", preflight);
-        return rejection(planId, preflight);
+        return await rejectAndRecord(
+          delegation,
+          planId,
+          "preflight",
+          preflight,
+        );
       }
 
       const result = await runGraph({
@@ -141,28 +144,33 @@ function createNodeExecutor(
 }
 
 /**
- * Persists the durable `plan_rejected` audit record through the Run's sink.
- * The record keeps every error the validator produced; only the model-facing
- * envelope is capped. A failed append is best-effort and never fails the call.
+ * Returns the bounded model-facing rejection and, when the Run records, the
+ * durable `plan_rejected` audit record. The record keeps every error the
+ * validator produced; only the envelope is capped. A failed append is
+ * best-effort and never fails the call.
  */
-async function recordRejection(
+async function rejectAndRecord(
   delegation: DelegationContext,
   planId: string,
   stage: PlanRejectionStage,
   errors: RejectionIssue[],
-): Promise<void> {
+): Promise<ToolResult> {
+  const projection = projectRejection(planId, errors);
   const sink = delegation.runtime.recordSink;
-  if (!sink) {
-    return;
+  if (sink) {
+    const writer = new GraphRecordWriter({
+      planId,
+      clock: { nowIso: () => new Date().toISOString() },
+      sink,
+    });
+    await writer.record({
+      type: "plan_rejected",
+      stage,
+      errors: projection.allErrors,
+    });
   }
 
-  const { allErrors } = projectRejection(planId, errors);
-  const writer = new GraphRecordWriter({
-    planId,
-    clock: { nowIso: () => new Date().toISOString() },
-    sink,
-  });
-  await writer.record({ type: "plan_rejected", stage, errors: allErrors });
+  return { content: JSON.stringify(projection.envelope), isError: true };
 }
 
 function rejection(
