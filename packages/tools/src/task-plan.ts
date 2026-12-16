@@ -2,7 +2,9 @@ import {
   createAcceptedPlan,
   createPlanId,
   type DelegationContext,
+  GraphRecordWriter,
   type NodeExecutor,
+  type PlanRejectionStage,
   planShapeSchema,
   preflightImplementers,
   projectRejection,
@@ -69,11 +71,18 @@ export const taskPlanTool: ReadOnlyTool = {
       const permissionMode = delegation.execution.permissions.mode;
       const validation = validatePlan(plan, { permissionMode });
       if (!validation.ok) {
+        await recordRejection(
+          delegation,
+          planId,
+          "validation",
+          validation.errors,
+        );
         return rejection(planId, validation.errors);
       }
 
       const preflight = preflightImplementers(plan.nodes);
       if (preflight.length > 0) {
+        await recordRejection(delegation, planId, "preflight", preflight);
         return rejection(planId, preflight);
       }
 
@@ -129,6 +138,31 @@ function createNodeExecutor(
         delegation,
       ),
   };
+}
+
+/**
+ * Persists the durable `plan_rejected` audit record through the Run's sink.
+ * The record keeps every error the validator produced; only the model-facing
+ * envelope is capped. A failed append is best-effort and never fails the call.
+ */
+async function recordRejection(
+  delegation: DelegationContext,
+  planId: string,
+  stage: PlanRejectionStage,
+  errors: RejectionIssue[],
+): Promise<void> {
+  const sink = delegation.runtime.recordSink;
+  if (!sink) {
+    return;
+  }
+
+  const { allErrors } = projectRejection(planId, errors);
+  const writer = new GraphRecordWriter({
+    planId,
+    clock: { nowIso: () => new Date().toISOString() },
+    sink,
+  });
+  await writer.record({ type: "plan_rejected", stage, errors: allErrors });
 }
 
 function rejection(

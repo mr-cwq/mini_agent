@@ -164,6 +164,23 @@ export async function readSessionFile(
         // Legacy and current terminal records carry no resumable context.
         break;
       }
+      case "plan_started":
+      case "plan_rejected":
+      case "node_started":
+      case "node_finished":
+      case "apply_started":
+      case "apply_prepared":
+      case "apply_finished":
+      case "graph_finished":
+      case "graph_resumed":
+      case "cancel_requested":
+      case "apply_recovered":
+      case "apply_rollback_finished":
+      case "graph_interrupted": {
+        // Delegation records are additive audit facts. Stage 1 records them but
+        // reconstructs no graph state, so they never touch messages or usage.
+        break;
+      }
       default: {
         // Unknown record types are forward-compatible and ignored.
         break;

@@ -1,7 +1,7 @@
 import type { PermissionMode } from "../permissions.js";
 import type { SubagentType } from "../subagent.js";
 import type { Usage } from "../types.js";
-import type { GraphCounts } from "./protocol.js";
+import type { GraphCounts, RejectionIssue } from "./protocol.js";
 
 /** Bounds the record schema only; independent of the protocol version. */
 export const RECORD_VERSION = 1;
@@ -31,6 +31,9 @@ export interface PlanStartedNode {
   prompt: string;
 }
 
+/** Stages that reject a plan after the engine has given it an identity. */
+export type PlanRejectionStage = "validation" | "preflight";
+
 // Stage 1 records carry only what the engine can know. Fields owned by later
 // stages (budgets, isolationMode, resumed, node budget details) are added with
 // their stage; the Stage 1 design lists those stages as non-goals.
@@ -40,6 +43,15 @@ export type GraphRecordBody =
       protocolVersion: 1;
       permissionMode: PermissionMode;
       nodes: PlanStartedNode[];
+    }
+  | {
+      type: "plan_rejected";
+      stage: PlanRejectionStage;
+      /**
+       * Every error the validator or preflight produced, held in full even
+       * when the model-facing envelope dropped a capped suffix.
+       */
+      errors: RejectionIssue[];
     }
   | {
       type: "node_started";
