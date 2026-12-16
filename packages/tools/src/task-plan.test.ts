@@ -86,6 +86,43 @@ class GatedSubagent implements LLMProvider {
   }
 }
 
+/**
+ * Holds each subagent stream until `width` of them are in flight at once, so a
+ * sequential engine deadlocks instead of silently passing. The gate stays open
+ * after the first release; only the initial overlap is under test.
+ */
+class BarrierProvider implements LLMProvider {
+  readonly name = "barrier";
+  readonly requests: ProviderRequest[] = [];
+  peakActive = 0;
+  private active = 0;
+  private readonly barrier: Promise<void>;
+  private open!: () => void;
+
+  constructor(private readonly width: number) {
+    this.barrier = new Promise<void>((resolve) => {
+      this.open = resolve;
+    });
+  }
+
+  async *stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
+    this.requests.push(request);
+    this.active += 1;
+    this.peakActive = Math.max(this.peakActive, this.active);
+    if (this.active >= this.width) {
+      this.open();
+    }
+    await this.barrier;
+    try {
+      yield* new FakeProvider([
+        submitTurn(`node ${this.requests.length}`),
+      ]).stream(request);
+    } finally {
+      this.active -= 1;
+    }
+  }
+}
+
 function submitTurn(summary: string) {
   return {
     toolCalls: [
@@ -302,6 +339,46 @@ describe("task_plan tool", () => {
       });
       expect(Number.isNaN(Date.parse(record.at))).toBe(false);
     }
+  });
+
+  it("overlaps independent read-only nodes through the shared gate", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_plan",
+            name: "task_plan",
+            arguments: planArguments([
+              { ...SCAN, id: "scan-a", prompt: "Scan A." },
+              { ...SCAN, id: "scan-b", prompt: "Scan B." },
+            ]),
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new BarrierProvider(2);
+    const test = harness(parent, subagent);
+
+    const result = await runAgent("delegate", options(test));
+    const graph = JSON.parse(
+      toolResultFor(result.messages, "call_plan")?.content ?? "{}",
+    ) as { status: string; nodes: Array<{ status: string }> };
+
+    expect(graph.status).toBe("completed");
+    expect(graph.nodes.map((node) => node.status)).toEqual([
+      "completed",
+      "completed",
+    ]);
+    expect(subagent.peakActive).toBe(2);
+    expect(test.records.map((record) => record.type)).toEqual([
+      "plan_started",
+      "node_started",
+      "node_started",
+      "node_finished",
+      "node_finished",
+      "graph_finished",
+    ]);
   });
 
   it("returns a rejection with the plan id and runs no node", async () => {

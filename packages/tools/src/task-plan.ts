@@ -31,7 +31,7 @@ import { runDelegationExecution } from "./delegation.js";
 export const taskPlanTool: ReadOnlyTool = {
   name: "task_plan",
   description:
-    "Run a plan of up to 8 subagent nodes in dependency order. Each node has a kebab-case id, a type (explore, reviewer, planner, or implementer), a prompt, and dependsOn ids; a node starts only after its dependencies complete. Results follow plan order and include every node's status, usage, timings, transcript path, and bounded result. Implementer nodes require worktree isolation and are rejected unless the workspace explicitly opts into serial, unisolated execution. Returns a Graph result; an invalid plan returns a rejection.",
+    "Run a plan of up to 8 subagent nodes in dependency order. Each node has a kebab-case id, a type (explore, reviewer, planner, or implementer), a prompt, and dependsOn ids; a node starts only after its dependencies complete. Independent read-only nodes run concurrently (up to three) and an implementer runs alone. Results follow plan order and include every node's status, usage, timings, transcript path, and bounded result. Implementer nodes require worktree isolation and are rejected unless the workspace explicitly opts into serial, unisolated execution. Returns a Graph result; an invalid plan returns a rejection.",
   schema: planShapeSchema,
   readOnly: true,
   async execute(args, context) {
@@ -114,6 +114,7 @@ export const taskPlanTool: ReadOnlyTool = {
           })),
         }),
         executor: createNodeExecutor(delegation, context.toolCallId),
+        gate: runtime,
         signal: context.signal,
         permissionMode,
         graphBudget: {
@@ -168,6 +169,7 @@ function createNodeExecutor(
           },
         },
         delegation,
+        input.lease,
       ),
   };
 }

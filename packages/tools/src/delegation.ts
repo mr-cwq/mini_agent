@@ -9,6 +9,7 @@ import {
   type DelegationFailureCode,
   type DelegationKind,
   type DelegationLease,
+  delegationKindFor,
   emptyUsage,
   type GraphNodeKey,
   type Message,
@@ -34,10 +35,13 @@ const SUBAGENT_BEHAVIOR: Record<
   SubagentType,
   { kind: DelegationKind; tools: () => Tool[] }
 > = {
-  explore: { kind: "read-only", tools: createReadOnlyTools },
-  reviewer: { kind: "read-only", tools: createReadOnlyTools },
-  planner: { kind: "read-only", tools: createReadOnlyTools },
-  implementer: { kind: "exclusive", tools: createImplementerTools },
+  explore: { kind: delegationKindFor("explore"), tools: createReadOnlyTools },
+  reviewer: { kind: delegationKindFor("reviewer"), tools: createReadOnlyTools },
+  planner: { kind: delegationKindFor("planner"), tools: createReadOnlyTools },
+  implementer: {
+    kind: delegationKindFor("implementer"),
+    tools: createImplementerTools,
+  },
 };
 
 /** One subagent run requested by a delegating tool. */

@@ -105,36 +105,6 @@ export class TokenLedger {
   }
 }
 
-export interface AdmissionCheck {
-  ledger: TokenLedger;
-  /** Full token allowance the candidate node needs at admission. */
-  nodeTokens: number;
-  /** Full timeout the candidate node needs before the deadline. */
-  nodeTimeoutMs: number;
-  /** Monotonic "now" in milliseconds. */
-  nowMs: number;
-  /** Monotonic acceptance deadline. */
-  deadlineMs: number;
-}
-
-/**
- * Returns the refused dimension, or `null` when the full allowance and full
- * timeout both fit. Callers check this only when no other node is in flight
- * (the sequential engine); once admissions overlap (#86), a token refusal with
- * outstanding reservations is awaited rather than declared as exhaustion.
- */
-export function checkAdmission(
-  check: AdmissionCheck,
-): GraphBudgetDimension | null {
-  if (!check.ledger.canReserve(check.nodeTokens)) {
-    return "tokens";
-  }
-  if (check.nowMs + check.nodeTimeoutMs > check.deadlineMs) {
-    return "time";
-  }
-  return null;
-}
-
 function assertAmount(value: number, name: string): void {
   if (!Number.isInteger(value) || value < 0) {
     throw new RangeError(
