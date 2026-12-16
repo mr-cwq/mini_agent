@@ -57,6 +57,25 @@ with a deterministic summary. Accepted plans return `isError: false` even when
 the graph is `partial` or `failed`; a rejection or malformed arguments are tool
 errors.
 
+Independent read-only nodes run concurrently, up to three per Run. An implementer
+waits for in-flight read-only nodes, runs alone, and blocks new read-only starts;
+admission follows plan order, so a later node never overtakes an earlier ready
+node of its class. `task` and `task_plan` share one capacity gate. Same-turn
+completions commit in plan order, and node timings exclude gate queueing.
+
+Each graph has a token budget and an admission window. A node must reserve its
+full allowance (`subagents.maxTokens`) against `delegation.graphMaxTokens` and
+still fit a full `subagents.timeoutMs` before `delegation.graphTimeoutMs`. Set
+them in configuration or with `MINI_AGENT_DELEGATION_GRAPH_MAX_TOKENS` and
+`MINI_AGENT_DELEGATION_GRAPH_TIMEOUT_MS`. A node the graph cannot fund never
+starts and reports `budget_exceeded` with `graph_budget_exceeded` and
+`details.dimension` of `tokens` or `time`; admitted nodes finish, and there is no
+blocked cascade for the graph budget. See [configuration.md](configuration.md).
+
+Cancelling the Run stops admissions, drains in-flight nodes with their partial
+usage and transcripts, cancels unstarted nodes, and preserves completed work.
+The plan itself cannot be amended or cancelled through the tool.
+
 Plan and node records (`plan_started`, `plan_rejected`, `node_started`,
 `node_finished`, `graph_finished`) are appended to the session JSONL. Node
 transcripts live under
@@ -70,9 +89,8 @@ unisolated execution with
 `MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS`. See
 [configuration.md](configuration.md).
 
-Stage 1 limits: one graph per Run, sequential node execution, no graph budgets,
-no resume, and no worktree creation or apply. The plan cannot be amended or
-cancelled through the tool; cancelling the Run cancels the graph.
+Stage 2 limits: one graph per Run, no resume or durability, no worktree creation
+or apply, and no graph events, stream-json, or TUI graph panel.
 
 ## Output formats
 

@@ -1,6 +1,6 @@
 # Delegation Engine design review
 
-- Status: accepted. Stage 0 design gate (#62); Stage 1 outcome recorded below (#76).
+- Status: accepted. Stage 0 design gate (#62); Stage 1 outcome (#76) and Stage 2 outcome (#88) recorded below.
 - Date: 2026-12-16. Parent spec: #54.
 - Scope: the v0.2.0 Delegation Engine design set.
 - Decision: Stage 1 may start. No open finding blocks protocol/sequential
@@ -92,9 +92,30 @@ Implementation seams and the ticket map are in [delegation-stage-1.md](./delegat
 - Deferred with owners: graph budgets (Stage 2), resume and durability (Stage 3), worktree/apply (Stages 4–5), events/TUI/stream-json (Stage 6), live-graph evidence (Stage 7).
 - Decision: Stage 1 accepted; Stage 2 may start. No other Stage 1 implementation issue remains open.
 
+## Stage 2 outcome (2026-12-16)
+
+- Implemented #84–#87; #88 is this conformance gate. The slices cover the lease-based
+  shared delegation gate, graph token/time budgets, concurrent admission with fairness,
+  and the cancellation drain.
+- Conformance: S2/S3 capacity and exclusivity, S7/S8 fairness, BG-03/04/08 with
+  F-10/F-11, CN-01..04 with F-12, and record batching/determinism are covered by unit
+  and seeded property suites that run on ubuntu and windows. The offline
+  `delegation-concurrency` eval (ubuntu) observes two overlapping read-only nodes, an
+  exclusively running opted-in implementer, plan-order records, and a graph-budget
+  refusal. The Stage 1 `delegation-graph` eval is unchanged.
+- Version: the fixed packages move to `0.2.0-alpha.1` with release notes; nothing is
+  published to a registry. The alpha tag is created after the gate merges.
+- Deferred with owners: durability and resume (Stage 3), worktree isolation (Stage 4),
+  apply/conflict/rollback (Stage 5), events/TUI/stream-json (Stage 6), live-graph
+  evidence (Stage 7).
+- Decision: Stage 2 accepted; Stage 3 may start. No other Stage 2 implementation issue
+  remains open; parent #54 stays open for the v0.2.0 release.
+
 ## Gate decision
 
 Stage 0 is accepted. Stage 1 implemented the `task_plan` protocol, all-at-once
-validation, sequential execution, the graph result, and first session records,
-and is accepted under the outcome above; Stage 2 may start. The deferred items
-above are stage-specific and do not change the Stage 1 contract.
+validation, sequential execution, the graph result, and first session records.
+Stage 2 added the shared gate lease, graph budgets, concurrent fair admission,
+and the cancellation drain, and is accepted under the Stage 2 outcome above;
+Stage 3 may start. The deferred items above are stage-specific and do not change
+the Stage 1 or Stage 2 contracts.

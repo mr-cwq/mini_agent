@@ -114,20 +114,32 @@ The orchestrator delegates through the `task` tool.
 The orchestrator runs plans through `task_plan`.
 
 - `packages/core/src/delegation/` owns the protocol, engine-minted plan ids,
-  all-at-once validation, graph state, the bounded Graph result, the sequential
-  engine, graph records, and implementer preflight. Core never imports tools.
+  all-at-once validation, graph state, the pure admission scheduler, the token
+  ledger, the concurrent engine, the bounded Graph result, graph records, and
+  implementer preflight. Core never imports tools.
 - `packages/tools/src/task-plan.ts` adapts the tool: control checks, the Run's
   single graph lease, preflight, and the executor that wraps subagent execution.
-- One graph per Run; nodes run one at a time in dependency order. A failed node
-  blocks its dependents while independent branches continue, and the Run's abort
-  cancels the graph.
+- One graph per Run. Up to three read-only nodes run concurrently; an
+  implementer runs alone, waits for in-flight read-only work, and blocks new
+  read-only starts. Admission follows plan order without overtaking, and
+  same-turn completions commit in plan order.
+- Every node acquires a lease on the Run's shared delegation gate before it is
+  `running`, so `task` and `task_plan` share the same capacity. A failed node
+  blocks its dependents while independent branches continue.
+- Graph budgets bound admissions: each node reserves its full allowance against
+  `delegation.graphMaxTokens` and must fit a full node timeout before
+  `delegation.graphTimeoutMs` (or the `MINI_AGENT_DELEGATION_GRAPH_*` variables).
+  A node the graph cannot fund never starts and reports `budget_exceeded` with
+  `graph_budget_exceeded` and the exhausted dimension.
+- The Run's abort stops admissions, drains in-flight nodes with their partial
+  usage and transcripts, cancels unstarted nodes, and preserves completed work.
 - The engine writes `plan_started`, `node_started`, `node_finished`, and
   `graph_finished` to the session; a validation or preflight rejection writes
   only `plan_rejected`.
 - Implementers require worktree isolation. Git workspaces reject the whole plan;
   a non-git workspace may opt into serial, unisolated execution by configuration.
-- Stage 1 limits: sequential execution, no graph budgets, no resume, and no
-  worktree creation or apply.
+- Stage 2 limits: no resume or durability, no worktree creation or apply, and no
+  graph events, stream-json, or TUI panel.
 
 ## Permissions, checkpoints, and the workspace
 
@@ -173,6 +185,9 @@ through `loadPrompt`, never as scattered string literals.
   configuration and session-format scenarios exercise `loadConfig` and the
   Session reader directly. The installed binary is exercised by installing the
   packed artifact and running it against a local mock provider.
+- `delegation-graph` covers dependency order and records; `delegation-concurrency`
+  observes real read-only overlap, implementer exclusivity, plan-order records,
+  and a graph-budget refusal; `delegation-limits` covers `task` outcomes.
 
 The offline suite is deterministic and never retries. Live scenarios run only
 with `--live`, are manual, and are not a CI gate. See

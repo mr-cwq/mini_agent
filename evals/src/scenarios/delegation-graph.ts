@@ -5,59 +5,13 @@ import {
   type AgentEvent,
   createPermissionPolicy,
   type GraphRecord,
-  type LLMProvider,
-  type ProviderEvent,
-  type ProviderRequest,
   runAgent,
 } from "@mini-agent/core";
 import { createBuiltinTools } from "@mini-agent/tools";
+import { graphResult } from "../graph-view.ts";
+import { PlanNodeRouter } from "../plan-router.ts";
 import { scriptedProvider, textTurn, toolTurn } from "../provider.ts";
 import type { EvalScenario } from "../scenario.ts";
-
-/** Routes each plan node to its scripted child and records execution order. */
-class PlanNodeRouter implements LLMProvider {
-  readonly name = "plan-node-router";
-  readonly prompts: string[] = [];
-  private readonly routes: Array<{ marker: string; provider: LLMProvider }>;
-
-  constructor(routes: Array<{ marker: string; provider: LLMProvider }>) {
-    this.routes = routes;
-  }
-
-  async *stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
-    const context = JSON.stringify(request.messages);
-    const route = this.routes.find(({ marker }) => context.includes(marker));
-    if (!route) {
-      throw new Error("No route matched a plan node prompt.");
-    }
-    // One node may ask its model several times; order is first contact only.
-    if (!this.prompts.includes(route.marker)) {
-      this.prompts.push(route.marker);
-    }
-    yield* route.provider.stream(request);
-  }
-}
-
-function graphResult(events: AgentEvent[], toolCallId: string) {
-  const result = events.find(
-    (event) => event.type === "tool_result" && event.toolCallId === toolCallId,
-  );
-  assert.ok(result && result.type === "tool_result", "missing plan result");
-  assert.equal(result.isError, false);
-  return JSON.parse(result.content) as {
-    planId: string;
-    status: string;
-    summary: string;
-    counts: { total: number; nodes: { completed: number } };
-    nodes: Array<{
-      id: string;
-      status: string;
-      transcriptPath: string | null;
-    }>;
-    truncation?: unknown;
-    warnings?: unknown;
-  };
-}
 
 async function readJsonl(filePath: string) {
   const content = await readFile(filePath, "utf8");
