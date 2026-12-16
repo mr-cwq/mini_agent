@@ -1,16 +1,21 @@
 # mini-agent Design Baseline
 
-Status: agreed 2026-12-14. This document captures the decisions that the
-implementation must follow. Changes to architecture or protocol require an ADR.
-M3 implementation is tracked in issues #12–#21.
+Status: agreed 2026-12-14, extended for M5 on 2026-12-16. This document
+captures the decisions that the implementation must follow. Changes to
+architecture or protocol require an ADR. M5 implementation is tracked in issue
+#40 and its sub-issues.
 
 ## 1. Positioning
 
 - Production-grade, long-term maintained multi-agent coding agent.
 - CLI first; optional web/IDE surfaces later.
 - From-scratch agent loop and orchestration (no LangGraph/CrewAI/AutoGen).
-- Public repository, MIT license, English documentation.
+- Private repository (owner decision 2026-12-16), MIT license, English
+  documentation. Nothing is published to a public registry.
 - Every milestone must be CI-green, demoable, documented, and shipped with a changeset.
+- Documentation set: README, `docs/architecture.md`, `docs/configuration.md`,
+  `docs/cli.md`, and `CONTRIBUTING.md`. ADRs and `GLOSSARY.md` remain the
+  sources for decisions and vocabulary.
 
 ## 2. Stack and repository shape
 
@@ -26,6 +31,13 @@ packages/tools           -> @mini-agent/tools: built-in tools
 
 - TypeScript project typecheck, tsdown builds, vitest tests, Biome lint/format,
   zod validation, Changesets releases.
+- Supported platforms: Windows and Linux are first-class and tested in CI.
+  macOS is best-effort and untested. Windows cannot exercise symlink- and
+  Unix-mode-dependent guarantees; those tests are skipped there, and the
+  boundary is documented rather than hidden.
+- Distribution: one self-contained CLI tarball. Internal workspace packages are
+  inlined at build time and moved out of the published runtime dependencies;
+  `commander`, `ink`, and `react` remain ordinary runtime dependencies.
 - Trunk-based development: protected `main` (currently `master`), short-lived
   `feat/*` branches, pull requests, squash merges, conventional commits.
 - Architecture/protocol changes require an ADR in `docs/adr/`; domain terms live
@@ -185,20 +197,35 @@ packages/tools           -> @mini-agent/tools: built-in tools
   Session reader; the workspace walker and the checkpoint/repo map outcomes
   verify traversal. The interactive Session and Delegation interfaces become
   seams when those slices land.
-- CI runs on `ubuntu-latest` and `windows-latest`, Node 26, typecheck + Biome +
-  test + build + pack.
-- CI never accesses the real network; live smoke tests are env-gated.
-- Coverage gates apply only to core critical modules.
+- M5 test seams: every eval scenario runs through `runAgent` or the CLI Run
+  interface; the packed-artifact smoke installs the release artifact and runs a
+  headless `-p` run against a local mock OpenAI-compatible server.
+- Eval suite: a private `evals/` workspace package owns fixture repositories,
+  scripted providers, semantic assertions, selected golden expectations, and
+  `pnpm eval --update`. The offline suite covers 12 cross-module scenarios and
+  gates CI. The live suite covers 5 scenarios against DeepSeek, requires
+  credentials, runs manually, and is not a CI gate.
+- Offline eval is deterministic: it does not retry, and any flake is a bug. The
+  offline suite must finish within 2 minutes; a live run within 15 minutes.
+- CI topology: the `verify` matrix stays on `ubuntu-latest` and
+  `windows-latest` (Node 26, typecheck + Biome + test + build + pack); a
+  separate `eval` job runs the offline suite on `ubuntu-latest`; a
+  packed-artifact smoke installs and runs the tarball on both operating
+  systems; a tag-triggered `release` workflow publishes the GitHub Release.
+- CI never accesses a real model provider; live evals are env-gated. Registry
+  access for dependency installation is allowed.
+- Coverage is reported for information only in 0.1. No coverage threshold
+  gates CI; thresholds are revisited in v1.1.
 
 ## 10. Milestones
 
-| Milestone                  | Scope                                                                                                                                  |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| M1 Read-only loop          | Scaffold, core loop, OpenAI-compatible + fake providers, read-only tools, `-p`, streaming, session persistence, config, CI             |
-| M2 Writes and safety       | Write tools, permission modes + approval UI, checkpoints/restore, basic TUI, `todo_write`                                              |
-| M3 Multi-agent and context | `task` and four subagent types, compaction, `--resume`, repo map, slash commands, subagent transcripts                                 |
-| M4 Architecture hardening  | Prepared tool calls, one CLI Run recording interface, one Session reader, one workspace walker, interactive Session, Delegation runner |
-| M5 Productionization       | Fixture eval suite, 0.1 packaging/release, README/CONTRIBUTING/architecture docs, cross-platform hardening                             |
+| Milestone                  | Scope                                                                                                                                                     |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| M1 Read-only loop          | Scaffold, core loop, OpenAI-compatible + fake providers, read-only tools, `-p`, streaming, session persistence, config, CI                                |
+| M2 Writes and safety       | Write tools, permission modes + approval UI, checkpoints/restore, basic TUI, `todo_write`                                                                 |
+| M3 Multi-agent and context | `task` and four subagent types, compaction, `--resume`, repo map, slash commands, subagent transcripts                                                    |
+| M4 Architecture hardening  | Prepared tool calls, one CLI Run recording interface, one Session reader, one workspace walker, interactive Session, Delegation runner                    |
+| M5 Productionization       | Offline and live eval suites, self-contained CLI tarball and packed-artifact smoke, five-document set, Windows/Linux support matrix, 0.1.0 GitHub Release |
 
 M1 Definition of Done:
 
@@ -211,13 +238,47 @@ M1 Definition of Done:
    (covered by a test).
 5. Configuration validation errors are readable; `--help` and `--version` work.
 
+M5 Definition of Done:
+
+1. `master` passes verification on `ubuntu-latest` and `windows-latest`.
+2. The offline eval suite passes as its own CI job.
+3. The release tarball installs on both operating systems, `--version` and
+   `--help` work, and a headless `-p` run against the local mock provider
+   completes with exit code 0.
+4. README, `docs/architecture.md`, `docs/configuration.md`, `docs/cli.md`, and
+   `CONTRIBUTING.md` are complete; README carries no stale milestone status.
+5. The support matrix and the Windows capability boundary are documented.
+6. All four packages are versioned `0.1.0` and their CHANGELOGs are generated.
+7. Tag `v0.1.0` exists and its GitHub Release carries the tarball,
+   `SHA256SUMS`, and release notes from `docs/releases/0.1.0.md`.
+8. No M5 issue remains open; the M5 parent issue is closed.
+9. The live eval suite has been run manually at least once before release. If
+   it cannot run, the release notes say so.
+
 ## 11. Release
 
-- Not published publicly (user decision 2026-12-14). Changesets still version
-  internal builds; no npm publish.
+- Not published publicly (owner decision 2026-12-14); no npm publish and no
+  registry of any kind.
+- All four packages form one Changesets `fixed` group and share one version.
+  Existing changesets are `minor`, so `0.0.0` bumps to `0.1.0` in one version
+  PR (`chore: release 0.1.0`), together with generated CHANGELOGs.
+- The only release artifact is one self-contained CLI tarball. Internal
+  workspace packages are inlined at build time, prompts ship as files in the
+  CLI package, and internal dependencies leave the published runtime
+  dependency list.
+- Release notes live in `docs/releases/0.1.0.md` so they are reviewable in the
+  repository. The first line states that 0.1 is experimental.
+- A maintainer pushes tag `v0.1.0` manually after the version PR merges. A
+  tag-triggered workflow verifies the tag matches the package version, runs the
+  full verification, builds and packs the artifact, writes `SHA256SUMS`, and
+  creates a normal GitHub Release with the tarball, checksums, and notes.
+- Installation is documented from the downloaded artifact:
+  `npm i -g ./mini-agent-0.1.0.tgz`.
 
 ## 12. Deferred to v1.1 / v2
 
 MCP client (stdio then HTTP/SSE), hooks, `web_fetch`, Anthropic/Responses
 adapters, learned memory, skills/plugins, worktree isolation, web UI/IDE,
-OpenTelemetry tracing, vector retrieval, larger evaluation suites.
+OpenTelemetry tracing, vector retrieval, larger evaluation suites, macOS CI,
+coverage thresholds, SBOM/provenance/signing, registry publishing, and
+model-quality scoring in live evals.
