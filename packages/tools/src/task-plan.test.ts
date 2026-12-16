@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -6,8 +7,10 @@ import {
   createPermissionPolicy,
   DelegationRuntime,
   type GraphRecord,
+  ISOLATION_DISABLED_WARNING,
   type LLMProvider,
   type Message,
+  NON_GIT_OPT_IN_SOURCE,
   type ProviderEvent,
   type ProviderRequest,
   type RunExecutionContext,
@@ -16,6 +19,15 @@ import {
 import { FakeProvider } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { taskPlanTool } from "./task-plan.js";
+
+const gitAvailable = (() => {
+  try {
+    execFileSync("git", ["--version"], { stdio: "ignore", windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+})();
 
 let workspace: string;
 
@@ -100,6 +112,12 @@ const SUMMARIZE = {
   id: "summarize",
   type: "reviewer",
   prompt: "Summarize.",
+  dependsOn: ["scan"],
+};
+const CHANGE = {
+  id: "change",
+  type: "implementer",
+  prompt: "Change it.",
   dependsOn: ["scan"],
 };
 
@@ -411,7 +429,7 @@ describe("task_plan tool", () => {
     });
   });
 
-  it("rejects implementers with isolation_unavailable until isolation ships", async () => {
+  it("rejects implementers in a non-git workspace by default", async () => {
     const parent = new FakeProvider([
       {
         toolCalls: [
@@ -451,7 +469,7 @@ describe("task_plan tool", () => {
     expect(envelope.errors[0]).toMatchObject({
       code: "isolation_unavailable",
       details: {
-        reason: "worktree_isolation_unavailable",
+        reason: "non_git_workspace",
         nodeIds: ["change"],
       },
     });
@@ -467,6 +485,110 @@ describe("task_plan tool", () => {
         ? test.records[0].errors.map((error) => error.code)
         : [],
     ).toEqual(["isolation_unavailable"]);
+  });
+
+  it.skipIf(!gitAvailable)(
+    "rejects implementers in a git workspace before any node",
+    async () => {
+      execFileSync("git", ["init", "-q", workspace], { windowsHide: true });
+      const parent = new FakeProvider([
+        {
+          toolCalls: [
+            {
+              id: "call_plan",
+              name: "task_plan",
+              arguments: planArguments([{ ...CHANGE, dependsOn: [] }]),
+            },
+          ],
+        },
+        { text: "parent done" },
+      ]);
+      const subagent = new FakeProvider([]);
+      const test = harness(parent, subagent);
+
+      const result = await runAgent("delegate", options(test));
+      const envelope = JSON.parse(
+        toolResultFor(result.messages, "call_plan")?.content ?? "{}",
+      ) as {
+        status: string;
+        errors: Array<{ code: string; details: { reason: string } }>;
+      };
+
+      expect(envelope.status).toBe("rejected");
+      expect(envelope.errors[0]).toMatchObject({
+        code: "isolation_unavailable",
+        details: { reason: "worktree_isolation_unavailable" },
+      });
+      expect(subagent.requests).toHaveLength(0);
+    },
+  );
+
+  it("runs implementers serially with the configured non-git opt-in", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_plan",
+            name: "task_plan",
+            arguments: planArguments([SCAN, CHANGE]),
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([
+      submitTurn("scanned"),
+      submitTurn("changed"),
+    ]);
+    const test = harness(parent, subagent);
+
+    const result = await runAgent(
+      "delegate",
+      options(test, {
+        delegationPolicy: { nonGitImplementers: "serial-unisolated" },
+      }),
+    );
+    const graph = JSON.parse(
+      toolResultFor(result.messages, "call_plan")?.content ?? "{}",
+    ) as {
+      planId: string;
+      status: string;
+      nodes: Array<{ id: string; status: string; apply: { status: string } }>;
+      warnings?: string[];
+    };
+
+    expect(graph.status).toBe("completed");
+    expect(graph.nodes.map((node) => node.id)).toEqual(["scan", "change"]);
+    expect(graph.nodes[1]).toMatchObject({
+      status: "completed",
+      apply: { status: "not_applicable" },
+    });
+    expect(graph.warnings).toEqual([
+      `${ISOLATION_DISABLED_WARNING} (config: ${NON_GIT_OPT_IN_SOURCE}=serial-unisolated)`,
+    ]);
+
+    // The implementer child gets its writable tool set, never orchestration.
+    expect(subagent.requests).toHaveLength(2);
+    const implementerTools = subagent.requests[1]?.tools.map(
+      (tool) => tool.name,
+    );
+    expect(implementerTools).toContain("write_file");
+    expect(implementerTools).not.toContain("task_plan");
+
+    expect(test.records[0]).toMatchObject({
+      type: "plan_started",
+      isolationMode: "serial-unisolated",
+      isolationSource: NON_GIT_OPT_IN_SOURCE,
+      warnings: [
+        `${ISOLATION_DISABLED_WARNING} (config: ${NON_GIT_OPT_IN_SOURCE}=serial-unisolated)`,
+      ],
+    });
+    expect(
+      test.records.find(
+        (record) =>
+          record.type === "node_started" && record.nodeId === "change",
+      ),
+    ).toMatchObject({ subagentType: "implementer", kind: "implementer" });
   });
 
   it("rejects a second simultaneous graph without queueing it", async () => {

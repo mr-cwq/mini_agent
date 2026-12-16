@@ -149,6 +149,7 @@ function run(
     executor,
     signal: new AbortController().signal,
     permissionMode: "ask",
+    isolationMode: "none",
     clock: new StepClock(),
     ...overrides,
   });

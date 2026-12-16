@@ -148,6 +148,10 @@ class CliRunSession implements RunSession {
           model: this.runtime.profile.model,
           permissions: this.runtime.permissions,
           workspaceRoot: this.runtime.cwd,
+          delegationPolicy: {
+            nonGitImplementers:
+              this.runtime.config.delegation.nonGitImplementers,
+          },
           ...(this.runtime.subagentProvider
             ? {
                 subagentProvider: this.runtime.subagentProvider,

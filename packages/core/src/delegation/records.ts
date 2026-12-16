@@ -6,6 +6,9 @@ import type { GraphCounts, RejectionIssue } from "./protocol.js";
 /** Bounds the record schema only; independent of the protocol version. */
 export const RECORD_VERSION = 1;
 
+/** The isolation a graph ran under. Worktrees arrive in a later stage. */
+export type IsolationMode = "none" | "serial-unisolated";
+
 /** Graph statuses a live finalizer may record. */
 export type LiveGraphStatus = "completed" | "partial" | "failed" | "cancelled";
 
@@ -35,13 +38,18 @@ export interface PlanStartedNode {
 export type PlanRejectionStage = "validation" | "preflight";
 
 // Stage 1 records carry only what the engine can know. Fields owned by later
-// stages (budgets, isolationMode, resumed, node budget details) are added with
+// stages (budgets, resume attempts, worktree and apply facts) are added with
 // their stage; the Stage 1 design lists those stages as non-goals.
 export type GraphRecordBody =
   | {
       type: "plan_started";
       protocolVersion: 1;
       permissionMode: PermissionMode;
+      isolationMode: IsolationMode;
+      /** Config that selected a non-default isolation mode. */
+      isolationSource?: string;
+      /** Warnings the graph starts with, such as disabled implementer isolation. */
+      warnings?: string[];
       nodes: PlanStartedNode[];
     }
   | {

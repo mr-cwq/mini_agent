@@ -2,6 +2,7 @@ import type { ApprovalResolution, Approver } from "./approval.js";
 import type { ApprovalRuleStore } from "./approval-rules.js";
 import type { CheckpointOutcome } from "./checkpoint.js";
 import type { Compaction } from "./compaction.js";
+import type { DelegationConfig } from "./config.js";
 import type { DelegationRuntime } from "./delegation/runtime.js";
 import type { AgentEvent } from "./events.js";
 import type { PermissionPolicy } from "./permissions.js";
@@ -39,6 +40,8 @@ export interface RunExecutionContext {
   retryBaseDelayMs?: number;
   temperature?: number;
   maxOutputTokens?: number;
+  /** Delegation policy resolved from configuration. */
+  delegationPolicy?: DelegationConfig;
 }
 
 /**

@@ -178,6 +178,75 @@ describe("loadConfig", () => {
     ).rejects.toThrow(ConfigError);
   });
 
+  it("defaults and layers the non-git implementer policy", async () => {
+    const globalPath = path.join(root, "global.json");
+    const missing = path.join(root, "missing.json");
+
+    const defaults = await loadConfig({
+      cwd: root,
+      env: {},
+      globalConfigPath: missing,
+      projectConfigPath: missing,
+    });
+    expect(defaults.config.delegation).toEqual({
+      nonGitImplementers: "reject",
+    });
+
+    await writeFile(
+      globalPath,
+      JSON.stringify({
+        delegation: { nonGitImplementers: "serial-unisolated" },
+      }),
+    );
+    const fromFile = await loadConfig({
+      cwd: root,
+      env: { MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS: "reject" },
+      globalConfigPath: globalPath,
+      projectConfigPath: missing,
+    });
+    expect(fromFile.config.delegation).toEqual({
+      nonGitImplementers: "reject",
+    });
+
+    const fromEnvironment = await loadConfig({
+      cwd: root,
+      env: {
+        MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS: "serial-unisolated",
+      },
+      globalConfigPath: missing,
+      projectConfigPath: missing,
+    });
+    expect(fromEnvironment.config.delegation).toEqual({
+      nonGitImplementers: "serial-unisolated",
+    });
+  });
+
+  it("rejects an unknown non-git implementer policy", async () => {
+    const projectPath = path.join(root, "project.json");
+    await writeFile(
+      projectPath,
+      JSON.stringify({ delegation: { nonGitImplementers: "unisolated" } }),
+    );
+
+    await expect(
+      loadConfig({
+        cwd: root,
+        env: {},
+        globalConfigPath: path.join(root, "missing.json"),
+        projectConfigPath: projectPath,
+      }),
+    ).rejects.toThrow(ConfigError);
+
+    await expect(
+      loadConfig({
+        cwd: root,
+        env: { MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS: "always" },
+        globalConfigPath: path.join(root, "missing.json"),
+        projectConfigPath: path.join(root, "missing.json"),
+      }),
+    ).rejects.toThrow(ConfigError);
+  });
+
   it("rejects invalid context windows and compaction settings", async () => {
     const projectPath = path.join(root, "project.json");
     await writeFile(
@@ -271,6 +340,7 @@ describe("resolveCompactionProfile", () => {
       permissions: "plan" as const,
       compaction: { threshold: 0.8, keepMessages: 6 },
       subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
+      delegation: { nonGitImplementers: "reject" as const },
     };
   }
 
@@ -322,6 +392,7 @@ describe("resolveSubagentProfile", () => {
       permissions: "plan" as const,
       compaction: { threshold: 0.8, keepMessages: 6 },
       subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
+      delegation: { nonGitImplementers: "reject" as const },
     };
   }
 

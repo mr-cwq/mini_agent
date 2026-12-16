@@ -9,6 +9,18 @@ export class PathOutsideWorkspaceError extends Error {
 }
 
 /**
+ * Compares two paths the way the platform does: exact on POSIX and
+ * case-insensitive on Windows, where a drive letter and casing may differ.
+ */
+export function sameFilesystemPath(left: string, right: string): boolean {
+  const resolvedLeft = path.resolve(left);
+  const resolvedRight = path.resolve(right);
+  return process.platform === "win32"
+    ? resolvedLeft.toLowerCase() === resolvedRight.toLowerCase()
+    : resolvedLeft === resolvedRight;
+}
+
+/**
  * Resolve a user-supplied path and guarantee it stays inside the workspace,
  * including through symlinks. Non-existent paths are allowed as long as their
  * nearest existing ancestor is inside the workspace.

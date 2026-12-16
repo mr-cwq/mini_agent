@@ -258,6 +258,7 @@ async function executeCase(generated: GeneratedCase): Promise<CaseRun> {
     executor,
     signal: new AbortController().signal,
     permissionMode: "ask",
+    isolationMode: "none",
     clock: new StepClock(),
   });
 

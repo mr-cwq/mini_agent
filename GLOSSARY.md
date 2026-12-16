@@ -304,6 +304,12 @@ A delegation that may change source content. It waits for active read-only
 delegations and blocks new ones until it finishes.
 _Avoid_: writer lock, mutex
 
+**Isolation mode**:
+The execution arrangement for implementer nodes: no isolation for read-only
+plans, serial unisolated execution in a non-git workspace that explicitly opts
+in, and worktree isolation in later stages.
+_Avoid_: sandbox (isolation is not containment)
+
 **Graph lease**:
 The one Delegation graph a Run may own at a time. A second plan is refused
 while the lease is held; it is never queued behind the active graph.

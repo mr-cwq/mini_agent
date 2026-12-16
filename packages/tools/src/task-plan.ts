@@ -1,11 +1,12 @@
 import {
   createAcceptedPlan,
   createPlanId,
+  DEFAULT_NON_GIT_IMPLEMENTERS,
   type DelegationContext,
   type NodeExecutor,
   type PlanRejectionStage,
   planShapeSchema,
-  preflightImplementers,
+  preflightPlan,
   projectRejection,
   type ReadOnlyTool,
   type RejectionEnvelope,
@@ -26,7 +27,7 @@ import { runDelegationExecution } from "./delegation.js";
 export const taskPlanTool: ReadOnlyTool = {
   name: "task_plan",
   description:
-    "Run a plan of up to 8 read-only subagent nodes in dependency order. Each node has a kebab-case id, a type (explore, reviewer, or planner), a prompt, and dependsOn ids; a node starts only after its dependencies complete. Results follow plan order and include every node's status, usage, timings, transcript path, and bounded result. Implementer nodes are unavailable in this version. Returns a Graph result; an invalid plan returns a rejection.",
+    "Run a plan of up to 8 subagent nodes in dependency order. Each node has a kebab-case id, a type (explore, reviewer, planner, or implementer), a prompt, and dependsOn ids; a node starts only after its dependencies complete. Results follow plan order and include every node's status, usage, timings, transcript path, and bounded result. Implementer nodes require worktree isolation and are rejected unless the workspace explicitly opts into serial, unisolated execution. Returns a Graph result; an invalid plan returns a rejection.",
   schema: planShapeSchema,
   readOnly: true,
   async execute(args, context) {
@@ -79,13 +80,19 @@ export const taskPlanTool: ReadOnlyTool = {
         );
       }
 
-      const preflight = preflightImplementers(plan.nodes);
-      if (preflight.length > 0) {
+      const preflight = await preflightPlan({
+        nodes: plan.nodes,
+        workspaceRoot: context.workspaceRoot,
+        policy:
+          delegation.execution.delegationPolicy?.nonGitImplementers ??
+          DEFAULT_NON_GIT_IMPLEMENTERS,
+      });
+      if (!preflight.ok) {
         return await rejectAndRecord(
           delegation,
           planId,
           "preflight",
-          preflight,
+          preflight.issues,
         );
       }
 
@@ -103,6 +110,13 @@ export const taskPlanTool: ReadOnlyTool = {
         executor: createNodeExecutor(delegation, context.toolCallId),
         signal: context.signal,
         permissionMode,
+        isolationMode: preflight.isolationMode,
+        ...(preflight.isolationSource !== undefined
+          ? { isolationSource: preflight.isolationSource }
+          : {}),
+        ...(preflight.warnings.length > 0
+          ? { warnings: preflight.warnings }
+          : {}),
         ...(context.sessionId !== undefined
           ? { sessionId: context.sessionId }
           : {}),

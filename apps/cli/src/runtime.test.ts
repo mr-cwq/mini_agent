@@ -32,6 +32,7 @@ const config: MiniAgentConfig = {
   permissions: "ask",
   compaction: { threshold: 0.8, keepMessages: 6 },
   subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
+  delegation: { nonGitImplementers: "reject" },
 };
 
 const profile: ModelProfile = {
@@ -659,6 +660,51 @@ describe("createRunSession", () => {
     );
     expect(graphFinishedIndex).toBeGreaterThanOrEqual(0);
     expect(graphFinishedIndex).toBeLessThan(records.length - 1);
+  });
+
+  it("passes the configured non-git implementer policy to a plan", async () => {
+    const store = await createStore();
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_plan",
+            name: "task_plan",
+            arguments: planArguments([
+              {
+                id: "change",
+                type: "implementer",
+                prompt: "Change it.",
+                dependsOn: [],
+              },
+            ]),
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([submitTurn("changed")]);
+    const runtime = await createRuntime(
+      new RoutedProvider(parent, subagent),
+      store,
+      { ...config, delegation: { nonGitImplementers: "serial-unisolated" } },
+    );
+
+    const result = await runOnce(runtime, "delegate");
+    const graph = JSON.parse(
+      toolResultFor(result, "call_plan")?.content ?? "{}",
+    ) as { status: string; warnings?: string[] };
+
+    expect(graph.status).toBe("completed");
+    expect(graph.warnings?.[0]).toContain("non-git workspace opt-in");
+
+    const records = await readRecords(store.path);
+    expect(
+      records.find((record) => record.type === "plan_started"),
+    ).toMatchObject({
+      isolationMode: "serial-unisolated",
+      isolationSource: "delegation.nonGitImplementers",
+    });
   });
 
   it("writes no delegation records without a session store", async () => {
