@@ -81,9 +81,7 @@ async function main(): Promise<number> {
   const results = await runScenarios(registry, {
     live: args.live,
     update: args.update,
-    ...(args.scenarioName
-      ? { scenarioName: args.scenarioName }
-      : {}),
+    ...(args.scenarioName ? { scenarioName: args.scenarioName } : {}),
     log: (line) => console.log(line),
   });
 
