@@ -54,6 +54,9 @@ validation produces a readable error that names the offending path.
   "subagents": {
     "maxTokens": 100000,
     "timeoutMs": 600000
+  },
+  "delegation": {
+    "nonGitImplementers": "reject"
   }
 }
 ```
@@ -92,32 +95,45 @@ A reviewer is a subagent **type**, not a model role.
 
 ### Other keys
 
-| Key                       | Default  | Meaning                                                  |
-| ------------------------- | -------- | -------------------------------------------------------- |
-| `maxSteps`                | `50`     | Maximum model steps in one Run.                          |
-| `permissions`             | `plan`   | `plan`, `ask`, or `auto`.                                |
-| `compaction.threshold`    | `0.8`    | Fraction of the context window that triggers compaction. |
-| `compaction.keepMessages` | `6`      | Recent messages kept after compaction.                   |
-| `subagents.maxTokens`     | `100000` | Token budget for one subagent.                           |
-| `subagents.timeoutMs`     | `600000` | Time budget for one subagent, in milliseconds.           |
+| Key                             | Default  | Meaning                                                  |
+| ------------------------------- | -------- | -------------------------------------------------------- |
+| `maxSteps`                      | `50`     | Maximum model steps in one Run.                          |
+| `permissions`                   | `plan`   | `plan`, `ask`, or `auto`.                                |
+| `compaction.threshold`          | `0.8`    | Fraction of the context window that triggers compaction. |
+| `compaction.keepMessages`       | `6`      | Recent messages kept after compaction.                   |
+| `subagents.maxTokens`           | `100000` | Token budget for one subagent.                           |
+| `subagents.timeoutMs`           | `600000` | Time budget for one subagent, in milliseconds.           |
+| `delegation.nonGitImplementers` | `reject` | `reject` or `serial-unisolated` in a non-git workspace.  |
 
 ## Environment variables
 
-| Variable                         | Effect                                                  |
-| -------------------------------- | ------------------------------------------------------- |
-| `MINI_AGENT_PERMISSION_MODE`     | Overrides `permissions`.                                |
-| `MINI_AGENT_MAX_STEPS`           | Overrides `maxSteps`.                                   |
-| `MINI_AGENT_SUBAGENT_MAX_TOKENS` | Overrides `subagents.maxTokens`.                        |
-| `MINI_AGENT_SUBAGENT_TIMEOUT_MS` | Overrides `subagents.timeoutMs`.                        |
-| `MINI_AGENT_BASE_URL`            | Sets `models.main.baseURL`.                             |
-| `MINI_AGENT_MODEL`               | Sets `models.main.model`.                               |
-| `MINI_AGENT_API_KEY_ENV`         | Sets `models.main.apiKeyEnv`.                           |
-| `<apiKeyEnv>`                    | The API key read by the selected profile.               |
-| `BASH`                           | Overrides the `bash` executable used by the shell tool. |
+| Variable                                     | Effect                                                  |
+| -------------------------------------------- | ------------------------------------------------------- |
+| `MINI_AGENT_PERMISSION_MODE`                 | Overrides `permissions`.                                |
+| `MINI_AGENT_MAX_STEPS`                       | Overrides `maxSteps`.                                   |
+| `MINI_AGENT_SUBAGENT_MAX_TOKENS`             | Overrides `subagents.maxTokens`.                        |
+| `MINI_AGENT_SUBAGENT_TIMEOUT_MS`             | Overrides `subagents.timeoutMs`.                        |
+| `MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS` | Overrides `delegation.nonGitImplementers`.              |
+| `MINI_AGENT_BASE_URL`                        | Sets `models.main.baseURL`.                             |
+| `MINI_AGENT_MODEL`                           | Sets `models.main.model`.                               |
+| `MINI_AGENT_API_KEY_ENV`                     | Sets `models.main.apiKeyEnv`.                           |
+| `<apiKeyEnv>`                                | The API key read by the selected profile.               |
+| `BASH`                                       | Overrides the `bash` executable used by the shell tool. |
 
 `MINI_AGENT_BASE_URL`, `MINI_AGENT_MODEL`, and `MINI_AGENT_API_KEY_ENV` create or
 update the `main` profile. That makes a configuration file optional when those
 three variables are set.
+
+## Delegation
+
+`delegation.nonGitImplementers` decides whether `task_plan` may run implementer
+nodes in a non-git workspace. The default, `reject`, refuses the whole plan with
+`isolation_unavailable`; `serial-unisolated` runs implementers serially and
+directly in the workspace, reports apply `not_applicable`, and adds the
+isolation warning to the Graph result. A git workspace always rejects
+implementers until worktree isolation ships, including when the workspace is a
+repository subdirectory or the repository probe fails. The policy is
+config-only: plans, prompts, and model input cannot enable it.
 
 ## CLI overrides
 
@@ -162,15 +178,16 @@ rules file is ignored with a warning rather than failing the run.
 
 All generated state lives under `.mini-agent/` in the workspace:
 
-| Path                                            | Contents                     |
-| ----------------------------------------------- | ---------------------------- |
-| `sessions/<timestamp>-<id>.jsonl`               | Session records              |
-| `checkpoints/<checkpoint-id>/`                  | File snapshots and manifests |
-| `permissions.json`                              | Workspace approval rules     |
-| `run.lock`                                      | Marker for an active Run     |
-| `subagents/<session-id>/<tool-call-id>.jsonl`   | Per-delegation transcripts   |
-| `tool-output/<session-id>/<tool-call-id>.*.log` | Full shell output            |
-| `repo-map.json`                                 | Cached repo map              |
+| Path                                                           | Contents                     |
+| -------------------------------------------------------------- | ---------------------------- |
+| `sessions/<timestamp>-<id>.jsonl`                              | Session records              |
+| `checkpoints/<checkpoint-id>/`                                 | File snapshots and manifests |
+| `permissions.json`                                             | Workspace approval rules     |
+| `run.lock`                                                     | Marker for an active Run     |
+| `subagents/<session-id>/<tool-call-id>.jsonl`                  | Per-delegation transcripts   |
+| `subagents/<session-id>/<plan-id>/<node-id>/attempt-<n>.jsonl` | Graph node transcripts       |
+| `tool-output/<session-id>/<tool-call-id>.*.log`                | Full shell output            |
+| `repo-map.json`                                                | Cached repo map              |
 
 These files are agent state, not source content. They are excluded from
 checkpoint snapshots and the repo map.

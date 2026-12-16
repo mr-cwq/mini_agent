@@ -47,6 +47,33 @@ When `-p` runs in a TTY, approval prompts appear on stderr:
 [o] once  [s] session  [w] workspace  [d] deny (default: deny):
 ```
 
+## Delegation plans
+
+The orchestrator can call `task_plan` with up to eight subagent nodes. Each node
+has a kebab-case id, a type, a prompt, and `dependsOn` ids; a node starts only
+after its dependencies complete. The Graph result follows plan order and reports
+every node's status, usage, timings, transcript path, error, and bounded result,
+with a deterministic summary. Accepted plans return `isError: false` even when
+the graph is `partial` or `failed`; a rejection or malformed arguments are tool
+errors.
+
+Plan and node records (`plan_started`, `plan_rejected`, `node_started`,
+`node_finished`, `graph_finished`) are appended to the session JSONL. Node
+transcripts live under
+`.mini-agent/subagents/<session-id>/<plan-id>/<node-id>/attempt-<n>.jsonl`.
+
+A plan with implementer nodes requires worktree isolation, which this release
+does not provide. A git workspace rejects the whole plan, so no read-only node
+starts; a non-git workspace rejects it by default, and may opt into serial,
+unisolated execution with
+`delegation.nonGitImplementers: "serial-unisolated"` or
+`MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS`. See
+[configuration.md](configuration.md).
+
+Stage 1 limits: one graph per Run, sequential node execution, no graph budgets,
+no resume, and no worktree creation or apply. The plan cannot be amended or
+cancelled through the tool; cancelling the Run cancels the graph.
+
 ## Output formats
 
 ### `text`

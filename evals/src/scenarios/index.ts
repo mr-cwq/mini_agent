@@ -4,6 +4,7 @@ import { autoModeCheckpointScenario } from "./auto-mode-checkpoint.ts";
 import { cancellationScenario } from "./cancellation.ts";
 import { compactionAndResumeScenario } from "./compaction-and-resume.ts";
 import { configPrecedenceScenario } from "./config-precedence.ts";
+import { delegationGraphScenario } from "./delegation-graph.ts";
 import { delegationLimitsScenario } from "./delegation-limits.ts";
 import { editAndShellVerificationScenario } from "./edit-and-shell-verification.ts";
 import { liveEditScenario } from "./live-edit.ts";
@@ -31,6 +32,7 @@ export function createRegistry(): ScenarioRegistry {
     .register(compactionAndResumeScenario)
     .register(resumeMismatchScenario)
     .register(delegationLimitsScenario)
+    .register(delegationGraphScenario)
     .register(sessionToleranceScenario)
     .register(configPrecedenceScenario)
     .register(liveExplainScenario)

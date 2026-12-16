@@ -364,6 +364,19 @@ describe("SessionStore.load", () => {
     expect(loaded.warnings.join("\n")).toMatch(/malformed/i);
   });
 
+  it("loads an old session without delegation records and without warnings", async () => {
+    const filePath = await writeSession("old-session.jsonl", [
+      sessionStart("old-id"),
+      { type: "message", message: textMessage("user", "old prompt") },
+      { type: "session_end", endedAt: "2026-12-14T00:00:01.000Z" },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath);
+
+    expect(loaded.warnings).toEqual([]);
+    expect(loaded.messages).toEqual([textMessage("user", "old prompt")]);
+  });
+
   it("refuses a workspace mismatch and allows force to override it", async () => {
     const store = await createStore();
     await store.recordMessage(textMessage("user", "hello"));
