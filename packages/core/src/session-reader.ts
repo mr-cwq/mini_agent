@@ -165,7 +165,9 @@ export async function readSessionFile(
         break;
       }
       default: {
-        // Unknown record types are forward-compatible and ignored.
+        // Unknown record types are forward-compatible and ignored. Delegation
+        // records are additive audit facts: Stage 1 writes them but reconstructs
+        // no graph state, so they never touch messages or usage.
         break;
       }
     }

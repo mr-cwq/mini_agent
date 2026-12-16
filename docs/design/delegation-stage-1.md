@@ -146,9 +146,12 @@ closed with `GraphResultError` instead of emitting a misleading pointer.
 Stage 1 writes `plan_started`, `plan_rejected`, `node_started`, `node_finished`, and
 `graph_finished` through one recorder that assigns `graphSeq` in append order. No apply
 records. The engine writes through the Run's record sink; durable session wiring,
-`plan_rejected`, and the flush are #74. A record write is best-effort: a failure adds a result warning and leaves a
-sequence gap, but does not abort the graph; Stage 3 replaces this with fail-closed
-durability. `plan_rejected` is the only record for that plan. Records are appended through
+`plan_rejected`, and the flush are #74. A record write is best-effort: a failure adds a
+Graph result warning and leaves a sequence gap, but does not abort the graph; a failed
+`plan_rejected` append has no warning channel. Stage 3 replaces this with fail-closed
+durability. `plan_rejected` is the only record for that plan. Blocked and cancelled
+`node_finished` records carry the state machine's reason vocabulary, and a cancelled
+`graph_finished` carries `graph_cancelled`. Records are appended through
 the existing session write queue; a session-less run writes none. Graph transcripts are
 keyed by `(planId, nodeId, attempt)` under
 `.mini-agent/subagents/<sessionId>/<planId>/<nodeId>/attempt-<n>.jsonl`; `task` keeps its

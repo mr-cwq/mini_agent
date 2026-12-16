@@ -129,6 +129,57 @@ function textMessage(role: "user" | "assistant", text: string) {
   return { role, parts: [{ type: "text" as const, text }] };
 }
 
+function planArguments(nodes: unknown[]) {
+  return { protocolVersion: 1, nodes };
+}
+
+function submitTurn(summary: string) {
+  return {
+    toolCalls: [
+      {
+        id: `call_submit_${summary}`,
+        name: "submit_result",
+        arguments: { summary, findings: [`${summary} finding`] },
+      },
+    ],
+  };
+}
+
+const SCAN = {
+  id: "scan",
+  type: "explore",
+  prompt: "Scan.",
+  dependsOn: [],
+};
+
+/** Discovers a tool result part by the call that produced it. */
+function toolResultFor(
+  result: AgentRunResult,
+  toolCallId: string,
+): { content: string; isError: boolean } | undefined {
+  for (const message of result.messages) {
+    for (const part of message.parts) {
+      if (part.type === "tool_result" && part.toolCallId === toolCallId) {
+        return part;
+      }
+    }
+  }
+  return undefined;
+}
+
+function delegationRecords(
+  records: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  const types = new Set([
+    "plan_started",
+    "plan_rejected",
+    "node_started",
+    "node_finished",
+    "graph_finished",
+  ]);
+  return records.filter((record) => types.has(String(record.type)));
+}
+
 /** Runs one prompt through the Run interface and settles its recordings. */
 async function runOnce(
   runtime: Runtime,
@@ -552,6 +603,128 @@ describe("createRunSession", () => {
     release();
     const result = await pending;
     expect(result.reason).toBe("completed");
+  });
+
+  it("records the graph lifecycle in the session before the run ends", async () => {
+    const store = await createStore();
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_plan",
+            name: "task_plan",
+            arguments: planArguments([SCAN]),
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([submitTurn("scanned")]);
+    const runtime = await createRuntime(
+      new RoutedProvider(parent, subagent),
+      store,
+    );
+
+    const result = await runOnce(runtime, "delegate");
+    expect(result.reason).toBe("completed");
+
+    const records = await readRecords(store.path);
+    const delegation = delegationRecords(records);
+    expect(delegation.map((record) => record.type)).toEqual([
+      "plan_started",
+      "node_started",
+      "node_finished",
+      "graph_finished",
+    ]);
+    expect(delegation.map((record) => record.graphSeq)).toEqual([1, 2, 3, 4]);
+
+    const planId = delegation[0]?.planId;
+    expect(planId).toMatch(/^plan_[0-9A-HJKMNP-TV-Z]{26}$/);
+    for (const record of delegation) {
+      expect(record).toMatchObject({
+        recordVersion: 1,
+        planId,
+        graphAttempt: 1,
+      });
+      expect(Number.isNaN(Date.parse(String(record.at)))).toBe(false);
+    }
+
+    // The record sink is wired to the session queue and flushed with the run.
+    expect(records.at(-1)).toMatchObject({
+      type: "run_end",
+      reason: "completed",
+    });
+    const graphFinishedIndex = records.findIndex(
+      (record) => record.type === "graph_finished",
+    );
+    expect(graphFinishedIndex).toBeGreaterThanOrEqual(0);
+    expect(graphFinishedIndex).toBeLessThan(records.length - 1);
+  });
+
+  it("writes no delegation records without a session store", async () => {
+    const spy = vi.spyOn(SessionStore.prototype, "recordDelegation");
+    try {
+      const parent = new FakeProvider([
+        {
+          toolCalls: [
+            {
+              id: "call_plan",
+              name: "task_plan",
+              arguments: planArguments([SCAN]),
+            },
+          ],
+        },
+        { text: "parent done" },
+      ]);
+      const subagent = new FakeProvider([submitTurn("scanned")]);
+      const runtime = await createRuntime(new RoutedProvider(parent, subagent));
+
+      const result = await runOnce(runtime, "delegate");
+
+      expect(result.reason).toBe("completed");
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("surfaces a failed delegation append as a warning and still completes", async () => {
+    const store = await createStore();
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_plan",
+            name: "task_plan",
+            arguments: planArguments([SCAN]),
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([submitTurn("scanned")]);
+    const runtime = await createRuntime(
+      new RoutedProvider(parent, subagent),
+      store,
+    );
+    const failing = vi
+      .spyOn(store, "recordDelegation")
+      .mockRejectedValue(new Error("disk full"));
+
+    const result = await runOnce(runtime, "delegate");
+
+    expect(result.reason).toBe("completed");
+    expect(failing).toHaveBeenCalledTimes(4);
+
+    const toolResult = toolResultFor(result, "call_plan");
+    const graph = JSON.parse(toolResult?.content ?? "{}") as {
+      status: string;
+      warnings?: string[];
+    };
+    expect(graph.status).toBe("completed");
+    expect(graph.warnings?.some((warning) => warning.includes("record"))).toBe(
+      true,
+    );
   });
 });
 

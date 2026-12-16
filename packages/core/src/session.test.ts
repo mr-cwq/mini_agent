@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { GraphRecord } from "./delegation/records.js";
 import { listRecentSessions, SessionStore } from "./session.js";
 import type { Message } from "./types.js";
 
@@ -191,6 +192,41 @@ describe("SessionStore", () => {
       "usage",
       "run_end",
     ]);
+  });
+
+  it("appends a delegation record through the existing write queue", async () => {
+    const store = await createStore();
+    const record: GraphRecord = {
+      type: "node_finished",
+      recordVersion: 1,
+      planId: "plan_0123456789ABCDEFGHJKMNPQRS",
+      graphAttempt: 1,
+      graphSeq: 3,
+      at: "2026-12-16T00:00:00.000Z",
+      nodeId: "scan",
+      attempt: 1,
+      status: "completed",
+      usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
+      startedAt: "2026-12-16T00:00:00.000Z",
+      finishedAt: "2026-12-16T00:00:01.000Z",
+      durationMs: 1_000,
+    };
+
+    // Neither write is awaited before the other is queued: the shared queue
+    // alone must preserve call order.
+    const writes = [
+      store.recordDelegation(record),
+      store.recordMessage(textMessage("user", "after the node")),
+    ];
+    await Promise.all(writes);
+
+    const records = await readRecords(store.path);
+    expect(records.map((entry) => entry.type)).toEqual([
+      "session_start",
+      "node_finished",
+      "message",
+    ]);
+    expect(records[1]).toEqual(record);
   });
 
   it("records a compaction event for later reconstruction", async () => {
@@ -663,6 +699,181 @@ describe("SessionStore.load", () => {
     ]);
     expect(loaded.compactionSummary).toBeUndefined();
     expect(loaded.warnings.join("\n")).toMatch(/compaction/i);
+  });
+
+  it("ignores every known delegation record type without warnings or reconstruction", async () => {
+    const planId = "plan_0123456789ABCDEFGHJKMNPQRS";
+    const envelope = (graphSeq: number) => ({
+      recordVersion: 1,
+      planId,
+      graphAttempt: 1,
+      graphSeq,
+      at: "2026-12-16T00:00:00.000Z",
+    });
+    const delegationRecords = [
+      {
+        type: "plan_started",
+        ...envelope(1),
+        protocolVersion: 1,
+        permissionMode: "ask",
+        nodes: [
+          { id: "scan", type: "explore", dependsOn: [], prompt: "Scan." },
+        ],
+      },
+      {
+        type: "plan_rejected",
+        ...envelope(1),
+        stage: "validation",
+        errors: [
+          { code: "plan_empty", message: "A plan must contain a node." },
+        ],
+      },
+      {
+        type: "node_started",
+        ...envelope(2),
+        nodeId: "scan",
+        attempt: 1,
+        subagentType: "explore",
+        kind: "read-only",
+        startedAt: "2026-12-16T00:00:01.000Z",
+      },
+      {
+        type: "node_finished",
+        ...envelope(3),
+        nodeId: "scan",
+        attempt: 1,
+        status: "completed",
+        usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
+        startedAt: "2026-12-16T00:00:01.000Z",
+        finishedAt: "2026-12-16T00:00:02.000Z",
+        durationMs: 1_000,
+      },
+      {
+        type: "apply_started",
+        ...envelope(4),
+        nodeId: "scan",
+        attempt: 1,
+        applyAttempt: 1,
+        applyId: "apply_1",
+        applySequence: 1,
+        patchRef: "patch_1",
+        preFingerprint: "tree_a",
+      },
+      {
+        type: "apply_prepared",
+        ...envelope(5),
+        nodeId: "scan",
+        attempt: 1,
+        applyAttempt: 1,
+        preTree: "tree_a",
+        preFingerprint: "tree_a",
+        mergedTree: "tree_b",
+        postFingerprint: "tree_b",
+        patchHash: "hash_1",
+        filesChanged: 1,
+      },
+      {
+        type: "apply_finished",
+        ...envelope(6),
+        nodeId: "scan",
+        attempt: 1,
+        applyAttempt: 1,
+        status: "applied",
+        preTree: "tree_a",
+        postTree: "tree_b",
+        preFingerprint: "tree_a",
+        postFingerprint: "tree_b",
+        filesChanged: 1,
+        patchRef: "patch_1",
+        startedAt: "2026-12-16T00:00:02.000Z",
+        finishedAt: "2026-12-16T00:00:03.000Z",
+        durationMs: 1_000,
+      },
+      {
+        type: "graph_finished",
+        ...envelope(7),
+        status: "completed",
+        counts: { total: 1 },
+        usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
+        startedAt: "2026-12-16T00:00:00.000Z",
+        finishedAt: "2026-12-16T00:00:03.000Z",
+        durationMs: 3_000,
+        summary: `Plan ${planId}: completed.`,
+      },
+      {
+        type: "graph_resumed",
+        ...envelope(8),
+        priorGraphAttempt: 1,
+        resumeAction: "continue",
+      },
+      {
+        type: "cancel_requested",
+        ...envelope(9),
+        source: "user",
+      },
+      {
+        type: "apply_recovered",
+        ...envelope(10),
+        nodeId: "scan",
+        attempt: 1,
+        applyAttempt: 1,
+        status: "applied",
+        reason: "already_applied",
+      },
+      {
+        type: "apply_rollback_finished",
+        ...envelope(11),
+        nodeId: "scan",
+        applyId: "apply_1",
+        rollbackId: "rollback_1",
+        status: "rolled_back",
+        applySequenceRange: [1, 1],
+        startedAt: "2026-12-16T00:00:04.000Z",
+        finishedAt: "2026-12-16T00:00:05.000Z",
+        reason: "user requested",
+      },
+      {
+        type: "graph_interrupted",
+        ...envelope(12),
+        reason: "process_exit",
+        detectedAt: "2026-12-16T00:00:06.000Z",
+        counts: { total: 1 },
+        resumable: true,
+        resumeAction: "continue",
+      },
+    ];
+
+    const filePath = await writeSession("delegation.jsonl", [
+      sessionStart("delegation-id"),
+      { type: "message", message: textMessage("user", "before") },
+      ...delegationRecords,
+      {
+        type: "usage",
+        usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 },
+      },
+      { type: "message", message: textMessage("assistant", "after") },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath);
+
+    expect(loaded.messages).toEqual([
+      textMessage("user", "before"),
+      textMessage("assistant", "after"),
+    ]);
+    expect(loaded.usage).toEqual({
+      inputTokens: 4,
+      outputTokens: 2,
+      totalTokens: 6,
+    });
+    expect(loaded.compactionSummary).toBeUndefined();
+    expect(loaded.warnings).toEqual([]);
+
+    const [listed] = await listRecentSessions(sessions, 10);
+    expect(listed).toMatchObject({
+      id: "delegation-id",
+      messageCount: 2,
+      runCount: 0,
+    });
   });
 
   it("loads a session without compaction events unchanged", async () => {

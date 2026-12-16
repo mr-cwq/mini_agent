@@ -3,10 +3,12 @@ import {
   createPlanId,
   type DelegationContext,
   type NodeExecutor,
+  type PlanRejectionStage,
   planShapeSchema,
   preflightImplementers,
   projectRejection,
   type ReadOnlyTool,
+  type RejectionEnvelope,
   type RejectionIssue,
   runGraph,
   type SubagentType,
@@ -69,12 +71,22 @@ export const taskPlanTool: ReadOnlyTool = {
       const permissionMode = delegation.execution.permissions.mode;
       const validation = validatePlan(plan, { permissionMode });
       if (!validation.ok) {
-        return rejection(planId, validation.errors);
+        return await rejectAndRecord(
+          delegation,
+          planId,
+          "validation",
+          validation.errors,
+        );
       }
 
       const preflight = preflightImplementers(plan.nodes);
       if (preflight.length > 0) {
-        return rejection(planId, preflight);
+        return await rejectAndRecord(
+          delegation,
+          planId,
+          "preflight",
+          preflight,
+        );
       }
 
       const result = await runGraph({
@@ -131,10 +143,34 @@ function createNodeExecutor(
   };
 }
 
+/**
+ * Returns the bounded model-facing rejection and, when the Run records, the
+ * durable `plan_rejected` audit record. The record keeps every error the
+ * validator produced; only the envelope is capped. A failed append is
+ * best-effort and never fails the call.
+ */
+async function rejectAndRecord(
+  delegation: DelegationContext,
+  planId: string,
+  stage: PlanRejectionStage,
+  errors: RejectionIssue[],
+): Promise<ToolResult> {
+  const projection = projectRejection(planId, errors);
+  await delegation.runtime.recordPlanRejection(
+    planId,
+    stage,
+    projection.allErrors,
+  );
+  return rejectionResult(projection.envelope);
+}
+
 function rejection(
   planId: string | null,
   errors: RejectionIssue[],
 ): ToolResult {
-  const { envelope } = projectRejection(planId, errors);
+  return rejectionResult(projectRejection(planId, errors).envelope);
+}
+
+function rejectionResult(envelope: RejectionEnvelope): ToolResult {
   return { content: JSON.stringify(envelope), isError: true };
 }

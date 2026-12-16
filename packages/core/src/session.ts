@@ -4,6 +4,7 @@ import path from "node:path";
 import type { ApprovalResolution } from "./approval.js";
 import type { CheckpointOutcome } from "./checkpoint.js";
 import type { CompactionSummary } from "./compaction.js";
+import type { GraphRecord } from "./delegation/records.js";
 import { MiniAgentError } from "./errors.js";
 import type { CompactionEvent, DoneReason } from "./events.js";
 import type { PermissionMode } from "./permissions.js";
@@ -270,6 +271,14 @@ export class SessionStore {
       type: "checkpoint",
       ...outcome,
     });
+  }
+
+  /**
+   * Appends one already-stamped delegation audit record. Records reach this
+   * seam complete, so the store only owns ordering and durability.
+   */
+  recordDelegation(record: GraphRecord): Promise<void> {
+    return this.append(record);
   }
 
   recordApproval(resolution: ApprovalResolution): Promise<void> {

@@ -16,6 +16,7 @@ import {
   DEFAULT_CONTEXT_WINDOW,
   ensurePrivateDirectory,
   errorMessage,
+  type GraphRecord,
   type LLMProvider,
   loadConfig,
   type Message,
@@ -97,7 +98,8 @@ export interface RunView {
 /**
  * The CLI Run interface. Executes prompts against a runtime and owns the
  * session record for run boundaries, messages, usage, approvals, todos,
- * checkpoints, and compaction. Run facts are recorded best-effort: a failed
+ * checkpoints, compaction, and delegation graphs. Run facts are recorded
+ * best-effort: a failed
  * write never fails a completed Run. `recordCompaction` reports its write
  * failure so the command can surface it. `flush` is the one wait point for
  * every pending write.
@@ -186,6 +188,15 @@ class CliRunSession implements RunSession {
           this.recordBestEffort(() => store?.recordTodoUpdate(todos)),
         onCheckpointCreated: (outcome) =>
           this.recordBestEffort(() => store?.recordCheckpoint(outcome)),
+        ...(store
+          ? {
+              // Delegation records reach this sink fully stamped. A failed
+              // append must reach the engine's writer so it can warn, while the
+              // same write is tracked for the run's flush.
+              onDelegationRecord: (record) =>
+                this.recordDelegation(store, record),
+            }
+          : {}),
       });
     } catch (error) {
       this.recordBestEffort(() =>
@@ -219,6 +230,20 @@ class CliRunSession implements RunSession {
     const write = store.recordCompaction(record);
     this.track(write);
     await write;
+  }
+
+  /**
+   * Appends one graph record and keeps the write in the flush batch. The
+   * returned promise is deliberately the un-swallowed append so a failure
+   * propagates to the engine's record writer, which owns the warning.
+   */
+  private recordDelegation(
+    store: SessionStore,
+    record: GraphRecord,
+  ): Promise<void> {
+    const write = store.recordDelegation(record);
+    this.track(write);
+    return write;
   }
 
   async flush(): Promise<void> {

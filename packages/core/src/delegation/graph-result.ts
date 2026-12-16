@@ -57,6 +57,8 @@ export interface NodeEnvelope {
 export interface NodeError {
   code: string;
   message: string;
+  /** Optional structured context; consumers must ignore unknown keys. */
+  details?: Record<string, unknown>;
 }
 
 export interface NodeTimings {
@@ -335,7 +337,7 @@ function shortenNodeErrors(result: GraphResult, limit: number): boolean {
     if (entry.error) {
       const message = truncateCodePoints(entry.error.message, limit);
       if (message !== entry.error.message) {
-        entry.error = { code: entry.error.code, message };
+        entry.error = { ...entry.error, message };
         changed = true;
       }
     }
@@ -575,7 +577,11 @@ function capError(
 
   const message = truncateCodePoints(error.message, limit);
   return {
-    error: { code: error.code, message },
+    error: {
+      code: error.code,
+      message,
+      ...(error.details !== undefined ? { details: { ...error.details } } : {}),
+    },
     changed: message !== error.message,
   };
 }

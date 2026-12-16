@@ -110,6 +110,20 @@ function failedExecution(
   };
 }
 
+function budgetExecution(
+  dimension: "tokens" | "time",
+): DelegationExecutionFacts {
+  return {
+    envelope: {
+      status: "budget_exceeded",
+      summary: `partial ${dimension}`,
+      findings: [],
+    },
+    usage: USAGE,
+    budgetExceededBy: dimension,
+  };
+}
+
 function recordSink(options: { failAt?: number } = {}) {
   const records: GraphRecord[] = [];
   let attempts = 0;
@@ -286,6 +300,10 @@ describe("runGraph", () => {
     expect(result.nodes[1]).toMatchObject({
       status: "blocked",
       blockedBy: ["scan"],
+      error: {
+        code: "blocked_by_dependency",
+        details: { upstreamIds: ["scan"] },
+      },
       envelope: null,
       usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
     });
@@ -303,6 +321,7 @@ describe("runGraph", () => {
       nodeId: "report",
       blockedBy: ["scan"],
       startedAt: null,
+      reason: "upstream_failed",
     });
     expect(
       records.some(
@@ -326,7 +345,39 @@ describe("runGraph", () => {
     expect(result.nodes[0]?.envelope?.status).toBe("error");
   });
 
-  it("keeps the adapter's failure code for a missing result", async () => {
+  it("labels blocked records with the documented reason for their blocker", async () => {
+    const plan = planOf([
+      { id: "fail" },
+      { id: "after-fail", dependsOn: ["fail"] },
+      { id: "after-blocked", dependsOn: ["after-fail"] },
+      { id: "budget" },
+      { id: "after-budget", dependsOn: ["budget"] },
+    ]);
+    const { records, sink } = recordSink();
+    const { executor } = executorOf({
+      fail: () => failedExecution("subagent_error", "boom"),
+      budget: () => budgetExecution("time"),
+    });
+
+    const result = await run(plan, executor, { recordSink: sink });
+
+    expect(result.status).toBe("failed");
+    const reasons = records
+      .filter(
+        (record) =>
+          record.type === "node_finished" && record.status === "blocked",
+      )
+      .map((record) =>
+        record.type === "node_finished" ? [record.nodeId, record.reason] : [],
+      );
+    expect(reasons).toEqual([
+      ["after-fail", "upstream_failed"],
+      ["after-blocked", "upstream_blocked"],
+      ["after-budget", "upstream_budget_exceeded"],
+    ]);
+  });
+
+  it("keeps missing_subagent_result for an absent or invalid result (F-07)", async () => {
     const { executor } = executorOf({
       only: () =>
         failedExecution(
@@ -344,21 +395,34 @@ describe("runGraph", () => {
     });
   });
 
-  it("maps node budget exhaustion to budget_exceeded and blocks dependents", async () => {
+  it("keeps subagent_error for provider and tool failures (F-05/F-06)", async () => {
+    const plan = planOf([{ id: "provider" }, { id: "tool" }]);
+    const { executor } = executorOf({
+      provider: () =>
+        failedExecution("subagent_error", "provider returned terminal 500"),
+      tool: () => failedExecution("subagent_error", "tool crashed"),
+    });
+
+    const result = await run(plan, executor);
+
+    expect(result.status).toBe("failed");
+    expect(result.nodes.map((node) => node.error)).toEqual([
+      { code: "subagent_error", message: "provider returned terminal 500" },
+      { code: "subagent_error", message: "tool crashed" },
+    ]);
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "failed",
+      "failed",
+    ]);
+  });
+
+  it("maps node token exhaustion to budget_exceeded with a structured dimension (F-08)", async () => {
     const plan = planOf([
       { id: "scan" },
       { id: "report", dependsOn: ["scan"] },
     ]);
     const { executor } = executorOf({
-      scan: () => ({
-        envelope: {
-          status: "budget_exceeded",
-          summary: "partial scan",
-          findings: [],
-        },
-        usage: USAGE,
-        budgetExceededBy: "tokens",
-      }),
+      scan: () => budgetExecution("tokens"),
       report: () => completed("report"),
     });
 
@@ -368,11 +432,79 @@ describe("runGraph", () => {
     expect(result.status).toBe("failed");
     expect(result.nodes[0]).toMatchObject({
       status: "budget_exceeded",
-      error: { code: "node_budget_exceeded" },
-      envelope: { status: "budget_exceeded", summary: "partial scan" },
+      error: {
+        code: "node_budget_exceeded",
+        details: { dimension: "tokens" },
+      },
+      envelope: { status: "budget_exceeded", summary: "partial tokens" },
     });
-    expect(result.nodes[0]?.error?.message).toContain("tokens");
-    expect(result.nodes[1]?.status).toBe("blocked");
+    expect(result.nodes[0]?.error?.message).not.toMatch(/tokens|time/);
+    expect(result.nodes[1]).toMatchObject({
+      status: "blocked",
+      blockedBy: ["scan"],
+      error: {
+        code: "blocked_by_dependency",
+        details: { upstreamIds: ["scan"] },
+      },
+    });
+  });
+
+  it("maps node time exhaustion to budget_exceeded with a structured dimension (F-09)", async () => {
+    const plan = planOf([{ id: "scan" }, { id: "report" }]);
+    const { executor } = executorOf({
+      scan: () => budgetExecution("time"),
+      report: () => completed("report"),
+    });
+
+    const result = await run(plan, executor);
+
+    // `report` is independent, so it still completes and the graph is partial.
+    expect(result.status).toBe("partial");
+    expect(result.nodes[0]?.status).toBe("budget_exceeded");
+    expect(result.nodes[0]?.error?.details).toEqual({ dimension: "time" });
+    expect(result.nodes[1]?.status).toBe("completed");
+  });
+
+  it("finalizes partial when a completed node is followed by a failure", async () => {
+    const plan = planOf([{ id: "first" }, { id: "second" }]);
+    const { executor } = executorOf({
+      first: () => completed("first"),
+      second: () => failedExecution("subagent_error", "second failed"),
+    });
+
+    const result = await run(plan, executor);
+
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "completed",
+      "failed",
+    ]);
+    expect(result.status).toBe("partial");
+    expect(result.counts.nodes.completed).toBe(1);
+  });
+
+  it("finalizes failed when every node failed or was blocked", async () => {
+    const plan = planOf([
+      { id: "a" },
+      { id: "b", dependsOn: ["a"] },
+      { id: "c" },
+    ]);
+    const { executor } = executorOf({
+      a: () => failedExecution("subagent_error", "a failed"),
+      b: () => {
+        throw new Error("a blocked node must not run");
+      },
+      c: () => failedExecution("missing_subagent_result", "c never submitted"),
+    });
+
+    const result = await run(plan, executor);
+
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "failed",
+      "blocked",
+      "failed",
+    ]);
+    expect(result.status).toBe("failed");
+    expect(result.counts.nodes.completed).toBe(0);
   });
 
   it("cancels every unstarted node when the parent aborts", async () => {
@@ -417,6 +549,125 @@ describe("runGraph", () => {
           record.status === "cancelled",
       ),
     ).toBe(true);
+  });
+
+  it("cancels every node before any start when the parent has already aborted (F-12)", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const { executor, calls } = executorOf({});
+
+    const result = await run(planOf([{ id: "a" }, { id: "b" }]), executor, {
+      signal: controller.signal,
+    });
+
+    expect(calls).toEqual([]);
+    expect(result.status).toBe("cancelled");
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "cancelled",
+      "cancelled",
+    ]);
+  });
+
+  it("cancellation wins over a failure observed during the running node (F-12)", async () => {
+    const controller = new AbortController();
+    const plan = planOf([
+      { id: "first" },
+      { id: "second", dependsOn: ["first"] },
+      { id: "other" },
+    ]);
+    const { records, sink } = recordSink();
+    const { executor, calls } = executorOf({
+      first: () => completed("first"),
+      second: () => {
+        controller.abort();
+        return failedExecution("subagent_error", "failed while aborting");
+      },
+      other: () => {
+        throw new Error("a node must not start after the abort took effect");
+      },
+    });
+
+    const result = await run(plan, executor, {
+      signal: controller.signal,
+      recordSink: sink,
+    });
+
+    expect(calls.map((call) => call.nodeId)).toEqual(["first", "second"]);
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "completed",
+      "cancelled",
+      "cancelled",
+    ]);
+    expect(result.status).toBe("cancelled");
+    expect(result.nodes[0]?.envelope?.status).toBe("completed");
+    expect(result.counts.nodes.failed).toBe(0);
+    // A cancelled node reports cancellation, not the failure that raced it.
+    expect(result.nodes[1]).toMatchObject({
+      status: "cancelled",
+      error: null,
+      envelope: { status: "cancelled" },
+    });
+    expect(
+      records.filter(
+        (record) =>
+          record.type === "node_finished" && record.status === "cancelled",
+      ),
+    ).toEqual([
+      expect.objectContaining({ nodeId: "second", reason: "graph_cancelled" }),
+      expect.objectContaining({ nodeId: "other", reason: "graph_cancelled" }),
+    ]);
+    expect(records.at(-1)).toMatchObject({
+      type: "graph_finished",
+      status: "cancelled",
+      reason: "graph_cancelled",
+    });
+  });
+
+  it("cancellation wins over a budget-exceeded outcome observed during the running node (F-12)", async () => {
+    const controller = new AbortController();
+    const plan = planOf([
+      { id: "first" },
+      { id: "second", dependsOn: ["first"] },
+    ]);
+    const { executor } = executorOf({
+      first: () => completed("first"),
+      second: () => {
+        controller.abort();
+        return budgetExecution("tokens");
+      },
+    });
+
+    const result = await run(plan, executor, { signal: controller.signal });
+
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "completed",
+      "cancelled",
+    ]);
+    expect(result.status).toBe("cancelled");
+    expect(result.counts.nodes.budget_exceeded).toBe(0);
+    expect(result.nodes[1]).toMatchObject({
+      status: "cancelled",
+      error: null,
+      envelope: { status: "cancelled", summary: "partial tokens" },
+    });
+  });
+
+  it("does not call the executor when the abort lands during the start append", async () => {
+    const controller = new AbortController();
+    const { executor, calls } = executorOf({ only: () => completed("only") });
+
+    const result = await run(planOf([{ id: "only" }]), executor, {
+      signal: controller.signal,
+      recordSink: async (record) => {
+        if (record.type === "node_started") {
+          controller.abort();
+        }
+      },
+    });
+
+    expect(calls).toEqual([]);
+    expect(result.status).toBe("cancelled");
+    expect(result.nodes[0]?.status).toBe("cancelled");
   });
 
   it("does not relabel a graph whose work is already terminal", async () => {

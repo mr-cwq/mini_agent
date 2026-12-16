@@ -276,6 +276,14 @@ describe("task_plan tool", () => {
     expect(test.records.every((record) => record.planId === graph.planId)).toBe(
       true,
     );
+    for (const record of test.records) {
+      expect(record).toMatchObject({
+        recordVersion: 1,
+        planId: graph.planId,
+        graphAttempt: 1,
+      });
+      expect(Number.isNaN(Date.parse(record.at))).toBe(false);
+    }
   });
 
   it("returns a rejection with the plan id and runs no node", async () => {
@@ -310,8 +318,23 @@ describe("task_plan tool", () => {
     expect(envelope.status).toBe("rejected");
     expect(envelope.errors[0]?.code).toBe("duplicate_node_id");
     expect(subagent.requests).toHaveLength(0);
-    // #74 owns the plan_rejected record; no node or graph record may exist.
-    expectNoNodeOrGraphRecords(test.records);
+    // A rejected plan produces only its own record; no node or graph record.
+    expect(test.records).toHaveLength(1);
+    const rejected = test.records[0];
+    expect(rejected).toMatchObject({
+      type: "plan_rejected",
+      recordVersion: 1,
+      planId: envelope.planId,
+      graphAttempt: 1,
+      graphSeq: 1,
+      stage: "validation",
+    });
+    expect(Number.isNaN(Date.parse(rejected?.at ?? ""))).toBe(false);
+    expect(
+      rejected?.type === "plan_rejected"
+        ? rejected.errors.map((error) => error.code)
+        : [],
+    ).toEqual(["duplicate_node_id"]);
   });
 
   it("keeps shape errors generic and writes no protocol result", async () => {
@@ -380,8 +403,12 @@ describe("task_plan tool", () => {
       "plan_mode_implementer_forbidden",
     );
     expect(subagent.requests).toHaveLength(0);
-    // #74 owns the plan_rejected record; no node or graph record may exist.
-    expectNoNodeOrGraphRecords(test.records);
+    expect(test.records).toHaveLength(1);
+    expect(test.records[0]).toMatchObject({
+      type: "plan_rejected",
+      planId: envelope.planId,
+      stage: "validation",
+    });
   });
 
   it("rejects implementers with isolation_unavailable until isolation ships", async () => {
@@ -429,8 +456,17 @@ describe("task_plan tool", () => {
       },
     });
     expect(subagent.requests).toHaveLength(0);
-    // #74 owns the plan_rejected record; no node or graph record may exist.
-    expectNoNodeOrGraphRecords(test.records);
+    expect(test.records).toHaveLength(1);
+    expect(test.records[0]).toMatchObject({
+      type: "plan_rejected",
+      planId: envelope.planId,
+      stage: "preflight",
+    });
+    expect(
+      test.records[0]?.type === "plan_rejected"
+        ? test.records[0].errors.map((error) => error.code)
+        : [],
+    ).toEqual(["isolation_unavailable"]);
   });
 
   it("rejects a second simultaneous graph without queueing it", async () => {
@@ -483,6 +519,13 @@ describe("task_plan tool", () => {
       details: { activePlanId: graph.planId },
     });
     expect(subagent.requests).toBe(1);
+    // The control rejection has planId null and writes no record.
+    expect(test.records.every((record) => record.planId === graph.planId)).toBe(
+      true,
+    );
+    expect(test.records.some((record) => record.type === "plan_rejected")).toBe(
+      false,
+    );
   });
 
   it("releases the lease after a rejection so a later plan can run", async () => {
@@ -594,18 +637,103 @@ describe("task_plan tool", () => {
       details: { activePlanId },
     });
   });
+
+  it("writes no record for a control rejection even with a sink", async () => {
+    const records: GraphRecord[] = [];
+    const runtime = new DelegationRuntime({
+      recordSink: async (record) => {
+        records.push(record as GraphRecord);
+      },
+    });
+    const activePlanId = "plan_0123456789ABCDEFGHJKMNPQRS";
+    expect(runtime.tryAcquireGraph(activePlanId)).toBe(true);
+
+    const result = await taskPlanTool.execute(
+      planArguments([SCAN]),
+      directContext(runtime),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content)).toMatchObject({
+      status: "rejected",
+      planId: null,
+    });
+    expect(records).toEqual([]);
+  });
+
+  it("keeps a rejection result when the rejection record write fails", async () => {
+    const runtime = new DelegationRuntime({
+      recordSink: async () => {
+        throw new Error("disk full");
+      },
+    });
+
+    const result = await taskPlanTool.execute(
+      planArguments([SCAN, { ...SCAN }]),
+      directContext(runtime),
+    );
+
+    const envelope = JSON.parse(result.content) as {
+      status: string;
+      errors: Array<{ code: string }>;
+    };
+    expect(result.isError).toBe(true);
+    expect(envelope.status).toBe("rejected");
+    expect(envelope.errors[0]?.code).toBe("duplicate_node_id");
+  });
+
+  it("records the complete rejection when the model envelope is capped", async () => {
+    const nodes = Array.from({ length: 16 }, (_, nodeIndex) => ({
+      id: `n${nodeIndex}`,
+      type: "explore",
+      prompt: "ok",
+      dependsOn: Array.from(
+        { length: 64 },
+        (_, dependencyIndex) => `missing-${nodeIndex}-${dependencyIndex}`,
+      ),
+    }));
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_plan",
+            name: "task_plan",
+            arguments: planArguments(nodes),
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const test = harness(parent, new FakeProvider([]));
+
+    const result = await runAgent("delegate", options(test));
+    const envelope = JSON.parse(
+      toolResultFor(result.messages, "call_plan")?.content ?? "{}",
+    ) as {
+      planId: string;
+      errorsOmitted?: number;
+      errors: Array<{ code: string }>;
+    };
+
+    // 64 unknown dependencies per node plus the plan-level node cap.
+    const expectedErrors = 16 * 64 + 1;
+    expect(envelope.errorsOmitted).toBeGreaterThan(0);
+    expect(envelope.errors.length).toBeLessThan(expectedErrors);
+
+    expect(test.records).toHaveLength(1);
+    const rejected = test.records[0];
+    expect(rejected).toMatchObject({
+      type: "plan_rejected",
+      recordVersion: 1,
+      planId: envelope.planId,
+      graphAttempt: 1,
+      graphSeq: 1,
+      stage: "validation",
+    });
+    const recordedErrors =
+      rejected?.type === "plan_rejected" ? rejected.errors : [];
+    expect(recordedErrors).toHaveLength(expectedErrors);
+    expect(recordedErrors[0]?.code).toBe("node_limit_exceeded");
+    expect(recordedErrors.at(-1)?.code).toBe("unknown_dependency");
+  });
 });
-
-const GRAPH_RECORD_TYPES = new Set<string>([
-  "plan_started",
-  "node_started",
-  "node_finished",
-  "graph_finished",
-]);
-
-/** #74 owns the plan_rejected record; no node or graph record may exist here. */
-function expectNoNodeOrGraphRecords(records: GraphRecord[]): void {
-  expect(
-    records.filter((record) => GRAPH_RECORD_TYPES.has(record.type)),
-  ).toEqual([]);
-}
