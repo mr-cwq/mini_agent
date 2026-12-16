@@ -40,7 +40,9 @@ export class ScenarioRegistry {
     if (options.live === undefined) {
       return scenarios;
     }
-    return scenarios.filter((scenario) => Boolean(scenario.live) === options.live);
+    return scenarios.filter(
+      (scenario) => Boolean(scenario.live) === options.live,
+    );
   }
 
   get(name: string): EvalScenario {

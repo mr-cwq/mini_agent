@@ -29,7 +29,9 @@ export function sanitizeGolden(
   workspaceRoot?: string,
 ): unknown {
   if (typeof value === "string") {
-    let text = value.replaceAll("\r\n", "\n").replace(ISO_TIMESTAMP, "<timestamp>");
+    let text = value
+      .replaceAll("\r\n", "\n")
+      .replace(ISO_TIMESTAMP, "<timestamp>");
     if (workspaceRoot) {
       for (const variant of workspaceVariants(workspaceRoot)) {
         text = text.split(variant).join("<workspace>");

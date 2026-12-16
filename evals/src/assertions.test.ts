@@ -45,7 +45,7 @@ describe("semantic assertions", () => {
 
     expect(() => {
       expectToolSequence(events, ["shell"]);
-    }).toThrow(/expected: shell\n  actual:   read_file/);
+    }).toThrow(/expected: shell\n {2}actual: {3}read_file/);
   });
 
   it("finds a tool result by name and checks its content", () => {

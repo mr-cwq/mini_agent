@@ -36,9 +36,7 @@ describe("golden expectations", () => {
   });
 
   it("normalizes CRLF before comparison", () => {
-    expect(sanitizeGolden("line one\r\nline two")).toBe(
-      "line one\nline two",
-    );
+    expect(sanitizeGolden("line one\r\nline two")).toBe("line one\nline two");
   });
 
   it("sorts object keys for stable output", () => {
@@ -69,9 +67,13 @@ describe("golden expectations", () => {
     ).rejects.toThrow(/rerun with --update/i);
 
     await expect(
-      compareGolden(path.join(directory, "missing.json"), {}, {
-        update: false,
-      }),
+      compareGolden(
+        path.join(directory, "missing.json"),
+        {},
+        {
+          update: false,
+        },
+      ),
     ).rejects.toThrow(/missing golden expectation/i);
   });
 });
