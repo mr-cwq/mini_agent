@@ -1,0 +1,10 @@
+{
+  "models": {
+    "main": {
+      "baseURL": "https://global.example/v1",
+      "model": "global-model"
+    }
+  },
+  "maxSteps": 10,
+  "permissions": "ask"
+}
