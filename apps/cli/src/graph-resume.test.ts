@@ -892,11 +892,12 @@ describe("graph resume", () => {
     expect(await fileExists(lockPath)).toBe(false);
   });
 
-  it("creates a checkpoint on approved auto state changes from the current runtime", async () => {
+  it("follows the current runtime permission mode for approvals and checkpoints", async () => {
     await writeSession(
       "session-auto",
       new GraphRecords().planStarted(IMPLEMENTER, {
-        permissionMode: "auto",
+        // The recorded mode is ask, but the current runtime is auto.
+        permissionMode: "ask",
         isolationMode: "serial-unisolated",
       }).records,
     );
@@ -914,7 +915,10 @@ describe("graph resume", () => {
     ]);
 
     const run = await injectedResume(PLAN_ID, "session-auto", provider, {
-      config: { nonGitImplementers: "serial-unisolated" },
+      config: {
+        permissions: "auto",
+        nonGitImplementers: "serial-unisolated",
+      },
     });
 
     expect(run.result.status).toBe("completed");
@@ -925,6 +929,51 @@ describe("graph resume", () => {
       path.join(workspace, ".mini-agent", "checkpoints"),
     );
     expect(checkpoints.some((name) => name.startsWith("cp_"))).toBe(true);
+    expect(await fileExists(lockPath)).toBe(false);
+
+    await writeSession(
+      "session-recorded-auto",
+      new GraphRecords().planStarted(IMPLEMENTER, {
+        // The recorded mode is auto, but the runtime is headless ask.
+        permissionMode: "auto",
+        isolationMode: "serial-unisolated",
+      }).records,
+    );
+    const deniedProvider = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_write_denied",
+            name: "write_file",
+            arguments: { path: "denied.txt", content: "blocked" },
+          },
+        ],
+      },
+      submitTurn("after denial", USAGE),
+    ]);
+    const denied = await injectedResume(
+      PLAN_ID,
+      "session-recorded-auto",
+      deniedProvider,
+      {
+        config: {
+          permissions: "ask",
+          nonGitImplementers: "serial-unisolated",
+        },
+      },
+    );
+
+    expect(denied.result.status).toBe("completed");
+    expect(deniedProvider.requests).toHaveLength(2);
+    expect(JSON.stringify(deniedProvider.requests[1]?.messages)).toMatch(
+      /requires approval|approval handler|denied/i,
+    );
+    expect(await fileExists(path.join(workspace, "denied.txt"))).toBe(false);
+    expect(
+      await directoryEntries(
+        path.join(workspace, ".mini-agent", "checkpoints"),
+      ),
+    ).toEqual(checkpoints);
     expect(await fileExists(lockPath)).toBe(false);
   });
 
