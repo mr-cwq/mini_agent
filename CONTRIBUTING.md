@@ -70,9 +70,10 @@ repository plus a scripted provider and a set of assertions.
   workspace for each run.
 - Scenarios live under `evals/src/scenarios/` and are registered in
   `evals/src/scenarios/index.ts`.
-- Most scenarios drive `runAgent` or the CLI Run interface. The installed
-  binary path is exercised by installing the packed artifact and running it
-  against a local mock provider.
+- Most scenarios drive `runAgent` or the CLI Run interface; configuration and
+  session-format scenarios exercise `loadConfig` and the Session reader
+  directly. The installed binary path is exercised by installing the packed
+  artifact and running it against a local mock provider.
 - Assertions are semantic: event order, tool-call sequences, file contents,
   permission outcomes, session records, and delegation envelopes.
 - Golden expectations cover stable structures only. Timestamps, ids, and the
