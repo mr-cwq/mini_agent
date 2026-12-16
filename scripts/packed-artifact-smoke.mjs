@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -64,6 +64,7 @@ function runAsync(command, args, options = {}) {
       cwd: options.cwd ?? repoRoot,
       env: { ...process.env, ...options.env },
       stdio: ["ignore", "pipe", "pipe"],
+      shell: options.shell ?? false,
     });
     let stdout = "";
     let stderr = "";
@@ -120,30 +121,23 @@ function installTarball(prefix, tarball) {
   return run("npm", args);
 }
 
-async function findTarball() {
-  const entries = await readdir(cliDirectory);
-  const candidates = [];
+async function findTarball(cliPackage) {
+  const name = `mini-agent-${cliPackage.version}.tgz`;
+  const tarball = path.join(cliDirectory, name);
 
-  for (const name of entries) {
-    if (!name.endsWith(".tgz")) {
-      continue;
-    }
-    const info = await stat(path.join(cliDirectory, name));
-    candidates.push({ name, mtimeMs: info.mtimeMs });
+  if (!existsSync(tarball)) {
+    fail(`Expected ${name} in apps/cli. Run \`pnpm --dir apps/cli pack\`.`);
   }
 
-  if (candidates.length === 0) {
-    fail("No tarball found in apps/cli. Run `pnpm --filter mini-agent pack`.");
-  }
-
-  candidates.sort((left, right) => right.mtimeMs - left.mtimeMs);
-  return path.join(cliDirectory, candidates[0].name);
+  return tarball;
 }
 
 async function startMockProvider() {
+  let requests = 0;
   const server = createServer((request, response) => {
     request.resume();
     request.on("end", () => {
+      requests += 1;
       response.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
@@ -152,26 +146,57 @@ async function startMockProvider() {
       const chunk = (payload) => {
         response.write(`data: ${JSON.stringify(payload)}\n\n`);
       };
-      chunk({
-        id: "mock",
-        object: "chat.completion.chunk",
-        created: 0,
-        model: "mock",
-        choices: [
-          {
-            index: 0,
-            delta: { role: "assistant", content: "Hello from the mock." },
-          },
-        ],
-      });
-      chunk({
-        id: "mock",
-        object: "chat.completion.chunk",
-        created: 0,
-        model: "mock",
-        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-        usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 },
-      });
+
+      if (requests === 1) {
+        chunk({
+          id: "mock",
+          object: "chat.completion.chunk",
+          created: 0,
+          model: "mock",
+          choices: [
+            {
+              index: 0,
+              delta: {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_1",
+                    type: "function",
+                    function: {
+                      name: "list_dir",
+                      arguments: JSON.stringify({ path: "." }),
+                    },
+                  },
+                ],
+              },
+              finish_reason: "tool_calls",
+            },
+          ],
+        });
+      } else {
+        chunk({
+          id: "mock",
+          object: "chat.completion.chunk",
+          created: 0,
+          model: "mock",
+          choices: [
+            {
+              index: 0,
+              delta: { role: "assistant", content: "Hello from the mock." },
+            },
+          ],
+        });
+        chunk({
+          id: "mock",
+          object: "chat.completion.chunk",
+          created: 0,
+          model: "mock",
+          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+          usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 },
+        });
+      }
+
       response.write("data: [DONE]\n\n");
       response.end();
     });
@@ -187,11 +212,18 @@ async function startMockProvider() {
     fail("The mock provider did not bind a TCP port.");
   }
 
-  return { server, port: address.port };
+  return {
+    server,
+    port: address.port,
+    requestCount: () => requests,
+  };
 }
 
 async function main() {
-  const tarball = await findTarball();
+  const cliPackage = JSON.parse(
+    await readFile(path.join(cliDirectory, "package.json"), "utf8"),
+  );
+  const tarball = await findTarball(cliPackage);
   step("tarball", tarball);
 
   const temporaryRoot = await mkdtemp(
@@ -209,6 +241,23 @@ async function main() {
     const packageDirectory = path.join(prefix, "node_modules", "mini-agent");
     const cli = path.join(packageDirectory, "dist", "index.mjs");
     const promptsDirectory = path.join(packageDirectory, "prompts");
+    const installedPackage = JSON.parse(
+      await readFile(path.join(packageDirectory, "package.json"), "utf8"),
+    );
+    const declaredBin = installedPackage.bin?.["mini-agent"];
+    if (typeof declaredBin !== "string") {
+      fail("The installed package does not declare the mini-agent bin.");
+    }
+    const binScript = path.resolve(packageDirectory, declaredBin);
+    const binShim = path.join(
+      prefix,
+      "node_modules",
+      ".bin",
+      process.platform === "win32" ? "mini-agent.cmd" : "mini-agent",
+    );
+    if (!existsSync(binShim)) {
+      fail("The installed package is missing its .bin shim.");
+    }
 
     const prompts = await readdir(promptsDirectory);
     for (const name of PROMPT_FILES) {
@@ -224,20 +273,24 @@ async function main() {
       );
     }
 
-    step("version", "running --version");
-    const version = run(process.execPath, [cli, "--version"], {
-      capture: true,
-      cwd: temporaryRoot,
-    }).stdout.trim();
-    if (!/^\d+\.\d+\.\d+/.test(version)) {
-      fail(`--version printed an unexpected value: ${JSON.stringify(version)}`);
+    step("version", "running the installed binary --version");
+    const version = (
+      await runAsync(process.execPath, [binScript, "--version"], {
+        cwd: temporaryRoot,
+      })
+    ).stdout.trim();
+    if (version !== cliPackage.version) {
+      fail(
+        `--version printed ${JSON.stringify(version)}, expected ${JSON.stringify(cliPackage.version)}.`,
+      );
     }
 
-    step("help", "running --help");
-    const help = run(process.execPath, [cli, "--help"], {
-      capture: true,
-      cwd: temporaryRoot,
-    }).stdout;
+    step("help", "running the installed binary --help");
+    const help = (
+      await runAsync(process.execPath, [binScript, "--help"], {
+        cwd: temporaryRoot,
+      })
+    ).stdout;
     for (const expected of [
       "--permission-mode",
       "--output-format",
@@ -252,7 +305,7 @@ async function main() {
     const result = await runAsync(
       process.execPath,
       [
-        cli,
+        binScript,
         "-p",
         "Say hello",
         "--permission-mode",
@@ -277,6 +330,11 @@ async function main() {
     }
     if (parsed.text !== "Hello from the mock.") {
       fail(`The headless run returned unexpected text: ${parsed.text}`);
+    }
+    if (mock.requestCount() < 2) {
+      fail(
+        `The mock provider saw ${mock.requestCount()} request(s); expected a tool call and a follow-up.`,
+      );
     }
 
     step("session", "checking the session record");
@@ -304,6 +362,13 @@ async function main() {
       if (!types.includes(expected)) {
         fail(`The session record is missing ${expected}.`);
       }
+    }
+
+    const messages = records
+      .filter((record) => record.type === "message")
+      .map((record) => record.message);
+    if (!messages.some((message) => message?.role === "tool")) {
+      fail("Expected the session to record a tool message.");
     }
 
     console.log("\npacked artifact smoke passed");
