@@ -748,7 +748,7 @@ describe("createRunSession", () => {
     }
   });
 
-  it("surfaces a failed delegation append as a warning and still completes", async () => {
+  it("fails a graph closed when a delegation append fails", async () => {
     const store = await createStore();
     const parent = new FakeProvider([
       {
@@ -773,17 +773,23 @@ describe("createRunSession", () => {
 
     const result = await runOnce(runtime, "delegate");
 
+    // The parent Run still completes with a tool error for the graph.
     expect(result.reason).toBe("completed");
-    expect(failing).toHaveBeenCalledTimes(4);
+    expect(failing).toHaveBeenCalledTimes(1);
 
     const toolResult = toolResultFor(result, "call_plan");
-    const graph = JSON.parse(toolResult?.content ?? "{}") as {
-      status: string;
-      warnings?: string[];
-    };
-    expect(graph.status).toBe("completed");
-    expect(graph.warnings?.some((warning) => warning.includes("record"))).toBe(
-      true,
+    expect(toolResult?.isError).toBe(true);
+    expect(JSON.parse(toolResult?.content ?? "{}")).toMatchObject({
+      status: "error",
+      code: "session_not_durable",
+      planId: expect.stringMatching(/^plan_/),
+    });
+    const records = await readRecords(store.path);
+    expect(records.some((record) => record.type === "plan_started")).toBe(
+      false,
+    );
+    expect(records.some((record) => record.type === "graph_finished")).toBe(
+      false,
     );
   });
 });

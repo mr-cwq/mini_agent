@@ -339,6 +339,29 @@ describe("task_plan tool", () => {
       });
       expect(Number.isNaN(Date.parse(record.at))).toBe(false);
     }
+    expect(
+      test.records
+        .filter((record) => record.type === "node_started")
+        .every((record) => record.type === "node_started" && !record.resumed),
+    ).toBe(true);
+    expect(
+      test.records
+        .filter((record) => record.type === "node_finished")
+        .map((record) =>
+          record.type === "node_finished" ? record.envelope : null,
+        ),
+    ).toEqual([
+      {
+        status: "completed",
+        summary: "scanned",
+        findings: ["scanned finding"],
+      },
+      {
+        status: "completed",
+        summary: "summarized",
+        findings: ["summarized finding"],
+      },
+    ]);
   });
 
   it("overlaps independent read-only nodes through the shared gate", async () => {
@@ -406,12 +429,14 @@ describe("task_plan tool", () => {
       planId: string;
       status: string;
       errors: Array<{ code: string }>;
+      warnings?: string[];
     };
 
     expect(toolResult?.isError).toBe(true);
     expect(envelope.planId).toMatch(/^plan_[0-9A-HJKMNP-TV-Z]{26}$/);
     expect(envelope.status).toBe("rejected");
     expect(envelope.errors[0]?.code).toBe("duplicate_node_id");
+    expect(envelope.warnings).toBeUndefined();
     expect(subagent.requests).toHaveLength(0);
     // A rejected plan produces only its own record; no node or graph record.
     expect(test.records).toHaveLength(1);
@@ -947,10 +972,48 @@ describe("task_plan tool", () => {
     const envelope = JSON.parse(result.content) as {
       status: string;
       errors: Array<{ code: string }>;
+      warnings?: string[];
     };
     expect(result.isError).toBe(true);
     expect(envelope.status).toBe("rejected");
     expect(envelope.errors[0]?.code).toBe("duplicate_node_id");
+    expect(envelope.warnings).toEqual([
+      "The plan rejection could not be recorded; the session audit trail is incomplete.",
+    ]);
+  });
+
+  it("returns session_not_durable when an accepted graph append fails", async () => {
+    const provider = new FakeProvider([]);
+    const signal = new AbortController().signal;
+    const execution: RunExecutionContext = {
+      provider,
+      model: "test-model",
+      permissions: createPermissionPolicy("ask"),
+      workspaceRoot: workspace,
+    };
+    const runtime = new DelegationRuntime({
+      recordSink: async () => {
+        throw new Error("disk full");
+      },
+    });
+
+    const result = await taskPlanTool.execute(planArguments([SCAN]), {
+      workspaceRoot: workspace,
+      signal,
+      sessionId: "session_1",
+      toolCallId: "call_plan",
+      delegation: { execution, signal, runtime, emit: () => undefined },
+    });
+
+    expect(result.isError).toBe(true);
+    const body = JSON.parse(result.content) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      status: "error",
+      code: "session_not_durable",
+      planId: expect.stringMatching(/^plan_/),
+    });
+    expect(typeof body.message).toBe("string");
+    expect(provider.requests).toHaveLength(0);
   });
 
   it("records the complete rejection when the model envelope is capped", async () => {

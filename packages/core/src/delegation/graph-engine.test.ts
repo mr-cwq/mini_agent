@@ -826,21 +826,6 @@ describe("runGraph", () => {
     expect(result.nodes[0]?.status).toBe("completed");
   });
 
-  it("warns about a failed record append and leaves a sequence gap", async () => {
-    const { records, sink } = recordSink({ failAt: 3 });
-    const { executor } = executorOf({ only: () => completed("only") });
-
-    const result = await run(planOf([{ id: "only" }]), executor, {
-      recordSink: sink,
-    });
-
-    expect(result.status).toBe("completed");
-    expect(records.map((record) => record.graphSeq)).toEqual([1, 2, 4]);
-    expect(result.warnings?.some((warning) => warning.includes("record"))).toBe(
-      true,
-    );
-  });
-
   it("returns a terminal result instead of throwing when projection fails", async () => {
     const { executor } = executorOf({
       only: () => ({
@@ -1670,5 +1655,459 @@ describe("cancellation under concurrency", () => {
       "cancelled",
       "cancelled",
     ]);
+  });
+});
+
+describe("durable graph records", () => {
+  it("writes node_started.resumed and a bounded node_finished.envelope", async () => {
+    const { records, sink } = recordSink();
+    const { executor } = executorOf({
+      done: () => ({
+        envelope: {
+          status: "completed",
+          summary: "s".repeat(2_500),
+          findings: Array.from({ length: 25 }, () => "f".repeat(600)),
+          files_touched: Array.from({ length: 55 }, () => "t".repeat(400)),
+          next_steps: Array.from({ length: 12 }, () => "n".repeat(600)),
+        },
+        usage: USAGE,
+      }),
+      broken: () => failedExecution("subagent_error", "boom"),
+      blocked: () => {
+        throw new Error("a blocked node must not run");
+      },
+    });
+
+    const result = await run(
+      planOf([
+        { id: "done" },
+        { id: "broken" },
+        { id: "blocked", dependsOn: ["broken"] },
+      ]),
+      executor,
+      { recordSink: sink },
+    );
+
+    expect(result.status).toBe("partial");
+    const starts = records.filter((record) => record.type === "node_started");
+    expect(starts).toHaveLength(2);
+    for (const start of starts) {
+      expect(start).toMatchObject({ resumed: false });
+    }
+
+    const finished = records.filter(
+      (record) => record.type === "node_finished",
+    );
+    const done = finished.find((record) => record.nodeId === "done");
+    expect(done).toMatchObject({
+      type: "node_finished",
+      status: "completed",
+    });
+    if (done?.type !== "node_finished") {
+      throw new Error("missing completed node record");
+    }
+    expect(done.envelope?.status).toBe("completed");
+    expect(Array.from(done.envelope?.summary ?? "")).toHaveLength(2_000);
+    expect(done.envelope?.summary?.endsWith("…")).toBe(true);
+    expect(done.envelope?.findings).toHaveLength(20);
+    expect(done.envelope?.findings?.[0]).toHaveLength(500);
+    expect(done.envelope?.files_touched).toHaveLength(50);
+    expect(done.envelope?.files_touched?.[0]).toHaveLength(300);
+    expect(done.envelope?.next_steps).toHaveLength(10);
+    expect(done.envelope?.next_steps?.[0]).toHaveLength(500);
+
+    const broken = finished.find((record) => record.nodeId === "broken");
+    expect(broken).toMatchObject({
+      type: "node_finished",
+      status: "failed",
+      envelope: { status: "error", error: "boom" },
+    });
+    const blocked = finished.find((record) => record.nodeId === "blocked");
+    expect(blocked).toMatchObject({ status: "blocked" });
+    if (blocked?.type === "node_finished") {
+      expect(blocked.envelope).toBeUndefined();
+    }
+  });
+
+  it("writes graph_resumed first and starts nodes only after it is durable", async () => {
+    const order: string[] = [];
+    const { executor, calls } = executorOf({ only: () => completed("only") });
+
+    const result = await run(planOf([{ id: "only" }]), executor, {
+      recordSink: async (record) => {
+        order.push(`${record.type}:${record.graphSeq}:${record.graphAttempt}`);
+        // Yield so a start appended before this commit would be observable.
+        await Promise.resolve();
+      },
+      resume: {
+        priorGraphAttempt: 1,
+        resumeAction: "continue",
+        nextGraphSeq: 4,
+      },
+    });
+
+    expect(result.status).toBe("completed");
+    expect(calls).toHaveLength(1);
+    expect(order).toEqual([
+      "graph_resumed:4:2",
+      "node_started:5:2",
+      "node_finished:6:2",
+      "graph_finished:7:2",
+    ]);
+  });
+
+  it("starts no node when graph_resumed cannot be appended", async () => {
+    const attempted: GraphRecord[] = [];
+    const { executor, calls } = executorOf({ only: () => completed("only") });
+
+    await expect(
+      run(planOf([{ id: "only" }]), executor, {
+        recordSink: async (record) => {
+          attempted.push(record);
+          throw new Error("disk full");
+        },
+        resume: {
+          priorGraphAttempt: 1,
+          resumeAction: "continue",
+          nextGraphSeq: 4,
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "session_not_durable",
+      planId: PLAN_ID,
+    });
+
+    expect(calls).toEqual([]);
+    expect(attempted).toHaveLength(1);
+    expect(attempted[0]).toMatchObject({
+      type: "graph_resumed",
+      graphSeq: 4,
+      graphAttempt: 2,
+      priorGraphAttempt: 1,
+      resumeAction: "continue",
+    });
+  });
+
+  it("refuses to start nodes for a cancel resume header", async () => {
+    const attempted: GraphRecord[] = [];
+    const { executor, calls } = executorOf({ only: () => completed("only") });
+
+    await expect(
+      run(planOf([{ id: "only" }]), executor, {
+        recordSink: async (record) => {
+          attempted.push(record);
+        },
+        resume: {
+          priorGraphAttempt: 1,
+          resumeAction: "cancel",
+          nextGraphSeq: 4,
+        },
+      }),
+    ).rejects.toThrow(RangeError);
+
+    expect(calls).toEqual([]);
+    expect(attempted).toEqual([]);
+  });
+
+  it("persists cancel_requested when the parent was aborted before admission", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const { records, sink } = recordSink();
+    const { executor, calls } = executorOf({});
+
+    const result = await run(planOf([{ id: "a" }, { id: "b" }]), executor, {
+      signal: controller.signal,
+      recordSink: sink,
+    });
+
+    expect(calls).toEqual([]);
+    expect(result.status).toBe("cancelled");
+    expect(records.map((record) => record.type)).toEqual([
+      "plan_started",
+      "cancel_requested",
+      "node_finished",
+      "node_finished",
+      "graph_finished",
+    ]);
+    expect(records[1]).toMatchObject({
+      type: "cancel_requested",
+      source: "parent_run",
+    });
+    expect(records.slice(2, 4).every((record) => record.graphSeq > 2)).toBe(
+      true,
+    );
+  });
+
+  it("persists cancel intent before waiting for a slow child to drain", async () => {
+    const controller = new AbortController();
+    const { records, sink } = recordSink();
+    const harness = deferredExecutor();
+    const resultPromise = run(planOf([{ id: "only" }]), harness.executor, {
+      signal: controller.signal,
+      recordSink: sink,
+    });
+
+    await settleTasks();
+    controller.abort();
+    await settleTasks();
+
+    // The child has not settled yet, but the intent is already durable.
+    expect(harness.running()).toEqual(["only"]);
+    expect(records.at(-1)).toMatchObject({
+      type: "cancel_requested",
+      source: "parent_run",
+    });
+
+    harness.resolve("only", failedExecution("subagent_error", "late failure"));
+    const result = await resultPromise;
+    expect(result.status).toBe("cancelled");
+    expect(
+      records.find(
+        (record) =>
+          record.type === "node_finished" &&
+          record.nodeId === "only" &&
+          record.status === "cancelled",
+      ),
+    ).toBeDefined();
+  });
+
+  it("persists cancel_requested before any sweep record on a parent abort", async () => {
+    const controller = new AbortController();
+    const { records, sink } = recordSink();
+    const harness = deferredExecutor();
+    const resultPromise = run(
+      planOf([{ id: "a" }, { id: "b" }]),
+      harness.executor,
+      { signal: controller.signal, recordSink: sink },
+    );
+
+    await settleTasks();
+    expect(harness.started).toEqual(["a", "b"]);
+    harness.resolve("a");
+    await settleTasks();
+    controller.abort();
+    harness.resolve("b", failedExecution("subagent_error", "too late"));
+
+    const result = await resultPromise;
+
+    expect(result.status).toBe("cancelled");
+    const types = records.map((record) => record.type);
+    const cancelIndex = types.indexOf("cancel_requested");
+    const completedIndex = records.findIndex(
+      (record) =>
+        record.type === "node_finished" &&
+        record.nodeId === "a" &&
+        record.status === "completed",
+    );
+    const cancelledIndex = records.findIndex(
+      (record) =>
+        record.type === "node_finished" &&
+        record.nodeId === "b" &&
+        record.status === "cancelled",
+    );
+    expect(completedIndex).toBeGreaterThanOrEqual(0);
+    expect(cancelIndex).toBeGreaterThan(completedIndex);
+    expect(cancelledIndex).toBeGreaterThan(cancelIndex);
+    expect(records[cancelIndex]).toMatchObject({
+      type: "cancel_requested",
+      source: "parent_run",
+      recordVersion: 1,
+      planId: PLAN_ID,
+      graphAttempt: 1,
+    });
+    expect(records.at(-1)?.type).toBe("graph_finished");
+  });
+
+  it("writes no cancel_requested when the abort lands after all work is terminal", async () => {
+    const controller = new AbortController();
+    const { records, sink } = recordSink();
+    const { executor } = executorOf({ only: () => completed("only") });
+
+    const result = await run(planOf([{ id: "only" }]), executor, {
+      signal: controller.signal,
+      recordSink: async (record) => {
+        await sink(record);
+        if (record.type === "node_finished") {
+          controller.abort();
+        }
+      },
+    });
+
+    expect(result.status).toBe("completed");
+    expect(records.some((record) => record.type === "cancel_requested")).toBe(
+      false,
+    );
+  });
+
+  it("stops before starting anything when plan_started cannot be appended", async () => {
+    const attempted: GraphRecord[] = [];
+    const { executor, calls } = executorOf({ only: () => completed("only") });
+
+    await expect(
+      run(planOf([{ id: "only" }]), executor, {
+        recordSink: async (record) => {
+          attempted.push(record);
+          throw new Error("disk full");
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "session_not_durable",
+      planId: PLAN_ID,
+    });
+
+    expect(calls).toEqual([]);
+    expect(attempted.map((record) => record.type)).toEqual(["plan_started"]);
+  });
+
+  it("releases the lease and starts no child when node_started fails to append", async () => {
+    const { gate, acquired, released } = countingGate();
+    const { executor, calls } = executorOf({ only: () => completed("only") });
+    let attempts = 0;
+
+    await expect(
+      run(planOf([{ id: "only" }]), executor, {
+        gate,
+        recordSink: async (record) => {
+          attempts += 1;
+          if (record.type === "node_started") {
+            throw new Error("disk full");
+          }
+        },
+      }),
+    ).rejects.toMatchObject({ code: "session_not_durable" });
+
+    expect(calls).toEqual([]);
+    expect(attempts).toBe(2);
+    expect(acquired).toEqual(["read-only"]);
+    expect(released).toEqual(["read-only"]);
+  });
+
+  it("stops admissions and appends nothing after a node_finished append fails", async () => {
+    const { executor, calls } = executorOf({
+      a: () => completed("a"),
+      b: () => completed("b"),
+    });
+    const attempts: GraphRecord[] = [];
+
+    await expect(
+      run(planOf([{ id: "a" }, { id: "b", dependsOn: ["a"] }]), executor, {
+        recordSink: async (record) => {
+          attempts.push(record);
+          if (record.type === "node_finished") {
+            throw new Error("disk full");
+          }
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "session_not_durable",
+      planId: PLAN_ID,
+    });
+
+    expect(calls.map((call) => call.nodeId)).toEqual(["a"]);
+    expect(attempts.map((record) => record.type)).toEqual([
+      "plan_started",
+      "node_started",
+      "node_finished",
+    ]);
+    expect(attempts.some((record) => record.type === "graph_finished")).toBe(
+      false,
+    );
+  });
+
+  it("cancels in-flight children and releases their leases on append failure", async () => {
+    const { gate, acquired, released } = countingGate();
+    const harness = deferredExecutor();
+    const signals: AbortSignal[] = [];
+    const executor: NodeExecutor = {
+      execute(input) {
+        signals.push(input.signal);
+        return harness.executor.execute(input);
+      },
+    };
+    const attempted: GraphRecord[] = [];
+    const resultPromise = run(planOf([{ id: "a" }, { id: "b" }]), executor, {
+      gate,
+      recordSink: async (record) => {
+        attempted.push(record);
+        if (record.type === "node_finished") {
+          throw new Error("disk full");
+        }
+      },
+    });
+
+    await settleTasks();
+    expect(harness.started).toEqual(["a", "b"]);
+    harness.resolve("a");
+    harness.resolve("b");
+
+    await expect(resultPromise).rejects.toMatchObject({
+      code: "session_not_durable",
+      planId: PLAN_ID,
+    });
+
+    expect(attempted.map((record) => record.type)).toEqual([
+      "plan_started",
+      "node_started",
+      "node_started",
+      "node_finished",
+    ]);
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+    expect(acquired).toEqual(["read-only", "read-only"]);
+    expect(released).toEqual(["read-only", "read-only"]);
+  });
+
+  it("fails closed when cancel_requested cannot be appended", async () => {
+    const controller = new AbortController();
+    const harness = deferredExecutor();
+    const attempted: GraphRecord[] = [];
+    const resultPromise = run(
+      planOf([{ id: "a" }, { id: "b" }]),
+      harness.executor,
+      {
+        signal: controller.signal,
+        recordSink: async (record) => {
+          attempted.push(record);
+          if (record.type === "cancel_requested") {
+            throw new Error("disk full");
+          }
+        },
+      },
+    );
+
+    await settleTasks();
+    controller.abort();
+    harness.resolve("a", failedExecution("subagent_error", "late a"));
+    harness.resolve("b", failedExecution("subagent_error", "late b"));
+
+    await expect(resultPromise).rejects.toMatchObject({
+      code: "session_not_durable",
+      planId: PLAN_ID,
+    });
+    expect(attempted.map((record) => record.type)).toEqual([
+      "plan_started",
+      "node_started",
+      "node_started",
+      "cancel_requested",
+    ]);
+  });
+
+  it("fails closed when graph_finished cannot be appended", async () => {
+    const attempted: GraphRecord[] = [];
+    const { executor } = executorOf({ only: () => completed("only") });
+
+    await expect(
+      run(planOf([{ id: "only" }]), executor, {
+        recordSink: async (record) => {
+          attempted.push(record);
+          if (record.type === "graph_finished") {
+            throw new Error("disk full");
+          }
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "session_not_durable",
+      planId: PLAN_ID,
+    });
+    expect(attempted.at(-1)?.type).toBe("graph_finished");
   });
 });

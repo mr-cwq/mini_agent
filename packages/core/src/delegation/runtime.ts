@@ -4,11 +4,8 @@ import {
   DelegationScheduler,
 } from "../delegation-scheduler.js";
 import type { RejectionIssue } from "./protocol.js";
-import {
-  type GraphRecordSink,
-  GraphRecordWriter,
-  type PlanRejectionStage,
-} from "./records.js";
+import { GraphRecorder } from "./recorder.js";
+import type { GraphRecordSink, PlanRejectionStage } from "./records.js";
 
 /** The session sink a graph uses for its append-only records. */
 export type DelegationRecordSink = GraphRecordSink;
@@ -84,24 +81,29 @@ export class DelegationRuntime {
   }
 
   /**
-   * Writes the one durable record a rejected plan gets. Without a sink nothing
-   * is written; a failed append is swallowed by the writer and never fails the
-   * tool call.
+   * Writes the one record a rejected plan gets. Rejections start no work, so
+   * the append stays best-effort: returns false when a durable record was
+   * expected but the append failed, so the caller can warn.
    */
   async recordPlanRejection(
     planId: string,
     stage: PlanRejectionStage,
     errors: RejectionIssue[],
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (!this.recordSink) {
-      return;
+      return true;
     }
 
-    const writer = new GraphRecordWriter({
+    const recorder = new GraphRecorder({
       planId,
       clock: { nowIso: () => new Date().toISOString() },
       sink: this.recordSink,
     });
-    await writer.record({ type: "plan_rejected", stage, errors });
+    try {
+      await recorder.record({ type: "plan_rejected", stage, errors });
+      return true;
+    } catch {
+      return false;
+    }
   }
 }

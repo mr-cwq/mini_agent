@@ -197,8 +197,8 @@ class CliRunSession implements RunSession {
         ...(store
           ? {
               // Delegation records reach this sink fully stamped. A failed
-              // append must reach the engine's writer so it can warn, while the
-              // same write is tracked for the run's flush.
+              // append must reach the engine's recorder so the graph fails
+              // closed, while the same write is tracked for the run's flush.
               onDelegationRecord: (record) =>
                 this.recordDelegation(store, record),
             }
@@ -241,7 +241,7 @@ class CliRunSession implements RunSession {
   /**
    * Appends one graph record and keeps the write in the flush batch. The
    * returned promise is deliberately the un-swallowed append so a failure
-   * propagates to the engine's record writer, which owns the warning.
+   * propagates to the engine's recorder, which fails the graph closed.
    */
   private recordDelegation(
     store: SessionStore,

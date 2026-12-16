@@ -8,6 +8,8 @@ export interface RejectionEnvelope {
   status: "rejected";
   errors: RejectionIssue[];
   errorsOmitted?: number;
+  /** Advisory notes, such as a best-effort rejection record failing. */
+  warnings?: string[];
 }
 
 export interface RejectionProjection {
