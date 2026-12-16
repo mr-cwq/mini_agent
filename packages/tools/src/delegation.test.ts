@@ -647,6 +647,29 @@ describe("runDelegationExecution", () => {
     exclusive.release();
   });
 
+  it("rejects a lease for the wrong delegation kind and releases it", async () => {
+    const provider = new FakeProvider([submitTurn()]);
+    const test = delegationFixture(provider);
+    const runtime = test.context.runtime;
+    const lease = await runtime.acquire("read-only", test.context.signal);
+
+    const facts = await runDelegationExecution(
+      request({ type: "implementer" }),
+      test.context,
+      lease,
+    );
+
+    expect(facts.envelope.status).toBe("error");
+    expect(
+      facts.envelope.status === "error" ? facts.envelope.error : "",
+    ).toContain("read-only lease");
+    const exclusive = await withTimeout(
+      runtime.acquire("exclusive", new AbortController().signal),
+      "the wrong-kind lease leaked capacity",
+    );
+    exclusive.release();
+  });
+
   it("releases a pre-acquired lease when the delegation aborts", async () => {
     const provider = new FakeProvider([
       { text: "This response should be cancelled.", delayMs: 5_000 },

@@ -368,6 +368,11 @@ export async function runDelegationExecution(
   try {
     if (lease !== undefined) {
       try {
+        if (lease.kind !== behavior.kind) {
+          throw new Error(
+            `A ${lease.kind} lease cannot run a ${behavior.kind} delegation.`,
+          );
+        }
         return await executeDelegation();
       } finally {
         lease.release();
