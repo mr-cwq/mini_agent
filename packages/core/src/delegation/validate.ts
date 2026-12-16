@@ -76,18 +76,17 @@ export function validatePlan(
     });
   }
 
-  const knownIds = new Set(nodes.map((node) => node.id));
+  const validIds = new Set(
+    nodes
+      .map((node) => validNodeId(node.id))
+      .filter((id): id is string => id !== undefined),
+  );
   const firstIndexById = new Map<string, number>();
 
   for (const [index, node] of nodes.entries()) {
-    const idLength = codePointLength(node.id);
-    const idValid =
-      idLength >= 1 &&
-      idLength <= PLAN_LIMITS.maxNodeIdCodePoints &&
-      NODE_ID_PATTERN.test(node.id);
-    const nodeId = idValid ? node.id : undefined;
+    const nodeId = validNodeId(node.id);
 
-    if (!idValid) {
+    if (nodeId === undefined) {
       errors.push({
         code: "node_id_invalid",
         message: `Node id at index ${index} must be kebab-case with 1-${PLAN_LIMITS.maxNodeIdCodePoints} code points.`,
@@ -140,6 +139,8 @@ export function validatePlan(
     }
   }
 
+  // The seven-entry limit is implied by the eight-node cap: an eighth distinct
+  // dependency either makes the plan over-cap or repeats/names an unknown id.
   for (const [index, node] of nodes.entries()) {
     const nodeId = validNodeId(node.id);
     const seen = new Set<string>();
@@ -166,7 +167,7 @@ export function validatePlan(
           path,
           ...(nodeId !== undefined ? { nodeId } : {}),
         });
-      } else if (!knownIds.has(dependency)) {
+      } else if (!validIds.has(dependency)) {
         errors.push({
           code: "unknown_dependency",
           message: `Node "${shorten(node.id)}" depends on unknown node "${shorten(dependency)}".`,
@@ -178,7 +179,7 @@ export function validatePlan(
     }
   }
 
-  for (const members of dependencyCycles(nodes, knownIds)) {
+  for (const members of dependencyCycles(nodes, validIds)) {
     errors.push({
       code: "dependency_cycle",
       message: `Dependencies form a cycle: ${members.join(" -> ")}.`,
@@ -219,13 +220,13 @@ function shorten(value: string): string {
 /** Returns one sorted member list per strongly connected component. */
 function dependencyCycles(
   nodes: PlanShape["nodes"],
-  knownIds: Set<string>,
+  validIds: Set<string>,
 ): string[][] {
   const adjacency = new Map<string, string[]>();
   for (const node of nodes) {
     const dependencies = new Set<string>();
     for (const dependency of node.dependsOn) {
-      if (dependency !== node.id && knownIds.has(dependency)) {
+      if (dependency !== node.id && validIds.has(dependency)) {
         dependencies.add(dependency);
       }
     }
@@ -278,7 +279,7 @@ function dependencyCycles(
     }
   };
 
-  for (const id of knownIds) {
+  for (const id of validIds) {
     if (!indices.has(id)) {
       visit(id);
     }

@@ -7,7 +7,6 @@ export const PLAN_LIMITS = {
   minNodes: 1,
   maxNodes: 8,
   maxNodeIdCodePoints: 64,
-  maxDependenciesPerNode: 7,
   maxPromptCodePoints: 8_000,
   maxPlanPromptCodePoints: 32_000,
   maxRejectionBytes: 49_152,

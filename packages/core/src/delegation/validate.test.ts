@@ -135,6 +135,14 @@ describe("validatePlan", () => {
     ]);
   });
 
+  it("treats a dependency on an invalid id as unknown", () => {
+    const result = validatePlan(
+      plan([node("Bad"), node("consumer", { dependsOn: ["Bad"] })]),
+    );
+
+    expect(codes(result)).toEqual(["node_id_invalid", "unknown_dependency"]);
+  });
+
   it("reports one cycle per SCC and treats a self edge separately", () => {
     const result = validatePlan(
       plan([
