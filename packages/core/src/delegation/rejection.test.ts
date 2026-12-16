@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
+import type { RejectionIssue } from "./protocol.js";
 import { PLAN_LIMITS } from "./protocol.js";
 import { projectRejection } from "./rejection.js";
-import type { ValidationIssue } from "./validate.js";
 
-function issue(index: number, message = `Problem ${index}.`): ValidationIssue {
+function issue(index: number, message = `Problem ${index}.`): RejectionIssue {
   return {
     code: "node_id_invalid",
     message,

@@ -304,6 +304,22 @@ A delegation that may change source content. It waits for active read-only
 delegations and blocks new ones until it finishes.
 _Avoid_: writer lock, mutex
 
+**Graph lease**:
+The one Delegation graph a Run may own at a time. A second plan is refused
+while the lease is held; it is never queued behind the active graph.
+_Avoid_: lock, mutex
+
+**Control rejection**:
+A refusal before a plan is admitted, such as having no delegation context, a
+child Run, or an already-active graph. It has no plan identity.
+_Avoid_: validation error, preflight failure
+
+**Preflight rejection**:
+A refusal of a validated plan whose environment cannot run it, such as
+unavailable implementer isolation. It keeps the plan identity so the refusal is
+attributable.
+_Avoid_: validation error, control rejection
+
 **Subagent budget**:
 The token and time allowance for one subagent, after which it stops and returns
 a partial result.

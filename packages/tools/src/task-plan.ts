@@ -1,0 +1,140 @@
+import {
+  createAcceptedPlan,
+  createPlanId,
+  type DelegationContext,
+  type NodeExecutor,
+  planShapeSchema,
+  preflightImplementers,
+  projectRejection,
+  type ReadOnlyTool,
+  type RejectionIssue,
+  runGraph,
+  type SubagentType,
+  type ToolResult,
+  validatePlan,
+} from "@mini-agent/core";
+import { runDelegationExecution } from "./delegation.js";
+
+/**
+ * Runs an engine-validated plan. The model submits no identity: the engine
+ * mints the plan id before validation so a rejection is still attributable,
+ * while control rejections stay anonymous. The Run's graph lease is taken
+ * synchronously before any await and released on every path.
+ */
+export const taskPlanTool: ReadOnlyTool = {
+  name: "task_plan",
+  description:
+    "Run a plan of up to 8 read-only subagent nodes in dependency order. Each node has a kebab-case id, a type (explore, reviewer, or planner), a prompt, and dependsOn ids; a node starts only after its dependencies complete. Results follow plan order and include every node's status, usage, timings, transcript path, and bounded result. Implementer nodes are unavailable in this version. Returns a Graph result; an invalid plan returns a rejection.",
+  schema: planShapeSchema,
+  readOnly: true,
+  async execute(args, context) {
+    const plan = planShapeSchema.parse(args);
+    const delegation = context.delegation;
+
+    if (!delegation) {
+      return rejection(null, [
+        {
+          code: "delegation_unavailable",
+          message: "The task_plan tool requires an active delegation context.",
+        },
+      ]);
+    }
+
+    const runtime = delegation.runtime;
+    if (runtime.depth > 0) {
+      return rejection(null, [
+        {
+          code: "nested_delegation_forbidden",
+          message: "A subagent cannot start another delegation graph.",
+        },
+      ]);
+    }
+
+    const planId = createPlanId();
+    if (!runtime.tryAcquireGraph(planId)) {
+      const activePlanId = runtime.activePlanId;
+      return rejection(null, [
+        {
+          code: "graph_already_active",
+          message:
+            activePlanId !== undefined
+              ? `Delegation graph ${activePlanId} is still active; wait for it to finish before submitting another plan.`
+              : "A delegation graph is still active; wait for it to finish before submitting another plan.",
+          ...(activePlanId !== undefined ? { details: { activePlanId } } : {}),
+        },
+      ]);
+    }
+
+    try {
+      const permissionMode = delegation.execution.permissions.mode;
+      const validation = validatePlan(plan, { permissionMode });
+      if (!validation.ok) {
+        return rejection(planId, validation.errors);
+      }
+
+      const preflight = preflightImplementers(plan.nodes);
+      if (preflight.length > 0) {
+        return rejection(planId, preflight);
+      }
+
+      const result = await runGraph({
+        plan: createAcceptedPlan({
+          planId,
+          nodes: plan.nodes.map((node) => ({
+            id: node.id,
+            // validatePlan accepted the type against SUBAGENT_TYPES.
+            type: node.type as SubagentType,
+            prompt: node.prompt,
+            dependsOn: node.dependsOn,
+          })),
+        }),
+        executor: createNodeExecutor(delegation, context.toolCallId),
+        signal: context.signal,
+        permissionMode,
+        ...(context.sessionId !== undefined
+          ? { sessionId: context.sessionId }
+          : {}),
+        ...(runtime.recordSink !== undefined
+          ? { recordSink: runtime.recordSink }
+          : {}),
+      });
+
+      return { content: JSON.stringify(result), isError: false };
+    } finally {
+      runtime.releaseGraph(planId);
+    }
+  },
+};
+
+function createNodeExecutor(
+  delegation: DelegationContext,
+  toolCallId: string | undefined,
+): NodeExecutor {
+  return {
+    execute: (input) =>
+      runDelegationExecution(
+        {
+          type: input.type,
+          prompt: input.prompt,
+          ...(input.sessionId !== undefined
+            ? { sessionId: input.sessionId }
+            : {}),
+          toolCallId: toolCallId ?? "delegation",
+          graphNode: {
+            planId: input.planId,
+            nodeId: input.nodeId,
+            attempt: input.attempt,
+          },
+        },
+        delegation,
+      ),
+  };
+}
+
+function rejection(
+  planId: string | null,
+  errors: RejectionIssue[],
+): ToolResult {
+  const { envelope } = projectRejection(planId, errors);
+  return { content: JSON.stringify(envelope), isError: true };
+}

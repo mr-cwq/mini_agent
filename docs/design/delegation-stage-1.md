@@ -109,7 +109,9 @@ rejections (`delegation_unavailable`, `nested_delegation_forbidden`,
 6. Finalize only when every node and apply is terminal. Apply is `not_applicable` for
    every Stage 1 node. Record `graph_finished`, project the result, release the lease.
 7. An executor throw becomes `failed(internal_error)`. An unexpected engine failure still
-   produces a terminal `failed` result; an accepted graph never returns a tool error.
+   produces a terminal `failed` result; an accepted graph never returns a tool error. It
+   writes no `graph_finished`, so the reader derives `interrupted` from the missing final
+   record instead of trusting a claim finalization never made.
 
 `graph-state.ts` owns every live status change and finalization precedence; the engine only
 sequences calls and awaits I/O. A ready node may fail before start when its execution root
@@ -143,7 +145,8 @@ closed with `GraphResultError` instead of emitting a misleading pointer.
 
 Stage 1 writes `plan_started`, `plan_rejected`, `node_started`, `node_finished`, and
 `graph_finished` through one recorder that assigns `graphSeq` in append order. No apply
-records. A record write is best-effort: a failure adds a result warning and leaves a
+records. The engine writes through the Run's record sink; durable session wiring,
+`plan_rejected`, and the flush are #74. A record write is best-effort: a failure adds a result warning and leaves a
 sequence gap, but does not abort the graph; Stage 3 replaces this with fail-closed
 durability. `plan_rejected` is the only record for that plan. Records are appended through
 the existing session write queue; a session-less run writes none. Graph transcripts are

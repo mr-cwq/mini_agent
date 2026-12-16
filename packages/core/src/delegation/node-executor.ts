@@ -1,8 +1,12 @@
-import type { SubagentBudgetKind, SubagentTaskResult } from "../subagent.js";
+import type {
+  SubagentBudgetKind,
+  SubagentTaskResult,
+  SubagentType,
+} from "../subagent.js";
 import type { Usage } from "../types.js";
 
 export type DelegationFailureCode =
-  "missing_subagent_result" | "subagent_error";
+  "missing_subagent_result" | "subagent_error" | "internal_error";
 
 export interface DelegationFailure {
   code: DelegationFailureCode;
@@ -19,4 +23,24 @@ export interface DelegationExecutionFacts {
   transcriptPath?: string;
   budgetExceededBy?: SubagentBudgetKind;
   failure?: DelegationFailure;
+}
+
+/** Everything one node run needs from the engine's perspective. */
+export interface NodeExecutionInput {
+  planId: string;
+  nodeId: string;
+  type: SubagentType;
+  prompt: string;
+  /** 1 in Stage 1; resume creates higher attempts. */
+  attempt: number;
+  sessionId?: string;
+  signal: AbortSignal;
+}
+
+/**
+ * The engine's only injected side effect. The tool adapts it to subagent
+ * execution; tests replace it with a script.
+ */
+export interface NodeExecutor {
+  execute(input: NodeExecutionInput): Promise<DelegationExecutionFacts>;
 }
