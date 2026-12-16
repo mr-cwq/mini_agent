@@ -1,5 +1,6 @@
 import {
   type DelegationKind,
+  type DelegationLease,
   DelegationScheduler,
 } from "../delegation-scheduler.js";
 import type { RejectionIssue } from "./protocol.js";
@@ -47,6 +48,18 @@ export class DelegationRuntime {
     signal: AbortSignal,
   ): Promise<T> {
     return this.scheduler.run(kind, work, signal);
+  }
+
+  /**
+   * Takes capacity from the Run's shared gate without starting work, so a
+   * delegating tool can hold a lease while its child Run executes. The caller
+   * must release the returned lease on every path.
+   */
+  acquire(
+    kind: DelegationKind,
+    signal?: AbortSignal,
+  ): Promise<DelegationLease> {
+    return this.scheduler.acquire(kind, signal);
   }
 
   /**

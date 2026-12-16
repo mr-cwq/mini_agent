@@ -8,6 +8,7 @@ import {
   type DelegationExecutionFacts,
   type DelegationFailureCode,
   type DelegationKind,
+  type DelegationLease,
   emptyUsage,
   type GraphNodeKey,
   type Message,
@@ -71,10 +72,15 @@ export async function runDelegation(
  * Run one subagent and expose the execution facts a graph needs: usage,
  * transcript, budget dimension, and a stable failure code. `runDelegation`
  * remains the unchanged `task` adapter.
+ *
+ * A caller that already holds capacity for the delegation's kind passes the
+ * lease and execution runs under it instead of entering the Run's scheduler
+ * queue again. The lease is released exactly once on every path.
  */
 export async function runDelegationExecution(
   request: DelegationRequest,
   context: DelegationContext,
+  lease?: DelegationLease,
 ): Promise<DelegationExecutionFacts> {
   const { type, prompt, sessionId, toolCallId, graphNode } = request;
   const { execution, signal, runtime, emit } = context;
@@ -360,6 +366,13 @@ export async function runDelegationExecution(
   };
 
   try {
+    if (lease !== undefined) {
+      try {
+        return await executeDelegation();
+      } finally {
+        lease.release();
+      }
+    }
     return await runtime.run(behavior.kind, executeDelegation, signal);
   } catch (error) {
     return await finish(

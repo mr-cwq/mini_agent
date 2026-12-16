@@ -135,4 +135,142 @@ describe("DelegationScheduler", () => {
     release();
     await active;
   });
+
+  it("admits at most three read-only leases", async () => {
+    const scheduler = new DelegationScheduler();
+    const leases = await Promise.all([
+      scheduler.acquire("read-only"),
+      scheduler.acquire("read-only"),
+      scheduler.acquire("read-only"),
+    ]);
+    let fourthAcquired = false;
+    const fourth = scheduler.acquire("read-only").then((lease) => {
+      fourthAcquired = true;
+      return lease;
+    });
+
+    await tick();
+    expect(fourthAcquired).toBe(false);
+
+    leases[0].release();
+    const next = await fourth;
+    expect(next.kind).toBe("read-only");
+
+    leases[1].release();
+    leases[2].release();
+    next.release();
+  });
+
+  it("makes an exclusive lease wait for every read-only holder and blocks new ones", async () => {
+    const scheduler = new DelegationScheduler();
+    const readOnly = await Promise.all([
+      scheduler.acquire("read-only"),
+      scheduler.acquire("read-only"),
+    ]);
+    let exclusiveAcquired = false;
+    const exclusive = scheduler.acquire("exclusive").then((lease) => {
+      exclusiveAcquired = true;
+      return lease;
+    });
+    let lateReadOnlyAcquired = false;
+    const lateReadOnly = scheduler.acquire("read-only").then((lease) => {
+      lateReadOnlyAcquired = true;
+      return lease;
+    });
+
+    await tick();
+    expect(exclusiveAcquired).toBe(false);
+    expect(lateReadOnlyAcquired).toBe(false);
+
+    readOnly[0].release();
+    await tick();
+    expect(exclusiveAcquired).toBe(false);
+
+    readOnly[1].release();
+    const exclusiveLease = await exclusive;
+    expect(exclusiveLease.kind).toBe("exclusive");
+    await tick();
+    expect(lateReadOnlyAcquired).toBe(false);
+
+    exclusiveLease.release();
+    const lateLease = await lateReadOnly;
+    expect(lateLease.kind).toBe("read-only");
+    lateLease.release();
+  });
+
+  it("rejects a queued lease on abort without taking capacity", async () => {
+    const scheduler = new DelegationScheduler();
+    const held = await scheduler.acquire("exclusive");
+    const controller = new AbortController();
+    const queued = scheduler.acquire("read-only", controller.signal);
+
+    await tick();
+    controller.abort(new Error("stopped"));
+    await expect(queued).rejects.toThrow("stopped");
+
+    held.release();
+    const leases = await Promise.all([
+      scheduler.acquire("read-only"),
+      scheduler.acquire("read-only"),
+      scheduler.acquire("read-only"),
+    ]);
+    let fourthAcquired = false;
+    const fourth = scheduler.acquire("read-only").then((lease) => {
+      fourthAcquired = true;
+      return lease;
+    });
+
+    await tick();
+    expect(fourthAcquired).toBe(false);
+
+    for (const lease of leases) {
+      lease.release();
+    }
+    (await fourth).release();
+  });
+
+  it("keeps release idempotent and never leaks capacity on throw or abort", async () => {
+    const scheduler = new DelegationScheduler();
+
+    await expect(
+      scheduler.run("read-only", async () => {
+        throw new Error("work failed");
+      }),
+    ).rejects.toThrow("work failed");
+
+    const blocker = await scheduler.acquire("exclusive");
+    const controller = new AbortController();
+    const aborted = scheduler.run(
+      "read-only",
+      async () => undefined,
+      controller.signal,
+    );
+    await tick();
+    controller.abort(new Error("stopped"));
+    await expect(aborted).rejects.toThrow("stopped");
+    blocker.release();
+
+    const lease = await scheduler.acquire("read-only");
+    lease.release();
+    lease.release();
+
+    const held = await Promise.all([
+      scheduler.acquire("read-only"),
+      scheduler.acquire("read-only"),
+      scheduler.acquire("read-only"),
+    ]);
+    let fourthAcquired = false;
+    const fourth = scheduler.acquire("read-only").then((extra) => {
+      fourthAcquired = true;
+      return extra;
+    });
+
+    await tick();
+    expect(fourthAcquired).toBe(false);
+
+    for (const item of held) {
+      item.release();
+    }
+    (await fourth).release();
+  });
 });
