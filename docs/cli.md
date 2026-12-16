@@ -3,6 +3,9 @@
 ```
 mini-agent [options]
 mini-agent restore <checkpoint-id> [--dry-run] [--force]
+mini-agent graph list [--session <ref>] [--output-format text|json]
+mini-agent graph show <plan-id> --session <ref> [--output-format text|json]
+mini-agent graph resume <plan-id> --session <ref> [--cancel] [--force] [--output-format text|json]
 ```
 
 Without `-p/--print`, mini-agent starts the interactive terminal UI. It requires
@@ -77,9 +80,16 @@ usage and transcripts, cancels unstarted nodes, and preserves completed work.
 The plan itself cannot be amended or cancelled through the tool.
 
 Plan and node records (`plan_started`, `plan_rejected`, `node_started`,
-`node_finished`, `graph_finished`) are appended to the session JSONL. Node
-transcripts live under
+`node_finished`, `graph_resumed`, `cancel_requested`, `graph_finished`) are
+appended to the session JSONL through a fail-closed per-plan recorder: each
+append is awaited, durable cancellation intent precedes its sweep, and a failed
+append stops admissions, cancels in-flight children, appends nothing further,
+and surfaces `session_not_durable` without `graph_finished`. Node transcripts
+live under
 `.mini-agent/subagents/<session-id>/<plan-id>/<node-id>/attempt-<n>.jsonl`.
+A parent abort with a durable recorder writes `cancel_requested` before the
+cancellation sweep; `graph resume --cancel` uses `graph_resumed(resumeAction:
+"cancel")` only.
 
 A plan with implementer nodes requires worktree isolation, which this release
 does not provide. A git workspace rejects the whole plan, so no read-only node
@@ -89,8 +99,49 @@ unisolated execution with
 `MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS`. See
 [configuration.md](configuration.md).
 
-Stage 2 limits: one graph per Run, no resume or durability, no worktree creation
-or apply, and no graph events, stream-json, or TUI graph panel.
+Stage 3 limits: one graph per Run, no worktree creation or apply, no graph
+events, stream-json, or TUI graph panel, and no automatic resume on session
+load.
+
+## Delegation graph history and resume
+
+`mini-agent graph list [--session <ref>]` and
+`mini-agent graph show <planId> --session <ref>` reconstruct graphs from session
+records offline: no provider, credentials, or Run lock. They support
+`--output-format text|json` only. A live Run lock is reported only as a
+`liveRun` hint, never relabeling the status. Derived statuses are `completed`,
+`partial`, `failed`, `cancelled`, `interrupted`, `rejected`, `unsupported`, and
+`none`. `interrupted` is derived whenever no valid final record exists; corrupt
+or conflicting records set `resumable: false` with `reason: "record_corrupt"` or
+`"record_conflict"`. A torn or malformed trailing line stays resumable; a
+malformed record before later records leaves a sequence gap and fails closed.
+`recordVersion` above 1 is `unsupported`. Old sessions without delegation
+records load unchanged and reconstruct `none`.
+
+`mini-agent graph resume <planId> --session <ref> [--cancel] [--force]` loads
+the current runtime, re-validates the recorded plan (current config must permit
+the recorded isolation mode; implementer plans are refused under `plan`
+permission; workspace/model mismatch follows the session `--resume` + `--force`
+rule), and acquires the workspace Run lock for the whole attempt. It appends the
+new attempt's records to the same session with no `run_start`/`run_end`,
+messages, or usage writes, and prints the result. Completed, failed, blocked,
+cancelled, and budget-exceeded nodes stay terminal and never re-run; interrupted
+and never-started nodes run with the next node attempt. Recorded budgets,
+permission mode, and isolation mode are used as the accepted plan contract; the
+current runtime supplies provider, model, node allowance, permission mode,
+approval rules, and checkpoints. Implementer approvals and checkpoint creation
+follow the current runtime's permission mode: headless `ask` denies state
+changes, and `auto` creates a checkpoint on a state-changing tool call. Resume
+itself creates and restores no checkpoint; the original Run checkpoint remains
+for apply recovery. The lock is verified before the attempt, before each node
+admission, while waiting for children, and before finalization; lock loss
+cancels in-flight children, writes no `graph_finished`, and exits non-zero
+(`run_lock_lost`).
+`--cancel` or durable `cancel_requested` starts no nodes, keeps started
+interrupted attempts, cancels never-started nodes, and finalizes `cancelled`.
+Refusals exit non-zero with stable codes: `graph_not_resumable`,
+`record_schema_unsupported`, `graph_lock_held`, `isolation_unavailable`,
+`session_not_durable`, `run_lock_lost`, `session_mismatch`.
 
 ## Output formats
 
@@ -152,7 +203,8 @@ fails with a readable error unless `--force` is passed. `--force` applies the
 loaded context anyway and records a warning.
 
 `--no-session` runs without reading or writing a session. `--session-dir`
-changes both the lookup and the write location.
+changes both the lookup and the write location. Session resume never resumes a
+delegation graph automatically; use `graph resume` explicitly.
 
 The interactive `/resume` command lists recent sessions and loads one into the
 current session context.

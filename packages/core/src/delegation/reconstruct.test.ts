@@ -516,6 +516,39 @@ describe("reconstructGraph", () => {
     expect(graph.nodes[1]?.status).toBe("interrupted");
   });
 
+  it("ignores a torn graph_finished line and never reports completed", () => {
+    const records: GraphRecord[] = [
+      planStarted(),
+      nodeStarted(2),
+      nodeFinished(3),
+      nodeStarted(4, "report"),
+      nodeFinished(5, "report"),
+      graphFinished(6),
+    ];
+    const completePrefix = sessionWithStart(records.slice(0, -1));
+    const finalLine = JSON.stringify(records.at(-1));
+    const torn = `${completePrefix}${finalLine.slice(0, Math.floor(finalLine.length / 2))}`;
+
+    const scan = scanDelegationRecords(torn);
+    const reconstructed = reconstructGraph(scan.records, PLAN_ID, {
+      warnings: scan.warnings,
+    });
+
+    expect(scan.warnings.length).toBeGreaterThan(0);
+    expect(reconstructed).toMatchObject({
+      status: "interrupted",
+      resumable: true,
+      resumeAction: "continue",
+    });
+    expect(reconstructed.warnings.join("\n")).toMatch(/malformed/i);
+    const graph = graphResultOf(reconstructed);
+    expect(graph.status).toBe("interrupted");
+    expect(graph.nodes.map((node) => node.status)).toEqual([
+      "completed",
+      "completed",
+    ]);
+  });
+
   it("fails closed on a graphSeq gap before the last visible record", () => {
     const records: GraphRecord[] = [
       planStarted(),
@@ -557,6 +590,43 @@ describe("reconstructGraph", () => {
       PLAN_ID,
     );
     expect(conflict).toMatchObject({
+      status: "interrupted",
+      resumable: false,
+      reason: "record_conflict",
+    });
+  });
+
+  it("gives unsupported record schemas precedence over corrupt records", () => {
+    const unsupportedContent = toJsonl([
+      { ...planStarted(), recordVersion: 2 },
+      nodeStarted(2),
+      nodeFinished(3),
+      graphFinished(4),
+    ]);
+    const unsupportedScan = scanDelegationRecords(unsupportedContent);
+    const unsupported = reconstructGraph(unsupportedScan.records, PLAN_ID, {
+      warnings: unsupportedScan.warnings,
+    });
+    expect(unsupported).toMatchObject({
+      status: "unsupported",
+      resumable: false,
+    });
+  });
+
+  it("gives conflicting duplicates precedence over terminal claims", () => {
+    const conflicting = reconstructGraph(
+      [
+        planStarted(),
+        nodeStarted(2),
+        nodeStarted(2, "report"),
+        nodeStarted(3, "report"),
+        nodeFinished(4, "scan"),
+        nodeFinished(5, "report"),
+        graphFinished(6),
+      ],
+      PLAN_ID,
+    );
+    expect(conflicting).toMatchObject({
       status: "interrupted",
       resumable: false,
       reason: "record_conflict",

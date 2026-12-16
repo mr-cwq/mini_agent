@@ -373,7 +373,6 @@ export async function graphResumeCommand(
     }
 
     const nodeExecution = createGraphNodeExecution(runtime, {
-      permissionMode: plan.permissionMode,
       ...(options.approver ? { approver: options.approver } : {}),
     });
     let result: GraphResult;

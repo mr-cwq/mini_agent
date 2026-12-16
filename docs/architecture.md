@@ -115,8 +115,9 @@ The orchestrator runs plans through `task_plan`.
 
 - `packages/core/src/delegation/` owns the protocol, engine-minted plan ids,
   all-at-once validation, graph state, the pure admission scheduler, the token
-  ledger, the concurrent engine, the bounded Graph result, graph records, and
-  implementer preflight. Core never imports tools.
+  ledger, the concurrent engine, the bounded Graph result, durable graph
+  records and the fail-closed recorder, tolerant reconstruction, the seeded
+  resume engine, and implementer preflight. Core never imports tools.
 - `packages/tools/src/task-plan.ts` adapts the tool: control checks, the Run's
   single graph lease, preflight, and the executor that wraps subagent execution.
 - One graph per Run. Up to three read-only nodes run concurrently; an
@@ -133,13 +134,36 @@ The orchestrator runs plans through `task_plan`.
   `graph_budget_exceeded` and the exhausted dimension.
 - The Run's abort stops admissions, drains in-flight nodes with their partial
   usage and transcripts, cancels unstarted nodes, and preserves completed work.
-- The engine writes `plan_started`, `node_started`, `node_finished`, and
-  `graph_finished` to the session; a validation or preflight rejection writes
-  only `plan_rejected`.
+- The engine writes `plan_started`, `node_started`, `node_finished`,
+  `graph_resumed`, `cancel_requested`, and `graph_finished` to the session
+  through a fail-closed recorder; a validation or preflight rejection writes
+  only `plan_rejected`. Every append is awaited; a failed append stops
+  admissions, cancels in-flight children, appends nothing further, and reports
+  `session_not_durable` without `graph_finished`. Node finishes keep a bounded
+  envelope for later reconstruction.
+- `scanDelegationRecords` and `reconstructGraph` derive graph state from
+  records alone. `interrupted` is derived, never live; torn tails stay
+  resumable while gaps, conflicting duplicates, contradictory finals, illegal
+  ordering, and unsupported record versions fail closed. Prompts, transcripts,
+  and envelopes never determine state; old sessions without delegation records
+  reconstruct `none` with no new warnings.
+- `graph show` and `graph list` are offline and lock-free, reporting a live Run
+  lock only as a hint. `graph resume` re-validates the recorded plan, takes and
+  verifies the Run lock for the whole attempt, continues `graphSeq` and
+  `graphAttempt`, preserves terminal nodes, accumulates prior token usage while
+  resetting the admission deadline and node allowance, and appends only graph
+  records to the same session. Lock loss cancels in-flight children, writes no
+  `graph_finished`, and surfaces `run_lock_lost`. Resume uses recorded budgets,
+  permission mode, and isolation mode as the accepted plan contract while the
+  current runtime supplies provider, model, node allowance, permission mode,
+  approvals, and checkpoints; implementer approvals and checkpoint creation
+  follow the current runtime's permission mode (headless `ask` denies state
+  changes, `auto` creates one), and resume creates or restores no checkpoint of
+  its own.
 - Implementers require worktree isolation. Git workspaces reject the whole plan;
   a non-git workspace may opt into serial, unisolated execution by configuration.
-- Stage 2 limits: no resume or durability, no worktree creation or apply, and no
-  graph events, stream-json, or TUI panel.
+- Stage 3 limits: no worktree creation or apply, no graph events, stream-json,
+  or TUI panel, and no automatic resume on session load.
 
 ## Permissions, checkpoints, and the workspace
 
@@ -187,7 +211,9 @@ through `loadPrompt`, never as scattered string literals.
   packed artifact and running it against a local mock provider.
 - `delegation-graph` covers dependency order and records; `delegation-concurrency`
   observes real read-only overlap, implementer exclusivity, plan-order records,
-  and a graph-budget refusal; `delegation-limits` covers `task` outcomes.
+  and a graph-budget refusal; `delegation-resume` resumes a committed interrupted
+  session through reconstruction and the seeded engine; `delegation-limits`
+  covers `task` outcomes.
 
 The offline suite is deterministic and never retries. Live scenarios run only
 with `--live`, are manual, and are not a CI gate. See
@@ -235,8 +261,10 @@ with `--live`, are manual, and are not a CI gate. See
 - `packages/core/src/session.ts` and `session-reader.ts` — persistence and resume
 - `packages/core/src/compaction.ts` — context budgeting
 - `packages/tools/src/delegation.ts` — subagent execution
-- `packages/core/src/delegation/` — protocol, validation, graph engine, records
+- `packages/core/src/delegation/` — protocol, validation, graph engine, durable records/recorder, reconstruction, resume
+- `packages/core/src/run-lock.ts` — workspace Run lock ownership and verification
 - `packages/tools/src/task-plan.ts` — the `task_plan` tool adapter
+- `apps/cli/src/graph-command.ts` — offline `graph list`/`show` and `graph resume`
 - `apps/cli/src/runtime.ts` — runtime assembly and Run recording
 - `apps/cli/src/interactive-session.ts` — TUI commands and session state
 

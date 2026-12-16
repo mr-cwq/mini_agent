@@ -1,6 +1,6 @@
 # Delegation Engine design review
 
-- Status: accepted. Stage 0 design gate (#62); Stage 1 outcome (#76) and Stage 2 outcome (#88) recorded below.
+- Status: accepted. Stage 0 design gate (#62); Stage 1 outcome (#76), Stage 2 outcome (#88), and Stage 3 outcome (#97) recorded below.
 - Date: 2026-12-16. Parent spec: #54.
 - Scope: the v0.2.0 Delegation Engine design set.
 - Decision: Stage 1 may start. No open finding blocks protocol/sequential
@@ -52,9 +52,7 @@
 | Item                                          | Owner               |
 | --------------------------------------------- | ------------------- |
 | Artifact/transcript retention and GC          | Stage 5/7 (#58/#59) |
-| Exact `graph resume` flags and TUI shape      | Stage 3 (#58)       |
 | Rollback audit event naming                   | Stage 5 (#57/#58)   |
-| Graph budget reset vs accumulate on resume    | Stage 3 (#57)       |
 | Approval preview representation for apply     | Stage 5 (#59)       |
 | Native Linux worktree/apply CI verification   | Stage 4/5           |
 | Live graph determinism and provider variation | Stage 7 (#61)       |
@@ -111,11 +109,38 @@ Implementation seams and the ticket map are in [delegation-stage-1.md](./delegat
 - Decision: Stage 2 accepted; Stage 3 may start. No other Stage 2 implementation issue
   remains open; parent #54 stays open for the v0.2.0 release.
 
+## Stage 3 outcome (2026-12-16)
+
+- Implemented #93–#96; #97 is this conformance gate. The slices cover durable
+  fail-closed graph records, tolerant reconstruction and offline inspection, the
+  seeded resume engine, and the CLI `graph resume` command with Run lock
+  ownership verification and plan re-validation.
+- Conformance: CR-01, CR-04, CR-05, CR-06, CR-07, F-17, and F-18 for the
+  read-only Stage 3 scope, crash/half-write reconstruction, resume attempt and
+  budget rules, cancel resumes, lock behavior, old-session compatibility, and
+  CLI refusal/approval/checkpoint boundaries are covered by core and CLI suites
+  that run on ubuntu and windows. The offline `delegation-resume` eval (ubuntu)
+  resumes a committed interrupted session fixture through the core path without
+  re-running its completed node, continuing node attempts and `graphSeq`.
+- Boundary: `graph resume` holds the workspace Run lock for the whole attempt
+  and verifies token ownership before the attempt, each admission, while
+  children run, and finalization; lock loss cancels in-flight children, writes
+  no `graph_finished`, and exits non-zero. Resume creates or restores no
+  checkpoint: approvals and checkpoint creation follow the current runtime's
+  permission mode (headless `ask` denies state changes; `auto` checkpoints a
+  state-changing call), while the original Run's checkpoint stays untouched for
+  Stage 5 apply recovery.
+- Decision: Stage 3 accepted; later stages may start. Worktree preservation
+  (CR-02) and apply recovery (CR-03) stay deferred to Stages 4–5. No other Stage
+  3 implementation issue remains open; parent #54 stays open for the v0.2.0
+  release.
+
 ## Gate decision
 
 Stage 0 is accepted. Stage 1 implemented the `task_plan` protocol, all-at-once
 validation, sequential execution, the graph result, and first session records.
 Stage 2 added the shared gate lease, graph budgets, concurrent fair admission,
-and the cancellation drain, and is accepted under the Stage 2 outcome above;
-Stage 3 may start. The deferred items above are stage-specific and do not change
-the Stage 1 or Stage 2 contracts.
+and the cancellation drain, and is accepted under the Stage 2 outcome above.
+Stage 3 added durable records, reconstruction, explicit resume, and verified Run
+locks, and is accepted under the Stage 3 outcome above. The deferred items above
+are stage-specific and do not change the Stage 1, Stage 2, or Stage 3 contracts.

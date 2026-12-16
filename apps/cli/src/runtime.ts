@@ -167,8 +167,6 @@ export function createRunExecutionContext(
 }
 
 export interface GraphNodeExecutionOptions {
-  /** The recorded plan's permission mode, used as accepted. */
-  permissionMode: PermissionMode;
   approver?: Approver;
 }
 
@@ -179,8 +177,8 @@ export interface GraphNodeExecution {
 
 /**
  * Builds the node executor and capacity gate for a resumed graph from the
- * current runtime. Each node runs the normal subagent execution path, so
- * approvals and checkpoints follow the current runtime and recorded mode.
+ * current runtime. Each node runs the normal subagent execution path, so its
+ * permission mode, approvals, and checkpoints follow the current runtime.
  */
 export function createGraphNodeExecution(
   runtime: Runtime,
@@ -188,7 +186,6 @@ export function createGraphNodeExecution(
 ): GraphNodeExecution {
   const delegationRuntime = new DelegationRuntime({ depth: 0 });
   const execution = createRunExecutionContext(runtime, {
-    permissions: createPermissionPolicy(options.permissionMode),
     ...(options.approver ? { approver: options.approver } : {}),
   });
   const executor: NodeExecutor = {

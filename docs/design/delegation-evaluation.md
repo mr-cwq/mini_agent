@@ -65,8 +65,9 @@ The offline suite must stay under 2 minutes; the live graph under 15 minutes.
 
 The verify jobs run the unit suites on ubuntu and windows; the end-to-end eval
 runs in the ubuntu offline job. Stage 1 and Stage 2 rows (VC, SP, BG, CN, TR,
-PROTO, records) are delivered; Stages 3–7 rows (IS, AP, CR, EV, PERF) stay
-deferred to their stages.
+PROTO, records) and Stage 3's read-only CR/F-17/F-18/COMPAT subset are
+delivered; apply/worktree and later-stage rows (IS, AP, CR-02/CR-03, EV, PERF)
+stay deferred to their stages.
 
 ## Stage 2 conformance evidence (2026-12-16)
 
@@ -95,11 +96,44 @@ dedicated unit and property suites; the offline scenario checks start order and
 Stage 2 unit and property suites run in both verify jobs; the offline scenario
 runs in the ubuntu job. Both passed on the Stage 2 gate run.
 
+## Stage 3 conformance evidence (2026-12-16)
+
+| Area                                           | Evidence                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Durable records and fail-closed append (#93)   | `recorder.test.ts`; `graph-engine.test.ts` non-durable append cases (abort children, release leases, no `graph_finished`); `task-plan.test.ts` `session_not_durable`; `apps/cli/src/runtime.test.ts` session-backed sink                                                                                                                                                                                                          |
+| Crash/half-write reconstruction and precedence | `reconstruct.test.ts`: torn tail and torn `graph_finished` never complete, malformed warning skip, gaps, conflicting duplicates, contradictory finals, unsupported precedence, illegal ordering, blocked derivation, attempts, old sessions (`none`, no warnings); `session.test.ts` old sessions and known delegation record types load without warnings or reconstruction                                                       |
+| Resume attempt rules and preservation (#95)    | `resume.test.ts` (terminal nodes keep envelope/usage/transcript/timings and never re-run; next node attempt and `resumed` flag; cumulative usage and token budget; reset deadline/allowance; all-terminal finalization; explicit/durable cancel; second interruption); `graph-engine.test.ts` resume header/budget/non-durable cases; `apps/cli/src/graph-resume.test.ts` end-to-end CLI                                          |
+| Lock behavior (#96, CR-05, F-17)               | `run-lock.test.ts` ownership token verify and safe release; `resume.test.ts` lock checks before opening, admissions, while waiting (cancels in-flight children), and finalization; `apps/cli/src/graph-command.test.ts` offline live-lock hint without modification; `apps/cli/src/graph-resume.test.ts` live lock refusal and lock disappearance (`run_lock_lost`, no `graph_finished`)                                          |
+| CLI inspection and re-validation (#94, #96)    | `apps/cli/src/graph-command.test.ts` (`graph list`/`show` offline, text/json, session refs, rejected/unsupported/none, torn tail, live hint); `apps/cli/src/graph-resume.test.ts` (terminal/rejected/corrupt/unsupported/missing refusals, cancel without starts, isolation re-validation, recorded/current plan permission, headless `ask` denial, current-runtime `auto` checkpoint, mismatch/`--force`, `session_not_durable`) |
+| Property seam                                  | `resume.property.test.ts` seeded random record sets and interruption points: reconstruction is deterministic and terminal nodes never execute again; terminal evidence and cumulative usage are preserved                                                                                                                                                                                                                         |
+| Old-session compatibility (COMPAT-01)          | `session.test.ts` "loads an old session without delegation records and without warnings" and "ignores every known delegation record type without warnings or reconstruction"; `reconstruct.test.ts` "returns no known records for an old session"; `apps/cli/src/graph-command.test.ts` `graph show` `none` envelope                                                                                                              |
+| CR-02/CR-03 worktree and apply recovery        | Deferred to Stages 4–5 by the Stage 3 non-goals; Stage 3 records contain no worktree or apply state, and read-only/unisolated implementers follow the same attempt-preservation rules above                                                                                                                                                                                                                                       |
+| End-to-end resume (EVAL-01)                    | offline eval `delegation-resume`: committed `evals/fixtures/delegation-resume/interrupted-session.jsonl` resumes a completed `scan` + never-started `report` through reconstruction and the seeded engine; `scan` never reaches the provider, `report` starts as node attempt 1 in graph attempt 2, `graphSeq` continues 4..7, and the reconstructed final is `completed`                                                         |
+| Cross-platform                                 | `verify (ubuntu-latest)` and `verify (windows-latest)` run the core and CLI suites; the offline eval runs on ubuntu; the resume eval is deterministic with no retries                                                                                                                                                                                                                                                             |
+
+Stage 3's read-only scope covers CR-01, CR-04, CR-05, CR-06, CR-07, F-17, and
+F-18. Worktree preservation (CR-02) and apply recovery (CR-03) remain Stage 4/5
+as no worktree/apply records exist yet. The Stage 3 unit and property suites run
+in both verify jobs; the offline `delegation-resume` scenario runs in the ubuntu
+job.
+
+Lock and checkpoint boundary: `graph show`/`list` take no Run lock and need no
+provider or credentials, reporting a live lock only as a hint. `graph resume`
+acquires the workspace Run lock before reading the session, verifies ownership
+before opening the attempt, before every node admission, while children run,
+and before finalization, releases only its own token, and on loss cancels
+in-flight children without writing `graph_finished` (`run_lock_lost`). Resume
+creates and restores no checkpoint: resumed implementers follow the current
+runtime's permission mode, approval rules, and checkpoint manager, so headless
+`ask` denies state-changing calls before any checkpoint and `auto` creates the
+runtime checkpoint on a state-changing tool call; the original Run's checkpoint
+stays untouched for Stage 5 apply recovery.
+
 ## Property-based tests
 
 - Generator: 1–8 node DAGs with acyclic random edges, mixed types, random readiness order, random capacities/timeouts. Shrink failures; log seed.
 - Invariants: no node starts before dependencies complete and upstream applies land; read-only running ≤3; no implementer overlaps a child Run or apply; no read-only overlaps an implementer/apply; no start/apply after cancellation; every attempt reaches a terminal status or quiescent interruption; graph terminal classification is deterministic; reserved ≤ graph allowance.
-- Prior art: existing scheduler/delegation tests; new suite lives at the `runAgent` + `task_plan` seam.
+- Prior art: existing scheduler/delegation tests; Stage 3 adds `resume.property.test.ts` over random record sets and interruption points (deterministic reconstruction; terminal nodes never re-run).
 
 ## Failure injection map
 
