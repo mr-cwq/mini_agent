@@ -1,0 +1,223 @@
+# Architecture
+
+This guide explains how mini-agent is put together, what one Run does, and
+where to change it. Decisions with lasting consequences live in
+[`docs/adr/`](adr/); domain terms live in [`GLOSSARY.md`](../GLOSSARY.md).
+
+## Repository map
+
+```
+apps/cli                 mini-agent: argument parsing, TUI, runtime assembly, Run recording
+packages/core            agent loop, execution context, tools contract, permissions,
+                         sessions, compaction, checkpoints, delegation, subagents
+packages/providers       LLMProvider, OpenAI-compatible adapter, FakeProvider
+packages/tools           built-in tools and the workspace jail
+evals                    private fixture eval suite; not part of the product build
+```
+
+Dependency direction is `apps/cli → packages/tools, packages/providers →
+packages/core`. `packages/core` does not depend on a wire format or on any
+concrete tool.
+
+The CLI is distributed as one self-contained tarball: `@mini-agent/*` packages
+are inlined at build time, and prompt files are copied next to the bundle. The
+internal packages remain separate source modules, not separate release
+artifacts. See [ADR-0014](adr/0014-m5-distribution-eval-and-release.md).
+
+## One Run
+
+A Run starts from a prompt and ends at a terminal outcome. `runAgent` in
+`packages/core/src/loop.ts` is the integration seam.
+
+1. **Assemble the runtime** (`apps/cli/src/runtime.ts`). Load configuration,
+   resolve the orchestrator profile and API key, build the provider, load
+   approval rules, create the checkpoint manager, and create or resume the
+   Session.
+2. **Start the Run record.** The CLI Run interface writes `run_start` and owns
+   every later session write.
+3. **Build context.** Compose the system prompt from project instructions and
+   the permission mode. Append the prompt.
+4. **Step loop** (up to `maxSteps`):
+   - Compact first when the context budget is exhausted.
+   - Ask the provider to stream one response.
+   - Collect text and tool calls. The loop pairs every call with exactly one
+     result in the message history.
+   - For each call: parse arguments, evaluate the permission policy, prepare
+     state-changing calls, request approval when needed, create the shared
+     checkpoint, execute the prepared call, and append a tool result. Tool
+     failures become `is_error` results instead of crashing the loop.
+   - Run independent read-only calls concurrently and state-changing calls
+     serially.
+5. **Terminate** on no tool calls (`completed`), the step limit
+   (`max_steps`), cancellation, budget exhaustion, or an unrecoverable error.
+6. **Finish the Run record.** The CLI Run interface writes `run_end`, awaits one
+   flush, and returns the final messages, usage, and system prompt.
+
+Retries wrap provider calls: 429, 5xx, and timeouts retry with exponential
+backoff and jitter, honoring `Retry-After`, up to three attempts by default.
+
+### Prepared state-changing calls
+
+A state-changing tool (`write_file`, `edit_file`, `shell`) exposes
+`prepare(args, context)` and returns an approval preview plus an executor bound
+to the state that produced the preview. The loop prepares once, shows that
+preview to approval rules and the user, creates the checkpoint, then invokes the
+executor. `edit_file` refuses if the file changed after preparation, and
+writable tools re-confine paths at execution. A read-only or control tool
+exposes `execute` instead; a tool cannot declare both. See
+[ADR-0013](adr/0013-m4-architecture-deepening.md).
+
+## Context and compaction
+
+- `packages/core/src/compaction.ts` owns the context budget. It compacts at 80%
+  of the profile's `contextWindow` (128k when unspecified) by default.
+- The `compact` role produces a structured summary: goal, settled decisions,
+  relevant files, pending work, and errors.
+- After compaction the loop keeps the system prompt, the summary, and the last
+  six messages, and never splits a tool call from its result.
+- A failed summary aborts the Run instead of silently truncating context.
+- A `compaction` event carries the summary, covered count, and kept messages.
+  Resume reconstructs the compacted context from that event.
+
+## Sessions and resume
+
+- One Session is one JSONL file under `.mini-agent/sessions/`. A file has one
+  `session_start`, then one `run_start`/`run_end` pair per Run, interleaved with
+  messages, usage, approvals, todos, checkpoints, and compaction records.
+- `SessionStore` only appends. One Session reader scans a file once and produces
+  the header, records, warnings, usage, compaction context, and mismatch data.
+  Listing, resume, and id resolution all compose that reader.
+- `--resume` validates the workspace, model, and profile recorded in the
+  Session and refuses on mismatch unless `--force` is passed.
+- Malformed records become warnings; they do not change what listing or id
+  resolution do.
+
+## Delegation
+
+The orchestrator delegates through the `task` tool.
+
+- `packages/tools/src/delegation.ts` owns one delegation: budget accounting,
+  cancellation, scheduling, the missing-`submit_result` reminder, transcripts,
+  and the tagged result envelope.
+- `packages/tools/src/task.ts` is only a schema-and-result adapter.
+- Built-in subagent types: `explore`, `reviewer`, and `planner` are read-only;
+  `implementer` may write and run commands.
+- Read-only subagents run concurrently (maximum 3). An implementer waits for
+  active read-only delegations and blocks new ones until it finishes.
+- A child Run receives a derived `RunExecutionContext`; per-run values (signal,
+  tools, system prompt, callbacks, approval attribution) stay beside it.
+- Each delegation writes its own transcript under
+  `.mini-agent/subagents/<session-id>/<tool-call-id>.jsonl`. The parent Session
+  records only the `task` call and its result.
+- Nesting depth is 1: a subagent cannot delegate further.
+
+## Permissions, checkpoints, and the workspace
+
+- `plan` allows read-only tools; `ask` requires approval for state-changing
+  calls; `auto` allows them after a checkpoint.
+- Approval scopes are once, session, workspace-persistent, and deny. A workspace
+  rule matches one exact path, one exact command, or one tool, and persists in
+  `.mini-agent/permissions.json`.
+- The checkpoint manager takes one run-level file snapshot before the first
+  state-changing call. The orchestrator and every delegated child share that
+  snapshot. Restore returns the workspace to the snapshot, takes a safety
+  checkpoint first, and refuses while a run lock is live.
+- Checkpoint snapshots and the repo map share one workspace walker for ignore,
+  symlink, cap, and abort policy. Symlinks are skipped.
+- Every file path is realpath-normalized and must stay inside the workspace.
+  This is a path jail, not an OS sandbox.
+- Shell output is capped, secret values are redacted, and child processes get a
+  filtered environment.
+
+## Provider boundary
+
+`LLMProvider.stream(request)` is the only model entry point. It yields
+normalized events: text deltas, tool-call deltas and ends, usage, and done. The
+OpenAI-compatible adapter owns HTTP, streaming, retries, and wire-format
+translation. `FakeProvider` scripts turns for tests and evals.
+
+Prompts are versioned Markdown files under `packages/core/prompts/` and load
+through `loadPrompt`, never as scattered string literals.
+
+## Eval architecture
+
+`evals/` is a private workspace package:
+
+- A fixture loader copies a pinned fixture repository into a temporary
+  workspace and removes it afterward.
+- A scenario registry runs offline scenarios by default and live scenarios only
+  when `--live` is explicit.
+- Assertions are semantic: tool-call sequences, file contents, permission
+  outcomes, session records, and delegation envelopes.
+- Golden expectations cover stable structures only; timestamps, ids, and the
+  workspace path are stripped before comparison.
+- Offline scenarios drive `runAgent` or the CLI Run interface. The installed
+  binary path is covered separately by the packed-artifact smoke.
+
+The offline suite is a CI gate and never retries. Live scenarios run only with
+`--live`, are manual, and are not a CI gate. See
+[ADR-0014](adr/0014-m5-distribution-eval-and-release.md).
+
+## Extension points
+
+### Add a tool
+
+1. Create the tool under `packages/tools/src/`.
+2. Choose one execution shape: `readOnly: true` with `execute`, or
+   `readOnly: false` with `prepare`.
+3. Re-confine every path inside the execution function. Return a tool result,
+   not a thrown error, for ordinary failures.
+4. Export it and register it in `createBuiltinTools` or a subagent tool set.
+5. Add an outcome test through `runAgent` or the tool's public interface.
+
+### Add a provider
+
+1. Implement `LLMProvider.stream` and normalize the wire format to provider
+   events.
+2. Keep HTTP, retries, and authentication inside the adapter.
+3. Add the adapter to `packages/providers` and select it from `ModelProfile`.
+4. Test it with a local mock server; never call a real provider in CI.
+
+### Add a subagent type
+
+1. Add a prompt under `packages/core/prompts/`.
+2. Add the type to the subagent registry with its tool set and read-only flag.
+3. Keep delegation mechanics in `packages/tools/src/delegation.ts`; the type
+   only fixes a prompt and a tool set.
+4. Cover the type through the `task` tool.
+
+### Add a slash command
+
+1. Add its usage and description to `apps/cli/src/slash.ts`.
+2. Implement the effect in `apps/cli/src/interactive-session.ts`, not in the
+   TUI view.
+3. Update `docs/cli.md` and the slash-command tests.
+
+## Where to start reading
+
+- `packages/core/src/loop.ts` — the loop and prepared-call lifecycle
+- `packages/core/src/execution-context.ts` — what a Run shares with its children
+- `packages/core/src/session.ts` and `session-reader.ts` — persistence and resume
+- `packages/core/src/compaction.ts` — context budgeting
+- `packages/tools/src/delegation.ts` — subagent execution
+- `apps/cli/src/runtime.ts` — runtime assembly and Run recording
+- `apps/cli/src/interactive-session.ts` — TUI commands and session state
+
+## ADR index
+
+| ADR                                                      | Decision                                      |
+| -------------------------------------------------------- | --------------------------------------------- |
+| [0001](adr/0001-from-scratch-agent-loop.md)              | Build the agent loop from scratch             |
+| [0002](adr/0002-openai-chat-completions-wire-format.md)  | OpenAI Chat Completions is the v1 wire format |
+| [0003](adr/0003-monorepo-layout.md)                      | Four-package monorepo                         |
+| [0004](adr/0004-subagent-execution-model.md)             | Orchestrator plus typed subagents             |
+| [0005](adr/0005-permissions-and-checkpoints.md)          | Permission modes and checkpoints              |
+| [0006](adr/0006-run-level-file-snapshots.md)             | One run-level file snapshot                   |
+| [0007](adr/0007-approval-rules.md)                       | Approval scopes and matching rules            |
+| [0008](adr/0008-secret-containment.md)                   | Filtered environment and output redaction     |
+| [0009](adr/0009-approval-and-todo-events.md)             | Approval and todo events                      |
+| [0010](adr/0010-checkpoints-and-run-locks.md)            | Checkpoints and run locks                     |
+| [0011](adr/0011-subagent-task-contract.md)               | The task tool and result contract             |
+| [0012](adr/0012-session-continuity-compaction-resume.md) | Session continuity, compaction, resume        |
+| [0013](adr/0013-m4-architecture-deepening.md)            | Prepared tools and M4 module boundaries       |
+| [0014](adr/0014-m5-distribution-eval-and-release.md)     | Distribution, eval gating, 0.1 release        |
