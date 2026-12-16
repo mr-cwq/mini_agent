@@ -17,7 +17,12 @@ export interface FakeTurn {
   text?: string;
   toolCalls?: FakeToolCall[];
   usage?: Usage;
-  error?: { message: string; retryable?: boolean };
+  error?: {
+    message: string;
+    retryable?: boolean;
+    status?: number;
+    retryAfterMs?: number;
+  };
   delayMs?: number;
 }
 
@@ -54,6 +59,12 @@ export class FakeProvider implements LLMProvider {
     if (turn.error) {
       throw new ProviderError(turn.error.message, {
         retryable: turn.error.retryable ?? false,
+        ...(turn.error.status !== undefined
+          ? { status: turn.error.status }
+          : {}),
+        ...(turn.error.retryAfterMs !== undefined
+          ? { retryAfterMs: turn.error.retryAfterMs }
+          : {}),
       });
     }
 

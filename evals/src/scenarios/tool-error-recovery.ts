@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import {
   type AgentEvent,
   createPermissionPolicy,
@@ -6,11 +7,14 @@ import {
 } from "@mini-agent/core";
 import { createBuiltinTools } from "@mini-agent/tools";
 import {
+  eventTypes,
   expectEventOrder,
   expectNoErrors,
   expectToolError,
   expectToolSequence,
+  toolCallNames,
 } from "../assertions.ts";
+import { compareGolden } from "../golden.ts";
 import { scriptedProvider, textTurn, toolTurn } from "../provider.ts";
 import type { EvalScenario } from "../scenario.ts";
 
@@ -21,7 +25,7 @@ import type { EvalScenario } from "../scenario.ts";
 export const toolErrorRecoveryScenario: EvalScenario = {
   name: "tool-error-recovery",
   fixture: "basic-project",
-  async run({ workspace }) {
+  async run({ workspace, update }) {
     const events: AgentEvent[] = [];
     const provider = scriptedProvider(
       toolTurn("read_file", { path: "does-not-exist.txt" }, "read-missing"),
@@ -48,6 +52,17 @@ export const toolErrorRecoveryScenario: EvalScenario = {
       /read_file.*failed.*(?:ENOENT|no such file)/i,
     );
     expectEventOrder(events, ["tool_result", "done"]);
+
+    await compareGolden(
+      fileURLToPath(
+        new URL("../../golden/tool-error-recovery.json", import.meta.url),
+      ),
+      {
+        toolCalls: toolCallNames(events),
+        events: eventTypes(events),
+      },
+      { update, workspaceRoot: workspace },
+    );
 
     const lastMessage = result.messages.at(-1);
     assert.equal(lastMessage?.role, "assistant");

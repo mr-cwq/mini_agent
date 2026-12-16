@@ -37,9 +37,18 @@ export function toolCallsTurn(
 
 export function errorTurn(
   message: string,
-  options: { retryable?: boolean } = {},
+  options: { retryable?: boolean; status?: number; retryAfterMs?: number } = {},
 ): FakeTurn {
-  return { error: { message, retryable: options.retryable ?? false } };
+  return {
+    error: {
+      message,
+      retryable: options.retryable ?? false,
+      ...(options.status !== undefined ? { status: options.status } : {}),
+      ...(options.retryAfterMs !== undefined
+        ? { retryAfterMs: options.retryAfterMs }
+        : {}),
+    },
+  };
 }
 
 /** Makes a turn wait before emitting, for cancellation scenarios. */
