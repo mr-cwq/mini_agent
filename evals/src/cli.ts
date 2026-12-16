@@ -1,4 +1,6 @@
 import process from "node:process";
+import { pathToFileURL } from "node:url";
+import { liveSkipMessage, resolveLiveEnvironment } from "./live.ts";
 import { runScenarios } from "./runner.ts";
 import { createRegistry } from "./scenarios/index.ts";
 
@@ -60,10 +62,19 @@ export function parseArguments(argv: string[]): CliArguments {
   return args;
 }
 
-async function main(): Promise<number> {
-  const args = parseArguments(process.argv.slice(2));
+export interface CliDependencies {
+  env?: Record<string, string | undefined>;
+  log?: (line: string) => void;
+}
+
+export async function runCli(
+  argv: string[],
+  dependencies: CliDependencies = {},
+): Promise<number> {
+  const log = dependencies.log ?? ((line: string) => console.log(line));
+  const args = parseArguments(argv);
   if (args.help) {
-    console.log(USAGE);
+    log(USAGE);
     return 0;
   }
 
@@ -71,22 +82,44 @@ async function main(): Promise<number> {
 
   if (args.list) {
     for (const scenario of registry.list()) {
-      console.log(
+      log(
         `${scenario.live ? "live" : "offline"}  ${scenario.name} (${scenario.fixture})`,
       );
     }
     return 0;
   }
 
+  const selected = args.scenarioName
+    ? registry.get(args.scenarioName)
+    : undefined;
+
+  if (selected?.live && !args.live) {
+    log(
+      `Scenario "${selected.name}" is a live scenario. Run it with --live and provider credentials.`,
+    );
+    return 1;
+  }
+
+  const willRunLive = args.live && (selected ? Boolean(selected.live) : true);
+  if (willRunLive) {
+    const resolution = resolveLiveEnvironment(dependencies.env ?? process.env);
+    if (!resolution.available) {
+      // A missing credential is a documented skip, not a failure: the live
+      // suite is manual and must be safe to invoke without network access.
+      log(liveSkipMessage(resolution.apiKeyEnv));
+      return 0;
+    }
+  }
+
   const results = await runScenarios(registry, {
     live: args.live,
     update: args.update,
     ...(args.scenarioName ? { scenarioName: args.scenarioName } : {}),
-    log: (line) => console.log(line),
+    log,
   });
 
   if (results.length === 0) {
-    console.log(
+    log(
       args.live
         ? "No live eval scenarios are registered yet."
         : "No offline eval scenarios are registered.",
@@ -96,18 +129,30 @@ async function main(): Promise<number> {
 
   const failed = results.filter((result) => !result.ok);
   const totalMs = results.reduce((sum, result) => sum + result.durationMs, 0);
-  console.log(
-    `\n${results.length - failed.length} passed, ${failed.length} failed in ${totalMs}ms`,
+  const totalTokens = results.reduce(
+    (sum, result) => sum + (result.usage?.totalTokens ?? 0),
+    0,
+  );
+  const tokenSummary = totalTokens > 0 ? ` (${totalTokens} tokens)` : "";
+  log(
+    `\n${results.length - failed.length} passed, ${failed.length} failed in ${totalMs}ms${tokenSummary}`,
   );
 
   return failed.length === 0 ? 0 : 1;
 }
 
-try {
-  process.exitCode = await main();
-} catch (error) {
-  console.error(
-    `eval: ${error instanceof Error ? error.message : String(error)}`,
-  );
-  process.exitCode = 1;
+const entryPoint = process.argv[1];
+const isMain =
+  entryPoint !== undefined &&
+  import.meta.url === pathToFileURL(entryPoint).href;
+
+if (isMain) {
+  try {
+    process.exitCode = await runCli(process.argv.slice(2));
+  } catch (error) {
+    console.error(
+      `eval: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    process.exitCode = 1;
+  }
 }

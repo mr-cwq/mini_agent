@@ -6,6 +6,11 @@ import { compactionAndResumeScenario } from "./compaction-and-resume.ts";
 import { configPrecedenceScenario } from "./config-precedence.ts";
 import { delegationLimitsScenario } from "./delegation-limits.ts";
 import { editAndShellVerificationScenario } from "./edit-and-shell-verification.ts";
+import { liveEditScenario } from "./live-edit.ts";
+import { liveExplainScenario } from "./live-explain.ts";
+import { liveResumeScenario } from "./live-resume.ts";
+import { liveReviewScenario } from "./live-review.ts";
+import { liveTestScenario } from "./live-test.ts";
 import { planModeReadOnlyScenario } from "./plan-mode-read-only.ts";
 import { resumeMismatchScenario } from "./resume-mismatch.ts";
 import { retryAndMaxStepsScenario } from "./retry-and-max-steps.ts";
@@ -27,5 +32,10 @@ export function createRegistry(): ScenarioRegistry {
     .register(resumeMismatchScenario)
     .register(delegationLimitsScenario)
     .register(sessionToleranceScenario)
-    .register(configPrecedenceScenario);
+    .register(configPrecedenceScenario)
+    .register(liveExplainScenario)
+    .register(liveEditScenario)
+    .register(liveTestScenario)
+    .register(liveReviewScenario)
+    .register(liveResumeScenario);
 }

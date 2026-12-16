@@ -1,5 +1,12 @@
 import { EVAL_NAME_PATTERN } from "./names.ts";
 
+/** Token counts a scenario can report for the run summary. */
+export interface ScenarioUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
 export interface ScenarioContext {
   /** A temporary copy of the fixture that the scenario may change. */
   workspace: string;
@@ -7,6 +14,11 @@ export interface ScenarioContext {
   fixturePath: string;
   /** True when the runner should rewrite golden expectations. */
   update: boolean;
+  /**
+   * Reports provider usage for the run summary. Live scenarios have real
+   * token counts; scripted scenarios usually do not report any.
+   */
+  reportUsage(usage: ScenarioUsage): void;
 }
 
 export interface EvalScenario {
