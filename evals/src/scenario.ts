@@ -1,0 +1,56 @@
+export interface ScenarioContext {
+  /** A temporary copy of the fixture that the scenario may change. */
+  workspace: string;
+  /** The pinned fixture directory the copy came from. */
+  fixturePath: string;
+  /** True when the runner should rewrite golden expectations. */
+  update: boolean;
+}
+
+export interface EvalScenario {
+  /** Unique, kebab-case name reported by the runner. */
+  name: string;
+  /** Fixture directory name under `evals/fixtures/`. */
+  fixture: string;
+  /** Live scenarios require a real provider and never run in CI. */
+  live?: boolean;
+  run(context: ScenarioContext): Promise<void> | void;
+}
+
+const SCENARIO_NAME = /^[a-z0-9][a-z0-9-]*$/;
+
+export class ScenarioRegistry {
+  private readonly scenarios = new Map<string, EvalScenario>();
+
+  register(scenario: EvalScenario): this {
+    if (!SCENARIO_NAME.test(scenario.name)) {
+      throw new Error(
+        `Invalid eval scenario name "${scenario.name}". Use kebab-case.`,
+      );
+    }
+    if (this.scenarios.has(scenario.name)) {
+      throw new Error(`Duplicate eval scenario "${scenario.name}".`);
+    }
+    this.scenarios.set(scenario.name, scenario);
+    return this;
+  }
+
+  list(options: { live?: boolean } = {}): EvalScenario[] {
+    const scenarios = [...this.scenarios.values()];
+    if (options.live === undefined) {
+      return scenarios;
+    }
+    return scenarios.filter((scenario) => Boolean(scenario.live) === options.live);
+  }
+
+  get(name: string): EvalScenario {
+    const scenario = this.scenarios.get(name);
+    if (!scenario) {
+      const known = [...this.scenarios.keys()].join(", ") || "(none)";
+      throw new Error(
+        `Unknown eval scenario "${name}". Known scenarios: ${known}.`,
+      );
+    }
+    return scenario;
+  }
+}

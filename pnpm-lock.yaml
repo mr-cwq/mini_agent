@@ -232,6 +232,18 @@ importers:
         specifier: ^4.0.0
         version: 4.0.0(@types/react@19.3.3)
 
+  evals:
+    dependencies:
+      '@mini-agent/core':
+        specifier: workspace:*
+        version: link:../packages/core
+      '@mini-agent/providers':
+        specifier: workspace:*
+        version: link:../packages/providers
+      '@mini-agent/tools':
+        specifier: workspace:*
+        version: link:../packages/tools
+
   packages/core:
     dependencies:
       ignore:

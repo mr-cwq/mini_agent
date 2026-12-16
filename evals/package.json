@@ -1,0 +1,16 @@
+{
+  "name": "@mini-agent/evals",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Fixture eval suite for mini-agent. Not part of the product build.",
+  "license": "MIT",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@mini-agent/core": "workspace:*",
+    "@mini-agent/providers": "workspace:*",
+    "@mini-agent/tools": "workspace:*"
+  }
+}

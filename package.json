@@ -14,6 +14,8 @@
     "typecheck": "pnpm -r run typecheck",
     "test": "vitest run",
     "test:watch": "vitest",
+    "eval": "pnpm build && node evals/src/cli.ts",
+    "eval:live": "pnpm build && node evals/src/cli.ts --live",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
