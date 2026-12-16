@@ -116,7 +116,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     nodeId: string,
     status: RecordedNodeStatus,
     finishedAt: string,
-    blockedBy?: readonly string[],
+    detail: { blockedBy?: readonly string[]; reason?: string } = {},
   ): Promise<void> => {
     const nodeFacts = facts.get(nodeId);
     const transcriptPath = nodeFacts?.transcriptPath;
@@ -131,7 +131,10 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       durationMs: nodeFacts?.durationMs ?? 0,
       ...(transcriptPath ? { transcriptPath } : {}),
       ...(nodeFacts?.error ? { error: nodeFacts.error } : {}),
-      ...(blockedBy !== undefined ? { blockedBy: [...blockedBy] } : {}),
+      ...(detail.blockedBy !== undefined
+        ? { blockedBy: [...detail.blockedBy] }
+        : {}),
+      ...(detail.reason !== undefined ? { reason: detail.reason } : {}),
     });
   };
 
@@ -153,7 +156,9 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         if (state.requestCancellation()) {
           const finishedAt = clock.nowIso();
           for (const nodeId of state.cancelNonTerminal()) {
-            await recordFinished(nodeId, "cancelled", finishedAt);
+            await recordFinished(nodeId, "cancelled", finishedAt, {
+              reason: "graph_cancelled",
+            });
           }
         }
         break;
@@ -182,6 +187,12 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         startedAt: clock.nowIso(),
       });
 
+      // An abort may land while the start append is in flight; the sweep then
+      // owns this node and the executor must not be called.
+      if (options.signal.aborted) {
+        continue;
+      }
+
       // Node timings span the executor call, not admission bookkeeping.
       const nodeStartedAt = clock.nowIso();
       const nodeStartedMono = clock.monotonicMs();
@@ -193,7 +204,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       );
       usage = addUsage(usage, execution.usage);
       const projection = projectExecution(execution);
-      facts.set(node.id, {
+      const nodeFacts: NodeRunFacts = {
         usage: execution.usage,
         startedAt: nodeStartedAt,
         finishedAt,
@@ -201,24 +212,28 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         transcriptPath: execution.transcriptPath ?? null,
         envelope: projection.envelope,
         error: projection.error,
-      });
+      };
+      facts.set(node.id, nodeFacts);
 
       const outcome = projection.outcome;
       // Cancellation wins over a non-completed outcome; the sweep owns that
       // terminal status. A genuine completed result is preserved.
       if (options.signal.aborted && outcome !== "completed") {
+        // A cancelled node reports cancellation evidence, not a failure.
+        nodeFacts.envelope = cancelledEnvelope(projection.envelope);
+        nodeFacts.error = null;
         continue;
       }
 
       const blocked = state.finishNode(node.id, outcome);
       await recordFinished(node.id, outcome, finishedAt);
       for (const blockedId of blocked) {
-        await recordFinished(
-          blockedId,
-          "blocked",
-          finishedAt,
-          state.node(blockedId).blockedBy,
-        );
+        await recordFinished(blockedId, "blocked", finishedAt, {
+          ...(state.node(blockedId).blockedBy !== undefined
+            ? { blockedBy: state.node(blockedId).blockedBy }
+            : {}),
+          reason: blockedReason(state, blockedId),
+        });
       }
     }
 
@@ -248,6 +263,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     await writer.record({
       type: "graph_finished",
       status: liveStatus(status),
+      ...(status === "cancelled" ? { reason: "graph_cancelled" } : {}),
       counts: state.counts(),
       usage,
       startedAt,
@@ -316,6 +332,39 @@ function blockedNodeError(view: NodeView): NodeError | null {
     message: "Node was blocked by an upstream dependency.",
     ...(upstreamIds.length > 0 ? { details: { upstreamIds } } : {}),
   };
+}
+
+/**
+ * A cancelled node keeps partial evidence but reports cancellation, not the
+ * failure or budget outcome that raced the abort.
+ */
+function cancelledEnvelope(envelope: NodeEnvelopeInput): NodeEnvelopeInput {
+  return {
+    status: "cancelled",
+    ...(envelope.summary !== undefined ? { summary: envelope.summary } : {}),
+    ...(envelope.findings !== undefined ? { findings: envelope.findings } : {}),
+    ...(envelope.files_touched !== undefined
+      ? { files_touched: envelope.files_touched }
+      : {}),
+    ...(envelope.next_steps !== undefined
+      ? { next_steps: envelope.next_steps }
+      : {}),
+  };
+}
+
+/** The state machine's blocked-reason vocabulary for an immediate blocker. */
+function blockedReason(state: GraphState, nodeId: string): string {
+  const blockerId = state.node(nodeId).blockedBy?.[0];
+  const blockerStatus =
+    blockerId === undefined ? undefined : state.node(blockerId).status;
+  switch (blockerStatus) {
+    case "blocked":
+      return "upstream_blocked";
+    case "budget_exceeded":
+      return "upstream_budget_exceeded";
+    default:
+      return "upstream_failed";
+  }
 }
 
 function warningsFor(

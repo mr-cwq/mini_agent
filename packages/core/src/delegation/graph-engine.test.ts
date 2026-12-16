@@ -321,6 +321,7 @@ describe("runGraph", () => {
       nodeId: "report",
       blockedBy: ["scan"],
       startedAt: null,
+      reason: "upstream_failed",
     });
     expect(
       records.some(
@@ -342,6 +343,38 @@ describe("runGraph", () => {
       'No handler for node "only"',
     );
     expect(result.nodes[0]?.envelope?.status).toBe("error");
+  });
+
+  it("labels blocked records with the documented reason for their blocker", async () => {
+    const plan = planOf([
+      { id: "fail" },
+      { id: "after-fail", dependsOn: ["fail"] },
+      { id: "after-blocked", dependsOn: ["after-fail"] },
+      { id: "budget" },
+      { id: "after-budget", dependsOn: ["budget"] },
+    ]);
+    const { records, sink } = recordSink();
+    const { executor } = executorOf({
+      fail: () => failedExecution("subagent_error", "boom"),
+      budget: () => budgetExecution("time"),
+    });
+
+    const result = await run(plan, executor, { recordSink: sink });
+
+    expect(result.status).toBe("failed");
+    const reasons = records
+      .filter(
+        (record) =>
+          record.type === "node_finished" && record.status === "blocked",
+      )
+      .map((record) =>
+        record.type === "node_finished" ? [record.nodeId, record.reason] : [],
+      );
+    expect(reasons).toEqual([
+      ["after-fail", "upstream_failed"],
+      ["after-blocked", "upstream_blocked"],
+      ["after-budget", "upstream_budget_exceeded"],
+    ]);
   });
 
   it("keeps missing_subagent_result for an absent or invalid result (F-07)", async () => {
@@ -542,6 +575,7 @@ describe("runGraph", () => {
       { id: "second", dependsOn: ["first"] },
       { id: "other" },
     ]);
+    const { records, sink } = recordSink();
     const { executor, calls } = executorOf({
       first: () => completed("first"),
       second: () => {
@@ -553,7 +587,10 @@ describe("runGraph", () => {
       },
     });
 
-    const result = await run(plan, executor, { signal: controller.signal });
+    const result = await run(plan, executor, {
+      signal: controller.signal,
+      recordSink: sink,
+    });
 
     expect(calls.map((call) => call.nodeId)).toEqual(["first", "second"]);
     expect(result.nodes.map((node) => node.status)).toEqual([
@@ -564,6 +601,26 @@ describe("runGraph", () => {
     expect(result.status).toBe("cancelled");
     expect(result.nodes[0]?.envelope?.status).toBe("completed");
     expect(result.counts.nodes.failed).toBe(0);
+    // A cancelled node reports cancellation, not the failure that raced it.
+    expect(result.nodes[1]).toMatchObject({
+      status: "cancelled",
+      error: null,
+      envelope: { status: "cancelled" },
+    });
+    expect(
+      records.filter(
+        (record) =>
+          record.type === "node_finished" && record.status === "cancelled",
+      ),
+    ).toEqual([
+      expect.objectContaining({ nodeId: "second", reason: "graph_cancelled" }),
+      expect.objectContaining({ nodeId: "other", reason: "graph_cancelled" }),
+    ]);
+    expect(records.at(-1)).toMatchObject({
+      type: "graph_finished",
+      status: "cancelled",
+      reason: "graph_cancelled",
+    });
   });
 
   it("cancellation wins over a budget-exceeded outcome observed during the running node (F-12)", async () => {
@@ -588,6 +645,29 @@ describe("runGraph", () => {
     ]);
     expect(result.status).toBe("cancelled");
     expect(result.counts.nodes.budget_exceeded).toBe(0);
+    expect(result.nodes[1]).toMatchObject({
+      status: "cancelled",
+      error: null,
+      envelope: { status: "cancelled", summary: "partial tokens" },
+    });
+  });
+
+  it("does not call the executor when the abort lands during the start append", async () => {
+    const controller = new AbortController();
+    const { executor, calls } = executorOf({ only: () => completed("only") });
+
+    const result = await run(planOf([{ id: "only" }]), executor, {
+      signal: controller.signal,
+      recordSink: async (record) => {
+        if (record.type === "node_started") {
+          controller.abort();
+        }
+      },
+    });
+
+    expect(calls).toEqual([]);
+    expect(result.status).toBe("cancelled");
+    expect(result.nodes[0]?.status).toBe("cancelled");
   });
 
   it("does not relabel a graph whose work is already terminal", async () => {

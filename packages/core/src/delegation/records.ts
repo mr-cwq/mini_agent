@@ -73,10 +73,14 @@ export type GraphRecordBody =
       transcriptPath?: string;
       error?: { code: string; message: string };
       blockedBy?: string[];
+      /** State-machine reason, e.g. `upstream_failed` or `graph_cancelled`. */
+      reason?: string;
     }
   | {
       type: "graph_finished";
       status: LiveGraphStatus;
+      /** Present for a cancelled graph (`graph_cancelled`). */
+      reason?: string;
       counts: GraphCounts;
       usage: Usage;
       startedAt: string;
