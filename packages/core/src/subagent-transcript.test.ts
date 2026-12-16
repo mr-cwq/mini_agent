@@ -16,13 +16,11 @@ afterEach(async () => {
 
 describe("graph node transcripts", () => {
   it("keys the path by plan, node, and attempt", () => {
-    const filePath = graphNodeTranscriptPath(
-      workspace,
-      "session_1",
-      "plan_abc",
-      "node-a",
-      2,
-    );
+    const filePath = graphNodeTranscriptPath(workspace, "session_1", {
+      planId: "plan_abc",
+      nodeId: "node-a",
+      attempt: 2,
+    });
 
     expect(filePath).toBe(
       path.join(
@@ -33,6 +31,26 @@ describe("graph node transcripts", () => {
         "plan_abc",
         "node-a",
         "attempt-2.jsonl",
+      ),
+    );
+  });
+
+  it("never lets a graph transcript segment escape agent state", () => {
+    const filePath = graphNodeTranscriptPath(workspace, "..", {
+      planId: "..",
+      nodeId: "..",
+      attempt: 1,
+    });
+
+    expect(filePath).toBe(
+      path.join(
+        workspace,
+        ".mini-agent",
+        "subagents",
+        "delegation",
+        "delegation",
+        "delegation",
+        "attempt-1.jsonl",
       ),
     );
   });

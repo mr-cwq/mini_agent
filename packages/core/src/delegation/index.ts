@@ -1,3 +1,4 @@
+export * from "./node-executor.js";
 export * from "./plan-id.js";
 export * from "./protocol.js";
 export * from "./rejection.js";

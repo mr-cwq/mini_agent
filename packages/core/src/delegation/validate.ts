@@ -7,6 +7,7 @@ import {
   PROTOCOL_VERSION,
   type ValidationErrorCode,
 } from "./protocol.js";
+import { codePointLength, truncateCodePoints } from "./text.js";
 
 export interface ValidationIssue {
   code: ValidationErrorCode;
@@ -46,7 +47,7 @@ export function validatePlan(
   }
 
   const nodes = plan.nodes;
-  if (nodes.length === 0) {
+  if (nodes.length < PLAN_LIMITS.minNodes) {
     errors.push({
       code: "plan_empty",
       message: "A plan must contain at least one node.",
@@ -202,10 +203,6 @@ export function validatePlan(
   return { ok: errors.length === 0, errors };
 }
 
-function codePointLength(value: string): number {
-  return Array.from(value).length;
-}
-
 function validNodeId(value: string): string | undefined {
   const length = codePointLength(value);
   return length >= 1 &&
@@ -215,11 +212,8 @@ function validNodeId(value: string): string | undefined {
     : undefined;
 }
 
-function shorten(value: string, limit = 80): string {
-  const points = Array.from(value);
-  return points.length <= limit
-    ? value
-    : `${points.slice(0, limit - 1).join("")}…`;
+function shorten(value: string): string {
+  return truncateCodePoints(value, 80);
 }
 
 /** Returns one sorted member list per strongly connected component. */

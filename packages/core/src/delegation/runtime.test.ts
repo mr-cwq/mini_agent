@@ -33,20 +33,29 @@ describe("DelegationRuntime", () => {
 
   it("runs delegation work through the shared scheduler", async () => {
     const runtime = new DelegationRuntime();
+    const signal = new AbortController().signal;
     const order: string[] = [];
     let release!: () => void;
 
-    const readOnly = runtime.run("read-only", async () => {
-      order.push("read-only:start");
-      await new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      order.push("read-only:end");
-    });
-    const exclusive = runtime.run("exclusive", async () => {
-      order.push("exclusive:start");
-      order.push("exclusive:end");
-    });
+    const readOnly = runtime.run(
+      "read-only",
+      async () => {
+        order.push("read-only:start");
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        order.push("read-only:end");
+      },
+      signal,
+    );
+    const exclusive = runtime.run(
+      "exclusive",
+      async () => {
+        order.push("exclusive:start");
+        order.push("exclusive:end");
+      },
+      signal,
+    );
 
     await Promise.resolve();
     expect(order).toEqual(["read-only:start"]);

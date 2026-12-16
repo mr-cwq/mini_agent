@@ -5,6 +5,8 @@ import {
   DEFAULT_SUBAGENT_MAX_TOKENS,
   DEFAULT_SUBAGENT_TIMEOUT_MS,
   type DelegationContext,
+  type DelegationExecutionFacts,
+  type DelegationFailureCode,
   type DelegationKind,
   emptyUsage,
   type Message,
@@ -47,23 +49,6 @@ export interface DelegationRequest {
 }
 
 export type { DelegationContext } from "@mini-agent/core";
-
-export type DelegationFailureCode =
-  "missing_subagent_result" | "subagent_error";
-
-export interface DelegationFailure {
-  code: DelegationFailureCode;
-  message: string;
-}
-
-/** The facts a graph engine needs from one subagent execution. */
-export interface DelegationExecutionFacts {
-  envelope: SubagentTaskResult;
-  usage: Usage;
-  transcriptPath?: string;
-  budgetExceededBy?: SubagentBudgetKind;
-  failure?: DelegationFailure;
-}
 
 /**
  * Run one subagent to a terminal outcome and return its tagged envelope. The

@@ -73,7 +73,7 @@ const UNSAFE_TRANSCRIPT_SEGMENT = /[^a-zA-Z0-9._-]/g;
 
 function transcriptSegment(value: string): string {
   const safe = value.replace(UNSAFE_TRANSCRIPT_SEGMENT, "_");
-  return safe === "" ? "delegation" : safe;
+  return safe === "" || safe === "." || safe === ".." ? "delegation" : safe;
 }
 
 export function subagentTranscriptPath(
@@ -90,15 +90,20 @@ export function subagentTranscriptPath(
   );
 }
 
+/** The identity of one graph node attempt. */
+export interface GraphNodeKey {
+  planId: string;
+  nodeId: string;
+  attempt: number;
+}
+
 /** A graph node transcript is keyed by plan, node, and attempt. */
 export function graphNodeTranscriptPath(
   workspaceRoot: string,
   sessionId: string,
-  planId: string,
-  nodeId: string,
-  attempt: number,
+  key: GraphNodeKey,
 ): string {
-  if (!Number.isInteger(attempt) || attempt < 1) {
+  if (!Number.isInteger(key.attempt) || key.attempt < 1) {
     throw new Error("Graph transcript attempt must be a positive integer.");
   }
   return path.join(
@@ -106,9 +111,9 @@ export function graphNodeTranscriptPath(
     ".mini-agent",
     "subagents",
     transcriptSegment(sessionId),
-    transcriptSegment(planId),
-    transcriptSegment(nodeId),
-    `attempt-${attempt}.jsonl`,
+    transcriptSegment(key.planId),
+    transcriptSegment(key.nodeId),
+    `attempt-${key.attempt}.jsonl`,
   );
 }
 
@@ -120,14 +125,23 @@ export interface SubagentTranscriptOptions {
   prompt: string;
 }
 
-export interface GraphNodeTranscriptOptions {
+export interface GraphNodeTranscriptOptions extends GraphNodeKey {
   workspaceRoot: string;
   sessionId: string;
-  planId: string;
-  nodeId: string;
-  attempt: number;
   subagentType: SubagentType;
   prompt: string;
+}
+
+interface SubagentStartRecord {
+  type: "subagent_start";
+  subagentType: SubagentType;
+  sessionId: string;
+  toolCallId?: string;
+  planId?: string;
+  nodeId?: string;
+  attempt?: number;
+  prompt: string;
+  startedAt: string;
 }
 
 export class SubagentTranscript {
@@ -168,9 +182,7 @@ export class SubagentTranscript {
       graphNodeTranscriptPath(
         options.workspaceRoot,
         options.sessionId,
-        options.planId,
-        options.nodeId,
-        options.attempt,
+        options,
       ),
       options.workspaceRoot,
       {
@@ -189,7 +201,7 @@ export class SubagentTranscript {
   private static async createAt(
     filePath: string,
     workspaceRoot: string,
-    start: Record<string, unknown>,
+    start: SubagentStartRecord,
   ): Promise<SubagentTranscript> {
     await ensurePrivateDirectory(path.dirname(filePath));
     const relativePath = path

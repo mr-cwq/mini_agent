@@ -2,7 +2,7 @@
 
 - Status: approved 2026-12-16. Parent spec: #54.
 - Scope: `task_plan` protocol v1, all-at-once validation, dependency-order sequential execution, bounded graph result, first session records.
-- Normative contracts: [protocol](./delegation-protocol.md), [state machines](./delegation-state-machine.md), [persistence](./delegation-persistence.md), [isolation/apply](./delegation-isolation-apply.md), [design review](./delegation-design-review.md). This document owns implementation seams and does not restate those contracts.
+- Normative contracts: [protocol](./delegation-protocol.md), [state machines](./delegation-state-machine.md), [persistence](./delegation-persistence.md), [isolation/apply](./delegation-isolation-apply.md), [design review](./delegation-design-review.md), and [ADR-0016](../adr/0016-delegation-protocol-bounds.md) for bounded rejections and v1 field names. This document owns implementation seams and does not restate those contracts.
 - Non-goals: concurrency, graph budgets, durable fail-closed writes, resume/reconstruction, worktrees/apply, graph events, stream-json, TUI, bounded handoff.
 
 ## Module map and dependency direction
@@ -14,9 +14,11 @@ packages/core/src/delegation/
   plan-id.ts       engine-generated plan id
   validate.ts      pure all-at-once validation and error ordering
   graph-state.ts   pure graph/node/apply state, readiness, blocked, finalization
-  graph-result.ts  pure result projection, summary, caps and reduction
+  graph-result.ts  pure graph-result projection, summary, caps and reduction
+  rejection.ts     bounded rejection projection and errorsOmitted
+  text.ts          code-point counting and truncation
   graph-engine.ts  sequential orchestration over an injected NodeExecutor
-  node-executor.ts the executor seam and its execution facts
+  node-executor.ts executor seam types and execution facts
   records.ts       record types and graphSeq recorder
   preflight.ts     implementer availability and non-git policy
   runtime.ts       per-Run scheduler, graph lease, delegation depth
@@ -124,8 +126,8 @@ additive for the non-git opt-in and a failed record write; at most 10 warnings o
 code points, included in the cap. `truncation` uses
 `{applied, capBytes, finalBytes, rounds}`. All status values, including
 `not_applicable`, are snake_case in results and records. Rejections use the same 49,152-byte
-cap through a separate error projector: messages shorten first, then the error suffix is
-dropped, `errorsOmitted` counts it, and the full list remains in `plan_rejected`.
+cap through the separate `rejection.ts` projector: messages shorten first, then the error
+suffix is dropped, `errorsOmitted` counts it, and the full list remains in `plan_rejected`.
 
 ## Records
 

@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
+import { parseToolArguments, type Tool } from "../tool.js";
 import { PLAN_LIMITS, type PlanShape, planShapeSchema } from "./protocol.js";
+
+const planTool: Tool = {
+  name: "task_plan",
+  description: "Submit a delegation plan.",
+  schema: planShapeSchema,
+  readOnly: true,
+  async execute() {
+    return { content: "ok" };
+  },
+};
 
 function plan(overrides: Partial<PlanShape> = {}): unknown {
   return {
@@ -19,6 +30,16 @@ function plan(overrides: Partial<PlanShape> = {}): unknown {
 describe("planShapeSchema", () => {
   it("accepts a minimal plan", () => {
     expect(planShapeSchema.safeParse(plan()).success).toBe(true);
+  });
+
+  it("leaves malformed JSON and unknown fields to the generic parser", () => {
+    expect(parseToolArguments(planTool, "{not json").ok).toBe(false);
+    expect(
+      parseToolArguments(
+        planTool,
+        JSON.stringify({ ...(plan() as object), planId: "plan_x" }),
+      ).ok,
+    ).toBe(false);
   });
 
   it("rejects unknown plan and node fields", () => {

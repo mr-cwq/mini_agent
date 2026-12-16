@@ -1330,12 +1330,17 @@ describe("task tool", () => {
 
   it("returns a cancelled envelope when the parent aborts a queued delegation", async () => {
     const runtime = new DelegationRuntime();
+    const blockerSignal = new AbortController().signal;
     let releaseBlocker!: () => void;
-    const blocker = runtime.run("exclusive", async () => {
-      await new Promise<void>((resolve) => {
-        releaseBlocker = resolve;
-      });
-    });
+    const blocker = runtime.run(
+      "exclusive",
+      async () => {
+        await new Promise<void>((resolve) => {
+          releaseBlocker = resolve;
+        });
+      },
+      blockerSignal,
+    );
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     const controller = new AbortController();

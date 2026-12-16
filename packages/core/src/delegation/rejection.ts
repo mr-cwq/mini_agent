@@ -1,4 +1,5 @@
 import { PLAN_LIMITS, PROTOCOL_VERSION } from "./protocol.js";
+import { truncateCodePoints } from "./text.js";
 import type { ValidationIssue } from "./validate.js";
 
 export interface RejectionEnvelope {
@@ -35,7 +36,10 @@ export function projectRejection(
 
   const capped = errors.map((error) => ({
     ...error,
-    message: capMessage(error.message, PLAN_LIMITS.maxErrorMessageCodePoints),
+    message: truncateCodePoints(
+      error.message,
+      PLAN_LIMITS.maxErrorMessageCodePoints,
+    ),
   }));
 
   let envelope = buildEnvelope(planId, capped);
@@ -47,7 +51,7 @@ export function projectRejection(
   for (const limit of MESSAGE_STAGES) {
     shortened = shortened.map((error) => ({
       ...error,
-      message: capMessage(error.message, limit),
+      message: truncateCodePoints(error.message, limit),
     }));
     envelope = buildEnvelope(planId, shortened);
     if (measure(envelope) <= PLAN_LIMITS.maxRejectionBytes) {
@@ -124,14 +128,6 @@ function buildEnvelope(
     errors,
     ...(omitted !== undefined && omitted > 0 ? { errorsOmitted: omitted } : {}),
   };
-}
-
-function capMessage(message: string, limit: number): string {
-  const points = Array.from(message);
-  if (points.length <= limit) {
-    return message;
-  }
-  return `${points.slice(0, Math.max(0, limit - 1)).join("")}…`;
 }
 
 function measure(value: unknown): number {

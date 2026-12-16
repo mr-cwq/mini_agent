@@ -224,3 +224,4 @@ with `--live`, are manual, and are not a CI gate. See
 | [0013](adr/0013-m4-architecture-deepening.md)            | Prepared tools and M4 module boundaries       |
 | [0014](adr/0014-m5-distribution-eval-and-release.md)     | Distribution, eval gating, 0.1 release        |
 | [0015](adr/0015-delegation-engine.md)                    | Delegation Engine for v0.2.0                  |
+| [0016](adr/0016-delegation-protocol-bounds.md)           | Bounded delegation rejections, v1 field names |

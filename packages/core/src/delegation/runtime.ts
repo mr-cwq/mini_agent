@@ -3,7 +3,10 @@ import {
   DelegationScheduler,
 } from "../delegation-scheduler.js";
 
-/** The session sink a graph uses for its append-only records. */
+/**
+ * The session sink a graph uses for its append-only records. The record shape
+ * is owned by the durable-record ticket (#74); the runtime only routes it.
+ */
 export type DelegationRecordSink = (record: unknown) => Promise<void>;
 
 export interface DelegationRuntimeOptions {
@@ -38,7 +41,7 @@ export class DelegationRuntime {
   run<T>(
     kind: DelegationKind,
     work: () => Promise<T>,
-    signal?: AbortSignal,
+    signal: AbortSignal,
   ): Promise<T> {
     return this.scheduler.run(kind, work, signal);
   }

@@ -2,7 +2,7 @@
 export const PLAN_ID_PATTERN = /^plan_[0-9A-HJKMNP-TV-Z]{26}$/;
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const TIME_BITS = 0xffffffffffffn;
+const TIME_MASK = 0xffffffffffffn;
 const RANDOM_BYTES = 10;
 
 export interface PlanIdSource {
@@ -27,7 +27,7 @@ export const defaultPlanIdSource: PlanIdSource = {
 export function createPlanId(
   source: PlanIdSource = defaultPlanIdSource,
 ): string {
-  const time = BigInt(source.now()) & TIME_BITS;
+  const time = BigInt(source.now()) & TIME_MASK;
   let value = time;
   for (const byte of source.randomBytes(RANDOM_BYTES)) {
     value = (value << 8n) | BigInt(byte);
@@ -35,7 +35,7 @@ export function createPlanId(
 
   let encoded = "";
   for (let index = 0; index < 26; index += 1) {
-    encoded = (CROCKFORD[Number(value & 31n)] ?? "0") + encoded;
+    encoded = CROCKFORD.charAt(Number(value & 31n)) + encoded;
     value >>= 5n;
   }
 
