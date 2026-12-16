@@ -206,15 +206,6 @@ importers:
 
   apps/cli:
     dependencies:
-      '@mini-agent/core':
-        specifier: workspace:*
-        version: link:../../packages/core
-      '@mini-agent/providers':
-        specifier: workspace:*
-        version: link:../../packages/providers
-      '@mini-agent/tools':
-        specifier: workspace:*
-        version: link:../../packages/tools
       commander:
         specifier: ^15.1.0
         version: 15.1.0
@@ -225,6 +216,15 @@ importers:
         specifier: ^19.3.1
         version: 19.3.1
     devDependencies:
+      '@mini-agent/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@mini-agent/providers':
+        specifier: workspace:*
+        version: link:../../packages/providers
+      '@mini-agent/tools':
+        specifier: workspace:*
+        version: link:../../packages/tools
       '@types/react':
         specifier: ^19.3.3
         version: 19.3.3
