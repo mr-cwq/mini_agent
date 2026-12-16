@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { createServer } from "node:http";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -219,15 +219,16 @@ async function main() {
 
     const bundle = await readFile(cli, "utf8");
     if (bundle.includes("@mini-agent/")) {
-      fail("The CLI bundle still references an internal @mini-agent/* package.");
+      fail(
+        "The CLI bundle still references an internal @mini-agent/* package.",
+      );
     }
 
     step("version", "running --version");
     const version = run(process.execPath, [cli, "--version"], {
       capture: true,
       cwd: temporaryRoot,
-    })
-      .stdout.trim();
+    }).stdout.trim();
     if (!/^\d+\.\d+\.\d+/.test(version)) {
       fail(`--version printed an unexpected value: ${JSON.stringify(version)}`);
     }
@@ -237,7 +238,11 @@ async function main() {
       capture: true,
       cwd: temporaryRoot,
     }).stdout;
-    for (const expected of ["--permission-mode", "--output-format", "restore"]) {
+    for (const expected of [
+      "--permission-mode",
+      "--output-format",
+      "restore",
+    ]) {
       if (!help.includes(expected)) {
         fail(`--help does not mention ${expected}.`);
       }
@@ -283,7 +288,9 @@ async function main() {
       fail(`Expected one session file, found ${sessionFiles.length}.`);
     }
 
-    const records = (await readFile(path.join(sessionDirectory, sessionFiles[0]), "utf8"))
+    const records = (
+      await readFile(path.join(sessionDirectory, sessionFiles[0]), "utf8")
+    )
       .split(/\r?\n/)
       .filter((line) => line.trim() !== "")
       .map((line) => JSON.parse(line));
