@@ -93,10 +93,10 @@ Preconditions: an explicit `graph resume <planId>` on a graph reconstructed as `
 
 ## Ticket map
 
-| #   | Ticket                                                            | Blocked by | Outcome                                                         |
-| --- | ----------------------------------------------------------------- | ---------- | --------------------------------------------------------------- |
-| 1   | Durable graph records and fail-closed recorder                    | —          | Records, seq seeding, `cancel_requested`, `session_not_durable` |
-| 2   | Graph reconstruction and read-only inspection                     | 1          | Pure reconstruction, `graph show` / `graph list`                |
-| 3   | Resume engine: new graph attempt without rerunning terminal nodes | 1, 2       | Seeded engine, attempts, budget, cancel/all-terminal resume     |
-| 4   | CLI `graph resume` with lock, re-validation, and approvals        | 3          | End-to-end resume command, lock verification, refusals          |
-| 5   | Stage 3 conformance gate, offline eval, and docs                  | 1–4        | `delegation-resume` eval, evidence, docs, changeset             |
+| #   | Issue | Ticket                                                            | Blocked by | Outcome                                                         |
+| --- | ----- | ----------------------------------------------------------------- | ---------- | --------------------------------------------------------------- |
+| 1   | #93   | Durable graph records and fail-closed recorder                    | —          | Records, seq seeding, `cancel_requested`, `session_not_durable` |
+| 2   | #94   | Graph reconstruction and read-only inspection                     | #93        | Pure reconstruction, `graph show` / `graph list`                |
+| 3   | #95   | Resume engine: new graph attempt without rerunning terminal nodes | #93, #94   | Seeded engine, attempts, budget, cancel/all-terminal resume     |
+| 4   | #96   | CLI `graph resume` with lock, re-validation, and approvals        | #95        | End-to-end resume command, lock verification, refusals          |
+| 5   | #97   | Stage 3 conformance gate, offline eval, and docs                  | #93–#96    | `delegation-resume` eval, evidence, docs, changeset             |
