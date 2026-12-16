@@ -1,5 +1,18 @@
 import type { PermissionMode } from "../permissions.js";
+import {
+  DEFAULT_SUBAGENT_MAX_TOKENS,
+  DEFAULT_SUBAGENT_TIMEOUT_MS,
+} from "../subagent.js";
 import { addUsage, emptyUsage } from "../usage.js";
+import {
+  checkAdmission,
+  DEFAULT_GRAPH_MAX_TOKENS,
+  DEFAULT_GRAPH_TIMEOUT_MS,
+  type GraphBudgetDimension,
+  type GraphBudgetLimits,
+  type NodeBudgetAllowance,
+  TokenLedger,
+} from "./budget.js";
 import {
   type GraphNodeResultInput,
   type GraphResult,
@@ -59,6 +72,10 @@ export interface RunGraphOptions {
   sessionId?: string;
   recordSink?: GraphRecordSink;
   warnings?: readonly string[];
+  /** Graph-wide limits; the documented defaults apply when omitted. */
+  graphBudget?: GraphBudgetLimits;
+  /** Per-node allowance for admission; subagent defaults apply when omitted. */
+  nodeAllowance?: NodeBudgetAllowance;
 }
 
 /** The facts one node contributes to the result; absent when it never started. */
@@ -91,8 +108,19 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   });
   const facts = new Map<string, NodeRunFacts>();
   let usage = emptyUsage();
+  const graphBudget: GraphBudgetLimits = options.graphBudget ?? {
+    maxTokens: DEFAULT_GRAPH_MAX_TOKENS,
+    timeMs: DEFAULT_GRAPH_TIMEOUT_MS,
+  };
+  const nodeAllowance: NodeBudgetAllowance = options.nodeAllowance ?? {
+    maxTokens: DEFAULT_SUBAGENT_MAX_TOKENS,
+    timeoutMs: DEFAULT_SUBAGENT_TIMEOUT_MS,
+  };
+  const ledger = new TokenLedger(graphBudget.maxTokens);
+  // The admission window starts at acceptance, before plan_started is written.
   const startedAt = clock.nowIso();
   const startedMono = clock.monotonicMs();
+  const deadlineMono = startedMono + graphBudget.timeMs;
 
   const executeNode = async (
     node: AcceptedPlanNode,
@@ -153,6 +181,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       ...(options.warnings !== undefined && options.warnings.length > 0
         ? { warnings: [...options.warnings] }
         : {}),
+      budgets: { tokens: graphBudget.maxTokens, timeMs: graphBudget.timeMs },
       nodes: plan.nodes.map((node) => ({
         id: node.id,
         type: node.type,
@@ -187,6 +216,38 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         throw new Error(`Accepted plan lost node "${next}".`);
       }
 
+      // Admission: the full token allowance and a full node timeout must fit.
+      const admissionMono = clock.monotonicMs();
+      const refusal = checkAdmission({
+        ledger,
+        nodeTokens: nodeAllowance.maxTokens,
+        nodeTimeoutMs: nodeAllowance.timeoutMs,
+        nowMs: admissionMono,
+        deadlineMs: deadlineMono,
+      });
+      if (refusal !== null) {
+        // The shortfall is graph-scoped: every unstarted node is refused with
+        // the same dimension and there is no blocked cascade.
+        const finishedAt = clock.nowIso();
+        const error = graphBudgetError(refusal);
+        for (const exhaustedId of state.exhaustUnstarted(refusal)) {
+          facts.set(exhaustedId, {
+            usage: emptyUsage(),
+            startedAt: null,
+            finishedAt: null,
+            durationMs: null,
+            transcriptPath: null,
+            envelope: null,
+            error,
+          });
+          await recordFinished(exhaustedId, "budget_exceeded", finishedAt, {
+            reason: state.node(exhaustedId).reason,
+          });
+        }
+        break;
+      }
+      ledger.reserve(nodeAllowance.maxTokens);
+
       state.startNode(node.id);
       await writer.record({
         type: "node_started",
@@ -200,13 +261,17 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       // An abort may land while the start append is in flight; the sweep then
       // owns this node and the executor must not be called.
       if (options.signal.aborted) {
+        ledger.release(nodeAllowance.maxTokens);
         continue;
       }
 
-      // Node timings span the executor call, not admission bookkeeping.
+      // No queueing between admission and start in the sequential engine, so
+      // admission is the node's monotonic start.
       const nodeStartedAt = clock.nowIso();
-      const nodeStartedMono = clock.monotonicMs();
+      const nodeStartedMono = admissionMono;
       const execution = await executeNode(node);
+      // Termination releases the unused allowance and charges observed usage.
+      ledger.settle(nodeAllowance.maxTokens, execution.usage.totalTokens);
       const finishedAt = clock.nowIso();
       const durationMs = Math.max(
         0,
@@ -341,6 +406,18 @@ function blockedNodeError(view: NodeView): NodeError | null {
     code: "blocked_by_dependency",
     message: "Node was blocked by an upstream dependency.",
     ...(upstreamIds.length > 0 ? { details: { upstreamIds } } : {}),
+  };
+}
+
+/**
+ * A node the graph could not fund never started. It reports the graph-scoped
+ * stable code plus the exhausted dimension, distinct from a node's own budget.
+ */
+function graphBudgetError(dimension: GraphBudgetDimension): NodeError {
+  return {
+    code: "graph_budget_exceeded",
+    message: "Graph budget cannot fund another node.",
+    details: { dimension },
   };
 }
 

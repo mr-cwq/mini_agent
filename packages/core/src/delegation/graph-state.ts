@@ -1,4 +1,5 @@
 import type { SubagentType } from "../subagent.js";
+import { type GraphBudgetDimension, graphBudgetReason } from "./budget.js";
 import {
   type ApplySkipReason,
   type ApplyStatus,
@@ -69,6 +70,8 @@ export interface NodeView
   readonly applyStatus: ApplyStatus;
   readonly applyReason?: ApplySkipReason;
   readonly blockedBy?: readonly string[];
+  /** State-machine reason set by a sweep; budget reasons are graph-scoped. */
+  readonly reason?: string;
 }
 
 interface MutableNodeState
@@ -77,6 +80,7 @@ interface MutableNodeState
   applyStatus: ApplyStatus;
   applyReason?: ApplySkipReason;
   blockedBy?: readonly string[];
+  reason?: string;
 }
 
 /**
@@ -358,6 +362,35 @@ export class GraphState {
     return cancelled.map((node) => node.id);
   }
 
+  /**
+   * Graph budget exhaustion: every node that never started becomes
+   * `budget_exceeded` with the graph-scoped reason. There is no blocked
+   * cascade: the whole remaining graph is out of budget.
+   */
+  exhaustUnstarted(dimension: GraphBudgetDimension): readonly string[] {
+    this.assertRunning();
+    if (this.cancellationEffective) {
+      throw new GraphStateError(
+        "Cannot exhaust the graph budget after cancellation took effect.",
+      );
+    }
+
+    const exhausted: MutableNodeState[] = [];
+    for (const id of this.order) {
+      const node = this.requireNode(id);
+      if (node.status !== "pending" && node.status !== "ready") {
+        continue;
+      }
+      node.status = "budget_exceeded";
+      node.reason = graphBudgetReason(dimension);
+      // An unstarted node owes no apply, even when it is an implementer.
+      node.applyStatus = "not_applicable";
+      node.applyReason = undefined;
+      exhausted.push(node);
+    }
+    return exhausted.map((node) => node.id);
+  }
+
   get finalized(): boolean {
     return this.graphStatus !== "running";
   }
@@ -437,6 +470,7 @@ export class GraphState {
         ? { applyReason: node.applyReason }
         : {}),
       ...(node.blockedBy !== undefined ? { blockedBy: node.blockedBy } : {}),
+      ...(node.reason !== undefined ? { reason: node.reason } : {}),
     });
   }
 

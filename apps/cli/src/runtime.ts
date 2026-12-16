@@ -151,6 +151,8 @@ class CliRunSession implements RunSession {
           delegationPolicy: {
             nonGitImplementers:
               this.runtime.config.delegation.nonGitImplementers,
+            graphMaxTokens: this.runtime.config.delegation.graphMaxTokens,
+            graphTimeoutMs: this.runtime.config.delegation.graphTimeoutMs,
           },
           ...(this.runtime.subagentProvider
             ? {

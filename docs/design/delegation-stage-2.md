@@ -90,20 +90,20 @@ decision. Identical outcomes therefore produce identical statuses and record ord
 
 ## Test seams
 
-| Layer       | Seam                                    | Coverage                                            |
-| ----------- | --------------------------------------- | --------------------------------------------------- |
-| Scheduler   | pure decision over a snapshot           | capacity, exclusivity, no overtaking, gates, cancel |
-| Budget      | ledger + deadline                       | reserve/charge/release, overshoot, both exhaustions |
+| Layer       | Seam                                      | Coverage                                               |
+| ----------- | ----------------------------------------- | ------------------------------------------------------ |
+| Scheduler   | pure decision over a snapshot             | capacity, exclusivity, no overtaking, gates, cancel    |
+| Budget      | ledger + deadline                         | reserve/charge/release, overshoot, both exhaustions    |
 | Engine      | deferred executors, fake clock, fake sink | concurrency, batching, blocking, cancellation, records |
-| Tool / eval | scripted providers through `runAgent`   | overlap peak, order, statuses, budgets              |
-| Property    | random DAGs, capacities, outcomes       | invariants and determinism                          |
+| Tool / eval | scripted providers through `runAgent`     | overlap peak, order, statuses, budgets                 |
+| Property    | random DAGs, capacities, outcomes         | invariants and determinism                             |
 
 ## Ticket map
 
-| #     | Issue | Ticket                                       | Blocked by | Outcome                                        |
-| ----- | ----- | -------------------------------------------- | ---------- | ---------------------------------------------- |
-| 1     | #84   | Lease-based shared delegation gate           | —          | Capacity is held before a node is `running`    |
-| 2     | #85   | Graph budgets and exhaustion semantics       | —          | Token/time limits, records, stable code        |
-| 3     | #86   | Concurrent admission and fairness            | #84, #85   | Read-only parallelism, implementer exclusivity |
-| 4     | #87   | Cancellation under concurrency               | #86        | Abort drains in-flight work and stays terminal |
-| 5     | #88   | Stage 2 conformance gate and alpha release   | #86, #87   | Evidence, docs, `0.2.0-alpha.1`               |
+| #   | Issue | Ticket                                     | Blocked by | Outcome                                        |
+| --- | ----- | ------------------------------------------ | ---------- | ---------------------------------------------- |
+| 1   | #84   | Lease-based shared delegation gate         | —          | Capacity is held before a node is `running`    |
+| 2   | #85   | Graph budgets and exhaustion semantics     | —          | Token/time limits, records, stable code        |
+| 3   | #86   | Concurrent admission and fairness          | #84, #85   | Read-only parallelism, implementer exclusivity |
+| 4   | #87   | Cancellation under concurrency             | #86        | Abort drains in-flight work and stays terminal |
+| 5   | #88   | Stage 2 conformance gate and alpha release | #86, #87   | Evidence, docs, `0.2.0-alpha.1`                |
