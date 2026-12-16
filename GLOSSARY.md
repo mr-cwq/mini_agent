@@ -274,3 +274,39 @@ _Avoid_: subagent log, child session
 The structured summary a subagent returns: findings, files it touched, and
 recommended next steps.
 _Avoid_: output, response
+
+## Quality and release
+
+**Eval suite**:
+The runnable set of eval scenarios that guards cross-module behavior. The
+offline suite runs deterministically in CI; the live suite runs selected
+scenarios against a real model, gated by environment credentials, and is never a
+CI gate.
+_Avoid_: test suite, benchmark
+
+**Eval scenario**:
+One fixture repository plus a scripted provider and a set of assertions that
+verifies one cross-module behavior end to end.
+_Avoid_: test case, benchmark, sample
+
+**Fixture repository**:
+A small, pinned workspace copied into a temporary directory for a test or eval
+run, so the scenario starts from known content.
+_Avoid_: sample repo, test repo
+
+**Golden expectation**:
+A checked-in expected structure — event order, tool-call sequence, or final
+message — compared after volatile fields such as timestamps, absolute paths, and
+session ids are stripped.
+_Avoid_: snapshot (that is a checkpoint), baseline
+
+**Release artifact**:
+The installable package produced by CI for a version: the CLI tarball and its
+checksums.
+_Avoid_: build output, bundle
+
+**Supported platform**:
+A platform tier with an explicit guarantee. First-class platforms are tested in
+CI; best-effort platforms are usable but unverified; unsupported platforms make
+no guarantee.
+_Avoid_: OS target, environment
