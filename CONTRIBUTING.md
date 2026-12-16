@@ -70,7 +70,7 @@ repository plus a scripted provider and a set of assertions.
   outcomes, session records, and delegation envelopes.
 - Golden expectations cover stable structures only. Timestamps, ids, and the
   workspace path are stripped before comparison. Refresh an intentional change
-  with `pnpm eval -- --update`.
+  with `pnpm eval --update`.
 - The offline suite is deterministic and does not retry. A flake is a bug.
 - Live scenarios are marked `live: true`, require provider credentials, and run
   only through `pnpm eval:live`.
@@ -78,7 +78,7 @@ repository plus a scripted provider and a set of assertions.
 Run one scenario by name:
 
 ```bash
-pnpm eval -- --scenario harness-smoke
+pnpm eval --scenario harness-smoke
 ```
 
 ## Commits and pull requests

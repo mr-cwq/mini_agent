@@ -2,12 +2,11 @@ import { cp, mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { EVAL_NAME_PATTERN } from "./names.ts";
 
 const fixturesRoot = fileURLToPath(new URL("../fixtures/", import.meta.url));
-const FIXTURE_NAME = /^[a-z0-9][a-z0-9-]*$/i;
 
 export interface LoadedFixture {
-  name: string;
   /** The temporary copy every scenario may change freely. */
   workspace: string;
   /** The pinned fixture directory the copy came from. */
@@ -23,18 +22,14 @@ export function fixturesDirectory(): string {
  * Copies a fixture repository into a fresh temporary workspace. The copy is
  * what scenarios mutate; the fixture on disk never changes.
  */
-export async function loadFixture(
-  name: string,
-  options: { root?: string } = {},
-): Promise<LoadedFixture> {
-  if (!FIXTURE_NAME.test(name)) {
+export async function loadFixture(name: string): Promise<LoadedFixture> {
+  if (!EVAL_NAME_PATTERN.test(name)) {
     throw new Error(
-      `Invalid fixture name "${name}". Use letters, digits, and dashes.`,
+      `Invalid fixture name "${name}". Use lowercase letters, digits, and dashes.`,
     );
   }
 
-  const root = options.root ?? fixturesRoot;
-  const fixturePath = path.join(root, name);
+  const fixturePath = path.join(fixturesRoot, name);
   const info = await stat(fixturePath).catch(() => undefined);
 
   if (!info?.isDirectory()) {
@@ -57,7 +52,6 @@ export async function loadFixture(
 
   let cleaned = false;
   return {
-    name,
     workspace,
     fixturePath,
     async cleanup() {

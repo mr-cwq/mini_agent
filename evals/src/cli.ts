@@ -2,14 +2,15 @@ import process from "node:process";
 import { runScenarios } from "./runner.ts";
 import { createRegistry } from "./scenarios/index.ts";
 
-interface CliArguments {
+export interface CliArguments {
   live: boolean;
   update: boolean;
   list: boolean;
-  only?: string;
+  help: boolean;
+  scenarioName?: string;
 }
 
-const USAGE = `Usage: pnpm eval -- [options]
+const USAGE = `Usage: pnpm eval [options]
 
   --live               run live scenarios (real provider) instead of offline
   --scenario <name>    run one scenario by name
@@ -17,11 +18,19 @@ const USAGE = `Usage: pnpm eval -- [options]
   --list               list registered scenarios
   --help               show this message`;
 
-function parseArguments(argv: string[]): CliArguments {
-  const args: CliArguments = { live: false, update: false, list: false };
+export function parseArguments(argv: string[]): CliArguments {
+  const args: CliArguments = {
+    live: false,
+    update: false,
+    list: false,
+    help: false,
+  };
 
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
+    if (argument === "--") {
+      continue;
+    }
     if (argument === "--live") {
       args.live = true;
     } else if (argument === "--update") {
@@ -29,17 +38,20 @@ function parseArguments(argv: string[]): CliArguments {
     } else if (argument === "--list") {
       args.list = true;
     } else if (argument === "--help" || argument === "-h") {
-      console.log(USAGE);
-      process.exit(0);
+      args.help = true;
     } else if (argument === "--scenario") {
       const name = argv[index + 1];
       if (!name) {
         throw new Error("--scenario requires a scenario name.");
       }
-      args.only = name;
+      args.scenarioName = name;
       index += 1;
     } else if (argument?.startsWith("--scenario=")) {
-      args.only = argument.slice("--scenario=".length);
+      const name = argument.slice("--scenario=".length);
+      if (name === "") {
+        throw new Error("--scenario requires a scenario name.");
+      }
+      args.scenarioName = name;
     } else {
       throw new Error(`Unknown option "${argument}".\n\n${USAGE}`);
     }
@@ -50,6 +62,11 @@ function parseArguments(argv: string[]): CliArguments {
 
 async function main(): Promise<number> {
   const args = parseArguments(process.argv.slice(2));
+  if (args.help) {
+    console.log(USAGE);
+    return 0;
+  }
+
   const registry = createRegistry();
 
   if (args.list) {
@@ -64,7 +81,9 @@ async function main(): Promise<number> {
   const results = await runScenarios(registry, {
     live: args.live,
     update: args.update,
-    ...(args.only ? { only: args.only } : {}),
+    ...(args.scenarioName
+      ? { scenarioName: args.scenarioName }
+      : {}),
     log: (line) => console.log(line),
   });
 

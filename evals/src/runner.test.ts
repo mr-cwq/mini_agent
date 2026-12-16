@@ -82,7 +82,7 @@ describe("eval scenario runner", () => {
     const selected = await runScenarios(registry, {
       live: false,
       update: false,
-      only: "real-model",
+      scenarioName: "real-model",
     });
     expect(selected.map((result) => result.name)).toEqual(["real-model"]);
   });
@@ -98,7 +98,7 @@ describe("eval scenario runner", () => {
       runScenarios(registry, {
         live: false,
         update: false,
-        only: "nope",
+        scenarioName: "nope",
       }),
     ).rejects.toThrow(/unknown eval scenario "nope"/i);
   });

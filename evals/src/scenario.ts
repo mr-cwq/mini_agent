@@ -1,3 +1,5 @@
+import { EVAL_NAME_PATTERN } from "./names.ts";
+
 export interface ScenarioContext {
   /** A temporary copy of the fixture that the scenario may change. */
   workspace: string;
@@ -17,13 +19,11 @@ export interface EvalScenario {
   run(context: ScenarioContext): Promise<void> | void;
 }
 
-const SCENARIO_NAME = /^[a-z0-9][a-z0-9-]*$/;
-
 export class ScenarioRegistry {
   private readonly scenarios = new Map<string, EvalScenario>();
 
   register(scenario: EvalScenario): this {
-    if (!SCENARIO_NAME.test(scenario.name)) {
+    if (!EVAL_NAME_PATTERN.test(scenario.name)) {
       throw new Error(
         `Invalid eval scenario name "${scenario.name}". Use kebab-case.`,
       );

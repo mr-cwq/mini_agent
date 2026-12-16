@@ -7,7 +7,7 @@ export interface RunScenariosOptions {
   /** Rewrite golden expectations instead of comparing them. */
   update: boolean;
   /** Run one scenario by name, ignoring the live filter. */
-  only?: string;
+  scenarioName?: string;
   log?: (line: string) => void;
 }
 
@@ -25,8 +25,8 @@ export async function runScenarios(
   options: RunScenariosOptions,
 ): Promise<ScenarioResult[]> {
   const log = options.log ?? (() => undefined);
-  const selected = options.only
-    ? [registry.get(options.only)]
+  const selected = options.scenarioName
+    ? [registry.get(options.scenarioName)]
     : registry.list({ live: options.live });
   const results: ScenarioResult[] = [];
 

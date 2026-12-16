@@ -16,14 +16,7 @@ export function expectToolSequence(
   events: AgentEvent[],
   expected: string[],
 ): void {
-  const actual = toolCallNames(events);
-  try {
-    assert.deepEqual(actual, expected);
-  } catch {
-    throw new Error(
-      `Tool sequence mismatch.\n  expected: ${expected.join(", ") || "(none)"}\n  actual:   ${actual.join(", ") || "(none)"}`,
-    );
-  }
+  expectSequence(toolCallNames(events), expected, "Tool sequence");
 }
 
 export function findToolResult(
@@ -46,11 +39,7 @@ export function expectToolResult(
     throw new Error(`No tool result for "${name}" was recorded.`);
   }
 
-  if (typeof expected === "string") {
-    assert.equal(result.content, expected);
-  } else {
-    assert.match(result.content, expected);
-  }
+  expectText(result.content, expected);
 
   return result;
 }
@@ -91,11 +80,7 @@ export async function expectFile(
     throw new Error(`Expected ${relativePath} to exist in the fixture copy.`);
   }
 
-  if (typeof expected === "string") {
-    assert.equal(content, expected);
-  } else {
-    assert.match(content, expected);
-  }
+  expectText(content, expected);
 }
 
 export async function expectFileMissing(
@@ -120,6 +105,10 @@ export interface SessionRecords {
 /**
  * Reads a JSONL session without throwing on a malformed line. Scenarios assert
  * on the records a product path actually wrote.
+ *
+ * This decoder is deliberately independent of the product Session reader: if
+ * both shared a decoder, a reader regression could change the evidence and the
+ * assertion together.
  */
 export async function readSessionRecords(
   filePath: string,
@@ -152,12 +141,27 @@ export function expectRecordTypes(
   records: Array<Record<string, unknown>>,
   expected: string[],
 ): void {
-  const actual = recordTypes(records);
+  expectSequence(recordTypes(records), expected, "Session record sequence");
+}
+
+function expectSequence(
+  actual: string[],
+  expected: string[],
+  label: string,
+): void {
   try {
     assert.deepEqual(actual, expected);
   } catch {
     throw new Error(
-      `Session record sequence mismatch.\n  expected: ${expected.join(", ") || "(none)"}\n  actual:   ${actual.join(", ") || "(none)"}`,
+      `${label} mismatch.\n  expected: ${expected.join(", ") || "(none)"}\n  actual:   ${actual.join(", ") || "(none)"}`,
     );
+  }
+}
+
+function expectText(actual: string, expected: string | RegExp): void {
+  if (typeof expected === "string") {
+    assert.equal(actual, expected);
+  } else {
+    assert.match(actual, expected);
   }
 }
