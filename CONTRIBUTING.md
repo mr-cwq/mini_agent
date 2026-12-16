@@ -65,9 +65,10 @@ repository plus a scripted provider and a set of assertions.
 - Scenarios live under `evals/src/scenarios/` and are registered in
   `evals/src/scenarios/index.ts`.
 - Most scenarios drive `runAgent` or the CLI Run interface. The installed
-  binary path is covered by the packed-artifact smoke.
-- Assertions are semantic: tool-call sequences, file contents, permission
-  outcomes, session records, and delegation envelopes.
+  binary path is exercised by installing the packed artifact and running it
+  against a local mock provider.
+- Assertions are semantic: event order, tool-call sequences, file contents,
+  permission outcomes, session records, and delegation envelopes.
 - Golden expectations cover stable structures only. Timestamps, ids, and the
   workspace path are stripped before comparison. Refresh an intentional change
   with `pnpm eval --update`.
@@ -97,6 +98,7 @@ pnpm eval --scenario harness-smoke
 | Linux    | First-class | Full CI on `ubuntu-latest`.                                 |
 | Windows  | First-class | Full CI on `windows-latest`; the shell tool needs Git Bash. |
 | macOS    | Best-effort | Expected to work; not covered by CI.                        |
+| Other    | Unsupported | No guarantee; only Linux and Windows are tested.            |
 
 Windows cannot create symlinks without privileges and has no Unix file-mode
 semantics. Tests that depend on either stay skipped on Windows. Each skip

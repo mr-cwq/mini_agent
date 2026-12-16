@@ -147,15 +147,16 @@ through `loadPrompt`, never as scattered string literals.
   workspace and removes it afterward.
 - A scenario registry runs offline scenarios by default and live scenarios only
   when `--live` is explicit.
-- Assertions are semantic: tool-call sequences, file contents, permission
-  outcomes, session records, and delegation envelopes.
+- Assertions are semantic: event order, tool-call sequences, file contents,
+  permission outcomes, session records, and delegation envelopes.
 - Golden expectations cover stable structures only; timestamps, ids, and the
   workspace path are stripped before comparison.
 - Offline scenarios drive `runAgent` or the CLI Run interface. The installed
-  binary path is covered separately by the packed-artifact smoke.
+  binary is exercised by installing the packed artifact and running it against
+  a local mock provider.
 
-The offline suite is a CI gate and never retries. Live scenarios run only with
-`--live`, are manual, and are not a CI gate. See
+The offline suite is deterministic and never retries. Live scenarios run only
+with `--live`, are manual, and are not a CI gate. See
 [ADR-0014](adr/0014-m5-distribution-eval-and-release.md).
 
 ## Extension points

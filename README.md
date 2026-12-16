@@ -105,6 +105,7 @@ reference.
 | Linux    | First-class | Tested on `ubuntu-latest` in CI.                           |
 | Windows  | First-class | Tested on `windows-latest`; the shell tool needs Git Bash. |
 | macOS    | Best-effort | Expected to work, but not covered by CI.                   |
+| Other    | Unsupported | No guarantee; only Linux and Windows are tested.           |
 
 Windows cannot create symlinks without privileges and does not expose Unix file
 modes. Tests that require either are skipped on Windows; that is a documented
