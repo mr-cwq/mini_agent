@@ -28,6 +28,7 @@ import {
 import {
   type GraphRecordSink,
   GraphRecordWriter,
+  type IsolationMode,
   type LiveGraphStatus,
   type RecordedNodeStatus,
 } from "./records.js";
@@ -52,6 +53,8 @@ export interface RunGraphOptions {
   executor: NodeExecutor;
   signal: AbortSignal;
   permissionMode: PermissionMode;
+  isolationMode: IsolationMode;
+  isolationSource?: string;
   clock?: GraphClock;
   sessionId?: string;
   recordSink?: GraphRecordSink;
@@ -143,6 +146,13 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       type: "plan_started",
       protocolVersion: PROTOCOL_VERSION,
       permissionMode: options.permissionMode,
+      isolationMode: options.isolationMode,
+      ...(options.isolationSource !== undefined
+        ? { isolationSource: options.isolationSource }
+        : {}),
+      ...(options.warnings !== undefined && options.warnings.length > 0
+        ? { warnings: [...options.warnings] }
+        : {}),
       nodes: plan.nodes.map((node) => ({
         id: node.id,
         type: node.type,

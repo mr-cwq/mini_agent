@@ -1,11 +1,11 @@
 import { readFile } from "node:fs/promises";
-import path from "node:path";
 import {
   type CompactionSummary,
   compactionSummarySchema,
 } from "./compaction.js";
 import type { ContentPart, Message, Usage } from "./types.js";
 import { addUsage, emptyUsage } from "./usage.js";
+import { sameFilesystemPath } from "./workspace-path.js";
 
 /**
  * The decoded `session_start` record. This is the only record every session
@@ -233,7 +233,7 @@ export function collectSessionMismatches(
   if (
     options.workspaceRoot !== undefined &&
     header.workspaceRoot !== undefined &&
-    !samePath(header.workspaceRoot, options.workspaceRoot)
+    !sameFilesystemPath(header.workspaceRoot, options.workspaceRoot)
   ) {
     mismatches.push(
       `workspace ${header.workspaceRoot} does not match ${options.workspaceRoot}`,
@@ -411,12 +411,4 @@ function trimIncompleteTail(
     }${names.length > 0 ? ` (${names.join(", ")})` : ""} from the resumed conversation.`,
   );
   return trimmed;
-}
-
-function samePath(left: string, right: string): boolean {
-  const resolvedLeft = path.resolve(left);
-  const resolvedRight = path.resolve(right);
-  return process.platform === "win32"
-    ? resolvedLeft.toLowerCase() === resolvedRight.toLowerCase()
-    : resolvedLeft === resolvedRight;
 }

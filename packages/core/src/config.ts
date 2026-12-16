@@ -57,6 +57,27 @@ export const subagentConfigSchema = z
 
 export type SubagentConfig = z.infer<typeof subagentConfigSchema>;
 
+export const NON_GIT_IMPLEMENTER_POLICIES = [
+  "reject",
+  "serial-unisolated",
+] as const;
+
+/** How a non-git workspace handles implementer nodes. */
+export type NonGitImplementerPolicy =
+  (typeof NON_GIT_IMPLEMENTER_POLICIES)[number];
+
+export const DEFAULT_NON_GIT_IMPLEMENTERS: NonGitImplementerPolicy = "reject";
+
+export const delegationConfigSchema = z
+  .object({
+    nonGitImplementers: z
+      .enum(NON_GIT_IMPLEMENTER_POLICIES)
+      .default(DEFAULT_NON_GIT_IMPLEMENTERS),
+  })
+  .default({ nonGitImplementers: DEFAULT_NON_GIT_IMPLEMENTERS });
+
+export type DelegationConfig = z.infer<typeof delegationConfigSchema>;
+
 export const configSchema = z.object({
   models: z.record(z.string(), modelProfileSchema).default({}),
   roles: z.record(z.string(), z.string()).default({}),
@@ -64,6 +85,7 @@ export const configSchema = z.object({
   permissions: z.enum(["plan", "ask", "auto"]).default("plan"),
   compaction: compactionConfigSchema,
   subagents: subagentConfigSchema,
+  delegation: delegationConfigSchema,
 });
 
 export type MiniAgentConfig = z.infer<typeof configSchema>;
@@ -151,6 +173,10 @@ function mergeConfig(
       ...asRecord(base.subagents),
       ...asRecord(next.subagents),
     },
+    delegation: {
+      ...asRecord(base.delegation),
+      ...asRecord(next.delegation),
+    },
   };
 }
 
@@ -179,6 +205,13 @@ function applyEnvironment(
     merged.subagents = {
       ...asRecord(merged.subagents),
       timeoutMs: Number(env.MINI_AGENT_SUBAGENT_TIMEOUT_MS),
+    };
+  }
+
+  if (env.MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS) {
+    merged.delegation = {
+      ...asRecord(merged.delegation),
+      nonGitImplementers: env.MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS,
     };
   }
 
