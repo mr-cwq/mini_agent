@@ -278,8 +278,10 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       facts.set(entry.id, nodeFacts);
 
       const outcome = projection.outcome;
-      // Cancellation wins over a non-completed outcome; the sweep owns that
-      // terminal status. A genuine completed result is preserved.
+      // Cancellation wins over a non-completed outcome for a node that is
+      // still non-terminal when its settlement commits; the sweep owns that
+      // status. A terminal node keeps its committed status, and a completed
+      // result is always preserved.
       if (options.signal.aborted && outcome !== "completed") {
         // A cancelled node reports cancellation evidence, not a failure.
         nodeFacts.envelope = cancelledEnvelope(projection.envelope);
@@ -386,10 +388,20 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       });
 
       // An abort may land while the start append is in flight; the sweep then
-      // owns this node and the executor must not be called.
+      // owns this node and the executor must not be called. The start evidence
+      // stays in the result and the cancelled record.
       if (options.signal.aborted) {
         lease.release();
         ledger.release(nodeAllowance.maxTokens);
+        facts.set(node.id, {
+          usage: emptyUsage(),
+          startedAt: nodeStartedAt,
+          finishedAt: null,
+          durationMs: 0,
+          transcriptPath: null,
+          envelope: null,
+          error: null,
+        });
         return;
       }
 
