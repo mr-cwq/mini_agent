@@ -1,0 +1,220 @@
+# Delegation persistence and resume semantics
+
+- Status: Stage 0 design for the #58 design gate. Owner: #58. Parent spec: #54.
+- Module RFC: `docs/design/delegation-engine.md`. Companions: #56 protocol, #57 state machines, #59 isolation and apply. Date: 2026-12-16.
+
+## 1. Scope
+
+Defines append-only Delegation records, schema versioning, reconstruction, interrupted
+derivation, and resume policy. Statuses/events are owned by `delegation-state-machine.md`,
+plan identity and Graph result by `delegation-protocol.md`, and baseline/worktree/apply/
+checkpoint/conflict by `delegation-isolation-apply.md`; none are redefined here. No product
+code. Vocabulary: Delegation plan, Delegation node, Delegation graph, Graph result, Worktree
+baseline, Apply conflict, Blocked node, Run, Agent state, Run lock.
+
+## 2. Record model
+
+Records are additive JSONL records in the parent session, written by one recorder. Each line
+is one self-contained JSON object. Records are never rewritten, reordered, or deleted, and
+compaction does not rewrite them.
+
+### 2.1 Envelope
+
+| Field           | Type    | Rule                                                                                                                                   |
+| --------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `type`          | string  | One of the fixed names in section 3.                                                                                                   |
+| `recordVersion` | integer | `1`. Independent of `protocolVersion`; bounds the record schema only.                                                                  |
+| `planId`        | string  | #56 plan id. Absent only for a pre-admission control rejection, which produces no delegation record.                                   |
+| `graphAttempt`  | integer | `1` for the original graph run, `+1` per `graph_resumed`. Required on every record of an accepted graph.                               |
+| `graphSeq`      | integer | Assigned at append; starts at `1` per `planId`, increases by exactly `1`, never resets across graph attempts. Key `(planId,graphSeq)`. |
+| `at`            | string  | ISO-8601 UTC commit time. Ordering MUST use `graphSeq`, never `at`.                                                                    |
+
+### 2.2 Identity and numbering
+
+| Id              | Rule                                                                                        |
+| --------------- | ------------------------------------------------------------------------------------------- |
+| `planId`        | #56 format `plan_` + ULID. Immutable for the plan, every attempt, record, and resume.       |
+| `nodeId`        | #56 kebab-case id, unique within the plan. The same id in a later plan is a different node. |
+| `attempt`       | Per node, starts at `1`, `+1` per resume attempt. Identity is `(planId,nodeId,attempt)`.    |
+| `applyAttempt`  | Per node attempt, starts at `1`, `+1` only when an interrupted apply is retried.            |
+| `applyId`       | Engine-generated opaque id for one apply attempt.                                           |
+| `applySequence` | Monotonic per plan in landing order; the baseline-chain and rollback order key.             |
+
+### 2.3 Ordering
+
+- `plan_started` is first for its `planId`; `plan_rejected` stands alone.
+- `node_started` precedes that attempt's `node_finished`; a finish without a start is allowed
+  only for `blocked`, `cancelled`, `failed` from execution-root provisioning, or graph
+  `budget_exceeded`.
+- `node_finished(completed)` precedes `apply_started`; `apply_started` precedes
+  `apply_prepared`, which precedes `apply_finished`.
+- `graph_finished` is last for its `graphAttempt`. `cancel_requested` precedes terminal
+  records caused by it. A state change is durable before its event is published (#57 O11).
+
+## 3. Record types
+
+| Type                | Written when                                                       | Required fields (beyond the envelope)                                                                                                                                                                                                                                                |
+| ------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `plan_started`      | The plan is accepted after validation and preflight.               | `protocolVersion`, `nodes` (`id`,`type`,`dependsOn`,`prompt`), `budgets`, `permissionMode`, `isolationMode`, optional `baseline` (`tree`,`fingerprint`).                                                                                                                             |
+| `plan_rejected`     | Validation or preflight rejects a plan that already has a plan id. | `stage`, `errors[]` with #56 stable codes. No node or graph record follows.                                                                                                                                                                                                          |
+| `node_started`      | Attempt admission succeeds and its execution root is ready.        | `nodeId`, `attempt`, `subagentType`, `kind`, `resumed`, `startedAt`, optional `transcriptPath`, `worktree` (`path`,`nodeBaselineTree`,`baselineFingerprint`), `budget`.                                                                                                              |
+| `node_finished`     | An attempt reaches a live terminal status.                         | `nodeId`, `attempt`, `status`, `usage`, `finishedAt`, `durationMs`, optional `reason`, `startedAt`, `transcriptPath`, bounded `envelope`, `error`, `applyStatus`, `worktreePreserved`.                                                                                               |
+| `apply_started`     | The apply phase begins for a completed implementer.                | `nodeId`, `attempt`, `applyAttempt`, `applyId`, `applySequence`, `patchRef`, `preFingerprint`, optional `safetyCheckpointId`, `approval`.                                                                                                                                            |
+| `apply_prepared`    | The cached merge succeeded, before materialisation.                | `nodeId`, `attempt`, `applyAttempt`, `preTree`, `preFingerprint`, `mergedTree`, `postFingerprint`, `patchHash`, `filesChanged`.                                                                                                                                                      |
+| `apply_finished`    | An apply reaches a terminal status.                                | `nodeId`, `attempt`, `applyAttempt`, `status` (`applied`,`conflict`,`failed`,`skipped`), `preTree`, `postTree`, `preFingerprint`, `postFingerprint`, `filesChanged`, `patchRef`, `startedAt`, `finishedAt`, `durationMs`, optional `reason`, `error`, `conflictRef`, `checkpointId`. |
+| `graph_finished`    | Live finalization commits a terminal graph status.                 | `status` (`completed`,`partial`,`failed`,`cancelled`), `counts`, `usage`, `startedAt`, `finishedAt`, `durationMs`, bounded `summary`.                                                                                                                                                |
+| `graph_resumed`     | Recovery opens a new graph attempt for an interrupted plan.        | `priorGraphAttempt`, `resumeAction` (`continue`,`cancel`). First record of the new attempt.                                                                                                                                                                                          |
+| `cancel_requested`  | Cancellation takes effect, before its sweep.                       | `source` (`user`,`parent_run`), optional `reason`. Durable intent, not a terminal outcome.                                                                                                                                                                                           |
+| `apply_recovered`   | Recovery resolves an in-flight or ambiguous apply.                 | `nodeId`, `attempt`, `applyAttempt`, `status` (`applied`,`conflict`,`failed`,`pending`), `reason`, evidence fingerprints/trees.                                                                                                                                                      |
+| `graph_interrupted` | Recovery observes that finalization never completed.               | `reason` (`process_exit`,`host_termination`,`run_lock_lost`), `detectedAt`, `counts`, `resumable`, `resumeAction`. Optional; never authoritative.                                                                                                                                    |
+
+`node_finished.status` MUST be `completed`, `failed`, `blocked`, `cancelled`, or
+`budget_exceeded`; it MUST NOT be `interrupted`, which is derived so that no record can
+fabricate it. `plan_rejected` after a plan id exists is terminal for that plan.
+
+## 4. Writer semantics
+
+- One recorder serializes records and assigns `graphSeq` inside the append queue.
+- Each record is one append call with the complete object and trailing newline; records MUST
+  NOT share a line. Append order is commit order.
+- A failed append marks the session non-durable: stop new node and apply starts, surface the
+  session error, and do not append `graph_finished`.
+- `graph_finished` follows every durable node/apply terminal record. The writer MUST NOT
+  rewrite, truncate, repair, or reorder the file.
+- A half-written final line is a torn write: the reader skips it with a warning, never repairs
+  it, and never treats it as a terminal fact. A lost suffix truncates state but cannot reorder
+  it, so a missing record fails closed to `interrupted`.
+
+## 5. Reader reconstruction
+
+1. Load with the existing tolerant JSONL reader; malformed lines become warnings and unknown types are ignored; neither fails the load.
+2. Keep known delegation types with `recordVersion: 1`; group by `planId`; sort by `graphSeq`; ignore unknown fields. Equal duplicate `(planId,graphSeq)` is ignored; a conflicting duplicate invalidates the plan as interrupted.
+3. `plan_rejected` yields a rejected plan with no graph and stops that plan.
+4. `plan_started` supplies the immutable plan, node order, dependency ids, budgets, permission mode, isolation mode, and baseline. The latest `graph_resumed` selects the current `graphAttempt`; earlier attempts stay in audit.
+5. Rebuild node attempts from `node_started`/`node_finished`. The effective attempt is the highest attempt with a terminal finish, else the highest attempt, so a completed node from an earlier attempt stays effective.
+6. Rebuild apply attempts per effective implementer attempt: read-only is `not_applicable`; `apply_started` is `running`; `apply_prepared` is prepared; `apply_finished`/terminal `apply_recovered` are terminal; a completed implementer with no apply record is `pending`.
+7. Accept `graph_finished` only if it is last for its `graphAttempt`, has a live terminal status, and agrees with the facts recomputed in section 6.
+8. Derive readiness and blocked edges only from dependency ids and terminal facts. `pending`, `ready`, and `running` are live-only and MUST NOT be reconstructed.
+9. NEVER read prompt text, transcript bodies, tool arguments, or tool-result text for state. Recorded envelopes are optional evidence, not a status source.
+
+## 6. Terminal classification and interrupted derivation
+
+| Observation                                                      | Result                                            |
+| ---------------------------------------------------------------- | ------------------------------------------------- |
+| Valid, last, consistent `graph_finished`                         | Its recorded terminal status.                     |
+| `graph_finished` not last, unknown status, or inconsistent facts | `interrupted`; warning; trust no terminal claim.  |
+| `plan_started` and no valid `graph_finished`                     | `interrupted`, even if every node completed.      |
+| `plan_rejected`                                                  | Rejected plan; not a graph; not resumable.        |
+| No delegation records                                            | No graph state; session is readable as before.    |
+| `recordVersion` above `1` on a plan's records                    | Not reconstructed; `unsupported`; resume refused. |
+
+- Recompute with #57 section 3.3: cancellation effective; no completed node -> `failed`;
+  all completed with successful applies -> `completed`; else `partial`. Recorded status and
+  counts MUST match.
+- Node: `node_finished` status; started without finish -> `interrupted`; never-started
+  without finish -> `interrupted` (`started: false`), or cancelled by the resumed sweep when
+  `cancel_requested` exists.
+- Apply: terminal record status; `apply_started` without `apply_prepared` or terminal means
+  no materialisation, recovered as `pending`; a prepared apply follows section 7.
+- `interrupted` is derived, never recorded live; reason is `process_exit`,
+  `host_termination`, or `run_lock_lost`. A torn or contradictory final record MUST NOT
+  produce `completed`.
+
+## 7. Resume policy
+
+Preconditions: `graph resume <planId>` is explicit; loading a session never resumes. Resume
+acquires the Run lock, starts a new `graphAttempt`, and is refused for any status other than
+`interrupted` or for unsupported record versions.
+
+| Condition                                                   | Resume action                                                                                                                                         |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `completed`, `partial`, `failed`, `cancelled`               | Refuse; terminal. Submit a new plan for more work.                                                                                                    |
+| `plan_rejected`                                             | Refuse; no graph exists. Resubmit a new plan.                                                                                                         |
+| `interrupted`, `resumeAction: cancel`                       | Append `graph_resumed` with `cancel`; start no nodes; finalize `cancelled`; started attempts stay interrupted.                                        |
+| `interrupted`, `resumeAction: continue`                     | Append `graph_resumed`; create new attempts only for non-terminal attempts.                                                                           |
+| Completed node                                              | Preserve attempt, result, usage, transcript, and apply status; never rerun.                                                                           |
+| `failed`, `blocked`, `cancelled`, `budget_exceeded` node    | Terminal for the plan; never retried (RFC I12); dependents stay blocked.                                                                              |
+| Never-started / pending attempt                             | New attempt at `pending`; normal readiness and admission.                                                                                             |
+| Interrupted read-only node (started)                        | New attempt from scratch; old partial result and transcript are audit only.                                                                           |
+| Interrupted implementer (started)                           | Preserve old worktree as `attempt-N-interrupted`; new attempt from a clean current node baseline in a new worktree; never reuse or apply old changes. |
+| Completed implementer, apply pending                        | Run the apply after a fresh drift check; `ask` re-prompts; `auto` reuses a complete safety checkpoint.                                                |
+| Apply running, fingerprint equals `preFingerprint`          | Normalize to `pending`; new `applyAttempt`; reapply.                                                                                                  |
+| Apply running, fingerprint equals `postFingerprint`         | Append `apply_recovered` `applied`; never reapply.                                                                                                    |
+| Apply running, ambiguous, complete checkpoint and journal   | Restore the checkpoint; replay `applied` patches in `applySequence` order; retry the interrupted apply.                                               |
+| Apply running, ambiguous, no safe recovery                  | Append `apply_recovered` `conflict` (`apply_interrupted`); preserve evidence; block dependents.                                                       |
+| Apply terminal (`applied`, `conflict`, `failed`, `skipped`) | `applied` is never reapplied; the others are terminal and not retried.                                                                                |
+
+A resumed Graph result reports cumulative plan `usage` across every attempt, including
+interrupted attempts, and `timings` for the current `graphAttempt`; each node uses the
+timings of its effective attempt.
+
+## 8. Interaction with existing mechanisms
+
+- **Run lock.** ADR-0010 covers a mutating Run; the RFC graph lease covers one active graph.
+  Inspection may reconstruct without the lock. Resume MUST acquire the Run lock and refuses
+  on a live lock. Lock loss is `interrupted` (`run_lock_lost`); stale-lock handling is ADR-0010.
+- **Checkpoints.** The parent safety checkpoint is the only restore point for apply recovery;
+  its id is on apply records. One checkpoint per Run is reused (ADR-0006/ADR-0010). Node
+  checkpoints are worktree-scoped and MUST NOT cross resume. A user restore appears as
+  `baseline_drift`; resume never overwrites it silently.
+- **Cancellation intent.** `cancel_requested` is intent, not a sweep. If the process dies
+  after it, reconstruction yields `interrupted` with `resumeAction: cancel`; resume finalizes
+  `cancelled` without restarting nodes.
+- **Existing sessions.** Graph records are additive; sessions without them keep their
+  messages, usage, compaction, and resume behavior.
+
+## 9. Compatibility and unknown records
+
+| Case                                                      | Rule                                                                                                        |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Old session, no delegation records                        | Readable; no graph state; no new warnings.                                                                  |
+| Unknown record type or field                              | Ignored. A new v1 record type MUST NOT be required to derive terminal state.                                |
+| `recordVersion` above `1`                                 | Graph is `unsupported`: not reconstructed, no completion claim; resume refuses `record_schema_unsupported`. |
+| Torn or malformed line                                    | Skip with a warning; never repair. Terminal facts require complete records.                                 |
+| Duplicate `(planId,graphSeq)`                             | Equal payload: ignore the later copy. Different payload: fail closed `interrupted`, no resume.              |
+| Missing transcript, worktree, patch, or conflict artifact | Keep the recorded status; resume refuses the affected apply (`worktree_missing`) or becomes `conflict`.     |
+| `plan_rejected`                                           | Preserved in history; no graph, no resume.                                                                  |
+
+## Appendix A: Session reconstruction spike
+
+Environment: Windows 11, Node 26.15.0, Git Bash. Work was done outside the repository in
+`C:\Users\Administrator\AppData\Local\Temp\mini-agent-spike-58-y3PrP3pR`; script and fixtures
+were not committed. Command: `node reconstruct_spike.mjs`, which builds the JSONL fixtures
+below and runs the reconstruction rules above over them.
+
+| Case                  | Fixture                                                                 | Expected / observed                              |
+| --------------------- | ----------------------------------------------------------------------- | ------------------------------------------------ |
+| `completed`           | plan, node start/finish, consistent final                               | `completed` / `completed`                        |
+| `interrupted_node`    | node started, no finish, no final                                       | `interrupted` + node interrupted / same          |
+| `apply_pre`           | apply started and prepared, fingerprint = pre tree                      | apply pending retry / same                       |
+| `apply_post`          | apply started and prepared, fingerprint = post tree                     | apply recovered applied / same                   |
+| `apply_ambiguous`     | apply started and prepared, fingerprint = neither tree                  | apply conflict / same                            |
+| `torn`                | completed fixture with the final line truncated                         | `interrupted`, torn warning / same               |
+| `old_session`         | session_start and message only                                          | no graph, readable / same                        |
+| `contradictory_final` | all nodes completed but `graph_finished` says `failed`                  | `interrupted`, fail closed / same                |
+| `resume_attempt`      | node A completed attempt 1, node B interrupted then attempt 2 completes | `completed`; A attempt 1, B attempt 2 / same     |
+| `cancel_intent`       | node started, `cancel_requested`, no final                              | `interrupted` with `resumeAction: cancel` / same |
+
+Result: `ALL PASS` (10/10). Findings folded into this document: (1) `graphSeq` must not reset
+across `graphAttempt`; (2) `apply_prepared` is required before materialisation, and
+`apply_started` alone is safe to retry because no parent write occurred; (3) `node_finished`
+must not carry `interrupted`, and deriving it from absence keeps a torn final line harmless;
+(4) a `graph_finished` inconsistent with recomputed facts must fail closed to `interrupted`;
+never-started attempts are `interrupted`, and old sessions with no delegation records
+reconstruct no graph and stay readable.
+
+## Open questions
+
+| Question                                                                                    | Owner           |
+| ------------------------------------------------------------------------------------------- | --------------- |
+| Does the graph token/time budget reset per `graphAttempt`, or accumulate?                   | Stage 3 (#57)   |
+| Exact `graph resume` flags, cancel confirmation, and TUI command shape.                     | Stage 3 (#58)   |
+| Retention and GC for preserved worktrees, patches, conflict refs, and transcripts.          | Stage 5/7 (#59) |
+| Whether an interrupted Graph result is ever returned by the original live `task_plan` call. | #56/#58         |
+| Should read-only interrupted graphs be resumable in `plan` mode?                            | Stage 3 (#58)   |
+| Keep `apply_recovered` distinct, or fold it into `apply_finished` with a flag.              | Stage 5 (#59)   |
+| How rollback facts are recorded without adding an apply status to #57.                      | Stage 5 (#59)   |
+
+## References
+
+- `docs/design/delegation-protocol.md`, `docs/design/delegation-state-machine.md`, `docs/design/delegation-isolation-apply.md`; ADR-0005, ADR-0006, ADR-0010, ADR-0012.
