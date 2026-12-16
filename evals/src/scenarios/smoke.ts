@@ -3,13 +3,13 @@ import {
   createPermissionPolicy,
   runAgent,
 } from "@mini-agent/core";
-import { FakeProvider } from "@mini-agent/providers";
 import { createBuiltinTools } from "@mini-agent/tools";
 import {
   expectNoErrors,
   expectToolResult,
   expectToolSequence,
 } from "../assertions.ts";
+import { scriptedProvider, textTurn, toolTurn } from "../provider.ts";
 import type { EvalScenario } from "../scenario.ts";
 
 /**
@@ -21,18 +21,10 @@ export const smokeScenario: EvalScenario = {
   fixture: "smoke",
   async run({ workspace }) {
     const events: AgentEvent[] = [];
-    const provider = new FakeProvider([
-      {
-        toolCalls: [
-          {
-            id: "read-1",
-            name: "read_file",
-            arguments: { path: "hello.txt" },
-          },
-        ],
-      },
-      { text: "The file says hello." },
-    ]);
+    const provider = scriptedProvider(
+      toolTurn("read_file", { path: "hello.txt" }, "read-1"),
+      textTurn("The file says hello."),
+    );
 
     const result = await runAgent("Read hello.txt", {
       execution: {

@@ -1,9 +1,13 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { AgentEvent } from "@mini-agent/core";
+import type { AgentEvent, ApprovalRequest } from "@mini-agent/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  delegationEnvelopes,
+  expectApprovalOutcomes,
+  expectDelegationStatuses,
+  expectEventOrder,
   expectFile,
   expectFileMissing,
   expectNoErrors,
@@ -83,6 +87,86 @@ describe("semantic assertions", () => {
     await expect(expectFile(workspace, "missing.txt", "")).rejects.toThrow(
       /expected missing.txt to exist/i,
     );
+  });
+});
+
+describe("event, approval, and delegation assertions", () => {
+  it("checks event order as a subsequence", () => {
+    expect(() => {
+      expectEventOrder(events, ["tool_call_start", "tool_result", "done"]);
+    }).not.toThrow();
+
+    expect(() => {
+      expectEventOrder(events, ["done", "tool_call_start"]);
+    }).toThrow(/event order mismatch/i);
+  });
+
+  it("normalizes approval outcomes", () => {
+    const request = {
+      toolName: "write_file",
+      preview: { kind: "tool", summary: "write" },
+    } as unknown as ApprovalRequest;
+    const approvals: AgentEvent[] = [
+      {
+        type: "approval_resolved",
+        resolution: { request, outcome: "allowed-by-rule" },
+      },
+      {
+        type: "approval_resolved",
+        resolution: { request, outcome: "denied" },
+      },
+    ];
+
+    expect(() => {
+      expectApprovalOutcomes(approvals, ["allowed", "denied"]);
+    }).not.toThrow();
+    expect(() => {
+      expectApprovalOutcomes(approvals, ["denied"]);
+    }).toThrow(/approval outcome sequence mismatch/i);
+  });
+
+  it("parses delegation envelopes and their statuses", () => {
+    const delegations: AgentEvent[] = [
+      {
+        type: "tool_result",
+        toolCallId: "task-1",
+        name: "task",
+        content: JSON.stringify({ status: "completed", summary: "ok" }),
+        isError: false,
+      },
+      {
+        type: "tool_result",
+        toolCallId: "task-2",
+        name: "task",
+        content: JSON.stringify({
+          status: "budget_exceeded",
+          summary: "partial",
+        }),
+        isError: true,
+      },
+    ];
+
+    expect(
+      delegationEnvelopes(delegations).map((item) => item.summary),
+    ).toEqual(["ok", "partial"]);
+    expect(() => {
+      expectDelegationStatuses(delegations, ["completed", "budget_exceeded"]);
+    }).not.toThrow();
+    expect(() => {
+      expectDelegationStatuses(delegations, ["completed"]);
+    }).toThrow(/delegation status sequence mismatch/i);
+
+    expect(() =>
+      delegationEnvelopes([
+        {
+          type: "tool_result",
+          toolCallId: "task-3",
+          name: "task",
+          content: "not json",
+          isError: true,
+        },
+      ]),
+    ).toThrow(/not a delegation envelope/i);
   });
 });
 

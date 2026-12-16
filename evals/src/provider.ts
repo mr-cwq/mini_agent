@@ -1,0 +1,35 @@
+import {
+  FakeProvider,
+  type FakeToolCall,
+  type FakeTurn,
+} from "@mini-agent/providers";
+
+/** Builds a provider from the turns a scenario expects the agent to consume. */
+export function scriptedProvider(...turns: FakeTurn[]): FakeProvider {
+  return new FakeProvider(turns);
+}
+
+export function textTurn(text: string): FakeTurn {
+  return { text };
+}
+
+export function toolTurn(
+  name: string,
+  arguments_: unknown,
+  id: string = name,
+): FakeTurn {
+  const call: FakeToolCall = { id, name, arguments: arguments_ };
+  return { toolCalls: [call] };
+}
+
+export function errorTurn(
+  message: string,
+  options: { retryable?: boolean } = {},
+): FakeTurn {
+  return { error: { message, retryable: options.retryable ?? false } };
+}
+
+/** Makes a turn wait before emitting, for cancellation scenarios. */
+export function delayedTurn(turn: FakeTurn, delayMs: number): FakeTurn {
+  return { ...turn, delayMs };
+}

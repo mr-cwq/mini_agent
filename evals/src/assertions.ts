@@ -68,6 +68,106 @@ export function expectNoErrors(events: AgentEvent[]): void {
   }
 }
 
+export function eventTypes(events: AgentEvent[]): string[] {
+  return events.map((event) => event.type);
+}
+
+/** Asserts the expected event types appear in this order, with extras allowed. */
+export function expectEventOrder(
+  events: AgentEvent[],
+  expected: string[],
+): void {
+  if (expected.length === 0) {
+    return;
+  }
+
+  let cursor = 0;
+  for (const type of eventTypes(events)) {
+    if (type === expected[cursor]) {
+      cursor += 1;
+      if (cursor === expected.length) {
+        return;
+      }
+    }
+  }
+
+  throw new Error(
+    `Event order mismatch.\n  expected: ${expected.join(" → ")}\n  actual:   ${eventTypes(events).join(" → ")}`,
+  );
+}
+
+export function approvalOutcomes(
+  events: AgentEvent[],
+): Array<"allowed" | "denied"> {
+  return events
+    .filter(
+      (event): event is Extract<AgentEvent, { type: "approval_resolved" }> =>
+        event.type === "approval_resolved",
+    )
+    .map((event) =>
+      event.resolution.outcome === "denied" ? "denied" : "allowed",
+    );
+}
+
+export function expectApprovalOutcomes(
+  events: AgentEvent[],
+  expected: Array<"allowed" | "denied">,
+): void {
+  expectSequence(
+    approvalOutcomes(events),
+    expected,
+    "Approval outcome sequence",
+  );
+}
+
+export interface DelegationEnvelope {
+  status: string;
+  summary?: string;
+  findings?: unknown[];
+  transcriptPath?: string;
+  error?: string;
+  [key: string]: unknown;
+}
+
+/** Parses every `task` tool result as the delegation envelope it carries. */
+export function delegationEnvelopes(
+  events: AgentEvent[],
+): DelegationEnvelope[] {
+  return events
+    .filter(
+      (event): event is ToolResultEvent =>
+        event.type === "tool_result" && event.name === "task",
+    )
+    .map((result) => {
+      try {
+        const parsed: unknown = JSON.parse(result.content);
+        if (
+          parsed !== null &&
+          typeof parsed === "object" &&
+          typeof (parsed as { status?: unknown }).status === "string"
+        ) {
+          return parsed as DelegationEnvelope;
+        }
+      } catch {
+        // Fall through to the readable error below.
+      }
+      throw new Error(
+        `The task tool result is not a delegation envelope: ${result.content.slice(0, 200)}`,
+      );
+    });
+}
+
+export function expectDelegationStatuses(
+  events: AgentEvent[],
+  expected: string[],
+): void {
+  expectSequence(
+    delegationEnvelopes(events).map((envelope) => envelope.status),
+    expected,
+    "Delegation status sequence",
+  );
+}
+
 export async function expectFile(
   workspace: string,
   relativePath: string,
