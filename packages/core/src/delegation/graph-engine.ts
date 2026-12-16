@@ -8,6 +8,7 @@ import {
   DEFAULT_SUBAGENT_MAX_TOKENS,
   DEFAULT_SUBAGENT_TIMEOUT_MS,
 } from "../subagent.js";
+import type { Usage } from "../types.js";
 import { addUsage, emptyUsage } from "../usage.js";
 import {
   DEFAULT_GRAPH_MAX_TOKENS,
@@ -21,14 +22,18 @@ import {
   boundNodeEnvelope,
   type GraphNodeResultInput,
   type GraphResult,
+  type NodeEnvelope,
   type NodeEnvelopeInput,
   type NodeError,
+  type NodeTimings,
   projectGraphResult,
 } from "./graph-result.js";
 import {
   type AcceptedPlan,
   type AcceptedPlanNode,
+  type GraphSeedNodeState,
   GraphState,
+  type GraphStateSeed,
   type NodeOutcome,
   type NodeView,
 } from "./graph-state.js";
@@ -58,8 +63,6 @@ import {
 } from "./scheduler.js";
 import { truncateCodePoints } from "./text.js";
 
-/** Every node attempt in Stage 1 is the first one; resume raises it later. */
-const NODE_ATTEMPT = 1;
 const FALLBACK_ERROR_CODE_POINTS = 1_000;
 
 /**
@@ -81,10 +84,29 @@ export const systemGraphClock: GraphClock = {
   monotonicMs: () => performance.now(),
 };
 
-/** A resumed attempt's header and next sequence for its plan. */
+/** One node's effective prior state and evidence for a resumed attempt. */
+export interface GraphResumeSeedNode extends GraphSeedNodeState {
+  /** True when any prior attempt started this node. */
+  readonly started: boolean;
+  readonly usage: Usage;
+  readonly timings: NodeTimings;
+  readonly transcriptPath: string | null;
+  readonly envelope: NodeEnvelope | null;
+  readonly error: NodeError | null;
+}
+
+export interface GraphResumeSeed {
+  readonly nodes: readonly GraphResumeSeedNode[];
+}
+
+/** A resumed attempt's header, sequence, cumulative budget, and prior state. */
 export interface GraphResumeOptions extends GraphResumedFields {
   /** First `graphSeq` for the continued plan; reconstruction supplies it. */
   nextGraphSeq: number;
+  /** Cumulative consumption of every prior attempt. */
+  priorUsage: Usage;
+  /** Effective prior node states; terminal nodes keep their evidence. */
+  seed: GraphResumeSeed;
 }
 
 export interface RunGraphOptions {
@@ -158,20 +180,21 @@ interface NodeRunFacts {
 export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   const clock = options.clock ?? systemGraphClock;
   const { plan } = options;
+  const resume = options.resume;
+  const cancelResume = resume?.resumeAction === "cancel";
   const nodesById = new Map(plan.nodes.map((node) => [node.id, node]));
-  const state = new GraphState(plan);
-  if (options.resume?.resumeAction === "cancel") {
-    throw new RangeError(
-      "A cancel resume must not start graph nodes; use the cancel-resume path.",
-    );
-  }
+  const resumeSeed = resume ? seedResumeState(resume) : undefined;
+  const state = new GraphState(
+    plan,
+    resumeSeed ? { seed: resumeSeed.state } : {},
+  );
   const recorder = new GraphRecorder({
     planId: plan.planId,
     clock,
-    ...(options.resume
+    ...(resume
       ? {
-          graphAttempt: options.resume.priorGraphAttempt + 1,
-          nextGraphSeq: options.resume.nextGraphSeq,
+          graphAttempt: resume.priorGraphAttempt + 1,
+          nextGraphSeq: resume.nextGraphSeq,
         }
       : {}),
     ...(options.recordSink ? { sink: options.recordSink } : {}),
@@ -193,9 +216,9 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     options.signal.addEventListener("abort", onParentAbort, { once: true });
   }
   const signal = runController.signal;
-  const facts = new Map<string, NodeRunFacts>();
+  const facts = resumeSeed?.facts ?? new Map<string, NodeRunFacts>();
   const inFlight = new Map<string, RunningNode>();
-  let usage = emptyUsage();
+  let usage = resume ? resume.priorUsage : emptyUsage();
   const graphBudget: GraphBudgetLimits = options.graphBudget ?? {
     maxTokens: DEFAULT_GRAPH_MAX_TOKENS,
     timeMs: DEFAULT_GRAPH_TIMEOUT_MS,
@@ -205,7 +228,10 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     timeoutMs: DEFAULT_SUBAGENT_TIMEOUT_MS,
   };
   const gate = options.gate;
-  const ledger = new TokenLedger(graphBudget.maxTokens);
+  const ledger = new TokenLedger(
+    graphBudget.maxTokens,
+    resume ? resume.priorUsage.totalTokens : 0,
+  );
   // The admission window starts at acceptance, before plan_started is written.
   const startedAt = clock.nowIso();
   const startedMono = clock.monotonicMs();
@@ -221,6 +247,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   const executeNode = async (
     node: AcceptedPlanNode,
     lease: DelegationLease,
+    attempt: number,
   ): Promise<DelegationExecutionFacts> => {
     try {
       return await options.executor.execute({
@@ -228,7 +255,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         nodeId: node.id,
         type: node.type,
         prompt: node.prompt,
-        attempt: NODE_ATTEMPT,
+        attempt,
         ...(options.sessionId !== undefined
           ? { sessionId: options.sessionId }
           : {}),
@@ -255,7 +282,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     await recorder.record({
       type: "node_finished",
       nodeId,
-      attempt: NODE_ATTEMPT,
+      attempt: state.attemptOf(nodeId),
       status,
       usage: nodeFacts?.usage ?? emptyUsage(),
       startedAt: nodeFacts?.startedAt ?? null,
@@ -424,14 +451,15 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       const nodeStartedAt = clock.nowIso();
       const nodeStartedMono = clock.monotonicMs();
       state.startNode(node.id);
+      const attempt = state.attemptOf(node.id);
       try {
         await recorder.record({
           type: "node_started",
           nodeId: node.id,
-          attempt: NODE_ATTEMPT,
+          attempt,
           subagentType: node.type,
           kind: node.type === "implementer" ? "implementer" : "read-only",
-          resumed: NODE_ATTEMPT > 1,
+          resumed: attempt > 1,
           startedAt: clock.nowIso(),
         });
       } catch (error) {
@@ -469,7 +497,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         promise: Promise.resolve(),
       };
       inFlight.set(node.id, entry);
-      entry.promise = executeNode(node, lease).then((execution) => {
+      entry.promise = executeNode(node, lease, attempt).then((execution) => {
         // Settlement is the child's terminal instant: timings and capacity end
         // here, even while the batch application waits for its plan-order turn.
         entry.settlement = {
@@ -536,12 +564,22 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   };
 
   try {
-    if (options.resume) {
+    if (resume) {
       await recorder.record({
         type: "graph_resumed",
-        priorGraphAttempt: options.resume.priorGraphAttempt,
-        resumeAction: options.resume.resumeAction,
+        priorGraphAttempt: resume.priorGraphAttempt,
+        resumeAction: resume.resumeAction,
       });
+      if (cancelResume) {
+        // Cancellation is already effective: never-started nodes are swept
+        // cancelled; previously started interrupted attempts stay as recorded.
+        const finishedAt = clock.nowIso();
+        for (const nodeId of state.cancelNonTerminal()) {
+          await recordFinished(nodeId, "cancelled", finishedAt, {
+            reason: "graph_cancelled",
+          });
+        }
+      }
     } else {
       await recorder.record({
         type: "plan_started",
@@ -564,39 +602,41 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       });
     }
 
-    while (true) {
-      await applySettled();
+    if (!cancelResume) {
+      while (true) {
+        await applySettled();
 
-      if (signal.aborted) {
-        await drainAndCancel();
-        break;
-      }
-
-      if (exhaustion === null) {
-        // Readiness is a fact, not an admission: every eligible pending node
-        // becomes ready, and admission follows plan position among them.
-        state.refreshReadiness();
-        const decision = decideAdmission(admissionSnapshot());
-        if (decision.type === "admit") {
-          await admitBatch(decision.nodeIds);
-        } else if (decision.type === "exhaust") {
-          exhaustion = decision.dimension;
-        }
-        // An abort during a gate wait leaves the drain to the next iteration.
         if (signal.aborted) {
-          continue;
+          await drainAndCancel();
+          break;
         }
-      }
 
-      if (inFlight.size === 0) {
-        // Admitted work is terminal; an exhausted graph refuses what is left.
-        if (exhaustion !== null) {
-          await exhaust(exhaustion);
+        if (exhaustion === null) {
+          // Readiness is a fact, not an admission: every eligible pending node
+          // becomes ready, and admission follows plan position among them.
+          state.refreshReadiness();
+          const decision = decideAdmission(admissionSnapshot());
+          if (decision.type === "admit") {
+            await admitBatch(decision.nodeIds);
+          } else if (decision.type === "exhaust") {
+            exhaustion = decision.dimension;
+          }
+          // An abort during a gate wait leaves the drain to the next iteration.
+          if (signal.aborted) {
+            continue;
+          }
         }
-        break;
-      }
 
-      await waitForCompletion();
+        if (inFlight.size === 0) {
+          // Admitted work is terminal; an exhausted graph refuses what is left.
+          if (exhaustion !== null) {
+            await exhaust(exhaustion);
+          }
+          break;
+        }
+
+        await waitForCompletion();
+      }
     }
 
     if (!state.isFinalizable()) {
@@ -659,6 +699,55 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   } finally {
     options.signal.removeEventListener("abort", onParentAbort);
   }
+}
+
+interface ResumeSeed {
+  readonly state: GraphStateSeed;
+  readonly facts: Map<string, NodeRunFacts>;
+}
+
+/**
+ * Classifies each prior node once: terminal nodes feed both state and kept
+ * evidence; interrupted nodes become pending on continue, or stay interrupted
+ * with evidence on cancel only when a prior attempt started them; never-started
+ * nodes stay pending so the cancel sweep marks them cancelled.
+ */
+function seedResumeState(resume: GraphResumeOptions): ResumeSeed {
+  const cancel = resume.resumeAction === "cancel";
+  const nodes: GraphSeedNodeState[] = [];
+  const facts = new Map<string, NodeRunFacts>();
+  for (const node of resume.seed.nodes) {
+    if (node.status === "interrupted") {
+      if (cancel && !node.started) {
+        continue;
+      }
+      nodes.push({ id: node.id, status: "interrupted", attempt: node.attempt });
+      if (cancel && node.started) {
+        facts.set(node.id, seedFacts(node));
+      }
+      continue;
+    }
+    nodes.push({
+      id: node.id,
+      status: node.status,
+      attempt: node.attempt,
+      ...(node.blockedBy !== undefined ? { blockedBy: node.blockedBy } : {}),
+    });
+    facts.set(node.id, seedFacts(node));
+  }
+  return { state: { nodes, cancellationEffective: cancel }, facts };
+}
+
+function seedFacts(node: GraphResumeSeedNode): NodeRunFacts {
+  return {
+    usage: node.usage,
+    startedAt: node.timings.startedAt,
+    finishedAt: node.timings.finishedAt,
+    durationMs: node.timings.durationMs,
+    transcriptPath: node.transcriptPath,
+    envelope: node.envelope,
+    error: node.error,
+  };
 }
 
 function resultNodes(

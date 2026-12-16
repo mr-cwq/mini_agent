@@ -44,13 +44,20 @@ export class TokenLedger {
   private consumedTokens = 0;
   private reservedTokens = 0;
 
-  constructor(limit: number) {
+  /**
+   * `initialConsumed` seeds the ledger with usage from prior graph attempts.
+   * It may exceed `limit`: prior consumption still counts against the budget,
+   * leaving `available` negative so no further node can be admitted.
+   */
+  constructor(limit: number, initialConsumed = 0) {
     if (!Number.isInteger(limit) || limit <= 0) {
       throw new RangeError(
         `The token limit must be a positive integer; received ${String(limit)}.`,
       );
     }
+    assertAmount(initialConsumed, "initial consumed tokens");
     this.limit = limit;
+    this.consumedTokens = initialConsumed;
   }
 
   /** Observed usage charged by terminal nodes. */

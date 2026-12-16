@@ -18,6 +18,7 @@ import {
   type GraphCounts,
   NODE_STATUSES,
   type NodeStatus,
+  nodeStatusBlocksDependents,
   type RejectionIssue,
 } from "./protocol.js";
 import {
@@ -498,7 +499,10 @@ export function reconstructGraph(
         nodes: effective,
       });
     }
-    const recomputedStatus = recomputeStatus(effective);
+    const recomputedStatuses = recomputedFinalStatuses(
+      effective,
+      state.cancelResumeAttempt,
+    );
     const recomputedCounts = countGraphStatuses(
       effective.map((node) => ({
         status: node.status,
@@ -506,8 +510,7 @@ export function reconstructGraph(
       })),
     );
     const finalValid =
-      recomputedStatus !== undefined &&
-      final.status === recomputedStatus &&
+      recomputedStatuses.includes(final.status) &&
       deepEqual(final.counts, recomputedCounts) &&
       deepEqual(final.usage, usage);
     if (!finalValid) {
@@ -593,6 +596,8 @@ interface WalkState {
   attemptLastAt: string;
   /** Sticky across attempts: cancellation was requested or a resume cancelled. */
   cancelIntent: boolean;
+  /** Current attempt was opened by `graph_resumed(resumeAction: cancel)`. */
+  cancelResumeAttempt: boolean;
   finalRecord?: Extract<GraphRecord, { type: "graph_finished" }>;
   trackers: Map<string, NodeTracker>;
   finishRecords: Extract<GraphRecord, { type: "node_finished" }>[];
@@ -624,6 +629,7 @@ function walkActiveRecords(
     attemptStartedAt: planStarted.at,
     attemptLastAt: planStarted.at,
     cancelIntent: false,
+    cancelResumeAttempt: false,
     trackers,
     finishRecords: [],
   };
@@ -642,7 +648,9 @@ function walkActiveRecords(
       if (
         record.graphAttempt !== state.graphAttempt + 1 ||
         record.priorGraphAttempt !== state.graphAttempt ||
-        (record.resumeAction !== "continue" && record.resumeAction !== "cancel")
+        (record.resumeAction !== "continue" &&
+          record.resumeAction !== "cancel") ||
+        (state.cancelIntent && record.resumeAction !== "cancel")
       ) {
         return fail(
           `Delegation graph ${planStarted.planId} has an illegal graph_resumed ordering.`,
@@ -651,6 +659,7 @@ function walkActiveRecords(
       state.graphAttempt = record.graphAttempt;
       state.attemptStartedAt = record.at;
       state.attemptLastAt = record.at;
+      state.cancelResumeAttempt = record.resumeAction === "cancel";
       if (record.resumeAction === "cancel") {
         state.cancelIntent = true;
       }
@@ -779,32 +788,41 @@ function applyFinish(
     return `Node "${record.nodeId}" has an unrecordable status "${record.status}".`;
   }
   if (tracker.starts.size > 0) {
-    const start = tracker.starts.get(record.attempt);
-    if (!start) {
-      return `Node "${record.nodeId}" finished attempt ${record.attempt} without that start.`;
-    }
     const maxStart = Math.max(...tracker.starts.keys());
-    if (record.attempt !== maxStart) {
-      return `Node "${record.nodeId}" finished a superseded attempt.`;
-    }
-    if (record.graphAttempt !== start.graphAttempt) {
-      return `Node "${record.nodeId}" finished outside its start's graph attempt.`;
-    }
-    if (record.status === "blocked") {
-      return `Node "${record.nodeId}" was blocked after it started.`;
+    const start = tracker.starts.get(record.attempt);
+    if (start) {
+      if (record.attempt !== maxStart) {
+        return `Node "${record.nodeId}" finished a superseded attempt.`;
+      }
+      if (record.graphAttempt !== start.graphAttempt) {
+        return `Node "${record.nodeId}" finished outside its start's graph attempt.`;
+      }
+      if (record.status === "blocked") {
+        return `Node "${record.nodeId}" was blocked after it started.`;
+      }
+    } else {
+      // A resumed attempt may finish without a start for the same statuses
+      // allowed on a first attempt, but only as the next attempt in a new
+      // graph attempt.
+      if (record.attempt !== maxStart + 1) {
+        return `Node "${record.nodeId}" finished attempt ${record.attempt} without that start.`;
+      }
+      const previousStart = tracker.starts.get(maxStart);
+      if (!previousStart || record.graphAttempt <= previousStart.graphAttempt) {
+        return `Node "${record.nodeId}" finished outside a new graph attempt.`;
+      }
+      const violation = noStartFinishViolation(record.nodeId, record);
+      if (violation !== undefined) {
+        return violation;
+      }
     }
   } else {
-    if (record.status === "completed") {
-      return `Node "${record.nodeId}" completed without a start record.`;
-    }
     if (record.attempt !== 1) {
       return `Node "${record.nodeId}" finished attempt ${record.attempt} without a start record.`;
     }
-    if (record.status === "failed" && !isProvisioningFailure(record)) {
-      return `Node "${record.nodeId}" failed without a start outside execution-root provisioning.`;
-    }
-    if (record.status === "budget_exceeded" && !isGraphBudgetExceeded(record)) {
-      return `Node "${record.nodeId}" exceeded budget without a start outside the graph budget.`;
+    const violation = noStartFinishViolation(record.nodeId, record);
+    if (violation !== undefined) {
+      return violation;
     }
   }
   tracker.finish = record;
@@ -812,6 +830,22 @@ function applyFinish(
     completed.add(record.nodeId);
   }
   state.finishRecords.push(record);
+  return undefined;
+}
+
+function noStartFinishViolation(
+  nodeId: string,
+  record: Extract<GraphRecord, { type: "node_finished" }>,
+): string | undefined {
+  if (record.status === "completed") {
+    return `Node "${nodeId}" completed without a start record.`;
+  }
+  if (record.status === "failed" && !isProvisioningFailure(record)) {
+    return `Node "${nodeId}" failed without a start outside execution-root provisioning.`;
+  }
+  if (record.status === "budget_exceeded" && !isGraphBudgetExceeded(record)) {
+    return `Node "${nodeId}" exceeded budget without a start outside the graph budget.`;
+  }
   return undefined;
 }
 
@@ -907,7 +941,9 @@ function blockersOf(
 ): string[] {
   return planNode.dependsOn.filter((dependencyId) => {
     const dependency = nodes.get(dependencyId);
-    return dependency !== undefined && blocksDependent(dependency.status);
+    return (
+      dependency !== undefined && nodeStatusBlocksDependents(dependency.status)
+    );
   });
 }
 
@@ -928,11 +964,15 @@ function finishedNode(
     attempt: finish.attempt,
     started: start !== undefined,
     usage: finish.usage,
-    timings: {
-      startedAt: finish.startedAt ?? start?.startedAt ?? null,
-      finishedAt: finish.finishedAt,
-      durationMs: finish.durationMs,
-    },
+    // A node that never started has no effective attempt timings, matching
+    // the live Graph result for blocked, cancelled, and budget-refused nodes.
+    timings: start
+      ? {
+          startedAt: finish.startedAt ?? start.startedAt,
+          finishedAt: finish.finishedAt,
+          durationMs: finish.durationMs,
+        }
+      : { startedAt: null, finishedAt: null, durationMs: null },
     transcriptPath: finish.transcriptPath ?? null,
     envelope: finish.envelope ?? null,
     error: finish.error ?? (isBlocked ? blockedError(blockedBy ?? []) : null),
@@ -982,12 +1022,6 @@ function blockedNode(
   };
 }
 
-function blocksDependent(status: NodeStatus): boolean {
-  return (
-    status === "failed" || status === "blocked" || status === "budget_exceeded"
-  );
-}
-
 function blockedError(upstreamIds: readonly string[]): NodeError {
   return {
     code: "blocked_by_dependency",
@@ -1029,20 +1063,33 @@ function toNodeInputs(
   });
 }
 
-function recomputeStatus(
+/**
+ * Terminal statuses consistent with the reconstructed facts. Interrupted
+ * nodes and an all-terminal cancel resume finalize cancelled; cancellation
+ * requested during a live attempt only yields cancelled when the sweep
+ * actually marked a node cancelled.
+ */
+function recomputedFinalStatuses(
   nodes: readonly ReconstructedNode[],
-): LiveGraphStatus | undefined {
+  cancelResumeAttempt: boolean,
+): readonly LiveGraphStatus[] {
   if (nodes.some((node) => node.status === "interrupted")) {
-    return undefined;
+    return cancelResumeAttempt ? ["cancelled"] : [];
   }
-  if (nodes.some((node) => node.status === "cancelled")) {
-    return "cancelled";
+  if (
+    cancelResumeAttempt ||
+    nodes.some((node) => node.status === "cancelled")
+  ) {
+    return ["cancelled"];
   }
   const completed = nodes.filter((node) => node.status === "completed").length;
-  if (completed === 0) {
-    return "failed";
-  }
-  return completed === nodes.length ? "completed" : "partial";
+  const natural: LiveGraphStatus =
+    completed === 0
+      ? "failed"
+      : completed === nodes.length
+        ? "completed"
+        : "partial";
+  return [natural];
 }
 
 function sumUsage(

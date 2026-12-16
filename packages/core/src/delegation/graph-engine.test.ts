@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DelegationScheduler } from "../delegation-scheduler.js";
 import type { SubagentType } from "../subagent.js";
 import type { Usage } from "../types.js";
+import { emptyUsage } from "../usage.js";
 import {
   type DelegationGate,
   type GraphClock,
@@ -163,6 +164,10 @@ function recordSink(options: { failAt?: number } = {}) {
 
 /** Most engine tests do not exercise the gate; grants are unbounded and free. */
 const OPEN_GATE = openGate();
+const EMPTY_RESUME = {
+  priorUsage: emptyUsage(),
+  seed: { nodes: [] },
+};
 
 function run(
   plan: AcceptedPlan,
@@ -1743,6 +1748,7 @@ describe("durable graph records", () => {
         priorGraphAttempt: 1,
         resumeAction: "continue",
         nextGraphSeq: 4,
+        ...EMPTY_RESUME,
       },
     });
 
@@ -1770,6 +1776,7 @@ describe("durable graph records", () => {
           priorGraphAttempt: 1,
           resumeAction: "continue",
           nextGraphSeq: 4,
+          ...EMPTY_RESUME,
         },
       }),
     ).rejects.toMatchObject({
@@ -1788,25 +1795,40 @@ describe("durable graph records", () => {
     });
   });
 
-  it("refuses to start nodes for a cancel resume header", async () => {
-    const attempted: GraphRecord[] = [];
+  it("starts no node for a cancel resume and finalizes cancelled", async () => {
+    const { records, sink } = recordSink();
     const { executor, calls } = executorOf({ only: () => completed("only") });
 
-    await expect(
-      run(planOf([{ id: "only" }]), executor, {
-        recordSink: async (record) => {
-          attempted.push(record);
-        },
-        resume: {
-          priorGraphAttempt: 1,
-          resumeAction: "cancel",
-          nextGraphSeq: 4,
-        },
-      }),
-    ).rejects.toThrow(RangeError);
+    const result = await run(planOf([{ id: "only" }]), executor, {
+      recordSink: sink,
+      resume: {
+        priorGraphAttempt: 1,
+        resumeAction: "cancel",
+        nextGraphSeq: 4,
+        ...EMPTY_RESUME,
+      },
+    });
 
     expect(calls).toEqual([]);
-    expect(attempted).toEqual([]);
+    expect(result.status).toBe("cancelled");
+    expect(records.map((record) => record.type)).toEqual([
+      "graph_resumed",
+      "node_finished",
+      "graph_finished",
+    ]);
+    expect(records[0]).toMatchObject({
+      type: "graph_resumed",
+      graphSeq: 4,
+      graphAttempt: 2,
+      priorGraphAttempt: 1,
+      resumeAction: "cancel",
+    });
+    expect(records[1]).toMatchObject({
+      type: "node_finished",
+      nodeId: "only",
+      attempt: 1,
+      status: "cancelled",
+    });
   });
 
   it("persists cancel_requested when the parent was aborted before admission", async () => {

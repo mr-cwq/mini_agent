@@ -63,6 +63,20 @@ describe("TokenLedger", () => {
     expect(ledger.canReserve(1)).toBe(false);
   });
 
+  it("starts with prior consumption, including overshoot that blocks admission", () => {
+    const ledger = new TokenLedger(100, 80);
+    expect(ledger.consumed).toBe(80);
+    expect(ledger.available).toBe(20);
+    expect(ledger.canReserve(30)).toBe(false);
+
+    const overshot = new TokenLedger(100, 140);
+    expect(overshot.consumed).toBe(140);
+    expect(overshot.available).toBe(-40);
+    expect(overshot.canReserve(1)).toBe(false);
+    expect(() => new TokenLedger(100, -1)).toThrow(RangeError);
+    expect(() => new TokenLedger(100, 1.5)).toThrow(RangeError);
+  });
+
   it("only reserves when the full allowance fits", () => {
     const ledger = new TokenLedger(100);
 

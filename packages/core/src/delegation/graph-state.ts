@@ -11,6 +11,7 @@ import {
   type GraphCounts,
   type GraphStatus,
   type NodeStatus,
+  nodeStatusBlocksDependents,
   TERMINAL_APPLY_STATUSES,
   TERMINAL_NODE_STATUSES,
 } from "./protocol.js";
@@ -68,6 +69,30 @@ export type NodeOutcome = (typeof LIVE_NODE_OUTCOMES)[number];
 export type ApplyOutcome =
   { status: "applied" } | { status: "conflict" | "failed" };
 
+/**
+ * One node's effective prior state when seeding a resumed attempt. Terminal
+ * states are preserved; `interrupted` marks a previously started attempt with
+ * no finish, which becomes pending on continue or stays interrupted on cancel.
+ */
+export type SeedNodeStatus = (typeof TERMINAL_NODE_STATUSES)[number];
+
+export interface GraphSeedNodeState {
+  readonly id: string;
+  readonly status: SeedNodeStatus;
+  /** Highest prior node attempt; null when the node never started. */
+  readonly attempt: number | null;
+  readonly blockedBy?: readonly string[];
+}
+
+export interface GraphStateSeed {
+  readonly nodes: readonly GraphSeedNodeState[];
+  /**
+   * Cancellation already took effect (cancel resume). Interrupted nodes stay
+   * interrupted, nothing becomes ready, and finalization reports cancelled.
+   */
+  readonly cancellationEffective?: boolean;
+}
+
 export interface NodeView
   extends Pick<AcceptedPlanNode, "id" | "type" | "index"> {
   readonly status: NodeStatus;
@@ -81,6 +106,8 @@ export interface NodeView
 interface MutableNodeState
   extends Pick<AcceptedPlanNode, "id" | "type" | "index"> {
   status: NodeStatus;
+  /** The attempt this node's current or upcoming start uses. */
+  attempt: number;
   applyStatus: ApplyStatus;
   applyReason?: ApplySkipReason;
   blockedBy?: readonly string[];
@@ -135,7 +162,10 @@ export class GraphState {
   private readonly nodesById: Map<string, MutableNodeState>;
   private readonly order: readonly string[];
 
-  constructor(plan: AcceptedPlan, options: { applyMode?: ApplyMode } = {}) {
+  constructor(
+    plan: AcceptedPlan,
+    options: { applyMode?: ApplyMode; seed?: GraphStateSeed } = {},
+  ) {
     if (
       !Object.isFrozen(plan) ||
       !Object.isFrozen(plan.nodes) ||
@@ -150,6 +180,7 @@ export class GraphState {
 
     this.plan = plan;
     this.applyMode = options.applyMode ?? "not_applicable";
+    this.cancellationEffective = options.seed?.cancellationEffective === true;
     this.order = plan.nodes.map((node) => node.id);
     this.nodesById = new Map(
       plan.nodes.map((node) => [
@@ -159,10 +190,19 @@ export class GraphState {
           type: node.type,
           index: node.index,
           status: "pending",
+          attempt: 1,
           applyStatus: initialApplyStatus(node.type, this.applyMode),
         } satisfies MutableNodeState,
       ]),
     );
+    if (options.seed) {
+      this.applySeed(options.seed);
+    }
+  }
+
+  /** The attempt number this node's current or upcoming start uses. */
+  attemptOf(id: string): number {
+    return this.requireNode(id).attempt;
   }
 
   get status(): GraphStatus {
@@ -466,6 +506,88 @@ export class GraphState {
     return node;
   }
 
+  /**
+   * Applies prior effective states from reconstruction. Terminal states stay
+   * terminal; interrupted attempts become pending with the next node attempt
+   * unless cancellation already took effect, in which case started attempts
+   * stay interrupted. Dependents of terminal failures are blocked.
+   */
+  private applySeed(seed: GraphStateSeed): void {
+    const seen = new Set<string>();
+    for (const entry of seed.nodes) {
+      if (seen.has(entry.id)) {
+        throw new GraphStateError(`Duplicate seed state for "${entry.id}".`);
+      }
+      seen.add(entry.id);
+      if (!SEEDABLE_NODE_STATUSES.has(entry.status)) {
+        throw new GraphStateError(
+          `Cannot seed node "${entry.id}" with live status "${entry.status}".`,
+        );
+      }
+      if (
+        entry.attempt !== null &&
+        (!Number.isInteger(entry.attempt) || entry.attempt < 1)
+      ) {
+        throw new GraphStateError(
+          `Seed attempt for node "${entry.id}" must be a positive integer or null.`,
+        );
+      }
+
+      const node = this.requireNode(entry.id);
+      if (entry.status === "interrupted") {
+        if (this.cancellationEffective && entry.attempt !== null) {
+          node.status = "interrupted";
+          node.attempt = entry.attempt;
+          skipPendingApply(node, "node_interrupted");
+        } else {
+          node.status = "pending";
+          node.attempt = entry.attempt === null ? 1 : entry.attempt + 1;
+        }
+        continue;
+      }
+
+      node.status = entry.status;
+      node.attempt = entry.attempt ?? 1;
+      if (entry.status === "blocked") {
+        if (entry.blockedBy !== undefined) {
+          node.blockedBy = Object.freeze([...entry.blockedBy]);
+        }
+        skipPendingApply(node, "node_blocked");
+        continue;
+      }
+      if (entry.status === "completed") {
+        continue;
+      }
+      skipPendingApply(node, skippedApplyReason(entry.status));
+    }
+
+    this.blockSeededDependents();
+  }
+
+  /** Initial blocked cascade over seeded failures, in plan order. */
+  private blockSeededDependents(): void {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const planNode of this.plan.nodes) {
+        const node = this.requireNode(planNode.id);
+        if (node.status !== "pending") {
+          continue;
+        }
+        const blockers = planNode.dependsOn.filter((dependencyId) =>
+          nodeStatusBlocksDependents(this.requireNode(dependencyId).status),
+        );
+        if (blockers.length === 0) {
+          continue;
+        }
+        node.status = "blocked";
+        node.blockedBy = Object.freeze(blockers);
+        skipPendingApply(node, "node_blocked");
+        changed = true;
+      }
+    }
+  }
+
   private view(node: MutableNodeState): NodeView {
     return Object.freeze({
       id: node.id,
@@ -556,6 +678,31 @@ export class GraphState {
 }
 
 const LIVE_NODE_OUTCOME_SET = new Set<string>(LIVE_NODE_OUTCOMES);
+
+const SEEDABLE_NODE_STATUSES = new Set<string>(TERMINAL_NODE_STATUSES);
+
+function skipPendingApply(
+  node: MutableNodeState,
+  reason: ApplySkipReason,
+): void {
+  if (node.applyStatus === "pending") {
+    node.applyStatus = "skipped";
+    node.applyReason = reason;
+  }
+}
+
+function skippedApplyReason(
+  status: "failed" | "budget_exceeded" | "cancelled",
+): ApplySkipReason {
+  switch (status) {
+    case "failed":
+      return "node_failed";
+    case "budget_exceeded":
+      return "node_budget_exceeded";
+    case "cancelled":
+      return "node_cancelled";
+  }
+}
 
 function applySucceeded(node: MutableNodeState): boolean {
   return (
