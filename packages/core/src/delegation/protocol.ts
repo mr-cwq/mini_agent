@@ -45,28 +45,70 @@ export const planShapeSchema = z
 export type PlanNodeShape = z.infer<typeof planNodeShapeSchema>;
 export type PlanShape = z.infer<typeof planShapeSchema>;
 
-export type GraphStatus =
-  "running" | "completed" | "partial" | "failed" | "cancelled" | "interrupted";
+export const GRAPH_STATUSES = [
+  "running",
+  "completed",
+  "partial",
+  "failed",
+  "cancelled",
+  "interrupted",
+] as const;
 
-export type NodeStatus =
-  | "pending"
-  | "ready"
-  | "running"
-  | "completed"
-  | "failed"
-  | "blocked"
-  | "cancelled"
-  | "budget_exceeded"
-  | "interrupted";
+export type GraphStatus = (typeof GRAPH_STATUSES)[number];
 
-export type ApplyStatus =
-  | "not_applicable"
-  | "pending"
-  | "running"
-  | "applied"
-  | "conflict"
-  | "failed"
-  | "skipped";
+export const NODE_STATUSES = [
+  "pending",
+  "ready",
+  "running",
+  "completed",
+  "failed",
+  "blocked",
+  "cancelled",
+  "budget_exceeded",
+  "interrupted",
+] as const;
+
+export type NodeStatus = (typeof NODE_STATUSES)[number];
+
+export const APPLY_STATUSES = [
+  "not_applicable",
+  "pending",
+  "running",
+  "applied",
+  "conflict",
+  "failed",
+  "skipped",
+] as const;
+
+export type ApplyStatus = (typeof APPLY_STATUSES)[number];
+
+export const TERMINAL_NODE_STATUSES = [
+  "completed",
+  "failed",
+  "blocked",
+  "cancelled",
+  "budget_exceeded",
+  "interrupted",
+] as const satisfies readonly NodeStatus[];
+
+export const TERMINAL_APPLY_STATUSES = [
+  "not_applicable",
+  "applied",
+  "conflict",
+  "failed",
+  "skipped",
+] as const satisfies readonly ApplyStatus[];
+
+export type ApplySkipReason =
+  | "empty_patch"
+  | "node_failed"
+  | "node_blocked"
+  | "node_cancelled"
+  | "node_budget_exceeded"
+  | "node_interrupted"
+  | "node_not_completed"
+  | "graph_cancelled"
+  | "approval_denied";
 
 export type ValidationErrorCode =
   | "protocol_version_unsupported"

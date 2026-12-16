@@ -1,0 +1,500 @@
+import type { SubagentType } from "../subagent.js";
+import {
+  APPLY_STATUSES,
+  type ApplySkipReason,
+  type ApplyStatus,
+  type GraphStatus,
+  NODE_STATUSES,
+  type NodeStatus,
+  TERMINAL_APPLY_STATUSES,
+  TERMINAL_NODE_STATUSES,
+} from "./protocol.js";
+
+export class GraphStateError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GraphStateError";
+  }
+}
+
+/** One immutable node in an accepted plan. */
+export interface AcceptedPlanNode {
+  readonly id: string;
+  readonly type: SubagentType;
+  readonly prompt: string;
+  readonly dependsOn: readonly string[];
+  readonly index: number;
+}
+
+export interface AcceptedPlan {
+  readonly planId: string;
+  readonly nodes: readonly AcceptedPlanNode[];
+}
+
+export interface CreateAcceptedPlanInput {
+  planId: string;
+  nodes: readonly {
+    id: string;
+    type: SubagentType;
+    prompt: string;
+    dependsOn: readonly string[];
+  }[];
+}
+
+export type ApplyMode = "not_applicable" | "pending";
+
+export type NodeOutcome =
+  "completed" | "failed" | "budget_exceeded" | "cancelled";
+
+export type ApplyOutcome =
+  | { status: "applied" }
+  | { status: "conflict" | "failed" }
+  | { status: "skipped"; reason: ApplySkipReason };
+
+export interface NodeSnapshot {
+  readonly id: string;
+  readonly type: SubagentType;
+  readonly index: number;
+  readonly status: NodeStatus;
+  readonly applyStatus: ApplyStatus;
+  readonly applyReason?: ApplySkipReason;
+  readonly blockedBy?: readonly string[];
+}
+
+export interface GraphCounts {
+  readonly total: number;
+  readonly nodes: Readonly<Record<NodeStatus, number>>;
+  readonly apply: Readonly<Record<ApplyStatus, number>>;
+}
+
+interface MutableNodeState {
+  readonly id: string;
+  readonly type: SubagentType;
+  readonly index: number;
+  status: NodeStatus;
+  applyStatus: ApplyStatus;
+  applyReason?: ApplySkipReason;
+  blockedBy?: readonly string[];
+}
+
+/**
+ * Freezes a validated plan into the engine's immutable input. The engine never
+ * lets the model or a later stage rewrite node order, ids, prompts, or edges.
+ */
+export function createAcceptedPlan(
+  input: CreateAcceptedPlanInput,
+): AcceptedPlan {
+  if (input.nodes.length === 0) {
+    throw new GraphStateError("An accepted plan requires at least one node.");
+  }
+
+  const ids = new Set<string>();
+  const nodes = input.nodes.map((node, index) => {
+    if (ids.has(node.id)) {
+      throw new GraphStateError(
+        `Duplicate node id "${node.id}" in an accepted plan.`,
+      );
+    }
+    ids.add(node.id);
+    return Object.freeze({
+      id: node.id,
+      type: node.type,
+      prompt: node.prompt,
+      dependsOn: Object.freeze([...node.dependsOn]),
+      index,
+    });
+  });
+
+  return Object.freeze({
+    planId: input.planId,
+    nodes: Object.freeze(nodes),
+  });
+}
+
+/**
+ * The pure lifecycle of one Delegation graph. Every status change is validated
+ * here; the engine only sequences calls and awaits I/O.
+ */
+export class GraphState {
+  readonly plan: AcceptedPlan;
+  readonly applyMode: ApplyMode;
+  private graphStatus: GraphStatus = "running";
+  private cancellationEffective = false;
+  private readonly nodesById: Map<string, MutableNodeState>;
+  private readonly order: readonly string[];
+
+  constructor(plan: AcceptedPlan, options: { applyMode?: ApplyMode } = {}) {
+    this.plan = plan;
+    this.applyMode = options.applyMode ?? "not_applicable";
+    this.order = plan.nodes.map((node) => node.id);
+    this.nodesById = new Map(
+      plan.nodes.map((node) => [
+        node.id,
+        {
+          id: node.id,
+          type: node.type,
+          index: node.index,
+          status: "pending",
+          applyStatus: initialApplyStatus(node.type, this.applyMode),
+        } satisfies MutableNodeState,
+      ]),
+    );
+  }
+
+  get status(): GraphStatus {
+    return this.graphStatus;
+  }
+
+  get nodes(): readonly NodeSnapshot[] {
+    return this.order.map((id) => this.snapshot(this.requireNode(id)));
+  }
+
+  node(id: string): NodeSnapshot {
+    return this.snapshot(this.requireNode(id));
+  }
+
+  /** Marks newly eligible pending nodes ready and returns them in plan order. */
+  refreshReadiness(): readonly string[] {
+    if (this.graphStatus !== "running" || this.cancellationEffective) {
+      return [];
+    }
+
+    const ready: string[] = [];
+    for (const id of this.order) {
+      const node = this.requireNode(id);
+      if (node.status === "pending" && this.dependenciesSatisfied(node)) {
+        node.status = "ready";
+        ready.push(id);
+      }
+    }
+    return ready;
+  }
+
+  readyNodes(): readonly NodeSnapshot[] {
+    return this.order
+      .map((id) => this.requireNode(id))
+      .filter((node) => node.status === "ready")
+      .map((node) => this.snapshot(node));
+  }
+
+  startNode(id: string): void {
+    this.assertRunning();
+    if (this.cancellationEffective) {
+      throw new GraphStateError(
+        "Cannot start a node after cancellation took effect.",
+      );
+    }
+    const node = this.requireNode(id);
+    this.assertStatus(node, "ready", "start");
+    node.status = "running";
+  }
+
+  finishNode(id: string, status: NodeOutcome): readonly string[] {
+    this.assertRunning();
+    if (!LIVE_NODE_OUTCOMES.has(status)) {
+      throw new GraphStateError(`"${status}" is not a live node outcome.`);
+    }
+    const node = this.requireNode(id);
+    this.assertStatus(node, "running", "finish");
+    node.status = status;
+
+    if (status !== "completed" && node.applyStatus === "pending") {
+      node.applyStatus = "skipped";
+      node.applyReason =
+        status === "failed"
+          ? "node_failed"
+          : status === "budget_exceeded"
+            ? "node_budget_exceeded"
+            : "node_cancelled";
+    }
+    if (status === "cancelled") {
+      this.cancellationEffective = true;
+    }
+
+    return status === "failed" || status === "budget_exceeded"
+      ? this.blockDependents(id)
+      : [];
+  }
+
+  startApply(id: string): void {
+    this.assertRunning();
+    if (this.cancellationEffective) {
+      throw new GraphStateError(
+        "Cannot start an apply after cancellation took effect.",
+      );
+    }
+    const node = this.requireNode(id);
+    if (node.status !== "completed") {
+      throw new GraphStateError(
+        `Cannot start an apply for node "${id}" before it completes.`,
+      );
+    }
+    if (node.applyStatus !== "pending") {
+      throw new GraphStateError(
+        `Node "${id}" has no pending apply; it is "${node.applyStatus}".`,
+      );
+    }
+    node.applyStatus = "running";
+  }
+
+  finishApply(id: string, outcome: ApplyOutcome): readonly string[] {
+    this.assertRunning();
+    const node = this.requireNode(id);
+    if (node.applyStatus !== "running") {
+      throw new GraphStateError(
+        `Cannot finish an apply for node "${id}" that is "${node.applyStatus}".`,
+      );
+    }
+
+    node.applyStatus = outcome.status;
+    if (outcome.status === "skipped") {
+      node.applyReason = outcome.reason;
+    }
+    return applyOutcomeSucceeded(outcome) ? [] : this.blockDependents(id);
+  }
+
+  /** Records cancellation intent; false when every node and apply is terminal. */
+  requestCancellation(): boolean {
+    if (this.graphStatus !== "running" || this.isFinalizable()) {
+      return false;
+    }
+    this.cancellationEffective = true;
+    return true;
+  }
+
+  /** Cancels every non-terminal node; a running apply is left to settle. */
+  cancelNonTerminal(): readonly string[] {
+    if (this.graphStatus !== "running") {
+      throw new GraphStateError(`The graph is already "${this.graphStatus}".`);
+    }
+    if (!this.cancellationEffective) {
+      throw new GraphStateError("Cancellation was not requested.");
+    }
+
+    const cancelled: MutableNodeState[] = [];
+    for (const id of this.order) {
+      const node = this.requireNode(id);
+      switch (node.status) {
+        case "pending":
+        case "ready":
+          node.status = "cancelled";
+          if (node.applyStatus === "pending") {
+            node.applyStatus = "skipped";
+            node.applyReason = "graph_cancelled";
+          }
+          cancelled.push(node);
+          break;
+        case "running":
+          node.status = "cancelled";
+          if (node.applyStatus === "pending") {
+            node.applyStatus = "skipped";
+            node.applyReason = "node_not_completed";
+          }
+          cancelled.push(node);
+          break;
+        case "completed":
+          if (node.applyStatus === "pending") {
+            node.applyStatus = "skipped";
+            node.applyReason = "graph_cancelled";
+          }
+          break;
+        default:
+          break;
+      }
+    }
+    return cancelled.map((node) => node.id);
+  }
+
+  get finalized(): boolean {
+    return this.graphStatus !== "running";
+  }
+
+  isFinalizable(): boolean {
+    if (this.graphStatus !== "running") {
+      return false;
+    }
+
+    const terminalNodes = new Set<string>(TERMINAL_NODE_STATUSES);
+    const terminalApplies = new Set<string>(TERMINAL_APPLY_STATUSES);
+    return this.order.every((id) => {
+      const node = this.requireNode(id);
+      return (
+        terminalNodes.has(node.status) && terminalApplies.has(node.applyStatus)
+      );
+    });
+  }
+
+  finalize(): GraphStatus {
+    if (this.graphStatus !== "running") {
+      throw new GraphStateError(`The graph is already "${this.graphStatus}".`);
+    }
+    if (!this.isFinalizable()) {
+      throw new GraphStateError(
+        "The graph is not finalizable while nodes or applies are non-terminal.",
+      );
+    }
+
+    let status: GraphStatus;
+    if (this.cancellationEffective) {
+      status = "cancelled";
+    } else if (
+      !this.order.some((id) => this.requireNode(id).status === "completed")
+    ) {
+      status = "failed";
+    } else if (
+      this.order.every((id) => {
+        const node = this.requireNode(id);
+        return node.status === "completed" && applySucceeded(node);
+      })
+    ) {
+      status = "completed";
+    } else {
+      status = "partial";
+    }
+
+    this.graphStatus = status;
+    return status;
+  }
+
+  counts(): GraphCounts {
+    const nodes = zeroCounts(NODE_STATUSES);
+    const apply = zeroCounts(APPLY_STATUSES);
+
+    for (const node of this.nodesById.values()) {
+      nodes[node.status] += 1;
+      apply[node.applyStatus] += 1;
+    }
+
+    return { total: this.order.length, nodes, apply };
+  }
+
+  private requireNode(id: string): MutableNodeState {
+    const node = this.nodesById.get(id);
+    if (!node) {
+      throw new GraphStateError(`Unknown node "${id}".`);
+    }
+    return node;
+  }
+
+  private snapshot(node: MutableNodeState): NodeSnapshot {
+    return Object.freeze({
+      id: node.id,
+      type: node.type,
+      index: node.index,
+      status: node.status,
+      applyStatus: node.applyStatus,
+      ...(node.applyReason !== undefined
+        ? { applyReason: node.applyReason }
+        : {}),
+      ...(node.blockedBy !== undefined ? { blockedBy: node.blockedBy } : {}),
+    });
+  }
+
+  private blockDependents(upstreamId: string): readonly string[] {
+    const blocked: MutableNodeState[] = [];
+
+    const visit = (id: string): void => {
+      for (const planNode of this.plan.nodes) {
+        if (!planNode.dependsOn.includes(id)) {
+          continue;
+        }
+
+        const node = this.requireNode(planNode.id);
+        if (node.status === "blocked") {
+          continue;
+        }
+        if (node.status !== "pending") {
+          if (node.status === "ready" || node.status === "running") {
+            throw new GraphStateError(
+              `Node "${node.id}" cannot be blocked while it is "${node.status}".`,
+            );
+          }
+          continue;
+        }
+
+        node.status = "blocked";
+        node.blockedBy = Object.freeze([id]);
+        if (node.applyStatus === "pending") {
+          node.applyStatus = "skipped";
+          node.applyReason = "node_blocked";
+        }
+        blocked.push(node);
+        visit(node.id);
+      }
+    };
+
+    visit(upstreamId);
+    return blocked
+      .sort((left, right) => left.index - right.index)
+      .map((node) => node.id);
+  }
+
+  private dependenciesSatisfied(node: MutableNodeState): boolean {
+    const planNode = this.plan.nodes[node.index];
+    if (!planNode) {
+      return false;
+    }
+
+    return planNode.dependsOn.every((dependencyId) => {
+      const dependency = this.nodesById.get(dependencyId);
+      return (
+        dependency !== undefined &&
+        dependency.status === "completed" &&
+        applySucceeded(dependency)
+      );
+    });
+  }
+
+  private assertRunning(): void {
+    if (this.graphStatus !== "running") {
+      throw new GraphStateError(`The graph is already "${this.graphStatus}".`);
+    }
+  }
+
+  private assertStatus(
+    node: MutableNodeState,
+    expected: NodeStatus,
+    action: string,
+  ): void {
+    if (node.status !== expected) {
+      throw new GraphStateError(
+        `Cannot ${action} node "${node.id}" while it is "${node.status}"; expected "${expected}".`,
+      );
+    }
+  }
+}
+
+const LIVE_NODE_OUTCOMES = new Set<string>([
+  "completed",
+  "failed",
+  "budget_exceeded",
+  "cancelled",
+]);
+
+function applySucceeded(node: MutableNodeState): boolean {
+  return (
+    node.applyStatus === "applied" ||
+    node.applyStatus === "not_applicable" ||
+    (node.applyStatus === "skipped" && node.applyReason === "empty_patch")
+  );
+}
+
+function applyOutcomeSucceeded(outcome: ApplyOutcome): boolean {
+  return (
+    outcome.status === "applied" ||
+    (outcome.status === "skipped" && outcome.reason === "empty_patch")
+  );
+}
+
+function initialApplyStatus(
+  type: SubagentType,
+  applyMode: ApplyMode,
+): ApplyStatus {
+  return type === "implementer" && applyMode === "pending"
+    ? "pending"
+    : "not_applicable";
+}
+
+function zeroCounts<K extends string>(keys: readonly K[]): Record<K, number> {
+  return Object.fromEntries(keys.map((key) => [key, 0])) as Record<K, number>;
+}
