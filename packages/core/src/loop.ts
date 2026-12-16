@@ -9,7 +9,10 @@ import type {
 import { ruleForRequest } from "./approval-rules.js";
 import { CheckpointError, type CheckpointOutcome } from "./checkpoint.js";
 import { composeCompactedSystem } from "./compaction.js";
-import { DelegationScheduler } from "./delegation.js";
+import {
+  type DelegationRecordSink,
+  DelegationRuntime,
+} from "./delegation/runtime.js";
 import { ProviderError } from "./errors.js";
 import type { AgentEvent, CompactionEvent } from "./events.js";
 import type {
@@ -64,6 +67,10 @@ export interface AgentOptions {
   onApprovalResolved?: (resolution: ApprovalResolution) => void;
   onCheckpointCreated?: (outcome: CheckpointOutcome) => void;
   onCompaction?: (event: CompactionEvent) => void;
+  /** 0 for the orchestrator, 1 for a delegated child Run. */
+  delegationDepth?: number;
+  /** The session sink for graph records owned by this Run. */
+  onDelegationRecord?: DelegationRecordSink;
 }
 
 export interface AgentRunResult {
@@ -150,7 +157,12 @@ export async function runAgent(
 
   append({ role: "user", parts: [{ type: "text", text: prompt }] });
 
-  const delegations = new DelegationScheduler();
+  const delegationRuntime = new DelegationRuntime({
+    depth: options.delegationDepth ?? 0,
+    ...(options.onDelegationRecord
+      ? { recordSink: options.onDelegationRecord }
+      : {}),
+  });
   const checkpoint = execution.checkpoint
     ? execution.checkpoint instanceof RunCheckpointGate
       ? execution.checkpoint
@@ -253,7 +265,7 @@ export async function runAgent(
         options,
         emit,
         checkpoint,
-        delegations,
+        delegationRuntime,
       );
       append({ role: "tool", parts: batch.parts });
 
@@ -425,7 +437,7 @@ async function executeToolCalls(
   options: AgentOptions,
   emit: (event: AgentEvent) => void,
   checkpoint: RunCheckpoint | undefined,
-  delegations: DelegationScheduler,
+  runtime: DelegationRuntime,
 ): Promise<ToolBatchOutcome> {
   const results: Array<ToolResultPart | undefined> = new Array(calls.length);
   const readOnlyEntries: PreparedToolEntry[] = [];
@@ -487,7 +499,7 @@ async function executeToolCalls(
         signal,
         emit,
         checkpoint,
-        delegations,
+        runtime,
       );
       const outcome = await executeOne(
         entry,
@@ -510,7 +522,7 @@ async function executeToolCalls(
       signal,
       emit,
       checkpoint,
-      delegations,
+      runtime,
     );
 
     let prepared: PreparedToolCall | undefined;
@@ -671,7 +683,7 @@ function createToolContext(
   signal: AbortSignal,
   emit: (event: AgentEvent) => void,
   checkpoint: RunCheckpoint | undefined,
-  delegations: DelegationScheduler,
+  runtime: DelegationRuntime,
 ): ToolContext {
   const { execution } = options;
   // A child Run shares the parent's memoized checkpoint gate, so the first
@@ -684,7 +696,7 @@ function createToolContext(
   const delegation: DelegationContext = {
     execution: sharedExecution,
     signal,
-    scheduler: delegations,
+    runtime,
     emit,
     ...(options.onApprovalResolved
       ? { onApprovalResolved: options.onApprovalResolved }

@@ -73,7 +73,7 @@ const UNSAFE_TRANSCRIPT_SEGMENT = /[^a-zA-Z0-9._-]/g;
 
 function transcriptSegment(value: string): string {
   const safe = value.replace(UNSAFE_TRANSCRIPT_SEGMENT, "_");
-  return safe === "" ? "delegation" : safe;
+  return safe === "" || safe === "." || safe === ".." ? "delegation" : safe;
 }
 
 export function subagentTranscriptPath(
@@ -90,12 +90,58 @@ export function subagentTranscriptPath(
   );
 }
 
+/** The identity of one graph node attempt. */
+export interface GraphNodeKey {
+  planId: string;
+  nodeId: string;
+  attempt: number;
+}
+
+/** A graph node transcript is keyed by plan, node, and attempt. */
+export function graphNodeTranscriptPath(
+  workspaceRoot: string,
+  sessionId: string,
+  key: GraphNodeKey,
+): string {
+  if (!Number.isInteger(key.attempt) || key.attempt < 1) {
+    throw new Error("Graph transcript attempt must be a positive integer.");
+  }
+  return path.join(
+    workspaceRoot,
+    ".mini-agent",
+    "subagents",
+    transcriptSegment(sessionId),
+    transcriptSegment(key.planId),
+    transcriptSegment(key.nodeId),
+    `attempt-${key.attempt}.jsonl`,
+  );
+}
+
 export interface SubagentTranscriptOptions {
   workspaceRoot: string;
   sessionId: string;
   toolCallId: string;
   subagentType: SubagentType;
   prompt: string;
+}
+
+export interface GraphNodeTranscriptOptions extends GraphNodeKey {
+  workspaceRoot: string;
+  sessionId: string;
+  subagentType: SubagentType;
+  prompt: string;
+}
+
+interface SubagentStartRecord {
+  type: "subagent_start";
+  subagentType: SubagentType;
+  sessionId: string;
+  toolCallId?: string;
+  planId?: string;
+  nodeId?: string;
+  attempt?: number;
+  prompt: string;
+  startedAt: string;
 }
 
 export class SubagentTranscript {
@@ -111,25 +157,59 @@ export class SubagentTranscript {
   static async create(
     options: SubagentTranscriptOptions,
   ): Promise<SubagentTranscript> {
-    const filePath = subagentTranscriptPath(
+    return SubagentTranscript.createAt(
+      subagentTranscriptPath(
+        options.workspaceRoot,
+        options.sessionId,
+        options.toolCallId,
+      ),
       options.workspaceRoot,
-      options.sessionId,
-      options.toolCallId,
+      {
+        type: "subagent_start",
+        subagentType: options.subagentType,
+        sessionId: options.sessionId,
+        toolCallId: options.toolCallId,
+        prompt: options.prompt,
+        startedAt: new Date().toISOString(),
+      },
     );
+  }
+
+  static async createForGraphNode(
+    options: GraphNodeTranscriptOptions,
+  ): Promise<SubagentTranscript> {
+    return SubagentTranscript.createAt(
+      graphNodeTranscriptPath(
+        options.workspaceRoot,
+        options.sessionId,
+        options,
+      ),
+      options.workspaceRoot,
+      {
+        type: "subagent_start",
+        subagentType: options.subagentType,
+        sessionId: options.sessionId,
+        planId: options.planId,
+        nodeId: options.nodeId,
+        attempt: options.attempt,
+        prompt: options.prompt,
+        startedAt: new Date().toISOString(),
+      },
+    );
+  }
+
+  private static async createAt(
+    filePath: string,
+    workspaceRoot: string,
+    start: SubagentStartRecord,
+  ): Promise<SubagentTranscript> {
     await ensurePrivateDirectory(path.dirname(filePath));
     const relativePath = path
-      .relative(options.workspaceRoot, filePath)
+      .relative(workspaceRoot, filePath)
       .split(path.sep)
       .join("/");
     const transcript = new SubagentTranscript(filePath, relativePath);
-    await transcript.append({
-      type: "subagent_start",
-      subagentType: options.subagentType,
-      sessionId: options.sessionId,
-      toolCallId: options.toolCallId,
-      prompt: options.prompt,
-      startedAt: new Date().toISOString(),
-    });
+    await transcript.append(start);
     return transcript;
   }
 

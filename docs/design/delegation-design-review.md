@@ -75,6 +75,16 @@
 Stage 1–7 implementation tickets are created after this gate. This table is the
 authoritative stage dependency graph until those tickets exist.
 
+## Stage 1 decisions (confirmed 2026-12-16)
+
+Implementation seams and the ticket map are in [delegation-stage-1.md](./delegation-stage-1.md).
+
+- Git workspaces reject implementer graphs with `isolation_unavailable` until Stage 4; non-git workspaces may use the documented `serial-unisolated` opt-in, with apply `not_applicable`.
+- Execution follows dependency order; a failed node blocks dependents while independent branches continue; parent abort cancels. Graph budgets and the full cancellation sweep are Stage 2.
+- Graph-result caps and reduction land in Stage 1. Bounded handoff, graph events, stream-json, and the TUI are Stage 6.
+- Stage 1 writes `plan_started`, `plan_rejected`, `node_started`, `node_finished`, and `graph_finished` best-effort; fail-closed durability is Stage 3. No new graph events in Stage 1.
+- `planId` is generated in core from a 48-bit millisecond timestamp plus 80 random bits, Crockford base32 encoded; no new dependency.
+
 ## Gate decision
 
 Stage 0 is accepted. Stage 1 may implement the `task_plan` protocol, all-at-once
