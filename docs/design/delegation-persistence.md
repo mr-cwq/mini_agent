@@ -206,19 +206,21 @@ reconstruct no graph and stay readable.
 
 ## Open questions
 
-| Question                                                                                    | Owner           |
-| ------------------------------------------------------------------------------------------- | --------------- |
-| Does the graph token/time budget reset per `graphAttempt`, or accumulate?                   | Stage 3 (#57)   |
-| Exact `graph resume` flags, cancel confirmation, and TUI command shape.                     | Stage 3 (#58)   |
-| Retention and GC for preserved worktrees, patches, conflict refs, and transcripts.          | Stage 5/7 (#59) |
-| Whether an interrupted Graph result is ever returned by the original live `task_plan` call. | #56/#58         |
-| Should read-only interrupted graphs be resumable in `plan` mode?                            | Stage 3 (#58)   |
-| Keep `apply_recovered` distinct, or fold it into `apply_finished` with a flag.              | Stage 5 (#59)   |
+| Question                                                                           | Owner           |
+| ---------------------------------------------------------------------------------- | --------------- |
+| Retention and GC for preserved worktrees, patches, conflict refs, and transcripts. | Stage 5/7 (#59) |
+| Keep `apply_recovered` distinct, or fold it into `apply_finished` with a flag.     | Stage 5 (#59)   |
 
-Resolved: rollback is an audit fact, not an apply status. Apply status remains
-`applied`; `apply_rollback_finished` records the reversal. A live interrupted
-result may report never-started nodes as `pending`; reconstruction reports them
-as `interrupted` (`started: false`).
+Resolved in Stage 3 ([ADR-0018](../adr/0018-durable-graph-records-and-resume.md),
+[stage 3 seams](./delegation-stage-3.md)): graph token budget accumulates across
+attempts while the time window and node allowance reset per attempt; the CLI surface
+is `graph list`, `graph show`, and `graph resume <planId> --session <ref> [--cancel]`
+(TUI stays Stage 6); a live `task_plan` never returns `interrupted`; read-only
+interrupted graphs are resumable under `plan` mode, and every resume acquires the Run
+lock. Resolved earlier: rollback is an audit fact, not an apply status. Apply status
+remains `applied`; `apply_rollback_finished` records the reversal. A live interrupted
+result may report never-started nodes as `pending`; reconstruction reports them as
+`interrupted` (`started: false`).
 
 ## References
 

@@ -261,3 +261,4 @@ with `--live`, are manual, and are not a CI gate. See
 | [0015](adr/0015-delegation-engine.md)                      | Delegation Engine for v0.2.0                  |
 | [0016](adr/0016-delegation-protocol-bounds.md)             | Bounded delegation rejections, v1 field names |
 | [0017](adr/0017-concurrent-admission-and-graph-budgets.md) | Concurrent admission and graph budgets        |
+| [0018](adr/0018-durable-graph-records-and-resume.md)       | Durable graph records, reconstruction, resume |

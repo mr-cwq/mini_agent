@@ -94,7 +94,7 @@ _Avoid_: transcript, log, history
 
 **Resume**:
 Starting a new run in an existing session, using that session's prior messages as
-context.
+context. Distinct from Graph resume, which opens a new attempt for one plan.
 _Avoid_: replay, continue
 
 **Headless run**:
@@ -335,6 +335,31 @@ _Avoid_: queue slot, worker
 The one Delegation graph a Run may own at a time. A second plan is refused
 while the lease is held; it is never queued behind the active graph.
 _Avoid_: lock, mutex
+
+**Graph record**:
+A persisted audit fact of one Delegation plan's lifecycle, ordered by its
+sequence number and never rewritten.
+_Avoid_: event (events are published, records are committed), log line
+
+**Graph attempt**:
+One live execution of a Delegation plan. The first is attempt 1; each Graph
+resume opens the next attempt under the same plan id and graph sequence.
+_Avoid_: retry (nodes retry in a new attempt), graph run
+
+**Interrupted**:
+The derived status of a graph or node whose durable records contain no valid
+finalization. It is never a live outcome and may be followed by a Graph resume.
+_Avoid_: crashed, aborted (that is cancellation)
+
+**Reconstruction**:
+Deriving graph, node, and apply state from durable graph records alone, never
+from transcripts, prompts, or tool output.
+_Avoid_: replay, rebuild
+
+**Graph resume**:
+An explicit action that opens a new Graph attempt for an Interrupted graph
+without re-running terminal nodes. Distinct from Resume (session).
+_Avoid_: retry, replay, continue
 
 **Control rejection**:
 A refusal before a plan is admitted, such as having no delegation context, a
