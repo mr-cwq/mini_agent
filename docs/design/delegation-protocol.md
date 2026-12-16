@@ -87,14 +87,14 @@ Shape is all-or-nothing; semantic checks stay in the engine so all errors can be
 
 Boundary rules: duplicate id reports later occurrences with `details.firstIndex`; self-dependency is not also a cycle; duplicate `dependsOn` is not deduplicated; malformed/absent dependency is `unknown_dependency`; an over-cap node list is still fully validated; whitespace-only prompt is `empty_prompt`; exactly-at-cap is allowed; plan-mode implementer is rejected even if otherwise valid; a second `task_plan` while active is `graph_already_active` and is not validated.
 
-**Rejection envelope:** `isError: true`, JSON `{ protocolVersion: 1, planId: string|null, status: "rejected", errors: [...] }`; `errors` is non-empty. Each error: `code` (stable contract), `message` (<=1,000 code points, not stable), optional `path`, optional `nodeId`, optional `details` (unknown keys ignored). `status: "rejected"` is tool-level, not a graph status.
+**Rejection envelope:** `isError: true`, JSON `{ protocolVersion: 1, planId: string|null, status: "rejected", errors: [...] }`; `errors` is non-empty. Each error: `code` (stable contract), `message` (<=1,000 code points, not stable), optional `path`, optional `nodeId`, optional `details` (unknown keys ignored). `status: "rejected"` is tool-level, not a graph status. **Rejection cap:** the tool-facing envelope is at most 49,152 UTF-8 bytes; messages are shortened first and errors are dropped from the end, with `errorsOmitted` counting the dropped suffix. Validation still computes every error, and the `plan_rejected` record carries the full list.
 
 ## Graph result
 
 An accepted plan returns a Graph result. **`isError` is `false` for every accepted graph, including `partial`, `failed`, `cancelled`, and recorded `interrupted`**; only a rejection is a tool error. This intentionally differs from `task`, whose non-`completed` envelope is an error; `task` is unchanged. A live call returns terminal `completed`, `partial`, `failed`, or `cancelled`; `interrupted` comes from interruption/reconstruction (#58); `running` appears only in live events/records.
 
-- **Top level:** `protocolVersion`, `planId`, `status`, `counts`, `usage` (`inputTokens`, `outputTokens`, `totalTokens`; resume accounting #58), `timings` (`startedAt`/`finishedAt` ISO-8601 UTC, non-negative `durationMs`), `summary`, `nodes` (one per node in submitted order, never reordered), optional `truncation` (`applied`, cap bytes, `finalBytes`, `rounds`).
-- **Counts:** `counts.nodes` has one key per node status and sums to `total`; normally `pending`/`ready`/`running` are zero. A live interrupted result may report never-started nodes as `pending`; reconstruction reports them as `interrupted` with no start record per #58. `counts.apply` has one key per apply status and also sums to `total`: non-implementers are `notApplicable`; implementers count under their terminal apply status. Node and apply are independent: a completed implementer with `conflict` counts under both `nodes.completed` and `apply.conflict`. There is no `conflict` node status in v1 (I9).
+- **Top level:** `protocolVersion`, `planId`, `status`, `counts` (`total`, `nodes`, `apply`), `usage` (`inputTokens`, `outputTokens`, `totalTokens`; resume accounting #58), `timings` (`startedAt`/`finishedAt` ISO-8601 UTC, non-negative `durationMs`), `summary`, `nodes` (one per node in submitted order, never reordered), optional `truncation` (`applied`, `capBytes`, `finalBytes`, `rounds`), optional `warnings` (bounded strings; additive).
+- **Counts:** `counts.nodes` has one key per node status and sums to `total`; normally `pending`/`ready`/`running` are zero. A live interrupted result may report never-started nodes as `pending`; reconstruction reports them as `interrupted` with no start record per #58. `counts.apply` has one key per apply status and also sums to `total`: non-implementers are `not_applicable`; implementers count under their terminal apply status. Node and apply are independent: a completed implementer with `conflict` counts under both `nodes.completed` and `apply.conflict`. There is no `conflict` node status in v1 (I9).
 
 ### Node result
 
@@ -102,7 +102,7 @@ An accepted plan returns a Graph result. **`isError` is `false` for every accept
 | ---------------- | -------------------------------------------------------------------------------------------- |
 | `id`, `type`     | the submitted node id and type, unchanged.                                                   |
 | `status`         | node status owned by #57.                                                                    |
-| `apply`          | always present; non-implementers report `notApplicable`.                                     |
+| `apply`          | always present; non-implementers report `not_applicable`.                                    |
 | `usage`          | node usage; zeros when the node never started.                                               |
 | `timings`        | `startedAt`, `finishedAt`, `durationMs`; each null when not started/finished.                |
 | `transcriptPath` | workspace-relative POSIX path or `null`; never truncated.                                    |

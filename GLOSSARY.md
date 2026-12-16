@@ -38,6 +38,16 @@ The runtime execution of one Delegation plan, including scheduling, statuses,
 applies, and results.
 _Avoid_: plan (that is static), DAG
 
+**Plan order**:
+The order in which nodes appear in a Delegation plan. It fixes result order and
+tie-breaking between otherwise equally ready nodes; it is not an execution order.
+_Avoid_: execution order, priority
+
+**Dependency order**:
+The execution order a Delegation plan's dependencies impose: a node may start
+only after all its dependencies have completed successfully.
+_Avoid_: plan order, schedule
+
 **Graph result**:
 The bounded summary of a Delegation graph: node statuses, envelopes, apply
 facts, usage, timings, and transcript pointers.
