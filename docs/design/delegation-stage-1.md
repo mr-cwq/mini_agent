@@ -1,6 +1,6 @@
 # Delegation Engine Stage 1 implementation design
 
-- Status: approved 2026-12-16. Parent spec: #54.
+- Status: implemented 2026-12-16; #76 is the conformance gate. Parent spec: #54.
 - Scope: `task_plan` protocol v1, all-at-once validation, dependency-order sequential execution, bounded graph result, first session records.
 - Normative contracts: [protocol](./delegation-protocol.md), [state machines](./delegation-state-machine.md), [persistence](./delegation-persistence.md), [isolation/apply](./delegation-isolation-apply.md), [design review](./delegation-design-review.md), and [ADR-0016](../adr/0016-delegation-protocol-bounds.md) for bounded rejections and v1 field names. This document owns implementation seams and does not restate those contracts.
 - Non-goals: concurrency, graph budgets, durable fail-closed writes, resume/reconstruction, worktrees/apply, graph events, stream-json, TUI, bounded handoff.

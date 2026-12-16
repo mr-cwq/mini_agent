@@ -111,6 +111,24 @@ The orchestrator delegates through the `task` tool.
   records only the `task` call and its result.
 - Nesting depth is 1: a subagent cannot delegate further.
 
+The orchestrator runs plans through `task_plan`.
+
+- `packages/core/src/delegation/` owns the protocol, engine-minted plan ids,
+  all-at-once validation, graph state, the bounded Graph result, the sequential
+  engine, graph records, and implementer preflight. Core never imports tools.
+- `packages/tools/src/task-plan.ts` adapts the tool: control checks, the Run's
+  single graph lease, preflight, and the executor that wraps subagent execution.
+- One graph per Run; nodes run one at a time in dependency order. A failed node
+  blocks its dependents while independent branches continue, and the Run's abort
+  cancels the graph.
+- The engine writes `plan_started`, `node_started`, `node_finished`, and
+  `graph_finished` to the session; a validation or preflight rejection writes
+  only `plan_rejected`.
+- Implementers require worktree isolation. Git workspaces reject the whole plan;
+  a non-git workspace may opt into serial, unisolated execution by configuration.
+- Stage 1 limits: sequential execution, no graph budgets, no resume, and no
+  worktree creation or apply.
+
 ## Permissions, checkpoints, and the workspace
 
 - `plan` allows read-only tools; `ask` requires approval for state-changing
@@ -202,6 +220,8 @@ with `--live`, are manual, and are not a CI gate. See
 - `packages/core/src/session.ts` and `session-reader.ts` — persistence and resume
 - `packages/core/src/compaction.ts` — context budgeting
 - `packages/tools/src/delegation.ts` — subagent execution
+- `packages/core/src/delegation/` — protocol, validation, graph engine, records
+- `packages/tools/src/task-plan.ts` — the `task_plan` tool adapter
 - `apps/cli/src/runtime.ts` — runtime assembly and Run recording
 - `apps/cli/src/interactive-session.ts` — TUI commands and session state
 

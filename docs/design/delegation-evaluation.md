@@ -45,9 +45,26 @@ The offline suite must stay under 2 minutes; the live graph under 15 minutes.
 | AP-01..07, F-13..16        | workspace          | clean apply, conflict, drift, I/O failure, approval, rollback audit | correct apply status/facts; worktree preserved on conflict; dependents gated; apply status stays `applied` on rollback | yes |
 | CR-01..07, F-17..18        | session reader     | crash, interrupted, half-written, resume                            | completed/applied preserved; interrupted deterministically restarted; conflicting final fails closed to interrupted    | yes |
 | EV-01..07                  | event stream / TUI | lifecycle events, ordering, stream-json, TUI panel                  | one final event; graphSeq total order; per-node order; records reconstruct; TUI matches snapshot                       | yes |
-| COMPAT-01                  | session reader     | old session without delegation records                              | loads with warning; no fabricated graph                                                                                | yes |
+| COMPAT-01                  | session reader     | old session without delegation records                              | loads unchanged; no new warnings; no fabricated graph                                                                  | yes |
 | PERF-01..03                | eval harness       | 8 nodes, max prompts, 10 MB/5,000-file patch, transcript volume     | offline graph <5s; CI eval <2 min; bounded memory; no timeout cascade                                                  | yes |
 | EVAL-02                    | live model         | graph: two parallel explores, dependent implementer, reviewer       | completed; expected statuses; apply applied; transcripts; recorded evidence                                            | no  |
+
+## Stage 1 conformance evidence (2026-12-16)
+
+| Area                                                | Evidence                                                                              |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| VC-01..12, F-01/F-02                                | `validate.test.ts`, `rejection.test.ts`, `preflight.test.ts`, `task-plan.test.ts`     |
+| Dependency order, blocked propagation, finalization | `graph-engine.test.ts`, `graph-engine.property.test.ts`                               |
+| CN-01..04, F-12 cancellation (no apply in Stage 1)  | `graph-engine.test.ts` cancellation cases                                             |
+| TR-02, PROTO-01 caps and reduction                  | `graph-result.test.ts`                                                                |
+| Records and old-session tolerance                   | `session.test.ts`, `apps/cli/src/runtime.test.ts`, `task-plan.test.ts`                |
+| VC-10/11 implementer policy (git, non-git, opt-in)  | `preflight.test.ts`, `preflight-probe.test.ts`, `config.test.ts`, `task-plan.test.ts` |
+| TR-01 `task` compatibility                          | `packages/tools/src/task.test.ts`, unchanged                                          |
+| End-to-end graph                                    | offline eval `delegation-graph`: order, statuses, summary, transcripts, records       |
+
+The verify jobs run the unit suites on ubuntu and windows; the end-to-end eval
+runs in the ubuntu offline job. Stage 2+ rows (SP concurrency, BG, IS, AP, CR,
+EV, PERF) stay deferred to their stages.
 
 ## Property-based tests
 

@@ -682,32 +682,35 @@ describe("task_plan tool", () => {
     expect(subagent.requests).toHaveLength(1);
   });
 
-  it("runs a read-only plan in plan mode", async () => {
-    const parent = new FakeProvider([
-      {
-        toolCalls: [
-          {
-            id: "call_plan",
-            name: "task_plan",
-            arguments: planArguments([SCAN]),
-          },
-        ],
-      },
-      { text: "parent done" },
-    ]);
-    const test = harness(parent, new FakeProvider([submitTurn("scanned")]));
+  it.each(["plan", "auto"] as const)(
+    "runs a read-only plan in %s mode",
+    async (mode) => {
+      const parent = new FakeProvider([
+        {
+          toolCalls: [
+            {
+              id: "call_plan",
+              name: "task_plan",
+              arguments: planArguments([SCAN]),
+            },
+          ],
+        },
+        { text: "parent done" },
+      ]);
+      const test = harness(parent, new FakeProvider([submitTurn("scanned")]));
 
-    const result = await runAgent(
-      "delegate",
-      options(test, { permissions: createPermissionPolicy("plan") }),
-    );
+      const result = await runAgent(
+        "delegate",
+        options(test, { permissions: createPermissionPolicy(mode) }),
+      );
 
-    const toolResult = toolResultFor(result.messages, "call_plan");
-    expect(toolResult?.isError).toBe(false);
-    expect(JSON.parse(toolResult?.content ?? "{}")).toMatchObject({
-      status: "completed",
-    });
-  });
+      const toolResult = toolResultFor(result.messages, "call_plan");
+      expect(toolResult?.isError).toBe(false);
+      expect(JSON.parse(toolResult?.content ?? "{}")).toMatchObject({
+        status: "completed",
+      });
+    },
+  );
 
   it("rejects a call without a delegation context", async () => {
     const result = await taskPlanTool.execute(planArguments([SCAN]), {

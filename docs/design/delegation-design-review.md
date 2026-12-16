@@ -1,6 +1,6 @@
 # Delegation Engine design review
 
-- Status: accepted. Stage 0 design gate (#62).
+- Status: accepted. Stage 0 design gate (#62); Stage 1 outcome recorded below (#76).
 - Date: 2026-12-16. Parent spec: #54.
 - Scope: the v0.2.0 Delegation Engine design set.
 - Decision: Stage 1 may start. No open finding blocks protocol/sequential
@@ -85,8 +85,16 @@ Implementation seams and the ticket map are in [delegation-stage-1.md](./delegat
 - Stage 1 writes `plan_started`, `plan_rejected`, `node_started`, `node_finished`, and `graph_finished` best-effort; fail-closed durability is Stage 3. No new graph events in Stage 1.
 - `planId` is generated in core from a 48-bit millisecond timestamp plus 80 random bits, Crockford base32 encoded; no new dependency.
 
+## Stage 1 outcome (2026-12-16)
+
+- Implemented #68–#75; #76 is this conformance gate. The slices cover runtime and execution facts, protocol/validation/plan ids, graph state, bounded result projection, the `task_plan` tool and sequential engine, failure/blocked/cancellation semantics, session records, and implementer gating.
+- Conformance: validation codes and order, dependency execution, blocked propagation, cancellation, result caps, records, implementer policy, and `task` compatibility are covered by suites that run on ubuntu and windows; the offline `delegation-graph` eval (ubuntu) runs a multi-node graph end to end.
+- Deferred with owners: graph budgets (Stage 2), resume and durability (Stage 3), worktree/apply (Stages 4–5), events/TUI/stream-json (Stage 6), live-graph evidence (Stage 7).
+- Decision: Stage 1 accepted; Stage 2 may start. No other Stage 1 implementation issue remains open.
+
 ## Gate decision
 
-Stage 0 is accepted. Stage 1 may implement the `task_plan` protocol, all-at-once
-validation, sequential execution, graph result, and first session records. The
-deferred items above are stage-specific and do not change the Stage 1 contract.
+Stage 0 is accepted. Stage 1 implemented the `task_plan` protocol, all-at-once
+validation, sequential execution, the graph result, and first session records,
+and is accepted under the outcome above; Stage 2 may start. The deferred items
+above are stage-specific and do not change the Stage 1 contract.
