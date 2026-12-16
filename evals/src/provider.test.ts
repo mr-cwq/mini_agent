@@ -5,6 +5,7 @@ import {
   errorTurn,
   scriptedProvider,
   textTurn,
+  toolCallsTurn,
   toolTurn,
 } from "./provider.ts";
 
@@ -53,6 +54,20 @@ describe("scripted provider helpers", () => {
     expect(events.at(-1)).toEqual({
       type: "done",
       finishReason: "tool_calls",
+    });
+  });
+
+  it("requests several tool calls in one turn", () => {
+    expect(
+      toolCallsTurn([
+        { name: "read_file", arguments: { path: "a.txt" }, id: "a" },
+        { name: "read_file", arguments: { path: "b.txt" }, id: "b" },
+      ]),
+    ).toEqual({
+      toolCalls: [
+        { id: "a", name: "read_file", arguments: { path: "a.txt" } },
+        { id: "b", name: "read_file", arguments: { path: "b.txt" } },
+      ],
     });
   });
 

@@ -22,11 +22,33 @@ export function toolTurn(
   return { toolCalls: [call] };
 }
 
+/** A single assistant turn that requests several tool calls at once. */
+export function toolCallsTurn(
+  calls: Array<{ name: string; arguments: unknown; id?: string }>,
+): FakeTurn {
+  return {
+    toolCalls: calls.map((call) => ({
+      id: call.id ?? call.name,
+      name: call.name,
+      arguments: call.arguments,
+    })),
+  };
+}
+
 export function errorTurn(
   message: string,
-  options: { retryable?: boolean } = {},
+  options: { retryable?: boolean; status?: number; retryAfterMs?: number } = {},
 ): FakeTurn {
-  return { error: { message, retryable: options.retryable ?? false } };
+  return {
+    error: {
+      message,
+      retryable: options.retryable ?? false,
+      ...(options.status !== undefined ? { status: options.status } : {}),
+      ...(options.retryAfterMs !== undefined
+        ? { retryAfterMs: options.retryAfterMs }
+        : {}),
+    },
+  };
 }
 
 /** Makes a turn wait before emitting, for cancellation scenarios. */

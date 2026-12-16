@@ -1,5 +1,5 @@
 import { loadFixture } from "./fixture.ts";
-import type { ScenarioRegistry } from "./scenario.ts";
+import type { ScenarioRegistry, ScenarioUsage } from "./scenario.ts";
 
 export interface RunScenariosOptions {
   /** Run live scenarios instead of offline scenarios. */
@@ -17,6 +17,7 @@ export interface ScenarioResult {
   live: boolean;
   ok: boolean;
   durationMs: number;
+  usage?: ScenarioUsage;
   error?: string;
 }
 
@@ -35,6 +36,7 @@ export async function runScenarios(
     let fixture: Awaited<ReturnType<typeof loadFixture>> | undefined;
     let ok = true;
     let error: string | undefined;
+    let usage: ScenarioUsage | undefined;
 
     try {
       fixture = await loadFixture(scenario.fixture);
@@ -42,6 +44,15 @@ export async function runScenarios(
         workspace: fixture.workspace,
         fixturePath: fixture.fixturePath,
         update: options.update,
+        reportUsage(next) {
+          usage = usage
+            ? {
+                inputTokens: usage.inputTokens + next.inputTokens,
+                outputTokens: usage.outputTokens + next.outputTokens,
+                totalTokens: usage.totalTokens + next.totalTokens,
+              }
+            : { ...next };
+        },
       });
     } catch (thrown) {
       ok = false;
@@ -66,13 +77,19 @@ export async function runScenarios(
       live: Boolean(scenario.live),
       ok,
       durationMs,
+      ...(usage ? { usage } : {}),
       ...(error ? { error } : {}),
     });
 
+    const tokens = usage ? ` tokens ${usage.totalTokens}` : "";
     if (ok) {
-      log(`PASS ${scenario.name} (${scenario.fixture}) ${durationMs}ms`);
+      log(
+        `PASS ${scenario.name} (${scenario.fixture}) ${durationMs}ms${tokens}`,
+      );
     } else {
-      log(`FAIL ${scenario.name} (${scenario.fixture}) ${durationMs}ms`);
+      log(
+        `FAIL ${scenario.name} (${scenario.fixture}) ${durationMs}ms${tokens}`,
+      );
       log(`     ${error}`);
     }
   }

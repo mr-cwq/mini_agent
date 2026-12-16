@@ -154,6 +154,28 @@ pnpm eval:live     # manual live scenarios; never part of CI
 
 The eval suite is described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
+### Live evals
+
+The live suite is manual. It never runs in CI, is not part of `pnpm test`, and
+is never selected by `pnpm eval`; only `pnpm eval:live` runs it. It expects an
+OpenAI-compatible chat-completions endpoint with tool calling; the defaults
+target DeepSeek.
+
+| Variable                 | Default                    | Purpose                                     |
+| ------------------------ | -------------------------- | ------------------------------------------- |
+| `MINI_AGENT_API_KEY_ENV` | `MINI_AGENT_API_KEY`       | Name of the variable holding the credential |
+| `MINI_AGENT_BASE_URL`    | `https://api.deepseek.com` | OpenAI-compatible base URL                  |
+| `MINI_AGENT_MODEL`       | `deepseek-chat`            | Model id sent to the provider               |
+
+```bash
+export MINI_AGENT_API_KEY=...   # or point MINI_AGENT_API_KEY_ENV elsewhere
+pnpm eval:live
+```
+
+Without the credential, `pnpm eval:live` prints which environment variable is
+missing and exits 0 without making a network call. Live results print to the
+terminal; no key or provider response body is written to the repository.
+
 ## Roadmap
 
 | Milestone | Scope                                                                      | State   |

@@ -151,9 +151,10 @@ through `loadPrompt`, never as scattered string literals.
   permission outcomes, session records, and delegation envelopes.
 - Golden expectations cover stable structures only; timestamps, ids, and the
   workspace path are stripped before comparison.
-- Offline scenarios drive `runAgent` or the CLI Run interface. The installed
-  binary is exercised by installing the packed artifact and running it against
-  a local mock provider.
+- Most offline scenarios drive `runAgent` or the CLI Run interface;
+  configuration and session-format scenarios exercise `loadConfig` and the
+  Session reader directly. The installed binary is exercised by installing the
+  packed artifact and running it against a local mock provider.
 
 The offline suite is deterministic and never retries. Live scenarios run only
 with `--live`, are manual, and are not a CI gate. See

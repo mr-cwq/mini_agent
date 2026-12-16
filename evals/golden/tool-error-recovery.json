@@ -1,0 +1,12 @@
+{
+  "events": [
+    "tool_call_start",
+    "tool_call_end",
+    "usage",
+    "tool_result",
+    "text_delta",
+    "usage",
+    "done"
+  ],
+  "toolCalls": ["read_file"]
+}

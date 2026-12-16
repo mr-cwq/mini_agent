@@ -197,9 +197,11 @@ packages/tools           -> @mini-agent/tools: built-in tools
   Session reader; the workspace walker and the checkpoint/repo map outcomes
   verify traversal. The interactive Session and Delegation interfaces become
   seams when those slices land.
-- M5 test seams: every eval scenario runs through `runAgent` or the CLI Run
-  interface; the packed-artifact smoke installs the release artifact and runs a
-  headless `-p` run against a local mock OpenAI-compatible server.
+- M5 test seams: most eval scenarios run through `runAgent` or the CLI Run
+  interface; configuration and session-format scenarios may exercise
+  `loadConfig` and the Session reader directly. The packed-artifact smoke
+  installs the release artifact and runs a headless `-p` run against a local
+  mock OpenAI-compatible server.
 - Eval suite: a private `evals/` workspace package owns fixture repositories,
   scripted providers, semantic assertions, selected golden expectations, and
   `pnpm eval --update`. The offline suite covers 12 cross-module scenarios and

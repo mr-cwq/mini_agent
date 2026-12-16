@@ -17,14 +17,20 @@ pnpm test
 pnpm build
 pnpm eval
 pnpm pack:check
+pnpm smoke:packed
 ```
+
+`pnpm smoke:packed` builds, packs, installs the tarball into a clean temporary
+prefix, and runs it against a local mock OpenAI-compatible server. It needs
+registry access for the public runtime dependencies and makes no model request.
 
 - `pnpm test` runs unit and integration tests with the fake provider.
 - `pnpm eval` builds the product and runs the deterministic offline eval suite.
-- `pnpm eval:live` runs the live scenarios when they are registered. They are
-  manual, are never part of CI, and are expected to require provider
-  credentials. See [docs/cli.md](docs/cli.md) for installing the built CLI
-  locally.
+- `pnpm eval:live` runs the live scenarios against a real OpenAI-compatible
+  provider. It is manual and never part of CI or `pnpm test`. Without the
+  credential named by `MINI_AGENT_API_KEY_ENV` (default `MINI_AGENT_API_KEY`)
+  it prints that variable and exits 0. See the Live evals section of the
+  [README](README.md#live-evals) for the environment variables.
 
 A pull request is done only when lint, typecheck, tests, build, and the offline
 eval pass on Windows and Linux.
@@ -64,9 +70,10 @@ repository plus a scripted provider and a set of assertions.
   workspace for each run.
 - Scenarios live under `evals/src/scenarios/` and are registered in
   `evals/src/scenarios/index.ts`.
-- Most scenarios drive `runAgent` or the CLI Run interface. The installed
-  binary path is exercised by installing the packed artifact and running it
-  against a local mock provider.
+- Most scenarios drive `runAgent` or the CLI Run interface; configuration and
+  session-format scenarios exercise `loadConfig` and the Session reader
+  directly. The installed binary path is exercised by installing the packed
+  artifact and running it against a local mock provider.
 - Assertions are semantic: event order, tool-call sequences, file contents,
   permission outcomes, session records, and delegation envelopes.
 - Golden expectations cover stable structures only. Timestamps, ids, and the
@@ -74,7 +81,10 @@ repository plus a scripted provider and a set of assertions.
   with `pnpm eval --update`.
 - The offline suite is deterministic and does not retry. A flake is a bug.
 - Live scenarios are marked `live: true`, require provider credentials, and run
-  only through `pnpm eval:live`.
+  only through `pnpm eval:live`. They assert hard outcomes (file contents,
+  shell results, delegation status, completed reason), not model quality, and
+  they leave the repository clean by mutating only their temporary fixture
+  copy.
 
 Run one scenario by name:
 

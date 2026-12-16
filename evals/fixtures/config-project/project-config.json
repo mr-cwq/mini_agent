@@ -1,0 +1,9 @@
+{
+  "models": {
+    "main": {
+      "model": "project-model"
+    }
+  },
+  "maxSteps": 20,
+  "permissions": "plan"
+}
