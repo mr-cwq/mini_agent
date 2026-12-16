@@ -1,0 +1,82 @@
+# Delegation Engine design review
+
+- Status: accepted. Stage 0 design gate (#62).
+- Date: 2026-12-16. Parent spec: #54.
+- Scope: the v0.2.0 Delegation Engine design set.
+- Decision: Stage 1 may start. No open finding blocks protocol/sequential
+  implementation.
+
+## Artifacts reviewed
+
+| Artifact                                           | Purpose                                                |
+| -------------------------------------------------- | ------------------------------------------------------ |
+| [RFC](./delegation-engine.md)                      | Module boundary, invariants, stages                    |
+| [Protocol v1](./delegation-protocol.md)            | Plan/result schema, limits, error codes                |
+| [State machines](./delegation-state-machine.md)    | Statuses, transitions, failure matrix, events, budgets |
+| [Persistence](./delegation-persistence.md)         | Records, reconstruction, resume                        |
+| [Isolation/apply](./delegation-isolation-apply.md) | Baseline chain, worktrees, apply, conflict, rollback   |
+| [Threat model](./delegation-threat-model.md)       | Trust boundaries, threats, residual risk               |
+| [Evaluation](./delegation-evaluation.md)           | Conformance, fault injection, live graph               |
+| [ADR-0015](../adr/0015-delegation-engine.md)       | Irreversible module decisions                          |
+
+## Review checklist
+
+| Area        | Question                                                                                             | Outcome |
+| ----------- | ---------------------------------------------------------------------------------------------------- | ------- |
+| Boundary    | Is one active graph per Run, depth 1, and `task` compatibility explicit?                             | Pass    |
+| Protocol    | Are plan identity, limits, validation, result caps, and `isError` semantics unambiguous?             | Pass    |
+| States      | Are graph/node/apply statuses orthogonal, transitions closed, and terminal precedence deterministic? | Pass    |
+| Scheduling  | Are dependency gating, caps, fairness, cancellation, and budget reservation specified?               | Pass    |
+| Failure     | Does every failure map to a node/apply/graph outcome and a test?                                     | Pass    |
+| Persistence | Can the reader reconstruct completed/interrupted/apply-running graphs without tool text?             | Pass    |
+| Resume      | Are terminal refusals, restart policies, and apply recovery deterministic?                           | Pass    |
+| Isolation   | Is the baseline verifiable, dirty-workspace safe, and non-git fail-closed?                           | Pass    |
+| Apply       | Is landing staged, drift-checked, approval-gated, conflict-preserving, and rollback-audited?         | Pass    |
+| Security    | Are trust boundaries, path/permission/resource threats, and residual risk recorded?                  | Pass    |
+| Evaluation  | Does every Stage 0 failure map to a test, with CI/live separation and property invariants?           | Pass    |
+
+## Findings resolved during review
+
+| Finding                                                                                  | Resolution                                                                                                           |
+| ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Parent spec said a conflicting node becomes `conflict`.                                  | Node stays `completed`; apply status is `conflict`; dependents blocked.                                              |
+| Parent spec's "same baseline" conflicted with dependents seeing prior applies.           | Baseline chain: graph baseline plus prior applies at node start.                                                     |
+| Rollback used a `rolled_back` apply status absent from #57.                              | Rollback is an audit fact (`apply_rollback_finished`, `rollback` on the apply record); apply status stays `applied`. |
+| Live interrupted counts could retain `pending`, while reconstruction uses `interrupted`. | Live may report pending; reconstruction reports interrupted with no start record.                                    |
+| Graph and `task` implementer exclusivity was unstated.                                   | They share the Run's delegation gate; no second scheduler.                                                           |
+| `isError` for accepted failed/partial graphs was open.                                   | Accepted graphs use `isError: false`; only rejection is a tool error.                                                |
+| Design docs exceeded context budgets.                                                    | Compressed to 1,206 lines total; all normative decisions retained.                                                   |
+
+## Deferred, non-blocking
+
+| Item                                          | Owner               |
+| --------------------------------------------- | ------------------- |
+| Artifact/transcript retention and GC          | Stage 5/7 (#58/#59) |
+| Exact `graph resume` flags and TUI shape      | Stage 3 (#58)       |
+| Rollback audit event naming                   | Stage 5 (#57/#58)   |
+| Graph budget reset vs accumulate on resume    | Stage 3 (#57)       |
+| Approval preview representation for apply     | Stage 5 (#59)       |
+| Native Linux worktree/apply CI verification   | Stage 4/5           |
+| Live graph determinism and provider variation | Stage 7 (#61)       |
+| TUI graph-panel layout and keyboard           | Stage 6             |
+
+## Implementation sequence
+
+| Stage                                  | Depends on    | Gate                                                |
+| -------------------------------------- | ------------- | --------------------------------------------------- |
+| 1 Protocol and sequential execution    | Stage 0       | Protocol/validation/order conformance green         |
+| 2 Scheduler and failure semantics      | 1             | Property tests green; `0.2.0-alpha.1`               |
+| 3 Durability and resume                | 2             | Crash/restart and old-session tests green           |
+| 4 Worktree isolation                   | 2             | Windows/Linux isolation tests green                 |
+| 5 Apply, conflict, rollback            | 4             | Apply/conflict/rollback tests green; `0.2.0-beta.1` |
+| 6 Result composition and observability | 3, 5          | Event/summary/TUI tests green                       |
+| 7 Hardening and release                | 2, 3, 4, 5, 6 | `0.2.0` module DoD                                  |
+
+Stage 1–7 implementation tickets are created after this gate. This table is the
+authoritative stage dependency graph until those tickets exist.
+
+## Gate decision
+
+Stage 0 is accepted. Stage 1 may implement the `task_plan` protocol, all-at-once
+validation, sequential execution, graph result, and first session records. The
+deferred items above are stage-specific and do not change the Stage 1 contract.

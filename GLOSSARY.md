@@ -24,6 +24,40 @@ _Avoid_: child agent, helper, worker
 The orchestrator handing a bounded task to a subagent.
 _Avoid_: handoff, spawn
 
+**Delegation plan**:
+An immutable set of Delegation nodes and their dependencies submitted as one
+unit.
+_Avoid_: task graph, job, work plan
+
+**Delegation node**:
+One typed subagent task in a Delegation plan, with a prompt and dependencies.
+_Avoid_: task (the tool), job, step
+
+**Delegation graph**:
+The runtime execution of one Delegation plan, including scheduling, statuses,
+applies, and results.
+_Avoid_: plan (that is static), DAG
+
+**Graph result**:
+The bounded summary of a Delegation graph: node statuses, envelopes, apply
+facts, usage, timings, and transcript pointers.
+_Avoid_: envelope (that is one node), report
+
+**Worktree baseline**:
+The commit and allowed working-tree state an implementer node's worktree starts
+from; later nodes include prior applies.
+_Avoid_: snapshot (that is a checkpoint), branch
+
+**Apply conflict**:
+A failure to land an implementer node's change cleanly, preserved for review.
+It is an apply status, not a node status.
+_Avoid_: merge conflict (one cause), failure
+
+**Blocked node**:
+A node that cannot start because an upstream node failed, was cancelled,
+exhausted its budget, or failed to apply.
+_Avoid_: skipped, cancelled
+
 **Step**:
 One model response together with the tool calls it requests and their results.
 _Avoid_: turn, iteration

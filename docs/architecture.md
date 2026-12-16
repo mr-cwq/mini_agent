@@ -223,3 +223,4 @@ with `--live`, are manual, and are not a CI gate. See
 | [0012](adr/0012-session-continuity-compaction-resume.md) | Session continuity, compaction, resume        |
 | [0013](adr/0013-m4-architecture-deepening.md)            | Prepared tools and M4 module boundaries       |
 | [0014](adr/0014-m5-distribution-eval-and-release.md)     | Distribution, eval gating, 0.1 release        |
+| [0015](adr/0015-delegation-engine.md)                    | Delegation Engine for v0.2.0                  |
