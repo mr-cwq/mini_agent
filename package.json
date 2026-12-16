@@ -23,7 +23,7 @@
     "format": "biome format --write .",
     "pack:check": "pnpm -r exec npm pack --dry-run",
     "changeset": "changeset",
-    "version-packages": "changeset version",
+    "version-packages": "changeset version && biome format --write --no-errors-on-unmatched apps/cli/CHANGELOG.md packages/core/CHANGELOG.md packages/providers/CHANGELOG.md packages/tools/CHANGELOG.md",
     "release": "pnpm build && changeset publish"
   },
   "devDependencies": {
