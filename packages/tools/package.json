@@ -1,6 +1,6 @@
 {
   "name": "@mini-agent/tools",
-  "version": "0.1.0",
+  "version": "0.2.0-alpha.1",
   "type": "module",
   "description": "Built-in tools for mini-agent.",
   "license": "MIT",

@@ -145,7 +145,17 @@ Each graph also has a token budget and an admission window
 (`delegation.graphMaxTokens` / `delegation.graphTimeoutMs`). A node's allowance
 still comes from `subagents.maxTokens` and `subagents.timeoutMs`; the graph
 limits decide how many nodes may be admitted. A node the graph cannot fund never
-starts and reports `budget_exceeded` with `graph_budget_exceeded`.
+starts and reports `budget_exceeded` with `graph_budget_exceeded` and the
+exhausted dimension (`tokens` or `time`); admitted nodes finish and unstarted
+nodes do not block downstream.
+
+Admission is concurrent and fair: up to three read-only nodes run at once, an
+implementer runs alone after in-flight read-only work drains, and plan order
+breaks ties without overtaking. The graph and `task` share one capacity gate.
+The graph time limit is an admission deadline, not a hard kill: every admitted
+node must still fit its full `subagents.timeoutMs` before it starts, so admitted
+node timers expire at or before the deadline. The model cannot raise or lower
+these limits; they come only from configuration and environment variables.
 
 ## CLI overrides
 

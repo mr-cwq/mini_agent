@@ -1,5 +1,68 @@
 # @mini-agent/tools
 
+## 0.2.0-alpha.1
+
+### Minor Changes
+
+- 0f176cf: Gate implementer plans on explicit isolation. A git workspace (including a
+  subdirectory or a failed probe) rejects implementers with
+  `isolation_unavailable`; a non-git workspace rejects them by default and may
+  opt into serial, unisolated execution through
+  `delegation.nonGitImplementers` / `MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS`.
+  Accepted opt-in graphs record the isolation mode and its config source, carry
+  the isolation warning in the Graph result, and report the implementer's apply
+  as `not_applicable`.
+- 6fcb846: Add the delegation runtime, graph lease, execution facts, protocol v1 validation, plan ids, and bounded rejection envelopes.
+- 3bf48cd: Record the Delegation graph lifecycle in the parent session. Accepted plans
+  append `plan_started`, `node_started`, `node_finished`, and `graph_finished`
+  records with contiguous `graphSeq` values; validation and preflight rejections
+  append a single `plan_rejected` record carrying every validation error, even
+  when the model-facing envelope was capped. Records flow through the session
+  write queue and flush before the run ends, while failed appends stay
+  best-effort, surface a Graph result warning, and leave a sequence gap. The
+  session reader explicitly ignores delegation records, so old sessions and
+  session-less runs are unchanged.
+- b839871: Add the `task_plan` tool and its sequential graph engine: engine-minted plan ids, all-at-once validation and bounded rejections, preflight, the single graph lease, dependency-order read-only execution, graph records, and a bounded Graph result. Implementer plans are rejected until worktree isolation ships.
+- da5e9ba: Admit independent read-only graph nodes concurrently. A pure admission
+  scheduler starts up to three read-only nodes at once, runs an implementer alone
+  after in-flight read-only work drains, and never overtakes an earlier ready
+  node within its class. The engine acquires a lease on the Run's shared
+  delegation gate for every node before it starts, so `task` and `task_plan`
+  share one capacity budget. Same-tick completions are applied in plan order, so
+  identical outcomes produce identical statuses and record order, and node
+  timings exclude gate queueing.
+- b1e2dc8: Bound `task_plan` graphs with an admission budget. Configuration gains
+  `delegation.graphMaxTokens` (default 500,000) and `delegation.graphTimeoutMs`
+  (default 1,800,000) plus the `MINI_AGENT_DELEGATION_GRAPH_MAX_TOKENS` and
+  `MINI_AGENT_DELEGATION_GRAPH_TIMEOUT_MS` overrides. A node is admitted only
+  when the graph can reserve its full token allowance and fit its full timeout
+  before the deadline. A node that never starts because the graph is exhausted
+  reports `budget_exceeded` with `graph_budget_exceeded` and
+  `details.dimension` (`tokens` or `time`), without a blocked cascade;
+  `plan_started` records the resolved budgets.
+- b1e2dc8: Hold the shared delegation gate by lease. `DelegationScheduler` and
+  `DelegationRuntime` expose `acquire(kind, signal)` with an idempotent
+  `release()`, while `run` keeps its existing capacity, FIFO, exclusivity, and
+  abort behavior. A delegation execution can accept a pre-acquired lease for its
+  kind so it runs under that capacity instead of entering the scheduler queue
+  again; the lease is released on success, error, and abort. `task` and the
+  sequential Graph path are unchanged when no lease is passed.
+
+### Patch Changes
+
+- Updated dependencies [3bf48cd]
+- Updated dependencies [013f5a4]
+- Updated dependencies [989926a]
+- Updated dependencies [0f176cf]
+- Updated dependencies [6fcb846]
+- Updated dependencies [3bf48cd]
+- Updated dependencies [b839871]
+- Updated dependencies [c087c22]
+- Updated dependencies [da5e9ba]
+- Updated dependencies [b1e2dc8]
+- Updated dependencies [b1e2dc8]
+  - @mini-agent/core@0.2.0-alpha.1
+
 ## 0.1.0
 
 ### Minor Changes

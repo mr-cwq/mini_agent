@@ -82,9 +82,10 @@ stdout are a TTY. See [docs/cli.md](docs/cli.md) for every command and flag.
   structured summary.
 - Delegates bounded work to `explore`, `reviewer`, `planner`, and `implementer`
   subagents with budgets, transcripts, and concurrency limits.
-- Runs read-only delegation plans in dependency order through `task_plan`, with
-  bounded graph results, session records, and implementers rejected unless
-  isolation is explicitly configured.
+- Runs read-only delegation plans through `task_plan` with up to three concurrent
+  nodes, exclusive implementers, graph token/time budgets, cancellation, bounded
+  graph results, and session records; implementers are rejected unless isolation
+  is explicitly configured.
 - Ships an Ink TUI with streaming output, a todo panel, approval dialogs, slash
   commands, and a status bar.
 
