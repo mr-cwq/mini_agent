@@ -32,7 +32,11 @@ const config: MiniAgentConfig = {
   permissions: "ask",
   compaction: { threshold: 0.8, keepMessages: 6 },
   subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
-  delegation: { nonGitImplementers: "reject" },
+  delegation: {
+    nonGitImplementers: "reject",
+    graphMaxTokens: 500_000,
+    graphTimeoutMs: 1_800_000,
+  },
 };
 
 const profile: ModelProfile = {
@@ -641,6 +645,10 @@ describe("createRunSession", () => {
 
     const planId = delegation[0]?.planId;
     expect(planId).toMatch(/^plan_[0-9A-HJKMNP-TV-Z]{26}$/);
+    expect(delegation[0]).toMatchObject({
+      type: "plan_started",
+      budgets: { tokens: 500_000, timeMs: 1_800_000 },
+    });
     for (const record of delegation) {
       expect(record).toMatchObject({
         recordVersion: 1,
@@ -687,7 +695,13 @@ describe("createRunSession", () => {
     const runtime = await createRuntime(
       new RoutedProvider(parent, subagent),
       store,
-      { ...config, delegation: { nonGitImplementers: "serial-unisolated" } },
+      {
+        ...config,
+        delegation: {
+          ...config.delegation,
+          nonGitImplementers: "serial-unisolated",
+        },
+      },
     );
 
     const result = await runOnce(runtime, "delegate");

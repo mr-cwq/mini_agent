@@ -50,6 +50,8 @@ export type GraphRecordBody =
       isolationSource?: string;
       /** Warnings the graph starts with, such as disabled implementer isolation. */
       warnings?: string[];
+      /** Graph token and admission-deadline limits resolved at acceptance. */
+      budgets: { tokens: number; timeMs: number };
       nodes: PlanStartedNode[];
     }
   | {
@@ -79,7 +81,11 @@ export type GraphRecordBody =
       finishedAt: string;
       durationMs: number;
       transcriptPath?: string;
-      error?: { code: string; message: string };
+      error?: {
+        code: string;
+        message: string;
+        details?: Record<string, unknown>;
+      };
       blockedBy?: string[];
       /** State-machine reason, e.g. `upstream_failed` or `graph_cancelled`. */
       reason?: string;

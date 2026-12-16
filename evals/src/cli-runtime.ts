@@ -67,7 +67,11 @@ export async function createEvalRuntime(
     permissions: mode,
     compaction: { threshold: 0.8, keepMessages: 6 },
     subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
-    delegation: { nonGitImplementers: "reject" },
+    delegation: {
+      nonGitImplementers: "reject",
+      graphMaxTokens: 500_000,
+      graphTimeoutMs: 1_800_000,
+    },
   };
 
   const runtime: Runtime = {

@@ -618,6 +618,85 @@ describe("finalization", () => {
   });
 });
 
+describe("graph budget exhaustion", () => {
+  it("marks every pending and ready node budget_exceeded without blocking", () => {
+    const state = new GraphState(branchingPlan());
+    expect(state.refreshReadiness()).toEqual(["a", "d"]);
+
+    expect(state.exhaustUnstarted("tokens")).toEqual(["a", "b", "c", "d"]);
+
+    for (const id of ["a", "b", "c", "d"]) {
+      expect(state.node(id)).toMatchObject({
+        status: "budget_exceeded",
+        applyStatus: "not_applicable",
+        reason: "graph_tokens",
+      });
+      expect(state.node(id).blockedBy).toBeUndefined();
+    }
+    expect(state.isFinalizable()).toBe(true);
+    expect(state.finalize()).toBe("failed");
+    expect(state.counts().nodes.budget_exceeded).toBe(4);
+  });
+
+  it("uses the time reason for time exhaustion", () => {
+    const state = new GraphState(branchingPlan());
+    state.refreshReadiness();
+
+    expect(state.exhaustUnstarted("time")).toEqual(["a", "b", "c", "d"]);
+    expect(state.node("a").reason).toBe("graph_time");
+  });
+
+  it("preserves completed work so finalization stays partial", () => {
+    const state = new GraphState(
+      createAcceptedPlan({
+        planId: "plan_x",
+        nodes: [
+          { id: "a", type: "explore", prompt: "A", dependsOn: [] },
+          { id: "b", type: "explore", prompt: "B", dependsOn: [] },
+        ],
+      }),
+    );
+    state.refreshReadiness();
+    state.startNode("a");
+    state.finishNode("a", "completed");
+
+    expect(state.exhaustUnstarted("tokens")).toEqual(["b"]);
+    expect(state.node("a").status).toBe("completed");
+    expect(state.finalize()).toBe("partial");
+  });
+
+  it("leaves a running node and its status untouched", () => {
+    const state = new GraphState(branchingPlan());
+    state.refreshReadiness();
+    state.startNode("a");
+
+    expect(state.exhaustUnstarted("time")).toEqual(["b", "c", "d"]);
+    expect(state.node("a").status).toBe("running");
+    expect(state.isFinalizable()).toBe(false);
+  });
+
+  it("clears an owed implementer apply to not_applicable", () => {
+    const state = new GraphState(
+      createAcceptedPlan({
+        planId: "plan_x",
+        nodes: [
+          { id: "build", type: "implementer", prompt: "A", dependsOn: [] },
+          { id: "review", type: "reviewer", prompt: "B", dependsOn: ["build"] },
+        ],
+      }),
+      { applyMode: "pending" },
+    );
+    state.refreshReadiness();
+
+    expect(state.exhaustUnstarted("tokens")).toEqual(["build", "review"]);
+    expect(state.node("build")).toMatchObject({
+      status: "budget_exceeded",
+      applyStatus: "not_applicable",
+    });
+    expect(state.node("build").applyReason).toBeUndefined();
+  });
+});
+
 describe("forbidden transitions", () => {
   it("rejects starting or finishing a node out of order", () => {
     const state = new GraphState(

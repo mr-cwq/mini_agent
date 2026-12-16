@@ -1,7 +1,11 @@
 import {
   createAcceptedPlan,
   createPlanId,
+  DEFAULT_GRAPH_MAX_TOKENS,
+  DEFAULT_GRAPH_TIMEOUT_MS,
   DEFAULT_NON_GIT_IMPLEMENTERS,
+  DEFAULT_SUBAGENT_MAX_TOKENS,
+  DEFAULT_SUBAGENT_TIMEOUT_MS,
   type DelegationContext,
   type NodeExecutor,
   type PlanRejectionStage,
@@ -70,6 +74,8 @@ export const taskPlanTool: ReadOnlyTool = {
 
     try {
       const permissionMode = delegation.execution.permissions.mode;
+      const delegationPolicy = delegation.execution.delegationPolicy;
+      const subagentBudget = delegation.execution.subagentBudget;
       const validation = validatePlan(plan, { permissionMode });
       if (!validation.ok) {
         return await rejectAndRecord(
@@ -110,6 +116,15 @@ export const taskPlanTool: ReadOnlyTool = {
         executor: createNodeExecutor(delegation, context.toolCallId),
         signal: context.signal,
         permissionMode,
+        graphBudget: {
+          maxTokens:
+            delegationPolicy?.graphMaxTokens ?? DEFAULT_GRAPH_MAX_TOKENS,
+          timeMs: delegationPolicy?.graphTimeoutMs ?? DEFAULT_GRAPH_TIMEOUT_MS,
+        },
+        nodeAllowance: {
+          maxTokens: subagentBudget?.maxTokens ?? DEFAULT_SUBAGENT_MAX_TOKENS,
+          timeoutMs: subagentBudget?.timeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS,
+        },
         isolationMode: preflight.isolationMode,
         ...(preflight.isolationSource !== undefined
           ? { isolationSource: preflight.isolationSource }

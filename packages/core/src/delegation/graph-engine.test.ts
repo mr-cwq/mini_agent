@@ -252,6 +252,7 @@ describe("runGraph", () => {
       type: "plan_started",
       protocolVersion: 1,
       permissionMode: "ask",
+      budgets: { tokens: 500_000, timeMs: 1_800_000 },
     });
     expect(
       started?.type === "plan_started"
@@ -733,5 +734,191 @@ describe("runGraph", () => {
     });
 
     expect(result.warnings).toEqual(["implementer isolation disabled"]);
+  });
+});
+
+describe("graph budgets", () => {
+  const NODE_ALLOWANCE = { maxTokens: 100, timeoutMs: 600_000 };
+  const AMPLE_BUDGET = { maxTokens: 500_000, timeMs: 1_800_000 };
+
+  it("records the configured budgets on plan_started and runs unchanged", async () => {
+    const { records, sink } = recordSink();
+    const { executor, calls } = executorOf({
+      a: () => completed("a"),
+      b: () => completed("b"),
+    });
+
+    const result = await run(planOf([{ id: "a" }, { id: "b" }]), executor, {
+      recordSink: sink,
+      graphBudget: { maxTokens: 1_000, timeMs: 1_800_000 },
+      nodeAllowance: NODE_ALLOWANCE,
+    });
+
+    expect(calls.map((call) => call.nodeId)).toEqual(["a", "b"]);
+    expect(result.status).toBe("completed");
+    expect(records[0]).toMatchObject({
+      type: "plan_started",
+      budgets: { tokens: 1_000, timeMs: 1_800_000 },
+    });
+    expect(result.nodes.map((node) => node.timings.startedAt)).not.toContain(
+      null,
+    );
+  });
+
+  it("exhausts every unstarted node when the graph cannot fund one allowance (F-10)", async () => {
+    const { records, sink } = recordSink();
+    const { executor, calls } = executorOf({});
+
+    const result = await run(
+      planOf([{ id: "a" }, { id: "b", dependsOn: ["a"] }, { id: "c" }]),
+      executor,
+      {
+        recordSink: sink,
+        graphBudget: { maxTokens: 50, timeMs: 1_800_000 },
+        nodeAllowance: NODE_ALLOWANCE,
+      },
+    );
+
+    expect(calls).toEqual([]);
+    expect(result.status).toBe("failed");
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "budget_exceeded",
+      "budget_exceeded",
+      "budget_exceeded",
+    ]);
+    for (const node of result.nodes) {
+      expect(node).toMatchObject({
+        status: "budget_exceeded",
+        apply: { status: "not_applicable" },
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        timings: { startedAt: null, finishedAt: null, durationMs: null },
+        error: {
+          code: "graph_budget_exceeded",
+          details: { dimension: "tokens" },
+        },
+      });
+    }
+    expect(records.some((record) => record.type === "node_started")).toBe(
+      false,
+    );
+    const finished = records.filter(
+      (record) => record.type === "node_finished",
+    );
+    expect(finished).toHaveLength(3);
+    for (const record of finished) {
+      expect(record).toMatchObject({
+        type: "node_finished",
+        status: "budget_exceeded",
+        reason: "graph_tokens",
+        startedAt: null,
+        durationMs: 0,
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        error: {
+          code: "graph_budget_exceeded",
+          details: { dimension: "tokens" },
+        },
+      });
+    }
+    expect(records.at(-1)).toMatchObject({
+      type: "graph_finished",
+      status: "failed",
+      counts: { nodes: { budget_exceeded: 3 } },
+    });
+  });
+
+  it("uses the time dimension when a full timeout no longer fits (F-11)", async () => {
+    const { records, sink } = recordSink();
+    const { executor, calls } = executorOf({});
+
+    const result = await run(planOf([{ id: "a" }, { id: "b" }]), executor, {
+      recordSink: sink,
+      graphBudget: { maxTokens: 500_000, timeMs: 1_000 },
+      nodeAllowance: NODE_ALLOWANCE,
+    });
+
+    expect(calls).toEqual([]);
+    expect(result.status).toBe("failed");
+    expect(result.nodes[0]?.error).toMatchObject({
+      code: "graph_budget_exceeded",
+      details: { dimension: "time" },
+    });
+    expect(
+      records.find(
+        (record) => record.type === "node_finished" && record.nodeId === "a",
+      ),
+    ).toMatchObject({
+      status: "budget_exceeded",
+      reason: "graph_time",
+      startedAt: null,
+    });
+  });
+
+  it("funds the first node but exhausts the second after charging observed usage", async () => {
+    const { records, sink } = recordSink();
+    const { executor, calls } = executorOf({
+      first: () => completed("first"),
+    });
+
+    const result = await run(
+      planOf([{ id: "first" }, { id: "second" }]),
+      executor,
+      {
+        recordSink: sink,
+        graphBudget: { maxTokens: NODE_ALLOWANCE.maxTokens, timeMs: 1_800_000 },
+        nodeAllowance: NODE_ALLOWANCE,
+      },
+    );
+
+    expect(calls.map((call) => call.nodeId)).toEqual(["first"]);
+    expect(result.status).toBe("partial");
+    expect(result.nodes[0]).toMatchObject({
+      id: "first",
+      status: "completed",
+      usage: USAGE,
+    });
+    expect(result.nodes[1]).toMatchObject({
+      id: "second",
+      status: "budget_exceeded",
+      error: {
+        code: "graph_budget_exceeded",
+        details: { dimension: "tokens" },
+      },
+      usage: { totalTokens: 0 },
+      timings: { startedAt: null },
+    });
+    expect(
+      records.filter(
+        (record) =>
+          record.type === "node_finished" &&
+          record.status === "budget_exceeded",
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        nodeId: "second",
+        reason: "graph_tokens",
+      }),
+    ]);
+    expect(
+      records.some(
+        (record) =>
+          record.type === "node_started" && record.nodeId === "second",
+      ),
+    ).toBe(false);
+  });
+
+  it("runs a read-only plan normally when budgets are ample", async () => {
+    const { executor } = executorOf({ only: () => completed("only") });
+
+    const result = await run(planOf([{ id: "only" }]), executor, {
+      graphBudget: AMPLE_BUDGET,
+      nodeAllowance: NODE_ALLOWANCE,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.nodes[0]).toMatchObject({
+      status: "completed",
+      envelope: { status: "completed" },
+      error: null,
+    });
   });
 });
