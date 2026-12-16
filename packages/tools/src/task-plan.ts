@@ -16,6 +16,7 @@ import {
   type RejectionEnvelope,
   type RejectionIssue,
   runGraph,
+  SessionNotDurableError,
   type SubagentType,
   type ToolResult,
   validatePlan,
@@ -142,6 +143,11 @@ export const taskPlanTool: ReadOnlyTool = {
       });
 
       return { content: JSON.stringify(result), isError: false };
+    } catch (error) {
+      if (error instanceof SessionNotDurableError) {
+        return sessionNotDurableResult(error);
+      }
+      throw error;
     } finally {
       runtime.releaseGraph(planId);
     }
@@ -168,17 +174,36 @@ function createNodeExecutor(
             attempt: input.attempt,
           },
         },
-        delegation,
+        // The engine's signal also aborts when the session turns non-durable,
+        // so in-flight children stop with the graph.
+        { ...delegation, signal: input.signal },
         input.lease,
       ),
   };
 }
 
+/** A failed durable append is a tool error, never a fabricated Graph result. */
+function sessionNotDurableResult(error: SessionNotDurableError): ToolResult {
+  return {
+    content: JSON.stringify({
+      status: "error",
+      code: error.code,
+      message: error.message,
+      planId: error.planId,
+    }),
+    isError: true,
+  };
+}
+
+/** Warning added when a rejection's best-effort audit append fails. */
+const REJECTION_RECORD_WARNING =
+  "The plan rejection could not be recorded; the session audit trail is incomplete.";
+
 /**
  * Returns the bounded model-facing rejection and, when the Run records, the
  * durable `plan_rejected` audit record. The record keeps every error the
  * validator produced; only the envelope is capped. A failed append is
- * best-effort and never fails the call.
+ * best-effort: the rejection is still returned, with a warning.
  */
 async function rejectAndRecord(
   delegation: DelegationContext,
@@ -187,12 +212,15 @@ async function rejectAndRecord(
   errors: RejectionIssue[],
 ): Promise<ToolResult> {
   const projection = projectRejection(planId, errors);
-  await delegation.runtime.recordPlanRejection(
+  const recorded = await delegation.runtime.recordPlanRejection(
     planId,
     stage,
     projection.allErrors,
   );
-  return rejectionResult(projection.envelope);
+  const envelope: RejectionEnvelope = recorded
+    ? projection.envelope
+    : { ...projection.envelope, warnings: [REJECTION_RECORD_WARNING] };
+  return rejectionResult(envelope);
 }
 
 function rejection(

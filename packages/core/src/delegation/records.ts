@@ -1,6 +1,7 @@
 import type { PermissionMode } from "../permissions.js";
 import type { SubagentType } from "../subagent.js";
 import type { Usage } from "../types.js";
+import type { NodeEnvelope } from "./graph-result.js";
 import type { GraphCounts, RejectionIssue } from "./protocol.js";
 
 /** Bounds the record schema only; independent of the protocol version. */
@@ -37,9 +38,21 @@ export interface PlanStartedNode {
 /** Stages that reject a plan after the engine has given it an identity. */
 export type PlanRejectionStage = "validation" | "preflight";
 
-// Stage 1 records carry only what the engine can know. Fields owned by later
-// stages (budgets, resume attempts, worktree and apply facts) are added with
-// their stage; the Stage 1 design lists those stages as non-goals.
+/** Who asked to cancel a graph; a resume only completes the intent. */
+export type CancelSource = "parent_run" | "user";
+
+/** What a resume does with an interrupted graph attempt. */
+export type ResumeAction = "continue" | "cancel";
+
+/** The attempt transition carried by a `graph_resumed` record. */
+export interface GraphResumedFields {
+  priorGraphAttempt: number;
+  resumeAction: ResumeAction;
+}
+
+// Records stay additive across stages: Stage 1 carried the engine's live
+// facts, Stage 3 adds resume attempts and cancellation intent, and later
+// stages add worktree and apply facts without changing recordVersion 1.
 export type GraphRecordBody =
   | {
       type: "plan_started";
@@ -69,6 +82,8 @@ export type GraphRecordBody =
       attempt: number;
       subagentType: SubagentType;
       kind: "read-only" | "implementer";
+      /** True only when this attempt retries a previously started node. */
+      resumed: boolean;
       startedAt: string;
     }
   | {
@@ -81,6 +96,8 @@ export type GraphRecordBody =
       finishedAt: string;
       durationMs: number;
       transcriptPath?: string;
+      /** Bounded projection of the node's envelope; absent when none exists. */
+      envelope?: NodeEnvelope;
       error?: {
         code: string;
         message: string;
@@ -101,63 +118,16 @@ export type GraphRecordBody =
       finishedAt: string;
       durationMs: number;
       summary: string;
+    }
+  | ({
+      type: "graph_resumed";
+    } & GraphResumedFields)
+  | {
+      type: "cancel_requested";
+      source: CancelSource;
+      reason?: string;
     };
 
 export type GraphRecord = GraphRecordEnvelope & GraphRecordBody;
 
 export type GraphRecordSink = (record: GraphRecord) => Promise<void>;
-
-export interface GraphRecordWriterOptions {
-  planId: string;
-  clock: { nowIso(): string };
-  sink?: GraphRecordSink;
-  graphAttempt?: number;
-}
-
-/**
- * Stamps and appends one plan's records in commit order. Stage 1 writes are
- * best-effort: a failed append is counted (leaving a sequence gap) instead of
- * aborting the graph; a later stage replaces this with fail-closed durability.
- */
-export class GraphRecordWriter {
-  readonly planId: string;
-  private readonly clock: { nowIso(): string };
-  private readonly sink: GraphRecordSink | undefined;
-  private readonly graphAttempt: number;
-  private seq = 0;
-  private failedWrites = 0;
-
-  constructor(options: GraphRecordWriterOptions) {
-    this.planId = options.planId;
-    this.clock = options.clock;
-    this.sink = options.sink;
-    this.graphAttempt = options.graphAttempt ?? 1;
-  }
-
-  /** Append attempts that were not delivered. */
-  get omissions(): number {
-    return this.failedWrites;
-  }
-
-  async record(body: GraphRecordBody): Promise<void> {
-    this.seq += 1;
-    if (!this.sink) {
-      return;
-    }
-
-    const record: GraphRecord = {
-      recordVersion: RECORD_VERSION,
-      planId: this.planId,
-      graphAttempt: this.graphAttempt,
-      graphSeq: this.seq,
-      at: this.clock.nowIso(),
-      ...body,
-    } as GraphRecord;
-
-    try {
-      await this.sink(record);
-    } catch {
-      this.failedWrites += 1;
-    }
-  }
-}

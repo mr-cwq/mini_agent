@@ -18,6 +18,7 @@ import {
   TokenLedger,
 } from "./budget.js";
 import {
+  boundNodeEnvelope,
   type GraphNodeResultInput,
   type GraphResult,
   type NodeEnvelopeInput,
@@ -42,12 +43,13 @@ import {
   PROTOCOL_VERSION,
   TERMINAL_NODE_STATUSES,
 } from "./protocol.js";
-import {
-  type GraphRecordSink,
-  GraphRecordWriter,
-  type IsolationMode,
-  type LiveGraphStatus,
-  type RecordedNodeStatus,
+import { GraphRecorder, SessionNotDurableError } from "./recorder.js";
+import type {
+  GraphRecordSink,
+  GraphResumedFields,
+  IsolationMode,
+  LiveGraphStatus,
+  RecordedNodeStatus,
 } from "./records.js";
 import {
   type AdmissionSnapshot,
@@ -79,6 +81,12 @@ export const systemGraphClock: GraphClock = {
   monotonicMs: () => performance.now(),
 };
 
+/** A resumed attempt's header and next sequence for its plan. */
+export interface GraphResumeOptions extends GraphResumedFields {
+  /** First `graphSeq` for the continued plan; reconstruction supplies it. */
+  nextGraphSeq: number;
+}
+
 export interface RunGraphOptions {
   plan: AcceptedPlan;
   executor: NodeExecutor;
@@ -89,6 +97,11 @@ export interface RunGraphOptions {
   clock?: GraphClock;
   sessionId?: string;
   recordSink?: GraphRecordSink;
+  /**
+   * Resumed attempt: the `graph_resumed` header is written before any node
+   * starts, and the recorder continues the plan's `graphSeq` and attempt.
+   */
+  resume?: GraphResumeOptions;
   warnings?: readonly string[];
   /** Graph-wide limits; the documented defaults apply when omitted. */
   graphBudget?: GraphBudgetLimits;
@@ -138,19 +151,48 @@ interface NodeRunFacts {
  * the Run's shared gate lease and a graph token reservation. Failures block
  * dependents while independent branches continue. Cancellation drains in-flight
  * work and never relabels a graph whose work is already terminal. An accepted
- * graph always returns a Graph result; an unexpected engine failure still
- * returns one.
+ * graph returns a Graph result; an unexpected engine failure still returns one.
+ * A failed durable record append instead throws `SessionNotDurableError`, so
+ * the caller surfaces `session_not_durable` rather than a fabricated result.
  */
 export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   const clock = options.clock ?? systemGraphClock;
   const { plan } = options;
   const nodesById = new Map(plan.nodes.map((node) => [node.id, node]));
   const state = new GraphState(plan);
-  const writer = new GraphRecordWriter({
+  if (options.resume?.resumeAction === "cancel") {
+    throw new RangeError(
+      "A cancel resume must not start graph nodes; use the cancel-resume path.",
+    );
+  }
+  const recorder = new GraphRecorder({
     planId: plan.planId,
     clock,
+    ...(options.resume
+      ? {
+          graphAttempt: options.resume.priorGraphAttempt + 1,
+          nextGraphSeq: options.resume.nextGraphSeq,
+        }
+      : {}),
     ...(options.recordSink ? { sink: options.recordSink } : {}),
   });
+  // The engine owns a linked signal so a non-durable append can cancel
+  // in-flight children without aborting the parent Run's signal.
+  const runController = new AbortController();
+  let notifyAbort: (() => void) | undefined;
+  const aborted = new Promise<void>((resolve) => {
+    notifyAbort = resolve;
+  });
+  const onParentAbort = (): void => {
+    runController.abort(options.signal.reason);
+    notifyAbort?.();
+  };
+  if (options.signal.aborted) {
+    onParentAbort();
+  } else {
+    options.signal.addEventListener("abort", onParentAbort, { once: true });
+  }
+  const signal = runController.signal;
   const facts = new Map<string, NodeRunFacts>();
   const inFlight = new Map<string, RunningNode>();
   let usage = emptyUsage();
@@ -170,6 +212,11 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   const deadlineMono = startedMono + graphBudget.timeMs;
   /** Set once no further node can start; admitted work drains, then settles. */
   let exhaustion: GraphBudgetDimension | null = null;
+  /** Rolls back one admission: gate capacity and its token reservation. */
+  const releaseAdmission = (lease: DelegationLease): void => {
+    lease.release();
+    ledger.release(nodeAllowance.maxTokens);
+  };
 
   const executeNode = async (
     node: AcceptedPlanNode,
@@ -185,7 +232,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         ...(options.sessionId !== undefined
           ? { sessionId: options.sessionId }
           : {}),
-        signal: options.signal,
+        signal,
         lease,
       });
     } catch (error) {
@@ -202,7 +249,10 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   ): Promise<void> => {
     const nodeFacts = facts.get(nodeId);
     const transcriptPath = nodeFacts?.transcriptPath;
-    await writer.record({
+    const envelope = nodeFacts?.envelope
+      ? boundNodeEnvelope(nodeFacts.envelope)
+      : undefined;
+    await recorder.record({
       type: "node_finished",
       nodeId,
       attempt: NODE_ATTEMPT,
@@ -212,6 +262,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       finishedAt,
       durationMs: nodeFacts?.durationMs ?? 0,
       ...(transcriptPath ? { transcriptPath } : {}),
+      ...(envelope ? { envelope } : {}),
       ...(nodeFacts?.error ? { error: nodeFacts.error } : {}),
       ...(detail.blockedBy !== undefined
         ? { blockedBy: [...detail.blockedBy] }
@@ -282,7 +333,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       // still non-terminal when its settlement commits; the sweep owns that
       // status. A terminal node keeps its committed status, and a completed
       // result is always preserved.
-      if (options.signal.aborted && outcome !== "completed") {
+      if (signal.aborted && outcome !== "completed") {
         // A cancelled node reports cancellation evidence, not a failure.
         nodeFacts.envelope = cancelledEnvelope(projection.envelope);
         nodeFacts.error = null;
@@ -349,13 +400,10 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
 
       let lease: DelegationLease;
       try {
-        lease = await gate.acquire(
-          delegationKindFor(node.type),
-          options.signal,
-        );
+        lease = await gate.acquire(delegationKindFor(node.type), signal);
       } catch (error) {
         ledger.release(nodeAllowance.maxTokens);
-        if (options.signal.aborted) {
+        if (signal.aborted) {
           return;
         }
         throw error;
@@ -364,35 +412,40 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       // The deadline can pass while the gate is queued; a full node timeout
       // must still fit immediately before the child starts.
       if (clock.monotonicMs() + nodeAllowance.timeoutMs > deadlineMono) {
-        lease.release();
-        ledger.release(nodeAllowance.maxTokens);
+        releaseAdmission(lease);
         exhaustion = "time";
         return;
       }
-      if (options.signal.aborted) {
-        lease.release();
-        ledger.release(nodeAllowance.maxTokens);
+      if (signal.aborted) {
+        releaseAdmission(lease);
         return;
       }
 
       const nodeStartedAt = clock.nowIso();
       const nodeStartedMono = clock.monotonicMs();
       state.startNode(node.id);
-      await writer.record({
-        type: "node_started",
-        nodeId: node.id,
-        attempt: NODE_ATTEMPT,
-        subagentType: node.type,
-        kind: node.type === "implementer" ? "implementer" : "read-only",
-        startedAt: clock.nowIso(),
-      });
+      try {
+        await recorder.record({
+          type: "node_started",
+          nodeId: node.id,
+          attempt: NODE_ATTEMPT,
+          subagentType: node.type,
+          kind: node.type === "implementer" ? "implementer" : "read-only",
+          resumed: NODE_ATTEMPT > 1,
+          startedAt: clock.nowIso(),
+        });
+      } catch (error) {
+        // The append failed: no child starts and the lease/token come back
+        // before the non-durable error unwinds the engine.
+        releaseAdmission(lease);
+        throw error;
+      }
 
       // An abort may land while the start append is in flight; the sweep then
       // owns this node and the executor must not be called. The start evidence
       // stays in the result and the cancelled record.
-      if (options.signal.aborted) {
-        lease.release();
-        ledger.release(nodeAllowance.maxTokens);
+      if (signal.aborted) {
+        releaseAdmission(lease);
         facts.set(node.id, {
           usage: emptyUsage(),
           startedAt: nodeStartedAt,
@@ -432,7 +485,8 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   /**
    * Waits for the next settlement, then gives every child that settled in the
    * same tick its chance to mark itself: microtasks drain before the immediate
-   * runs, so the next apply pass sees the whole batch in plan order.
+   * runs, so the next apply pass sees the whole batch in plan order. An abort
+   * also ends the wait so cancellation intent is recorded before draining.
    */
   const waitForCompletion = async (): Promise<void> => {
     const pending = [...inFlight.values()].filter(
@@ -441,7 +495,12 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     if (pending.length === 0) {
       return;
     }
-    await Promise.race(pending.map((entry) => entry.promise));
+    // An abort wakes the loop even while a slow child is still draining, so
+    // durable cancellation intent is written before the drain waits on it.
+    await Promise.race([...pending.map((entry) => entry.promise), aborted]);
+    if (signal.aborted) {
+      return;
+    }
     // `setImmediate` is the next event-loop turn without a timer clamp (the
     // setTimeout minimum is ~15 ms on Windows and would dominate cheap graphs).
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -452,6 +511,15 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
    * with its partial evidence, then the sweep cancels every unstarted node.
    */
   const drainAndCancel = async (): Promise<void> => {
+    // Durable intent is written as soon as the abort is observed, before any
+    // child drains: a crash mid-drain must resume as cancellation, not rerun.
+    // A graph whose work is already terminal never records an intent.
+    if (!state.isFinalizable()) {
+      await recorder.record({
+        type: "cancel_requested",
+        source: "parent_run",
+      });
+    }
     await Promise.allSettled(
       [...inFlight.values()].map((entry) => entry.promise),
     );
@@ -468,30 +536,38 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   };
 
   try {
-    await writer.record({
-      type: "plan_started",
-      protocolVersion: PROTOCOL_VERSION,
-      permissionMode: options.permissionMode,
-      isolationMode: options.isolationMode,
-      ...(options.isolationSource !== undefined
-        ? { isolationSource: options.isolationSource }
-        : {}),
-      ...(options.warnings !== undefined && options.warnings.length > 0
-        ? { warnings: [...options.warnings] }
-        : {}),
-      budgets: { tokens: graphBudget.maxTokens, timeMs: graphBudget.timeMs },
-      nodes: plan.nodes.map((node) => ({
-        id: node.id,
-        type: node.type,
-        dependsOn: [...node.dependsOn],
-        prompt: node.prompt,
-      })),
-    });
+    if (options.resume) {
+      await recorder.record({
+        type: "graph_resumed",
+        priorGraphAttempt: options.resume.priorGraphAttempt,
+        resumeAction: options.resume.resumeAction,
+      });
+    } else {
+      await recorder.record({
+        type: "plan_started",
+        protocolVersion: PROTOCOL_VERSION,
+        permissionMode: options.permissionMode,
+        isolationMode: options.isolationMode,
+        ...(options.isolationSource !== undefined
+          ? { isolationSource: options.isolationSource }
+          : {}),
+        ...(options.warnings !== undefined && options.warnings.length > 0
+          ? { warnings: [...options.warnings] }
+          : {}),
+        budgets: { tokens: graphBudget.maxTokens, timeMs: graphBudget.timeMs },
+        nodes: plan.nodes.map((node) => ({
+          id: node.id,
+          type: node.type,
+          dependsOn: [...node.dependsOn],
+          prompt: node.prompt,
+        })),
+      });
+    }
 
     while (true) {
       await applySettled();
 
-      if (options.signal.aborted) {
+      if (signal.aborted) {
         await drainAndCancel();
         break;
       }
@@ -507,7 +583,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
           exhaustion = decision.dimension;
         }
         // An abort during a gate wait leaves the drain to the next iteration.
-        if (options.signal.aborted) {
+        if (signal.aborted) {
           continue;
         }
       }
@@ -533,20 +609,16 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       0,
       Math.round(clock.monotonicMs() - startedMono),
     );
-    const project = (): GraphResult => {
-      const warnings = warningsFor(options, writer);
-      return projectGraphResult({
-        planId: plan.planId,
-        status,
-        usage,
-        timings: { startedAt, finishedAt, durationMs },
-        nodes: resultNodes(state, facts),
-        ...(warnings.length > 0 ? { warnings } : {}),
-      });
-    };
-
-    let result = project();
-    await writer.record({
+    const warnings = [...(options.warnings ?? [])];
+    const result = projectGraphResult({
+      planId: plan.planId,
+      status,
+      usage,
+      timings: { startedAt, finishedAt, durationMs },
+      nodes: resultNodes(state, facts),
+      ...(warnings.length > 0 ? { warnings } : {}),
+    });
+    await recorder.record({
       type: "graph_finished",
       status: liveStatus(status),
       ...(status === "cancelled" ? { reason: "graph_cancelled" } : {}),
@@ -557,13 +629,21 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       durationMs,
       summary: result.summary,
     });
-    if (writer.omissions > 0) {
-      // Republish so a failed append is visible to the orchestrator.
-      result = project();
-    }
 
     return result;
   } catch (error) {
+    if (error instanceof SessionNotDurableError) {
+      // Fail closed: abort in-flight children, release their leases, append
+      // nothing further, and let the caller surface `session_not_durable`.
+      runController.abort(error);
+      for (const entry of inFlight.values()) {
+        entry.lease.release();
+      }
+      await Promise.allSettled(
+        [...inFlight.values()].map((entry) => entry.promise),
+      );
+      throw error;
+    }
     // No graph_finished is written: a run that never finalized must not
     // publish a terminal claim. The session reader derives `interrupted`.
     return internalErrorResult({
@@ -576,6 +656,8 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       finishedAt: clock.nowIso(),
       error,
     });
+  } finally {
+    options.signal.removeEventListener("abort", onParentAbort);
   }
 }
 
@@ -663,19 +745,6 @@ function blockedReason(state: GraphState, nodeId: string): string {
     default:
       return "upstream_failed";
   }
-}
-
-function warningsFor(
-  options: RunGraphOptions,
-  writer: GraphRecordWriter,
-): string[] {
-  const warnings = [...(options.warnings ?? [])];
-  if (writer.omissions > 0) {
-    warnings.push(
-      `${writer.omissions} graph record appends failed; the audit trail is incomplete.`,
-    );
-  }
-  return warnings;
 }
 
 function liveStatus(status: GraphStatus): LiveGraphStatus {

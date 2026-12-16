@@ -149,6 +149,20 @@ export interface GraphResult {
 }
 
 /**
+ * Projects one node envelope to the protocol's bounded fields. Durable
+ * `node_finished` records use the same caps so an audit trail can never carry
+ * an unbounded model envelope.
+ */
+export function boundNodeEnvelope(input: NodeEnvelopeInput): NodeEnvelope {
+  return capNodeEnvelope(input, {
+    findings: 0,
+    filesTouched: 0,
+    nextSteps: 0,
+    summaryShortened: false,
+  }).envelope;
+}
+
+/**
  * Projects the engine's terminal facts into the model-facing Graph result.
  * The input node order is the plan order and is preserved.
  */
@@ -477,7 +491,13 @@ function capEnvelope(
   if (!input) {
     return { envelope: null, changed: false };
   }
+  return capNodeEnvelope(input, omitted);
+}
 
+function capNodeEnvelope(
+  input: NodeEnvelopeInput,
+  omitted: NodeOmitted,
+): { envelope: NodeEnvelope; changed: boolean } {
   let changed = false;
   const summary =
     input.summary !== undefined
