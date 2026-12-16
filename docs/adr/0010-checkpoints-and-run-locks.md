@@ -18,7 +18,13 @@ event to the agent event stream is a protocol change.
 - The CLI holds a **run lock** at `.mini-agent/run.lock` containing its process
   id for the duration of a mutating run (`ask` or `auto`). Plan runs are
   read-only and do not lock. The lock is acquired with exclusive file creation,
-  so two runs cannot overwrite each other's lock. Restore refuses while the
+  so two runs cannot overwrite each other's lock. It also carries an opaque
+  ownership token: `verify()` checks that the file still holds this
+  acquisition's token, and `release()` removes the file only while ownership
+  holds. `graph resume` always acquires the lock (including read-only and plan
+  graphs) and verifies it before opening the attempt, before each node
+  admission, and before finalization; loss cancels in-flight children, writes
+  no `graph_finished`, and surfaces `run_lock_lost`. Restore refuses while the
   lock's process is alive. A lock whose process is gone is stale: restore
   ignores it with a warning, and the next run replaces it. An unreadable or
   invalid lock blocks restore; a new run replaces it with a warning.

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { open, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
@@ -5,6 +6,11 @@ import { MiniAgentError } from "./errors.js";
 import { ensurePrivateDirectory } from "./private-dir.js";
 
 export class RunLockError extends MiniAgentError {}
+
+/** Raised when a held Run lock no longer belongs to this process. */
+export class RunLockLostError extends MiniAgentError {
+  readonly code = "run_lock_lost" as const;
+}
 
 export interface RunLockInspection {
   live: boolean;
@@ -14,7 +20,12 @@ export interface RunLockInspection {
   warning?: string;
 }
 
-export interface RunLock {
+/** The ownership check a long-running operation performs on its lock. */
+export interface RunLockGuard {
+  verify(): Promise<boolean>;
+}
+
+export interface RunLock extends RunLockGuard {
   release(): Promise<void>;
   warning?: string;
 }
@@ -91,11 +102,13 @@ export async function acquireRunLock(workspaceRoot: string): Promise<RunLock> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const handle = await open(lockPath, "wx", 0o600);
+      const token = randomUUID();
       try {
         await handle.writeFile(
           `${JSON.stringify({
             pid: process.pid,
             startedAt: new Date().toISOString(),
+            token,
           })}\n`,
           "utf8",
         );
@@ -105,8 +118,11 @@ export async function acquireRunLock(workspaceRoot: string): Promise<RunLock> {
 
       return {
         ...(warning ? { warning } : {}),
+        verify: () => ownsLock(lockPath, token),
         async release() {
-          await unlink(lockPath).catch(() => undefined);
+          if (await ownsLock(lockPath, token)) {
+            await unlink(lockPath).catch(() => undefined);
+          }
         },
       };
     } catch (error) {
@@ -127,6 +143,19 @@ export async function acquireRunLock(workspaceRoot: string): Promise<RunLock> {
   }
 
   throw new RunLockError("Could not acquire the run lock.");
+}
+
+/** True only while the lock file still carries this acquisition's token. */
+async function ownsLock(lockPath: string, token: string): Promise<boolean> {
+  try {
+    const parsed = JSON.parse(await readFile(lockPath, "utf8")) as {
+      pid?: unknown;
+      token?: unknown;
+    };
+    return parsed.pid === process.pid && parsed.token === token;
+  } catch {
+    return false;
+  }
 }
 
 function isProcessAlive(pid: number): boolean {

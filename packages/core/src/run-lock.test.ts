@@ -39,6 +39,33 @@ describe("run lock", () => {
     expect(await inspectRunLock(workspace)).toMatchObject({ live: false });
   });
 
+  it("verifies ownership and ignores a lost or replaced lock on release", async () => {
+    const lock = await acquireRunLock(workspace);
+    expect(await lock.verify()).toBe(true);
+
+    const replacement = JSON.stringify({
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      token: "another-owner",
+    });
+    await writeFile(lockPath(), replacement);
+    expect(await lock.verify()).toBe(false);
+
+    await lock.release();
+    // Releasing a lost lock must not unlink the replacement.
+    expect(await readFile(lockPath(), "utf8")).toBe(replacement);
+
+    const deleted = await acquireRunLockAfterClearing();
+    await rm(lockPath());
+    expect(await deleted.verify()).toBe(false);
+    await deleted.release();
+
+    async function acquireRunLockAfterClearing() {
+      await rm(lockPath(), { force: true });
+      return acquireRunLock(workspace);
+    }
+  });
+
   it("replaces a stale lock with a warning", async () => {
     await mkdir(path.join(workspace, ".mini-agent"), { recursive: true });
     await writeFile(

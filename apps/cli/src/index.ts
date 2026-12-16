@@ -15,17 +15,19 @@ import {
   errorMessage,
 } from "@mini-agent/core";
 import { Command } from "commander";
-import { registerGraphCommands } from "./graph-command.js";
+import {
+  GraphResumeCommandError,
+  registerGraphCommands,
+} from "./graph-command.js";
+import { parsePermissionMode } from "./options.js";
 import { createRunSession, loadRuntime } from "./runtime.js";
 import { startTui } from "./tui.js";
 
 const require = createRequire(import.meta.url);
 const pkg = require("../package.json") as { version: string };
 
-const PERMISSION_MODES = ["plan", "ask", "auto"] as const;
 const OUTPUT_FORMATS = ["text", "json", "stream-json"] as const;
 
-type PermissionMode = (typeof PERMISSION_MODES)[number];
 type OutputFormat = (typeof OUTPUT_FORMATS)[number];
 
 interface CliOptions {
@@ -416,20 +418,6 @@ function createTerminalApprover(signal: AbortSignal): Approver | undefined {
   };
 }
 
-function parsePermissionMode(
-  value: string | undefined,
-): PermissionMode | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  if ((PERMISSION_MODES as readonly string[]).includes(value)) {
-    return value as PermissionMode;
-  }
-  throw new ConfigError(
-    `Invalid permission mode "${value}". Expected one of: ${PERMISSION_MODES.join(", ")}.`,
-  );
-}
-
 function parseOutputFormat(value: string): OutputFormat {
   if ((OUTPUT_FORMATS as readonly string[]).includes(value)) {
     return value as OutputFormat;
@@ -453,6 +441,8 @@ function firstLine(value: string): string {
 }
 
 program.parseAsync().catch((error) => {
-  process.stderr.write(`mini-agent: ${errorMessage(error)}\n`);
+  const code =
+    error instanceof GraphResumeCommandError ? `[${error.code}] ` : "";
+  process.stderr.write(`mini-agent: ${code}${errorMessage(error)}\n`);
   process.exitCode = 1;
 });

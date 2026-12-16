@@ -14,6 +14,8 @@ import {
   composeCompactedSystem,
   createPermissionPolicy,
   DEFAULT_CONTEXT_WINDOW,
+  type DelegationGate,
+  DelegationRuntime,
   ensurePrivateDirectory,
   errorMessage,
   type GraphRecord,
@@ -22,8 +24,10 @@ import {
   type Message,
   type MiniAgentConfig,
   type ModelProfile,
+  type NodeExecutor,
   type PermissionMode,
   type PermissionPolicy,
+  type RunExecutionContext,
   resolveApiKey,
   resolveCompactionProfile,
   resolveModelProfile,
@@ -32,7 +36,11 @@ import {
   SessionStore,
 } from "@mini-agent/core";
 import { OpenAICompatibleProvider } from "@mini-agent/providers";
-import { createBuiltinTools, pruneToolOutput } from "@mini-agent/tools";
+import {
+  createBuiltinTools,
+  pruneToolOutput,
+  runDelegationExecution,
+} from "@mini-agent/tools";
 
 export interface RuntimeOptions {
   cwd: string;
@@ -117,6 +125,100 @@ export function createRunSession(runtime: Runtime): RunSession {
   return new CliRunSession(runtime);
 }
 
+/**
+ * Builds the shared execution context from the current runtime. The
+ * orchestrator uses the runtime's permission policy; graph resume passes the
+ * recorded plan's policy while keeping provider, model, allowance, approvals,
+ * and checkpoints from the current runtime.
+ */
+export function createRunExecutionContext(
+  runtime: Runtime,
+  options: { permissions?: PermissionPolicy; approver?: Approver } = {},
+): RunExecutionContext {
+  return {
+    provider: runtime.provider,
+    model: runtime.profile.model,
+    ...(runtime.subagentProvider
+      ? {
+          subagentProvider: runtime.subagentProvider,
+          subagentModel: runtime.subagentModel,
+        }
+      : {}),
+    permissions: options.permissions ?? runtime.permissions,
+    workspaceRoot: runtime.cwd,
+    delegationPolicy: {
+      nonGitImplementers: runtime.config.delegation.nonGitImplementers,
+      graphMaxTokens: runtime.config.delegation.graphMaxTokens,
+      graphTimeoutMs: runtime.config.delegation.graphTimeoutMs,
+    },
+    maxSteps: runtime.config.maxSteps,
+    subagentBudget: runtime.config.subagents,
+    approvalRules: runtime.approvalRules,
+    checkpoint: runtime.checkpoints,
+    ...(runtime.compaction ? { compaction: runtime.compaction } : {}),
+    ...(options.approver ? { approver: options.approver } : {}),
+    ...(runtime.profile.temperature !== undefined
+      ? { temperature: runtime.profile.temperature }
+      : {}),
+    ...(runtime.profile.maxOutputTokens !== undefined
+      ? { maxOutputTokens: runtime.profile.maxOutputTokens }
+      : {}),
+  };
+}
+
+export interface GraphNodeExecutionOptions {
+  /** The recorded plan's permission mode, used as accepted. */
+  permissionMode: PermissionMode;
+  approver?: Approver;
+}
+
+export interface GraphNodeExecution {
+  executor: NodeExecutor;
+  gate: DelegationGate;
+}
+
+/**
+ * Builds the node executor and capacity gate for a resumed graph from the
+ * current runtime. Each node runs the normal subagent execution path, so
+ * approvals and checkpoints follow the current runtime and recorded mode.
+ */
+export function createGraphNodeExecution(
+  runtime: Runtime,
+  options: GraphNodeExecutionOptions,
+): GraphNodeExecution {
+  const delegationRuntime = new DelegationRuntime({ depth: 0 });
+  const execution = createRunExecutionContext(runtime, {
+    permissions: createPermissionPolicy(options.permissionMode),
+    ...(options.approver ? { approver: options.approver } : {}),
+  });
+  const executor: NodeExecutor = {
+    execute: (input) =>
+      runDelegationExecution(
+        {
+          type: input.type,
+          prompt: input.prompt,
+          ...(input.sessionId !== undefined
+            ? { sessionId: input.sessionId }
+            : {}),
+          toolCallId: "graph_resume",
+          graphNode: {
+            planId: input.planId,
+            nodeId: input.nodeId,
+            attempt: input.attempt,
+          },
+        },
+        {
+          execution,
+          signal: input.signal,
+          runtime: delegationRuntime,
+          emit: () => undefined,
+        },
+        input.lease,
+      ),
+  };
+  return { executor, gate: delegationRuntime };
+}
+
 class CliRunSession implements RunSession {
   private pendingWrites: Promise<void>[] = [];
   private readonly runtime: Runtime;
@@ -143,38 +245,9 @@ class CliRunSession implements RunSession {
     let result: AgentRunResult;
     try {
       result = await runAgent(prompt, {
-        execution: {
-          provider: this.runtime.provider,
-          model: this.runtime.profile.model,
-          permissions: this.runtime.permissions,
-          workspaceRoot: this.runtime.cwd,
-          delegationPolicy: {
-            nonGitImplementers:
-              this.runtime.config.delegation.nonGitImplementers,
-            graphMaxTokens: this.runtime.config.delegation.graphMaxTokens,
-            graphTimeoutMs: this.runtime.config.delegation.graphTimeoutMs,
-          },
-          ...(this.runtime.subagentProvider
-            ? {
-                subagentProvider: this.runtime.subagentProvider,
-                subagentModel: this.runtime.subagentModel,
-              }
-            : {}),
-          maxSteps: this.runtime.config.maxSteps,
-          subagentBudget: this.runtime.config.subagents,
-          approvalRules: this.runtime.approvalRules,
-          checkpoint: this.runtime.checkpoints,
-          ...(this.runtime.compaction
-            ? { compaction: this.runtime.compaction }
-            : {}),
+        execution: createRunExecutionContext(this.runtime, {
           ...(view.approver ? { approver: view.approver } : {}),
-          ...(this.runtime.profile.temperature !== undefined
-            ? { temperature: this.runtime.profile.temperature }
-            : {}),
-          ...(this.runtime.profile.maxOutputTokens !== undefined
-            ? { maxOutputTokens: this.runtime.profile.maxOutputTokens }
-            : {}),
-        },
+        }),
         system:
           view.system ?? this.runtime.initialSystem ?? this.runtime.system,
         tools: createBuiltinTools(),
