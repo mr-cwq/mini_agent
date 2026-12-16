@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DelegationScheduler,
   MAX_CONCURRENT_READ_ONLY_DELEGATIONS,
-} from "./delegation.js";
+} from "./delegation-scheduler.js";
 
 function tick(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));

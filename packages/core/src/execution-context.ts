@@ -2,7 +2,7 @@ import type { ApprovalResolution, Approver } from "./approval.js";
 import type { ApprovalRuleStore } from "./approval-rules.js";
 import type { CheckpointOutcome } from "./checkpoint.js";
 import type { Compaction } from "./compaction.js";
-import type { DelegationScheduler } from "./delegation.js";
+import type { DelegationRuntime } from "./delegation/runtime.js";
 import type { AgentEvent } from "./events.js";
 import type { PermissionPolicy } from "./permissions.js";
 import type { LLMProvider } from "./provider.js";
@@ -43,7 +43,7 @@ export interface RunExecutionContext {
 
 /**
  * The parent Run wiring a delegating tool needs: the shared execution context
- * plus the parent Run's signal, the scheduler shared by every delegation in the
+ * plus the parent Run's signal, the runtime shared by every delegation in the
  * Run, and the event sink.
  *
  * `onApprovalResolved` is per-run recording wiring, not shared configuration:
@@ -52,7 +52,7 @@ export interface RunExecutionContext {
 export interface DelegationContext {
   execution: RunExecutionContext;
   signal: AbortSignal;
-  scheduler: DelegationScheduler;
+  runtime: DelegationRuntime;
   emit(event: AgentEvent): void;
   onApprovalResolved?: (resolution: ApprovalResolution) => void;
 }

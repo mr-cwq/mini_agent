@@ -33,7 +33,11 @@ scheduler handle moves to `DelegationRuntime`.
 
 ```ts
 interface DelegationRuntime {
-  run<T>(kind: DelegationKind, work: () => Promise<T>, signal: AbortSignal): Promise<T>;
+  run<T>(
+    kind: DelegationKind,
+    work: () => Promise<T>,
+    signal: AbortSignal,
+  ): Promise<T>;
   tryAcquireGraph(planId: string): boolean; // synchronous, before any await
   releaseGraph(planId: string): void;
   readonly activePlanId: string | undefined;
@@ -57,7 +61,10 @@ interface NodeExecutionOutcome {
   usage: Usage;
   transcriptPath?: string;
   budgetExceededBy?: "tokens" | "time";
-  failure?: { code: "subagent_error" | "missing_subagent_result"; message: string };
+  failure?: {
+    code: "subagent_error" | "missing_subagent_result";
+    message: string;
+  };
 }
 ```
 
@@ -150,15 +157,15 @@ call id plus the node id.
 
 ## Test seams
 
-| Layer       | Seam                                        | Coverage                                              |
-| ----------- | ------------------------------------------- | ----------------------------------------------------- |
-| Validation  | pure `validatePlan`                         | VC-01–VC-10, ordering, over-cap, code points, cycles  |
-| State       | pure `graph-state`                          | SM-01–SM-04, readiness, blocked, precedence           |
-| Result      | pure projector                              | caps, reduction rounds, summary, valid JSON           |
-| Engine      | fake `NodeExecutor`, fake clock, fake sink  | order, failure, cancellation, records, lease          |
-| Tool        | scripted provider through `runAgent`        | one end-to-end plan, `task` compatibility             |
-| Preflight   | fake `RepositoryProbe`                      | git/subdirectory/non-git/opt-in, no node before reject |
-| Projector   | property tests                              | random DAGs respect dependencies                      |
+| Layer      | Seam                                       | Coverage                                               |
+| ---------- | ------------------------------------------ | ------------------------------------------------------ |
+| Validation | pure `validatePlan`                        | VC-01–VC-10, ordering, over-cap, code points, cycles   |
+| State      | pure `graph-state`                         | SM-01–SM-04, readiness, blocked, precedence            |
+| Result     | pure projector                             | caps, reduction rounds, summary, valid JSON            |
+| Engine     | fake `NodeExecutor`, fake clock, fake sink | order, failure, cancellation, records, lease           |
+| Tool       | scripted provider through `runAgent`       | one end-to-end plan, `task` compatibility              |
+| Preflight  | fake `RepositoryProbe`                     | git/subdirectory/non-git/opt-in, no node before reject |
+| Projector  | property tests                             | random DAGs respect dependencies                       |
 
 ## Ticket map
 

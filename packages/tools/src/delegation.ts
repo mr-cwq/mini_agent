@@ -48,6 +48,23 @@ export interface DelegationRequest {
 
 export type { DelegationContext } from "@mini-agent/core";
 
+export type DelegationFailureCode =
+  "missing_subagent_result" | "subagent_error";
+
+export interface DelegationFailure {
+  code: DelegationFailureCode;
+  message: string;
+}
+
+/** The facts a graph engine needs from one subagent execution. */
+export interface DelegationExecutionFacts {
+  envelope: SubagentTaskResult;
+  usage: Usage;
+  transcriptPath?: string;
+  budgetExceededBy?: SubagentBudgetKind;
+  failure?: DelegationFailure;
+}
+
 /**
  * Run one subagent to a terminal outcome and return its tagged envelope. The
  * envelope carries the transcript path when the parent has a session.
@@ -59,8 +76,20 @@ export async function runDelegation(
   request: DelegationRequest,
   context: DelegationContext,
 ): Promise<SubagentTaskResult> {
+  return (await runDelegationExecution(request, context)).envelope;
+}
+
+/**
+ * Run one subagent and expose the execution facts a graph needs: usage,
+ * transcript, budget dimension, and a stable failure code. `runDelegation`
+ * remains the unchanged `task` adapter.
+ */
+export async function runDelegationExecution(
+  request: DelegationRequest,
+  context: DelegationContext,
+): Promise<DelegationExecutionFacts> {
   const { type, prompt, sessionId, toolCallId } = request;
-  const { execution, signal, scheduler, emit } = context;
+  const { execution, signal, runtime, emit } = context;
   const workspaceRoot = execution.workspaceRoot;
   const behavior = SUBAGENT_BEHAVIOR[type];
   const submission: { result?: SubagentResult } = {};
@@ -110,7 +139,8 @@ export async function runDelegation(
 
   const finish = async (
     envelope: SubagentTaskResult,
-  ): Promise<SubagentTaskResult> => {
+    failureCode?: DelegationFailureCode,
+  ): Promise<DelegationExecutionFacts> => {
     if (transcript) {
       await transcript.recordResult(envelope);
       await transcript.flush();
@@ -123,10 +153,28 @@ export async function runDelegation(
           ? `Subagent ${budget.exceededBy ?? "resource"} budget exceeded.`
           : envelope.error,
     );
-    return envelope;
+    return {
+      envelope,
+      usage: budget.usage,
+      ...(transcriptPath !== undefined ? { transcriptPath } : {}),
+      ...(budget.exceededBy !== undefined
+        ? { budgetExceededBy: budget.exceededBy }
+        : {}),
+      ...(failureCode !== undefined
+        ? {
+            failure: {
+              code: failureCode,
+              message:
+                envelope.status === "error"
+                  ? envelope.error
+                  : "Subagent failed.",
+            },
+          }
+        : {}),
+    };
   };
 
-  const executeDelegation = async (): Promise<SubagentTaskResult> => {
+  const executeDelegation = async (): Promise<DelegationExecutionFacts> => {
     emitProgress("started", prompt);
 
     const maxTokens =
@@ -229,6 +277,7 @@ export async function runDelegation(
             taskCallId: toolCallId,
           },
           sessionId,
+          delegationDepth: context.runtime.depth + 1,
           signal: controller.signal,
           ...(initialMessages !== undefined ? { initialMessages } : {}),
           ...(context.onApprovalResolved
@@ -264,6 +313,7 @@ export async function runDelegation(
                 "Subagent run was cancelled before submitting a result.",
               ),
             ),
+            "missing_subagent_result",
           );
         }
         result = await runChild(REMINDER_PROMPT, result.messages, 1);
@@ -292,14 +342,20 @@ export async function runDelegation(
                   ...(transcriptPath !== undefined ? { transcriptPath } : {}),
                 };
 
-      return await finish(envelope);
+      return await finish(
+        envelope,
+        envelope.status === "error" ? "missing_subagent_result" : undefined,
+      );
     } catch (error) {
       const envelope: SubagentTaskResult = signal.aborted
         ? cancelledEnvelope()
         : budget.exceededBy !== undefined
           ? budgetEnvelope()
           : errorEnvelope(error);
-      return await finish(envelope);
+      return await finish(
+        envelope,
+        envelope.status === "error" ? "subagent_error" : undefined,
+      );
     } finally {
       clearTimeout(timer);
       signal.removeEventListener("abort", onParentAbort);
@@ -307,10 +363,11 @@ export async function runDelegation(
   };
 
   try {
-    return await scheduler.run(behavior.kind, executeDelegation, signal);
+    return await runtime.run(behavior.kind, executeDelegation, signal);
   } catch (error) {
     return await finish(
       signal.aborted ? cancelledEnvelope() : errorEnvelope(error),
+      signal.aborted ? undefined : "subagent_error",
     );
   }
 }

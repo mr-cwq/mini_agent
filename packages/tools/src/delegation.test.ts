@@ -6,7 +6,7 @@ import {
   type ApprovalRequest,
   createPermissionPolicy,
   type DelegationContext,
-  DelegationScheduler,
+  DelegationRuntime,
   type LLMProvider,
   type ProviderEvent,
   type ProviderRequest,
@@ -14,7 +14,11 @@ import {
 } from "@mini-agent/core";
 import { FakeProvider } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type DelegationRequest, runDelegation } from "./delegation.js";
+import {
+  type DelegationRequest,
+  runDelegation,
+  runDelegationExecution,
+} from "./delegation.js";
 
 /**
  * Measures child runs that overlap. Read-only and implementer delegations use
@@ -111,7 +115,7 @@ function delegationFixture(
       },
       signal: controller.signal,
       emit: (event) => events.push(event),
-      scheduler: new DelegationScheduler(),
+      runtime: new DelegationRuntime(),
     },
   };
 }
@@ -463,5 +467,101 @@ describe("runDelegation", () => {
     ]);
     expect(provider.maxImplementer).toBe(1);
     expect(provider.overlap).toBe(false);
+  });
+});
+
+describe("runDelegationExecution", () => {
+  it("returns the envelope with its usage, transcript, and no failure", async () => {
+    const provider = new FakeProvider([
+      {
+        ...submitTurn(),
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+      },
+    ]);
+    const test = delegationFixture(provider);
+
+    const facts = await runDelegationExecution(request(), test.context);
+
+    expect(facts.envelope).toEqual({
+      status: "completed",
+      summary: "Found the needle.",
+      findings: ["src/a.ts contains the needle"],
+      transcriptPath: ".mini-agent/subagents/session_1/call_task.jsonl",
+    });
+    expect(facts.usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 5,
+      totalTokens: 15,
+    });
+    expect(facts.transcriptPath).toBe(
+      ".mini-agent/subagents/session_1/call_task.jsonl",
+    );
+    expect(facts.failure).toBeUndefined();
+    expect(facts.budgetExceededBy).toBeUndefined();
+  });
+
+  it("classifies a missing submit_result as its own failure", async () => {
+    const provider = new FakeProvider([
+      { text: "I found nothing." },
+      { text: "Still nothing to report." },
+    ]);
+    const test = delegationFixture(provider);
+
+    const facts = await runDelegationExecution(
+      request({ prompt: "Look around." }),
+      test.context,
+    );
+
+    expect(facts.envelope.status).toBe("error");
+    expect(facts.failure).toMatchObject({ code: "missing_subagent_result" });
+    expect(facts.failure?.message).toContain("submit_result");
+  });
+
+  it("classifies a subagent error as a generic failure", async () => {
+    const provider = new FakeProvider([
+      { error: { message: "subagent exploded", retryable: false } },
+    ]);
+    const test = delegationFixture(provider);
+
+    const facts = await runDelegationExecution(
+      request({ prompt: "Look around." }),
+      test.context,
+    );
+
+    expect(facts.envelope.status).toBe("error");
+    expect(facts.failure).toMatchObject({ code: "subagent_error" });
+    expect(facts.failure?.message).toContain("subagent exploded");
+  });
+
+  it("reports the budget dimension that stopped the subagent", async () => {
+    const provider = new FakeProvider([
+      {
+        text: "Partial finding before the budget ran out.",
+        usage: { inputTokens: 90, outputTokens: 60, totalTokens: 150 },
+      },
+    ]);
+    const test = delegationFixture(provider, {
+      subagentBudget: { maxTokens: 100, timeoutMs: 10_000 },
+    });
+
+    const facts = await runDelegationExecution(
+      request({ prompt: "Look around." }),
+      test.context,
+    );
+
+    expect(facts.envelope.status).toBe("budget_exceeded");
+    expect(facts.budgetExceededBy).toBe("tokens");
+    expect(facts.usage.totalTokens).toBe(150);
+    expect(facts.failure).toBeUndefined();
+  });
+
+  it("keeps the task wrapper byte-identical to the facts envelope", async () => {
+    const provider = new FakeProvider([submitTurn(), submitTurn()]);
+    const test = delegationFixture(provider);
+
+    const wrapped = await runDelegation(request(), test.context);
+    const facts = await runDelegationExecution(request(), test.context);
+
+    expect(JSON.stringify(wrapped)).toBe(JSON.stringify(facts.envelope));
   });
 });

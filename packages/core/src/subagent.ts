@@ -90,10 +90,42 @@ export function subagentTranscriptPath(
   );
 }
 
+/** A graph node transcript is keyed by plan, node, and attempt. */
+export function graphNodeTranscriptPath(
+  workspaceRoot: string,
+  sessionId: string,
+  planId: string,
+  nodeId: string,
+  attempt: number,
+): string {
+  if (!Number.isInteger(attempt) || attempt < 1) {
+    throw new Error("Graph transcript attempt must be a positive integer.");
+  }
+  return path.join(
+    workspaceRoot,
+    ".mini-agent",
+    "subagents",
+    transcriptSegment(sessionId),
+    transcriptSegment(planId),
+    transcriptSegment(nodeId),
+    `attempt-${attempt}.jsonl`,
+  );
+}
+
 export interface SubagentTranscriptOptions {
   workspaceRoot: string;
   sessionId: string;
   toolCallId: string;
+  subagentType: SubagentType;
+  prompt: string;
+}
+
+export interface GraphNodeTranscriptOptions {
+  workspaceRoot: string;
+  sessionId: string;
+  planId: string;
+  nodeId: string;
+  attempt: number;
   subagentType: SubagentType;
   prompt: string;
 }
@@ -111,25 +143,61 @@ export class SubagentTranscript {
   static async create(
     options: SubagentTranscriptOptions,
   ): Promise<SubagentTranscript> {
-    const filePath = subagentTranscriptPath(
+    return SubagentTranscript.createAt(
+      subagentTranscriptPath(
+        options.workspaceRoot,
+        options.sessionId,
+        options.toolCallId,
+      ),
       options.workspaceRoot,
-      options.sessionId,
-      options.toolCallId,
+      {
+        type: "subagent_start",
+        subagentType: options.subagentType,
+        sessionId: options.sessionId,
+        toolCallId: options.toolCallId,
+        prompt: options.prompt,
+        startedAt: new Date().toISOString(),
+      },
     );
+  }
+
+  static async createForGraphNode(
+    options: GraphNodeTranscriptOptions,
+  ): Promise<SubagentTranscript> {
+    return SubagentTranscript.createAt(
+      graphNodeTranscriptPath(
+        options.workspaceRoot,
+        options.sessionId,
+        options.planId,
+        options.nodeId,
+        options.attempt,
+      ),
+      options.workspaceRoot,
+      {
+        type: "subagent_start",
+        subagentType: options.subagentType,
+        sessionId: options.sessionId,
+        planId: options.planId,
+        nodeId: options.nodeId,
+        attempt: options.attempt,
+        prompt: options.prompt,
+        startedAt: new Date().toISOString(),
+      },
+    );
+  }
+
+  private static async createAt(
+    filePath: string,
+    workspaceRoot: string,
+    start: Record<string, unknown>,
+  ): Promise<SubagentTranscript> {
     await ensurePrivateDirectory(path.dirname(filePath));
     const relativePath = path
-      .relative(options.workspaceRoot, filePath)
+      .relative(workspaceRoot, filePath)
       .split(path.sep)
       .join("/");
     const transcript = new SubagentTranscript(filePath, relativePath);
-    await transcript.append({
-      type: "subagent_start",
-      subagentType: options.subagentType,
-      sessionId: options.sessionId,
-      toolCallId: options.toolCallId,
-      prompt: options.prompt,
-      startedAt: new Date().toISOString(),
-    });
+    await transcript.append(start);
     return transcript;
   }
 
