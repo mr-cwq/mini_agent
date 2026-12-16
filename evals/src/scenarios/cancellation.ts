@@ -6,12 +6,18 @@ import {
 } from "@mini-agent/core";
 import { createBuiltinTools } from "@mini-agent/tools";
 import { expectNoErrors } from "../assertions.ts";
-import { delayedTurn, scriptedProvider, textTurn } from "../provider.ts";
+import {
+  delayedTurn,
+  scriptedProvider,
+  textTurn,
+  toolTurn,
+} from "../provider.ts";
 import type { EvalScenario } from "../scenario.ts";
 
 /**
- * Aborting the run while the provider is still streaming resolves the run as
- * cancelled, which is the terminal outcome the product loop documents.
+ * Aborting resolves the run as cancelled both while the provider is streaming
+ * and while a tool is executing, which are the terminal outcomes the product
+ * loop documents.
  */
 export const cancellationScenario: EvalScenario = {
   name: "cancellation",
@@ -48,6 +54,47 @@ export const cancellationScenario: EvalScenario = {
         (event) => event.type === "done" && event.reason === "cancelled",
       ),
       "Expected a done event with reason cancelled.",
+    );
+
+    const toolEvents: AgentEvent[] = [];
+    const toolController = new AbortController();
+    const toolProvider = scriptedProvider(
+      toolTurn("shell", { command: "sleep 3" }, "sleep-1"),
+      textTurn("unreachable"),
+    );
+
+    const toolResult = await runAgent("Run a slow command.", {
+      execution: {
+        provider: toolProvider,
+        model: "fake",
+        permissions: createPermissionPolicy("ask"),
+        workspaceRoot: workspace,
+        approver: {
+          async request() {
+            return { scope: "once" as const };
+          },
+        },
+      },
+      tools: createBuiltinTools(),
+      signal: toolController.signal,
+      onEvent: (event) => {
+        toolEvents.push(event);
+        if (event.type === "tool_call_start") {
+          setTimeout(() => toolController.abort(), 50);
+        }
+      },
+    });
+
+    assert.equal(toolResult.reason, "cancelled");
+    assert.ok(
+      toolEvents.some((event) => event.type === "tool_call_start"),
+      "Expected the shell tool to start before cancellation.",
+    );
+    assert.ok(
+      toolEvents.some(
+        (event) => event.type === "done" && event.reason === "cancelled",
+      ),
+      "Expected a done event with reason cancelled during tool execution.",
     );
   },
 };

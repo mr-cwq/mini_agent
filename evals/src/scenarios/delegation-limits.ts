@@ -3,7 +3,10 @@ import {
   type AgentEvent,
   type AgentRunResult,
   createPermissionPolicy,
+  type LLMProvider,
   type PermissionMode,
+  type ProviderEvent,
+  type ProviderRequest,
   runAgent,
   type SubagentBudget,
 } from "@mini-agent/core";
@@ -14,15 +17,76 @@ import {
   expectDelegationStatuses,
   expectFile,
 } from "../assertions.ts";
-import { scriptedProvider, textTurn, toolTurn } from "../provider.ts";
+import {
+  delayedTurn,
+  scriptedProvider,
+  textTurn,
+  toolCallsTurn,
+  toolTurn,
+} from "../provider.ts";
 import type { EvalScenario } from "../scenario.ts";
 
 interface DelegationRun {
   sessionId: string;
   parentTurns: FakeTurn[];
   subagentTurns: FakeTurn[];
+  subagentProvider?: LLMProvider;
   permissions?: PermissionMode;
   budget?: SubagentBudget;
+}
+
+/**
+ * Routes each child Run to its own scripted provider by matching a marker in
+ * the delegation prompt, and records how many child streams overlapped.
+ */
+class ObservingRoutingProvider implements LLMProvider {
+  readonly name = "observing-router";
+  active = 0;
+  maxActive = 0;
+  private readonly routes: Array<{ marker: string; provider: LLMProvider }>;
+
+  constructor(routes: Array<{ marker: string; provider: LLMProvider }>) {
+    this.routes = routes;
+  }
+
+  async *stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
+    const context = JSON.stringify(request.messages);
+    const route = this.routes.find(({ marker }) => context.includes(marker));
+    if (!route) {
+      throw new Error(
+        "No subagent route matched the delegation prompt. Add a marker route.",
+      );
+    }
+
+    this.active += 1;
+    this.maxActive = Math.max(this.maxActive, this.active);
+    try {
+      yield* route.provider.stream(request);
+    } finally {
+      this.active -= 1;
+    }
+  }
+}
+
+function exploreChild(marker: string, summary: string) {
+  return {
+    marker,
+    provider: scriptedProvider(
+      delayedTurn(
+        toolTurn("read_file", { path: "src/needle.ts" }, `${marker}-read`),
+        25,
+      ),
+      toolTurn(
+        "submit_result",
+        {
+          summary,
+          findings: ["src/needle.ts exports needle"],
+          files_touched: ["src/needle.ts"],
+        },
+        `${marker}-submit`,
+      ),
+    ),
+  };
 }
 
 interface DelegationResult {
@@ -150,14 +214,127 @@ export const delegationLimitsScenario: EvalScenario = {
     assert.equal(missingEnvelope?.status, "error");
     assert.match(missingEnvelope?.error ?? "", /submit_result/);
 
+    const parallelRouter = new ObservingRoutingProvider([
+      exploreChild("first parallel exploration", "First exploration done."),
+      exploreChild("second parallel exploration", "Second exploration done."),
+    ]);
+    const parallel = await runDelegation(workspace, {
+      sessionId: "delegation-parallel",
+      subagentTurns: [],
+      subagentProvider: parallelRouter,
+      parentTurns: [
+        toolCallsTurn([
+          {
+            name: "task",
+            arguments: {
+              type: "explore",
+              prompt: "first parallel exploration",
+            },
+            id: "call_task_parallel_a",
+          },
+          {
+            name: "task",
+            arguments: {
+              type: "explore",
+              prompt: "second parallel exploration",
+            },
+            id: "call_task_parallel_b",
+          },
+        ]),
+        textTurn("Both read-only delegations completed."),
+      ],
+    });
+    assert.equal(parallel.reason, "completed");
+    assert.ok(
+      parallelRouter.maxActive >= 2,
+      `Expected two read-only delegations to overlap, saw ${parallelRouter.maxActive}.`,
+    );
+    expectDelegationStatuses(parallel.events, ["completed", "completed"]);
+
+    const serializedRouter = new ObservingRoutingProvider([
+      exploreChild("serialized exploration", "Exploration done."),
+      {
+        marker: "serialized implementation",
+        provider: scriptedProvider(
+          toolTurn(
+            "write_file",
+            {
+              path: "src/serialized.ts",
+              content: "export const serialized = true;\n",
+            },
+            "serialized-write",
+          ),
+          toolTurn(
+            "submit_result",
+            {
+              summary: "Wrote src/serialized.ts.",
+              findings: [],
+              files_touched: ["src/serialized.ts"],
+            },
+            "serialized-submit",
+          ),
+        ),
+      },
+    ]);
+    const serialized = await runDelegation(workspace, {
+      sessionId: "delegation-serialized",
+      permissions: "ask",
+      subagentTurns: [],
+      subagentProvider: serializedRouter,
+      parentTurns: [
+        toolCallsTurn([
+          {
+            name: "task",
+            arguments: {
+              type: "explore",
+              prompt: "serialized exploration",
+            },
+            id: "call_task_serialized_explore",
+          },
+          {
+            name: "task",
+            arguments: {
+              type: "implementer",
+              prompt: "serialized implementation",
+            },
+            id: "call_task_serialized_implement",
+          },
+        ]),
+        textTurn("The implementer waited for the read-only delegation."),
+      ],
+    });
+    assert.equal(serialized.reason, "completed");
+    assert.equal(
+      serializedRouter.maxActive,
+      1,
+      "An implementer must not overlap a read-only delegation.",
+    );
+    await expectFile(
+      workspace,
+      "src/serialized.ts",
+      "export const serialized = true;\n",
+    );
+    expectDelegationStatuses(serialized.events, ["completed", "completed"]);
+
     expectDelegationStatuses(
       [
         ...explore.events,
         ...implementer.events,
         ...budget.events,
         ...missing.events,
+        ...parallel.events,
+        ...serialized.events,
       ],
-      ["completed", "completed", "budget_exceeded", "error"],
+      [
+        "completed",
+        "completed",
+        "budget_exceeded",
+        "error",
+        "completed",
+        "completed",
+        "completed",
+        "completed",
+      ],
     );
   },
 };
@@ -168,7 +345,8 @@ async function runDelegation(
 ): Promise<DelegationResult> {
   const events: AgentEvent[] = [];
   const parent = scriptedProvider(...options.parentTurns);
-  const subagent = scriptedProvider(...options.subagentTurns);
+  const subagent =
+    options.subagentProvider ?? scriptedProvider(...options.subagentTurns);
   const mode = options.permissions ?? "plan";
 
   const result = await runAgent("delegate the bounded task", {
