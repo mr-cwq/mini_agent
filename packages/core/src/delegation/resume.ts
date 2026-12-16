@@ -1,3 +1,4 @@
+import type { RunLockGuard } from "../run-lock.js";
 import type { NodeBudgetAllowance } from "./budget.js";
 import {
   type DelegationGate,
@@ -16,13 +17,24 @@ import type { GraphRecordSink } from "./records.js";
 /** The stable refusal code for a graph that cannot be resumed. */
 export const GRAPH_NOT_RESUMABLE = "graph_not_resumable" as const;
 
+/** The refusal code for records written by a newer record schema. */
+export const RECORD_SCHEMA_UNSUPPORTED = "record_schema_unsupported" as const;
+
+export type GraphResumeRefusalCode =
+  typeof GRAPH_NOT_RESUMABLE | typeof RECORD_SCHEMA_UNSUPPORTED;
+
 export class GraphResumeError extends Error {
-  readonly code: typeof GRAPH_NOT_RESUMABLE = GRAPH_NOT_RESUMABLE;
+  readonly code: GraphResumeRefusalCode;
   readonly planId: string;
 
-  constructor(planId: string, message: string) {
+  constructor(
+    planId: string,
+    message: string,
+    code: GraphResumeRefusalCode = GRAPH_NOT_RESUMABLE,
+  ) {
     super(message);
     this.name = "GraphResumeError";
+    this.code = code;
     this.planId = planId;
   }
 }
@@ -40,6 +52,8 @@ export interface ResumeGraphOptions {
   nodeAllowance?: NodeBudgetAllowance;
   /** Finalize as cancelled without starting nodes, even if records say continue. */
   cancel?: boolean;
+  /** Workspace Run lock verified before the attempt, each admission, and finalization. */
+  lock?: RunLockGuard;
 }
 
 /**
@@ -55,6 +69,13 @@ export async function resumeGraph(
   const plan = graph.plan;
   const nodes = graph.nodes;
   const priorResult = graph.result;
+  if (graph.status === "unsupported") {
+    throw new GraphResumeError(
+      graph.planId,
+      graphNotResumableMessage(graph),
+      RECORD_SCHEMA_UNSUPPORTED,
+    );
+  }
   if (
     graph.status !== "interrupted" ||
     !graph.resumable ||
@@ -63,7 +84,7 @@ export async function resumeGraph(
     graph.nextGraphSeq === undefined ||
     !isGraphResult(priorResult)
   ) {
-    throw new GraphResumeError(graph.planId, notResumableMessage(graph));
+    throw new GraphResumeError(graph.planId, graphNotResumableMessage(graph));
   }
   if (!Number.isInteger(plan.budgets.tokens) || plan.budgets.tokens <= 0) {
     throw new GraphResumeError(
@@ -131,6 +152,7 @@ export async function resumeGraph(
     ...(options.nodeAllowance !== undefined
       ? { nodeAllowance: options.nodeAllowance }
       : {}),
+    ...(options.lock !== undefined ? { lock: options.lock } : {}),
     resume: {
       priorGraphAttempt: graph.graphAttempt,
       resumeAction: cancel ? "cancel" : "continue",
@@ -148,7 +170,8 @@ function isGraphResult(
   return "protocolVersion" in result && "nodes" in result && "counts" in result;
 }
 
-function notResumableMessage(graph: ReconstructedGraph): string {
+/** The stable explanation for why a reconstruction cannot be resumed. */
+export function graphNotResumableMessage(graph: ReconstructedGraph): string {
   if (graph.status !== "interrupted") {
     return `Delegation graph ${graph.planId} cannot be resumed: status is "${graph.status}".`;
   }

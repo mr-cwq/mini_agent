@@ -2,19 +2,40 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import {
+  type Approver,
+  acquireRunLock,
   ConfigError,
   type GraphResult,
+  GraphResumeError,
+  graphNotResumableMessage,
   inspectRunLock,
   listSessionPaths,
+  type PermissionMode,
   planIdsInRecords,
+  preflightPlan,
+  RECORD_SCHEMA_UNSUPPORTED,
   type ReconstructedGraph,
   type ReconstructionStatus,
   type ResumeAction,
+  type RunLock,
+  RunLockError,
+  RunLockLostError,
   reconstructGraph,
   resolveSessionPath,
+  resumeGraph,
+  SessionMismatchError,
+  SessionNotDurableError,
   scanDelegationRecords,
+  validatePlan,
 } from "@mini-agent/core";
 import type { Command } from "commander";
+import { parsePermissionMode } from "./options.js";
+import {
+  createGraphNodeExecution,
+  loadRuntime,
+  type Runtime,
+  type RuntimeOptions,
+} from "./runtime.js";
 
 export type GraphOutputFormat = "text" | "json";
 
@@ -56,6 +77,41 @@ export interface GraphListOutput {
   plans: GraphListEntry[];
   warnings?: string[];
   liveRun?: true;
+}
+
+export type GraphResumeFailureCode =
+  | "graph_not_resumable"
+  | "record_schema_unsupported"
+  | "graph_lock_held"
+  | "isolation_unavailable"
+  | "session_not_durable"
+  | "run_lock_lost"
+  | "session_mismatch";
+
+/** A stable, non-zero refusal from `graph resume`. */
+export class GraphResumeCommandError extends Error {
+  readonly code: GraphResumeFailureCode;
+  readonly planId: string;
+
+  constructor(code: GraphResumeFailureCode, planId: string, message: string) {
+    super(message);
+    this.name = "GraphResumeCommandError";
+    this.code = code;
+    this.planId = planId;
+  }
+}
+
+export interface GraphResumeCommandOptions extends GraphCommandIO {
+  session: string;
+  cancel?: boolean;
+  force?: boolean;
+  modelProfile?: string;
+  maxSteps?: number;
+  permissionMode?: PermissionMode;
+  signal?: AbortSignal;
+  approver?: Approver;
+  /** Test seam for loading the runtime; defaults to the CLI runtime loader. */
+  loadRuntime?: (options: RuntimeOptions) => Promise<Runtime>;
 }
 
 interface LiveRunHint {
@@ -170,6 +226,189 @@ export async function graphListCommand(
   }
 }
 
+/**
+ * Resumes an interrupted graph end to end: loads the current runtime, takes
+ * the workspace Run lock, re-validates the recorded plan, appends the new
+ * attempt's records to the same session, and prints the Graph result. Every
+ * refusal throws a `GraphResumeCommandError` with a stable code.
+ */
+export async function graphResumeCommand(
+  planId: string,
+  options: GraphResumeCommandOptions,
+): Promise<GraphResult> {
+  if (!options.session) {
+    throw new ConfigError("graph resume requires --session <ref>.");
+  }
+
+  const load = options.loadRuntime ?? loadRuntime;
+  let runtime: Runtime;
+  try {
+    runtime = await load({
+      cwd: options.cwd,
+      persistSession: true,
+      resume: options.session,
+      ...(options.sessionDir ? { sessionDir: options.sessionDir } : {}),
+      ...(options.modelProfile ? { modelProfile: options.modelProfile } : {}),
+      ...(options.maxSteps !== undefined ? { maxSteps: options.maxSteps } : {}),
+      ...(options.permissionMode
+        ? { permissionMode: options.permissionMode }
+        : {}),
+      ...(options.force ? { force: true } : {}),
+    });
+  } catch (error) {
+    if (error instanceof SessionMismatchError) {
+      throw new GraphResumeCommandError(
+        "session_mismatch",
+        planId,
+        error.message,
+      );
+    }
+    throw error;
+  }
+  for (const warning of runtime.warnings) {
+    options.stderr?.(`[warning] ${warning}\n`);
+  }
+  const store = runtime.sessionStore;
+  if (!store) {
+    throw new ConfigError("Graph resume requires a persisted session.");
+  }
+
+  let lock: RunLock | undefined;
+  try {
+    try {
+      lock = await acquireRunLock(runtime.cwd);
+    } catch (error) {
+      if (error instanceof RunLockError) {
+        throw new GraphResumeCommandError(
+          "graph_lock_held",
+          planId,
+          error.message,
+        );
+      }
+      throw error;
+    }
+    if (lock.warning) {
+      options.stderr?.(`[warning] ${lock.warning}\n`);
+    }
+
+    const content = await readFile(store.path, "utf8");
+    const scan = scanDelegationRecords(content);
+    const reconstructed = reconstructGraph(scan.records, planId, {
+      warnings: scan.warnings,
+    });
+    if (reconstructed.status === "unsupported") {
+      throw new GraphResumeCommandError(
+        RECORD_SCHEMA_UNSUPPORTED,
+        planId,
+        graphNotResumableMessage(reconstructed),
+      );
+    }
+    if (
+      reconstructed.status !== "interrupted" ||
+      !reconstructed.resumable ||
+      reconstructed.plan === undefined
+    ) {
+      throw new GraphResumeCommandError(
+        "graph_not_resumable",
+        planId,
+        graphNotResumableMessage(reconstructed),
+      );
+    }
+    const plan = reconstructed.plan;
+    const cancel =
+      options.cancel === true || reconstructed.resumeAction === "cancel";
+    if (!cancel) {
+      const validation = validatePlan(
+        {
+          protocolVersion: 1,
+          nodes: plan.nodes.map((node) => ({
+            id: node.id,
+            type: node.type,
+            prompt: node.prompt,
+            dependsOn: [...node.dependsOn],
+          })),
+        },
+        { permissionMode: plan.permissionMode },
+      );
+      if (!validation.ok) {
+        throw new GraphResumeCommandError(
+          "graph_not_resumable",
+          planId,
+          `Delegation graph ${planId} cannot be resumed: ${validation.errors.map((error) => error.message).join("; ")}`,
+        );
+      }
+      if (
+        runtime.config.permissions === "plan" &&
+        plan.nodes.some((node) => node.type === "implementer")
+      ) {
+        throw new GraphResumeCommandError(
+          "graph_not_resumable",
+          planId,
+          `Delegation graph ${planId} cannot be resumed: implementer nodes are not allowed in plan mode.`,
+        );
+      }
+      const preflight = await preflightPlan({
+        nodes: plan.nodes,
+        workspaceRoot: runtime.cwd,
+        policy: runtime.config.delegation.nonGitImplementers,
+      });
+      if (!preflight.ok) {
+        throw new GraphResumeCommandError(
+          "isolation_unavailable",
+          planId,
+          preflight.issues[0]?.message ??
+            `Delegation graph ${planId} cannot be resumed: its recorded isolation mode is not permitted.`,
+        );
+      }
+      if (preflight.isolationMode !== plan.isolationMode) {
+        throw new GraphResumeCommandError(
+          "isolation_unavailable",
+          planId,
+          `Delegation graph ${planId} cannot be resumed: recorded isolation mode "${plan.isolationMode}" is not permitted (current isolation mode is "${preflight.isolationMode}").`,
+        );
+      }
+    }
+    for (const warning of reconstructed.warnings) {
+      options.stderr?.(`[warning] ${warning}\n`);
+    }
+
+    const nodeExecution = createGraphNodeExecution(runtime, {
+      permissionMode: plan.permissionMode,
+      ...(options.approver ? { approver: options.approver } : {}),
+    });
+    let result: GraphResult;
+    try {
+      result = await resumeGraph({
+        reconstruction: reconstructed,
+        executor: nodeExecution.executor,
+        gate: nodeExecution.gate,
+        signal: options.signal ?? new AbortController().signal,
+        sessionId: store.id,
+        nodeAllowance: {
+          maxTokens: runtime.config.subagents.maxTokens,
+          timeoutMs: runtime.config.subagents.timeoutMs,
+        },
+        recordSink: async (record) => {
+          await store.recordDelegation(record);
+        },
+        lock,
+        ...(cancel ? { cancel: true } : {}),
+      });
+    } catch (error) {
+      throw mapResumeFailure(error, planId);
+    }
+
+    if (options.outputFormat === "json") {
+      options.stdout(`${JSON.stringify(result, null, 2)}\n`);
+    } else {
+      options.stdout(renderResumeResultText(result));
+    }
+    return result;
+  } finally {
+    await lock?.release();
+  }
+}
+
 /** Graph commands support only the offline text and json formats. */
 export function parseGraphOutputFormat(value: string): GraphOutputFormat {
   if (value === "text" || value === "json") {
@@ -180,11 +419,11 @@ export function parseGraphOutputFormat(value: string): GraphOutputFormat {
   );
 }
 
-/** Registers `mini-agent graph list` and `mini-agent graph show`. */
+/** Registers `mini-agent graph list`, `show`, and `resume`. */
 export function registerGraphCommands(program: Command): void {
   const graph = program
     .command("graph")
-    .description("Inspect persisted delegation graphs");
+    .description("Inspect and resume persisted delegation graphs");
 
   graph
     .command("list")
@@ -226,6 +465,87 @@ export function registerGraphCommands(program: Command): void {
         });
       },
     );
+
+  graph
+    .command("resume <planId>")
+    .description("Resume an interrupted delegation graph as a new attempt")
+    .requiredOption(
+      "--session <ref>",
+      "session id, unique id prefix, or .jsonl path",
+    )
+    .option("--cancel", "finalize cancelled without starting nodes")
+    .option("--force", "resume despite a workspace or model profile mismatch")
+    .action(
+      async (
+        planId: string,
+        commandOptions: {
+          session: string;
+          cancel?: boolean;
+          force?: boolean;
+        },
+        command: Command,
+      ): Promise<void> => {
+        await graphResumeCommand(planId, {
+          ...cliGraphIO(command),
+          ...cliResumeGlobals(command),
+          session: commandOptions.session,
+          ...(commandOptions.cancel ? { cancel: true } : {}),
+          ...(commandOptions.force ? { force: true } : {}),
+        });
+      },
+    );
+}
+
+function cliResumeGlobals(command: Command): {
+  modelProfile?: string;
+  maxSteps?: number;
+  permissionMode?: PermissionMode;
+} {
+  const globals = command.optsWithGlobals() as {
+    model?: string;
+    maxSteps?: number;
+    permissionMode?: string;
+  };
+  const permissionMode = parsePermissionMode(globals.permissionMode);
+  return {
+    ...(globals.model ? { modelProfile: globals.model } : {}),
+    ...(globals.maxSteps !== undefined ? { maxSteps: globals.maxSteps } : {}),
+    ...(permissionMode !== undefined ? { permissionMode } : {}),
+  };
+}
+
+function mapResumeFailure(error: unknown, planId: string): unknown {
+  if (error instanceof GraphResumeError) {
+    return new GraphResumeCommandError(
+      error.code === RECORD_SCHEMA_UNSUPPORTED
+        ? "record_schema_unsupported"
+        : "graph_not_resumable",
+      planId,
+      error.message,
+    );
+  }
+  if (error instanceof SessionNotDurableError) {
+    return new GraphResumeCommandError(
+      "session_not_durable",
+      planId,
+      error.message,
+    );
+  }
+  if (error instanceof RunLockLostError) {
+    return new GraphResumeCommandError("run_lock_lost", planId, error.message);
+  }
+  return error;
+}
+
+function renderResumeResultText(result: GraphResult): string {
+  const lines = [result.summary, ...renderGraphResultText(result)];
+  if (result.warnings && result.warnings.length > 0) {
+    lines.push("Warnings:");
+    for (const warning of result.warnings) {
+      lines.push(`- ${warning}`);
+    }
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 function cliGraphIO(command: Command): GraphCommandIO {

@@ -4,6 +4,7 @@ import {
   MAX_CONCURRENT_READ_ONLY_DELEGATIONS,
 } from "../delegation-scheduler.js";
 import type { PermissionMode } from "../permissions.js";
+import { type RunLockGuard, RunLockLostError } from "../run-lock.js";
 import {
   DEFAULT_SUBAGENT_MAX_TOKENS,
   DEFAULT_SUBAGENT_TIMEOUT_MS,
@@ -64,6 +65,7 @@ import {
 import { truncateCodePoints } from "./text.js";
 
 const FALLBACK_ERROR_CODE_POINTS = 1_000;
+const LOCK_VERIFY_INTERVAL_MS = 50;
 
 /**
  * The Run's shared delegation gate (GLOSSARY: Capacity lease). The engine
@@ -131,6 +133,12 @@ export interface RunGraphOptions {
   nodeAllowance?: NodeBudgetAllowance;
   /** The Run's shared capacity gate; every node runs under one of its leases. */
   gate: DelegationGate;
+  /**
+   * Optional workspace Run lock. Verified before the attempt opens, before
+   * each node admission, and before finalization; loss cancels in-flight
+   * children, writes no `graph_finished`, and throws `RunLockLostError`.
+   */
+  lock?: RunLockGuard;
 }
 
 /** A child's terminal instant and facts, stamped before the batch applies it. */
@@ -188,6 +196,21 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     plan,
     resumeSeed ? { seed: resumeSeed.state } : {},
   );
+  const lock = options.lock;
+  const lockLostError = (): RunLockLostError =>
+    new RunLockLostError(
+      `The workspace run lock was lost while running delegation graph ${plan.planId}; no graph_finished was written.`,
+    );
+  const lockHeld = async (): Promise<boolean> => {
+    if (!lock) {
+      return true;
+    }
+    try {
+      return await lock.verify();
+    } catch {
+      return false;
+    }
+  };
   const recorder = new GraphRecorder({
     planId: plan.planId,
     clock,
@@ -416,6 +439,9 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       }
 
       // A gate wait can let the ledger move; never reserve what is gone.
+      if (!(await lockHeld())) {
+        throw lockLostError();
+      }
       if (!ledger.canReserve(nodeAllowance.maxTokens)) {
         return;
       }
@@ -446,6 +472,10 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       if (signal.aborted) {
         releaseAdmission(lease);
         return;
+      }
+      if (!(await lockHeld())) {
+        releaseAdmission(lease);
+        throw lockLostError();
       }
 
       const nodeStartedAt = clock.nowIso();
@@ -523,15 +553,65 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     if (pending.length === 0) {
       return;
     }
-    // An abort wakes the loop even while a slow child is still draining, so
-    // durable cancellation intent is written before the drain waits on it.
-    await Promise.race([...pending.map((entry) => entry.promise), aborted]);
-    if (signal.aborted) {
+    if (!lock) {
+      // An abort wakes the loop even while a slow child is still draining, so
+      // durable cancellation intent is written before the drain waits on it.
+      await Promise.race([...pending.map((entry) => entry.promise), aborted]);
+      if (signal.aborted) {
+        return;
+      }
+      // `setImmediate` is the next event-loop turn without a timer clamp (the
+      // setTimeout minimum is ~15 ms on Windows and would dominate cheap graphs).
+      await new Promise<void>((resolve) => setImmediate(resolve));
       return;
     }
-    // `setImmediate` is the next event-loop turn without a timer clamp (the
-    // setTimeout minimum is ~15 ms on Windows and would dominate cheap graphs).
-    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    // While children run, poll the lock so losing it cancels in-flight work
+    // promptly even when no further admission would trigger a check.
+    let finished = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const lockLost = new Promise<"lock_lost">((resolve) => {
+      const poll = async (): Promise<void> => {
+        if (finished) {
+          return;
+        }
+        if (!(await lockHeld())) {
+          resolve("lock_lost");
+          return;
+        }
+        if (finished) {
+          return;
+        }
+        timer = setTimeout(() => {
+          void poll();
+        }, LOCK_VERIFY_INTERVAL_MS);
+      };
+      timer = setTimeout(() => {
+        void poll();
+      }, LOCK_VERIFY_INTERVAL_MS);
+    });
+    try {
+      const outcome = await Promise.race([
+        Promise.race(pending.map((entry) => entry.promise)).then(
+          () => "settled" as const,
+        ),
+        aborted.then(() => "aborted" as const),
+        lockLost,
+      ]);
+      if (outcome === "lock_lost") {
+        throw lockLostError();
+      }
+      if (signal.aborted) {
+        return;
+      }
+      // `setImmediate` is the next event-loop turn without a timer clamp.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    } finally {
+      finished = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
   };
 
   /**
@@ -564,6 +644,9 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   };
 
   try {
+    if (!(await lockHeld())) {
+      throw lockLostError();
+    }
     if (resume) {
       await recorder.record({
         type: "graph_resumed",
@@ -639,6 +722,10 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       }
     }
 
+    if (!(await lockHeld())) {
+      throw lockLostError();
+    }
+
     if (!state.isFinalizable()) {
       throw new Error("The graph stalled with non-terminal work.");
     }
@@ -672,9 +759,12 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
 
     return result;
   } catch (error) {
-    if (error instanceof SessionNotDurableError) {
+    if (
+      error instanceof SessionNotDurableError ||
+      error instanceof RunLockLostError
+    ) {
       // Fail closed: abort in-flight children, release their leases, append
-      // nothing further, and let the caller surface `session_not_durable`.
+      // nothing further, and let the caller surface the stable error.
       runController.abort(error);
       for (const entry of inFlight.values()) {
         entry.lease.release();

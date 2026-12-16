@@ -22,6 +22,11 @@ const SESSION_FILE_SUFFIX = ".jsonl";
 
 export class SessionError extends MiniAgentError {}
 
+/** The session's workspace, model, or profile does not match this runtime. */
+export class SessionMismatchError extends SessionError {
+  readonly code = "session_mismatch" as const;
+}
+
 export interface SessionLoadOptions {
   cwd?: string;
   workspaceRoot?: string;
@@ -201,7 +206,7 @@ export class SessionStore {
           `Resuming session ${session.header.id} despite mismatch: ${detail}.`,
         );
       } else {
-        throw new SessionError(
+        throw new SessionMismatchError(
           `Session ${session.header.id} has a runtime mismatch: ${detail}. Resume with force to override.`,
         );
       }

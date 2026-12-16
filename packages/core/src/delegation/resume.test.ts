@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { RunLockLostError } from "../run-lock.js";
 import type { SubagentType } from "../subagent.js";
 import type { Usage } from "../types.js";
 import { addUsage, emptyUsage } from "../usage.js";
@@ -931,6 +932,182 @@ describe("resumeGraph", () => {
     expect(appended).toEqual([]);
   });
 
+  it("stops admissions and cancels in-flight children when the lock is lost", async () => {
+    const pair = NODES.slice(0, 2);
+    const prior = new GraphRecords().planStarted(pair).records;
+    let lockHeld = true;
+    const appended: GraphRecord[] = [];
+    let childAborted = false;
+    const { executor, calls } = executorOf({
+      a: (input) => {
+        lockHeld = false;
+        return new Promise((resolve) => {
+          input.signal.addEventListener(
+            "abort",
+            () => {
+              childAborted = true;
+              resolve({
+                envelope: { status: "cancelled", error: "aborted" },
+                usage: emptyUsage(),
+              });
+            },
+            { once: true },
+          );
+        });
+      },
+    });
+
+    await expect(
+      resumeGraph({
+        reconstruction: reconstruct(prior),
+        executor,
+        signal: new AbortController().signal,
+        gate: openGate(),
+        clock: new ResumeClock(),
+        lock: { verify: async () => lockHeld },
+        recordSink: async (record) => {
+          appended.push(record);
+        },
+      }),
+    ).rejects.toBeInstanceOf(RunLockLostError);
+
+    expect(calls.map((call) => call.nodeId)).toEqual(["a"]);
+    expect(childAborted).toBe(true);
+    expect(appended.map((record) => record.type)).toEqual([
+      "graph_resumed",
+      "node_started",
+    ]);
+    expect(afterType(appended, "graph_finished")).toEqual([]);
+    expect(afterType(appended, "node_finished")).toEqual([]);
+    const roundTrip = reconstruct([...prior, ...appended]);
+    expect(roundTrip).toMatchObject({
+      status: "interrupted",
+      graphAttempt: 2,
+      resumable: true,
+    });
+    expect(roundTrip.nodes?.map((node) => node.status)).toEqual([
+      "interrupted",
+      "interrupted",
+    ]);
+  });
+
+  it("cancels an in-flight child when the lock is lost while waiting", async () => {
+    const single = [NODES[0] as PlanStartedNode];
+    const prior = new GraphRecords().planStarted(single).records;
+    let lockHeld = true;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let childAborted = false;
+    const appended: GraphRecord[] = [];
+    const { executor } = executorOf({
+      a: (input) => {
+        markStarted();
+        return new Promise((resolve) => {
+          input.signal.addEventListener(
+            "abort",
+            () => {
+              childAborted = true;
+              resolve({
+                envelope: { status: "cancelled", error: "aborted" },
+                usage: emptyUsage(),
+              });
+            },
+            { once: true },
+          );
+        });
+      },
+    });
+
+    const running = resumeGraph({
+      reconstruction: reconstruct(prior),
+      executor,
+      signal: new AbortController().signal,
+      gate: openGate(),
+      clock: new ResumeClock(),
+      lock: { verify: async () => lockHeld },
+      recordSink: async (record) => {
+        appended.push(record);
+      },
+    });
+    await started;
+    lockHeld = false;
+
+    await expect(running).rejects.toBeInstanceOf(RunLockLostError);
+    expect(childAborted).toBe(true);
+    expect(appended.map((record) => record.type)).toEqual([
+      "graph_resumed",
+      "node_started",
+    ]);
+    expect(afterType(appended, "graph_finished")).toEqual([]);
+    expect(afterType(appended, "node_finished")).toEqual([]);
+  });
+
+  it("verifies the lock before finalization and writes no graph_finished", async () => {
+    const single = [NODES[0] as PlanStartedNode];
+    const prior = new GraphRecords().planStarted(single).records;
+    let lockHeld = true;
+    const appended: GraphRecord[] = [];
+    const { executor } = executorOf({
+      a: () => {
+        lockHeld = false;
+        return completed("a", USAGE_A);
+      },
+    });
+
+    await expect(
+      resumeGraph({
+        reconstruction: reconstruct(prior),
+        executor,
+        signal: new AbortController().signal,
+        gate: openGate(),
+        clock: new ResumeClock(),
+        lock: { verify: async () => lockHeld },
+        recordSink: async (record) => {
+          appended.push(record);
+        },
+      }),
+    ).rejects.toBeInstanceOf(RunLockLostError);
+
+    expect(appended.map((record) => record.type)).toEqual([
+      "graph_resumed",
+      "node_started",
+      "node_finished",
+    ]);
+    expect(afterType(appended, "graph_finished")).toEqual([]);
+    const roundTrip = reconstruct([...prior, ...appended]);
+    expect(roundTrip).toMatchObject({
+      status: "interrupted",
+      graphAttempt: 2,
+      resumable: true,
+    });
+    expect(roundTrip.nodes?.[0]?.status).toBe("completed");
+  });
+
+  it("refuses to open an attempt when the lock is already lost", async () => {
+    const prior = new GraphRecords().planStarted([
+      NODES[0] as PlanStartedNode,
+    ]).records;
+    const appended: GraphRecord[] = [];
+    const { executor, calls } = executorOf({});
+
+    await expect(
+      resumeGraph({
+        reconstruction: reconstruct(prior),
+        executor,
+        signal: new AbortController().signal,
+        gate: openGate(),
+        lock: { verify: async () => false },
+        recordSink: async (record) => {
+          appended.push(record);
+        },
+      }),
+    ).rejects.toBeInstanceOf(RunLockLostError);
+    expect(calls).toEqual([]);
+    expect(appended).toEqual([]);
+  });
+
   it("refuses fractional recorded usage with a stable refusal", async () => {
     const prior = new GraphRecords()
       .planStarted([NODES[0] as PlanStartedNode])
@@ -984,7 +1161,7 @@ describe("resumeGraph", () => {
         gate: openGate(),
       }),
     ).rejects.toMatchObject({
-      code: "graph_not_resumable",
+      code: "record_schema_unsupported",
       planId: PLAN_ID,
     });
     expect(calls).toEqual([]);
