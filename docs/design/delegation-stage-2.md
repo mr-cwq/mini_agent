@@ -42,10 +42,14 @@ waiting or exhaustion conclusion; it performs no I/O.
 - An admission acquires the shared delegation gate lease for the node's kind **before**
   `startNode`; the node is `running` only while it holds capacity, so node timings exclude
   queueing. The lease is released on every termination path.
+- A child's settlement is its terminal instant: it stamps `finishedAt`/`durationMs` and
+  releases the lease. The apply pass only moves statuses and records, so batching lag never
+  inflates a node's timing or holds capacity.
 
-Completion events are batched: settle in-flight promises, apply every same-tick completion in
-plan position order (status, records, blocked propagation), then make one new admission
-decision. Identical outcomes therefore produce identical statuses and record order.
+Completion events are batched: after a settlement wakes the loop, one event-loop turn lets
+every child that finished in the same turn mark itself; the loop then applies all of them in
+plan position order (status, records, blocked propagation) before one new admission decision.
+Identical outcomes therefore produce identical statuses and record order.
 
 ## Graph budget
 
@@ -100,10 +104,10 @@ decision. Identical outcomes therefore produce identical statuses and record ord
 
 ## Ticket map
 
-| #   | Issue | Ticket                                     | Blocked by | Outcome                                        |
-| --- | ----- | ------------------------------------------ | ---------- | ---------------------------------------------- |
-| 1   | #84   | Lease-based shared delegation gate         | —          | Lease seam; graph wiring lands in #86          |
-| 2   | #85   | Graph budgets and exhaustion semantics     | —          | Token/time limits, records, stable code        |
-| 3   | #86   | Concurrent admission and fairness          | #84, #85   | Read-only parallelism, implementer exclusivity |
-| 4   | #87   | Cancellation under concurrency             | #86        | Abort drains in-flight work and stays terminal |
-| 5   | #88   | Stage 2 conformance gate and alpha release | #86, #87   | Evidence, docs, `0.2.0-alpha.1`                |
+| #   | Issue | Ticket                                     | Blocked by | Outcome                                                                |
+| --- | ----- | ------------------------------------------ | ---------- | ---------------------------------------------------------------------- |
+| 1   | #84   | Lease-based shared delegation gate         | —          | Lease seam; graph wiring lands in #86                                  |
+| 2   | #85   | Graph budgets and exhaustion semantics     | —          | Token/time limits, records, stable code                                |
+| 3   | #86   | Concurrent admission and fairness          | #84, #85   | Pure `delegation/scheduler.ts`, shared-gate leases, plan-order batches |
+| 4   | #87   | Cancellation under concurrency             | #86        | Abort drains in-flight work and stays terminal                         |
+| 5   | #88   | Stage 2 conformance gate and alpha release | #86, #87   | Evidence, docs, `0.2.0-alpha.1`                                        |

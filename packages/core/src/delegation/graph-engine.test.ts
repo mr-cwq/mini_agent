@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { DelegationScheduler } from "../delegation-scheduler.js";
 import type { SubagentType } from "../subagent.js";
 import type { Usage } from "../types.js";
 import {
+  type DelegationGate,
   type GraphClock,
   type RunGraphOptions,
   runGraph,
@@ -33,6 +35,25 @@ class StepClock implements GraphClock {
     const value = this.mono;
     this.mono += 10;
     return value;
+  }
+}
+
+/** A clock the test advances explicitly, so gate waits are observable. */
+class ManualClock implements GraphClock {
+  private millis = Date.parse("2026-12-16T00:00:00.000Z");
+  private mono = 0;
+
+  nowIso(): string {
+    return new Date(this.millis).toISOString();
+  }
+
+  monotonicMs(): number {
+    return this.mono;
+  }
+
+  advance(ms: number): void {
+    this.mono += ms;
+    this.millis += ms;
   }
 }
 
@@ -139,6 +160,11 @@ function recordSink(options: { failAt?: number } = {}) {
   return { records, sink };
 }
 
+/** Most engine tests do not exercise the gate; grants are unbounded and free. */
+const OPEN_GATE: DelegationGate = {
+  acquire: async (kind) => ({ kind, release: () => undefined }),
+};
+
 function run(
   plan: AcceptedPlan,
   executor: NodeExecutor,
@@ -151,8 +177,107 @@ function run(
     permissionMode: "ask",
     isolationMode: "none",
     clock: new StepClock(),
+    gate: OPEN_GATE,
     ...overrides,
   });
+}
+
+/** Lets every pending microtask and macrotask in the engine settle. */
+async function flush(rounds = 2): Promise<void> {
+  for (let index = 0; index < rounds; index += 1) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+interface DeferredNode {
+  resolve(facts?: DelegationExecutionFacts): void;
+  reject(error: unknown): void;
+}
+
+/**
+ * An executor whose nodes stay running until the test settles them. It also
+ * measures real overlap, exclusivity, and the order nodes entered execution.
+ */
+function deferredExecutor() {
+  const calls: NodeExecutionInput[] = [];
+  const started: string[] = [];
+  const pending = new Map<string, DeferredNode>();
+  const violations: string[] = [];
+  const peak = { readOnly: 0, exclusive: 0, total: 0 };
+  let activeReadOnly = 0;
+  let activeExclusive = 0;
+
+  const executor: NodeExecutor = {
+    execute(input) {
+      calls.push(input);
+      started.push(input.nodeId);
+      if (input.type === "implementer") {
+        activeExclusive += 1;
+        peak.exclusive = Math.max(peak.exclusive, activeExclusive);
+        if (activeReadOnly > 0) {
+          violations.push(
+            `implementer "${input.nodeId}" overlapped ${activeReadOnly} read-only nodes`,
+          );
+        }
+      } else {
+        activeReadOnly += 1;
+        peak.readOnly = Math.max(peak.readOnly, activeReadOnly);
+        if (activeExclusive > 0) {
+          violations.push(`"${input.nodeId}" overlapped an implementer`);
+        }
+      }
+      peak.total = Math.max(peak.total, activeReadOnly + activeExclusive);
+
+      return new Promise<DelegationExecutionFacts>((resolve, reject) => {
+        const settle = (input_: NodeExecutionInput): void => {
+          pending.delete(input_.nodeId);
+          if (input_.type === "implementer") {
+            activeExclusive -= 1;
+          } else {
+            activeReadOnly -= 1;
+          }
+        };
+        pending.set(input.nodeId, {
+          resolve: (facts = completed(input.nodeId)) => {
+            settle(input);
+            resolve(facts);
+          },
+          reject: (error) => {
+            settle(input);
+            reject(error);
+          },
+        });
+      });
+    },
+  };
+
+  const settle = (nodeId: string): DeferredNode => {
+    const node = pending.get(nodeId);
+    if (!node) {
+      throw new Error(`Node "${nodeId}" is not running.`);
+    }
+    return node;
+  };
+
+  return {
+    executor,
+    calls,
+    started,
+    violations,
+    peak,
+    resolve: (nodeId: string, facts?: DelegationExecutionFacts): void =>
+      settle(nodeId).resolve(facts),
+    reject: (nodeId: string, error: unknown): void =>
+      settle(nodeId).reject(error),
+    running: (): string[] => [...pending.keys()],
+  };
+}
+
+function usageFacts(totalTokens: number): DelegationExecutionFacts {
+  return {
+    envelope: { status: "completed", summary: "done", findings: [] },
+    usage: { inputTokens: totalTokens, outputTokens: 0, totalTokens },
+  };
 }
 
 describe("runGraph", () => {
@@ -183,17 +308,21 @@ describe("runGraph", () => {
     });
   });
 
-  it("runs independent ready nodes one at a time in plan order", async () => {
-    const plan = planOf([{ id: "first" }, { id: "second" }]);
-    const { executor, calls, harness } = executorOf({
-      first: () => completed("first"),
-      second: () => completed("second"),
-    });
+  it("starts independent ready nodes in plan order", async () => {
+    const harness = deferredExecutor();
+    const resultPromise = run(
+      planOf([{ id: "first" }, { id: "second" }]),
+      harness.executor,
+    );
 
-    await run(plan, executor);
+    await flush();
+    expect(harness.started).toEqual(["first", "second"]);
 
-    expect(calls.map((call) => call.nodeId)).toEqual(["first", "second"]);
-    expect(harness.overlap).toBe(false);
+    harness.resolve("first");
+    harness.resolve("second");
+    const result = await resultPromise;
+
+    expect(result.status).toBe("completed");
   });
 
   it("aggregates usage, timings, transcripts, and the record lifecycle", async () => {
@@ -219,19 +348,23 @@ describe("runGraph", () => {
     });
     expect(result.nodes[0]).toMatchObject({
       transcriptPath: ".mini-agent/subagents/session_1/a/attempt-1.jsonl",
-      timings: { durationMs: 20 },
       usage: USAGE,
       envelope: { status: "completed", summary: "a" },
+      // "a" starts first and is applied after "b", so it spans both nodes.
+      timings: { durationMs: 40 },
     });
+    expect(result.nodes[1]?.timings.durationMs).toBe(20);
     expect(result.nodes[0]?.timings.startedAt).not.toBeNull();
     expect(result.nodes[0]?.timings.finishedAt).not.toBeNull();
-    expect(result.timings.durationMs).toBe(70);
+    expect(result.timings.durationMs).toBe(110);
 
+    // Independent nodes are admitted together: both starts commit before the
+    // first completion is applied.
     expect(records.map((record) => record.type)).toEqual([
       "plan_started",
       "node_started",
-      "node_finished",
       "node_started",
+      "node_finished",
       "node_finished",
       "graph_finished",
     ]);
@@ -575,7 +708,7 @@ describe("runGraph", () => {
     const plan = planOf([
       { id: "first" },
       { id: "second", dependsOn: ["first"] },
-      { id: "other" },
+      { id: "other", dependsOn: ["second"] },
     ]);
     const { records, sink } = recordSink();
     const { executor, calls } = executorOf({
@@ -943,5 +1076,323 @@ describe("graph budgets", () => {
       envelope: { status: "completed" },
       error: null,
     });
+  });
+});
+
+describe("concurrent admission", () => {
+  it("runs three independent read-only nodes at once and queues the rest (S2)", async () => {
+    const harness = deferredExecutor();
+    const resultPromise = run(
+      planOf([{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }]),
+      harness.executor,
+    );
+
+    await flush();
+    expect(harness.started).toEqual(["a", "b", "c"]);
+    expect(harness.peak.readOnly).toBe(3);
+    expect(harness.peak.total).toBe(3);
+
+    harness.resolve("a");
+    await flush();
+    expect(harness.started).toEqual(["a", "b", "c", "d"]);
+
+    harness.resolve("b");
+    harness.resolve("c");
+    harness.resolve("d");
+    const result = await resultPromise;
+
+    expect(result.status).toBe("completed");
+    expect(result.counts.nodes.completed).toBe(4);
+    expect(harness.violations).toEqual([]);
+  });
+
+  it("runs an implementer alone and starts no read-only node beside it (S3/S8)", async () => {
+    const harness = deferredExecutor();
+    const resultPromise = run(
+      planOf([{ id: "change", type: "implementer" }, { id: "a" }, { id: "b" }]),
+      harness.executor,
+    );
+
+    await flush();
+    expect(harness.started).toEqual(["change"]);
+
+    harness.resolve("change");
+    await flush();
+    expect(harness.started).toEqual(["change", "a", "b"]);
+
+    harness.resolve("a");
+    harness.resolve("b");
+    const result = await resultPromise;
+
+    expect(result.status).toBe("completed");
+    expect(harness.peak.exclusive).toBe(1);
+    expect(harness.violations).toEqual([]);
+  });
+
+  it("finishes in-flight read-only nodes before a ready implementer starts (S8)", async () => {
+    const harness = deferredExecutor();
+    const resultPromise = run(
+      planOf([{ id: "a" }, { id: "b" }, { id: "change", type: "implementer" }]),
+      harness.executor,
+    );
+
+    await flush();
+    expect(harness.started).toEqual(["a", "b"]);
+
+    harness.resolve("a");
+    await flush();
+    expect(harness.started).toEqual(["a", "b"]);
+
+    harness.resolve("b");
+    await flush();
+    expect(harness.started).toEqual(["a", "b", "change"]);
+
+    harness.resolve("change");
+    const result = await resultPromise;
+
+    expect(result.status).toBe("completed");
+    expect(harness.violations).toEqual([]);
+  });
+
+  it("applies same-tick completions in plan order (S7)", async () => {
+    const { records, sink } = recordSink();
+    const harness = deferredExecutor();
+    const resultPromise = run(
+      planOf([{ id: "a" }, { id: "b" }, { id: "c" }]),
+      harness.executor,
+      { recordSink: sink },
+    );
+
+    await flush();
+    expect(harness.started).toEqual(["a", "b", "c"]);
+
+    // Settle out of plan order within one event-loop turn: the batch still
+    // commits in plan order. The microtask gaps separate the settlements, so a
+    // batch boundary derived from the first wake-up would order them wrongly.
+    harness.resolve("c");
+    await Promise.resolve();
+    harness.resolve("a");
+    await Promise.resolve();
+    harness.resolve("b");
+    await resultPromise;
+
+    expect(
+      records
+        .filter((record) => record.type === "node_finished")
+        .map((record) => record.nodeId),
+    ).toEqual(["a", "b", "c"]);
+  });
+
+  it("waits out a token shortage and starts the next node after a release (BG-08)", async () => {
+    const harness = deferredExecutor();
+    const resultPromise = run(
+      planOf([{ id: "a" }, { id: "b" }]),
+      harness.executor,
+      {
+        graphBudget: { maxTokens: 150, timeMs: 1_800_000 },
+        nodeAllowance: { maxTokens: 100, timeoutMs: 600_000 },
+      },
+    );
+
+    await flush();
+    expect(harness.started).toEqual(["a"]);
+
+    harness.resolve("a", usageFacts(15));
+    await flush();
+    expect(harness.started).toEqual(["a", "b"]);
+
+    harness.resolve("b", usageFacts(15));
+    const result = await resultPromise;
+
+    expect(result.status).toBe("completed");
+    expect(result.usage.totalTokens).toBe(30);
+    expect(harness.violations).toEqual([]);
+  });
+
+  it("exhausts tokens once admitted work drains without funding the next node (F-10)", async () => {
+    const harness = deferredExecutor();
+    const resultPromise = run(
+      planOf([{ id: "a" }, { id: "b" }]),
+      harness.executor,
+      {
+        graphBudget: { maxTokens: 120, timeMs: 1_800_000 },
+        nodeAllowance: { maxTokens: 100, timeoutMs: 600_000 },
+      },
+    );
+
+    await flush();
+    expect(harness.started).toEqual(["a"]);
+
+    harness.resolve("a", usageFacts(50));
+    const result = await resultPromise;
+
+    expect(harness.started).toEqual(["a"]);
+    expect(result.status).toBe("partial");
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "completed",
+      "budget_exceeded",
+    ]);
+    expect(result.nodes[1]?.error).toMatchObject({
+      code: "graph_budget_exceeded",
+      details: { dimension: "tokens" },
+    });
+  });
+
+  it("stops admitting at the deadline and drains in-flight nodes (F-11)", async () => {
+    const clock = new ManualClock();
+    const harness = deferredExecutor();
+    const resultPromise = run(
+      planOf([{ id: "a" }, { id: "b", dependsOn: ["a"] }, { id: "c" }]),
+      harness.executor,
+      {
+        clock,
+        graphBudget: { maxTokens: 500_000, timeMs: 100_000 },
+        nodeAllowance: { maxTokens: 100, timeoutMs: 40_000 },
+      },
+    );
+
+    await flush();
+    expect(harness.started).toEqual(["a", "c"]);
+
+    clock.advance(70_000);
+    harness.resolve("a");
+    await flush();
+    // "b" is ready now, but a full node timeout no longer fits; "c" finishes.
+    expect(harness.started).toEqual(["a", "c"]);
+    expect(harness.running()).toEqual(["c"]);
+
+    harness.resolve("c");
+    const result = await resultPromise;
+
+    expect(result.status).toBe("partial");
+    expect(result.nodes.map((node) => node.id)).toEqual(["a", "b", "c"]);
+    expect(result.nodes.map((node) => node.status)).toEqual([
+      "completed",
+      "budget_exceeded",
+      "completed",
+    ]);
+    expect(result.nodes[1]?.error).toMatchObject({
+      code: "graph_budget_exceeded",
+      details: { dimension: "time" },
+    });
+  });
+
+  it("holds the shared gate lease for every running node and releases it (S12)", async () => {
+    const acquired: string[] = [];
+    const released: string[] = [];
+    const gate: DelegationGate = {
+      async acquire(kind) {
+        acquired.push(kind);
+        let done = false;
+        return {
+          kind,
+          release: () => {
+            // Leases are idempotent by contract; count the real release once.
+            if (done) {
+              return;
+            }
+            done = true;
+            released.push(kind);
+          },
+        };
+      },
+    };
+    const harness = deferredExecutor();
+    const resultPromise = run(
+      planOf([{ id: "a" }, { id: "b" }, { id: "change", type: "implementer" }]),
+      harness.executor,
+      { gate },
+    );
+
+    await flush();
+    expect(acquired).toEqual(["read-only", "read-only"]);
+    expect(released).toEqual([]);
+    expect(harness.calls.map((call) => call.lease?.kind)).toEqual([
+      "read-only",
+      "read-only",
+    ]);
+
+    harness.resolve("a");
+    harness.resolve("b");
+    await flush();
+    expect(acquired).toEqual(["read-only", "read-only", "exclusive"]);
+    expect(released).toEqual(["read-only", "read-only"]);
+
+    harness.resolve("change");
+    await resultPromise;
+    expect(released).toEqual(["read-only", "read-only", "exclusive"]);
+  });
+
+  it("shares the gate with delegations outside the graph (S2)", async () => {
+    const scheduler = new DelegationScheduler();
+    const signal = new AbortController().signal;
+    const held = [
+      await scheduler.acquire("read-only", signal),
+      await scheduler.acquire("read-only", signal),
+    ];
+    const harness = deferredExecutor();
+    const resultPromise = run(
+      planOf([{ id: "a" }, { id: "b" }, { id: "c" }]),
+      harness.executor,
+      { gate: scheduler },
+    );
+
+    await flush();
+    // Two of the three read-only slots belong to callers outside the graph.
+    expect(harness.started).toEqual(["a"]);
+
+    harness.resolve("a");
+    await flush();
+    expect(harness.started).toEqual(["a", "b"]);
+
+    held[0]?.release();
+    await flush();
+    expect(harness.started).toEqual(["a", "b", "c"]);
+
+    harness.resolve("b");
+    harness.resolve("c");
+    const result = await resultPromise;
+
+    expect(result.status).toBe("completed");
+    held[1]?.release();
+  });
+
+  it("excludes gate queueing from node timings", async () => {
+    const clock = new ManualClock();
+    let openGate!: () => void;
+    const opened = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+    const gate: DelegationGate = {
+      async acquire(kind) {
+        await opened;
+        return { kind, release: () => undefined };
+      },
+    };
+    const harness = deferredExecutor();
+    const resultPromise = run(planOf([{ id: "a" }]), harness.executor, {
+      clock,
+      gate,
+    });
+
+    await flush();
+    expect(harness.started).toEqual([]);
+    const queuedAt = clock.monotonicMs();
+
+    clock.advance(5_000);
+    openGate();
+    await flush();
+    expect(harness.started).toEqual(["a"]);
+
+    harness.resolve("a");
+    const result = await resultPromise;
+
+    expect(result.nodes[0]?.timings.durationMs).toBe(0);
+    expect(Date.parse(result.nodes[0]?.timings.startedAt ?? "")).toBe(
+      Date.parse(result.timings.startedAt) + 5_000,
+    );
+    expect(result.timings.durationMs).toBeGreaterThanOrEqual(
+      clock.monotonicMs() - queuedAt,
+    );
   });
 });

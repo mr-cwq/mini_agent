@@ -1,24 +1,35 @@
 import { describe, expect, it } from "vitest";
+import type { SubagentType } from "../subagent.js";
 import type { Usage } from "../types.js";
 import { runGraph } from "./graph-engine.js";
 import { type AcceptedPlan, createAcceptedPlan } from "./graph-state.js";
 import type {
   DelegationExecutionFacts,
+  NodeExecutionInput,
   NodeExecutor,
 } from "./node-executor.js";
 import type { NodeStatus } from "./protocol.js";
+import type { GraphRecord } from "./records.js";
 
 const PLAN_ID = "plan_0123456789ABCDEFGHJKMNPQRS";
 const USAGE: Usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 const CASES = 80;
 const FIRST_SEED = 0x5eed_0000;
+const READ_ONLY_TYPES: readonly SubagentType[] = [
+  "explore",
+  "reviewer",
+  "planner",
+];
 
 type Outcome =
   "completed" | "failed" | "missing_result" | "budget_tokens" | "budget_time";
 
 interface GeneratedNode {
   id: string;
+  type: SubagentType;
   dependsOn: string[];
+  /** Microtask yields before the node returns; shuffles completion order. */
+  delay: number;
 }
 
 interface GeneratedCase {
@@ -41,8 +52,9 @@ function randomSource(seed: number): () => number {
 
 /**
  * Edges point from an earlier plan position to a later one, so plan order is
- * also a topological order. Outcome selection is independent per node, which
- * produces failed roots, failed leaves, and failed interior nodes.
+ * also a topological order. Outcome and type selection are independent per
+ * node, which produces failed roots, failed leaves, implementers anywhere, and
+ * mixed read-only/implementer branches.
  */
 function generateCase(seed: number): GeneratedCase {
   const random = randomSource(seed);
@@ -56,7 +68,13 @@ function generateCase(seed: number): GeneratedCase {
         dependsOn.push(`n-${earlier}`);
       }
     }
-    nodes.push({ id: `n-${index}`, dependsOn });
+    const readOnly = READ_ONLY_TYPES[Math.floor(random() * 3)] ?? "explore";
+    nodes.push({
+      id: `n-${index}`,
+      type: random() < 0.25 ? "implementer" : readOnly,
+      dependsOn,
+      delay: Math.floor(random() * 20),
+    });
   }
 
   const outcomes = new Map<string, Outcome>();
@@ -95,6 +113,10 @@ function isBlocking(status: NodeStatus): boolean {
   return (
     status === "failed" || status === "blocked" || status === "budget_exceeded"
   );
+}
+
+function isImplementer(type: SubagentType): boolean {
+  return type === "implementer";
 }
 
 /** Derives the only legal terminal statuses from the definition of blocked. */
@@ -195,7 +217,11 @@ interface CaseRun {
   calls: string[];
   statuses: string[];
   statusById: Map<string, string>;
-  gatingViolations: string[];
+  violations: string[];
+  recordLog: string[];
+  peakReadOnly: number;
+  peakExclusive: number;
+  overlaps: number;
   entries: {
     id: string;
     status: string;
@@ -216,7 +242,7 @@ async function executeCase(generated: GeneratedCase): Promise<CaseRun> {
     planId: PLAN_ID,
     nodes: generated.nodes.map((node) => ({
       id: node.id,
-      type: "explore",
+      type: node.type,
       prompt: `Work on ${node.id}.`,
       dependsOn: node.dependsOn,
     })),
@@ -224,9 +250,67 @@ async function executeCase(generated: GeneratedCase): Promise<CaseRun> {
   const nodesById = new Map(
     generated.nodes.map((node) => [node.id, node] as const),
   );
+  const indexById = new Map(
+    generated.nodes.map((node, index) => [node.id, index] as const),
+  );
   const completedSoFar = new Set<string>();
+  const applied = new Map<string, string>();
+  const started = new Set<string>();
   const calls: string[] = [];
-  const gatingViolations: string[] = [];
+  const violations: string[] = [];
+  const recordLog: string[] = [];
+  let activeReadOnly = 0;
+  let activeExclusive = 0;
+  let peakReadOnly = 0;
+  let peakExclusive = 0;
+  let overlaps = 0;
+
+  const recordSink = async (record: GraphRecord): Promise<void> => {
+    recordLog.push(
+      record.type === "node_started" || record.type === "node_finished"
+        ? `${record.type}:${record.nodeId}:${
+            record.type === "node_finished" ? record.status : ""
+          }`
+        : record.type,
+    );
+    if (record.type === "node_finished") {
+      applied.set(record.nodeId, record.status);
+    }
+  };
+
+  const fairnessViolations = (input: NodeExecutionInput): void => {
+    if (started.has(input.nodeId)) {
+      return;
+    }
+    const index = indexById.get(input.nodeId) ?? 0;
+    const exclusive = isImplementer(input.type);
+
+    for (const earlier of generated.nodes.slice(0, index)) {
+      if (started.has(earlier.id)) {
+        continue;
+      }
+      // A node with an unsuccessful dependency is blocked, not waiting.
+      const ready = earlier.dependsOn.every(
+        (dependencyId) => applied.get(dependencyId) === "completed",
+      );
+      if (!ready) {
+        continue;
+      }
+      const sameClass = isImplementer(earlier.type) === exclusive;
+      if (sameClass || exclusive) {
+        // No later node starts while an earlier ready node of its class is
+        // unstarted; an implementer additionally never overtakes any class.
+        violations.push(
+          `"${input.nodeId}" started while earlier ready "${earlier.id}" had not (S7)`,
+        );
+      }
+      if (!exclusive && isImplementer(earlier.type)) {
+        violations.push(
+          `"${input.nodeId}" started while implementer "${earlier.id}" was ready (S8)`,
+        );
+      }
+    }
+  };
 
   const executor: NodeExecutor = {
     async execute(input) {
@@ -236,20 +320,61 @@ async function executeCase(generated: GeneratedCase): Promise<CaseRun> {
         throw new Error(`Unexpected node "${input.nodeId}".`);
       }
 
+      fairnessViolations(input);
       calls.push(input.nodeId);
+      started.add(input.nodeId);
+
+      const exclusive = isImplementer(input.type);
+      if (exclusive) {
+        if (activeReadOnly + activeExclusive > 0) {
+          violations.push(
+            `implementer "${input.nodeId}" ran alongside other work (S3)`,
+          );
+        }
+        activeExclusive += 1;
+        peakExclusive = Math.max(peakExclusive, activeExclusive);
+      } else {
+        if (activeExclusive > 0) {
+          violations.push(
+            `"${input.nodeId}" ran alongside an implementer (S3)`,
+          );
+        }
+        activeReadOnly += 1;
+        peakReadOnly = Math.max(peakReadOnly, activeReadOnly);
+        if (activeReadOnly > 1) {
+          overlaps += 1;
+        }
+        if (activeReadOnly > 3) {
+          violations.push(`${activeReadOnly} read-only nodes ran at once (S2)`);
+        }
+      }
+
       for (const dependencyId of node.dependsOn) {
         // Collect rather than throw: an engine that violates gating would
         // otherwise swallow this assertion as an internal_error outcome.
         if (!completedSoFar.has(dependencyId)) {
-          gatingViolations.push(
+          violations.push(
             `"${input.nodeId}" started before "${dependencyId}" completed`,
           );
         }
       }
-      if (outcome === "completed") {
-        completedSoFar.add(input.nodeId);
+
+      try {
+        // Yield so concurrent admissions interleave deterministically.
+        for (let step = 0; step < node.delay; step += 1) {
+          await Promise.resolve();
+        }
+        return factsFor(outcome);
+      } finally {
+        if (exclusive) {
+          activeExclusive -= 1;
+        } else {
+          activeReadOnly -= 1;
+        }
+        if (outcome === "completed") {
+          completedSoFar.add(input.nodeId);
+        }
       }
-      return factsFor(outcome);
     },
   };
 
@@ -260,6 +385,8 @@ async function executeCase(generated: GeneratedCase): Promise<CaseRun> {
     permissionMode: "ask",
     isolationMode: "none",
     clock: new StepClock(),
+    gate: { acquire: async (kind) => ({ kind, release: () => undefined }) },
+    recordSink,
   });
 
   return {
@@ -267,7 +394,11 @@ async function executeCase(generated: GeneratedCase): Promise<CaseRun> {
     calls,
     statuses: result.nodes.map((node) => node.status),
     statusById: new Map(result.nodes.map((node) => [node.id, node.status])),
-    gatingViolations,
+    violations,
+    recordLog,
+    peakReadOnly,
+    peakExclusive,
+    overlaps,
     entries: result.nodes.map((node) => ({
       id: node.id,
       status: node.status,
@@ -286,7 +417,10 @@ async function executeCase(generated: GeneratedCase): Promise<CaseRun> {
 }
 
 describe("runGraph over random DAGs", () => {
-  it("keeps readiness, blocked propagation, finalization, and determinism", async () => {
+  // 80 seeds × 2 runs; Windows CI is slower than the 5 s default allows.
+  it("keeps readiness, capacity, fairness, finalization, and determinism", async () => {
+    let observedOverlaps = 0;
+
     for (let index = 0; index < CASES; index += 1) {
       const seed = FIRST_SEED + index;
       const generated = generateCase(seed);
@@ -294,21 +428,34 @@ describe("runGraph over random DAGs", () => {
       const expected = expectedStatuses(generated);
 
       const first = await executeCase(generated);
+      observedOverlaps += first.overlaps;
       const expectedRuns = new Set(
         generated.nodes
           .filter((node) => expected.get(node.id) !== "blocked")
           .map((node) => node.id),
       );
 
-      // (a) No node started before every dependency completed successfully;
+      // (a) Concurrency invariants: at most three read-only nodes, an
+      // implementer alone, and no admission that overtakes or starves ready
+      // work of the same class.
+      expect(first.violations, `${label}: scheduler invariants`).toEqual([]);
+      expect(
+        first.peakReadOnly,
+        `${label}: read-only peak`,
+      ).toBeLessThanOrEqual(3);
+      expect(
+        first.peakExclusive,
+        `${label}: implementer peak`,
+      ).toBeLessThanOrEqual(1);
+
+      // (b) No node started before every dependency completed successfully;
       // the call set also shows blocked nodes never started.
-      expect(first.gatingViolations, `${label}: dependency gating`).toEqual([]);
       expect(new Set(first.calls), `${label}: executed nodes`).toEqual(
         expectedRuns,
       );
       expect(first.statusById, `${label}: node statuses`).toEqual(expected);
 
-      // (b) Blocked nodes are exactly the transitive downstream set of the
+      // (c) Blocked nodes are exactly the transitive downstream set of the
       // nodes that ended failed or budget-exceeded.
       const sourceBlockers = generated.nodes
         .filter((node) => {
@@ -351,7 +498,7 @@ describe("runGraph over random DAGs", () => {
         ).toEqual(entry.blockedBy);
       }
 
-      // (c) Finalization follows the documented precedence and never claims
+      // (d) Finalization follows the documented precedence and never claims
       // more success than the node outcomes support.
       const completed = [...expected.values()].filter(
         (status) => status === "completed",
@@ -375,7 +522,8 @@ describe("runGraph over random DAGs", () => {
         );
       }
 
-      // (d) The same plan and outcome script reproduce the same classification.
+      // (e) The same plan and outcome script reproduce the same classification
+      // and the same record order.
       const second = await executeCase(generated);
       expect(second.statuses, `${label}: deterministic node statuses`).toEqual(
         first.statuses,
@@ -386,6 +534,12 @@ describe("runGraph over random DAGs", () => {
       expect(second.counts, `${label}: deterministic counts`).toEqual(
         first.counts,
       );
+      expect(second.recordLog, `${label}: deterministic records`).toEqual(
+        first.recordLog,
+      );
     }
-  });
+
+    // The property set is only meaningful if concurrency actually happened.
+    expect(observedOverlaps).toBeGreaterThan(0);
+  }, 30_000);
 });

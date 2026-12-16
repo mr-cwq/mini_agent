@@ -1,3 +1,8 @@
+import {
+  type DelegationKind,
+  type DelegationLease,
+  MAX_CONCURRENT_READ_ONLY_DELEGATIONS,
+} from "../delegation-scheduler.js";
 import type { PermissionMode } from "../permissions.js";
 import {
   DEFAULT_SUBAGENT_MAX_TOKENS,
@@ -5,7 +10,6 @@ import {
 } from "../subagent.js";
 import { addUsage, emptyUsage } from "../usage.js";
 import {
-  checkAdmission,
   DEFAULT_GRAPH_MAX_TOKENS,
   DEFAULT_GRAPH_TIMEOUT_MS,
   type GraphBudgetDimension,
@@ -45,11 +49,25 @@ import {
   type LiveGraphStatus,
   type RecordedNodeStatus,
 } from "./records.js";
+import {
+  type AdmissionSnapshot,
+  decideAdmission,
+  delegationKindFor,
+} from "./scheduler.js";
 import { truncateCodePoints } from "./text.js";
 
 /** Every node attempt in Stage 1 is the first one; resume raises it later. */
 const NODE_ATTEMPT = 1;
 const FALLBACK_ERROR_CODE_POINTS = 1_000;
+
+/**
+ * The Run's shared delegation gate (GLOSSARY: Capacity lease). The engine
+ * acquires one lease per node before it starts, so a graph and `task` never
+ * exceed the same capacity.
+ */
+export interface DelegationGate {
+  acquire(kind: DelegationKind, signal?: AbortSignal): Promise<DelegationLease>;
+}
 
 export interface GraphClock {
   nowIso(): string;
@@ -76,6 +94,30 @@ export interface RunGraphOptions {
   graphBudget?: GraphBudgetLimits;
   /** Per-node allowance for admission; subagent defaults apply when omitted. */
   nodeAllowance?: NodeBudgetAllowance;
+  /** The Run's shared capacity gate; every node runs under one of its leases. */
+  gate: DelegationGate;
+}
+
+/** A child's terminal instant and facts, stamped before the batch applies it. */
+interface NodeSettlement {
+  readonly facts: DelegationExecutionFacts;
+  readonly finishedAt: string;
+  readonly finishedMono: number;
+}
+
+/** One node the engine admitted and whose child is executing. */
+interface RunningNode {
+  readonly id: string;
+  readonly index: number;
+  readonly kind: DelegationKind;
+  readonly lease: DelegationLease;
+  /** The allowance held in the graph ledger until this node terminates. */
+  readonly reservation: number;
+  readonly startedAt: string;
+  readonly startedMono: number;
+  /** Absent while the child runs; set exactly once at settlement. */
+  settlement?: NodeSettlement;
+  promise: Promise<void>;
 }
 
 /** The facts one node contributes to the result; absent when it never started. */
@@ -90,11 +132,14 @@ interface NodeRunFacts {
 }
 
 /**
- * Runs an accepted plan one node at a time in dependency order. A node starts
- * only when every dependency completed; failures block dependents while
- * independent branches continue. Cancellation is graph-scoped and never
- * relabels a graph whose work is already terminal. An accepted graph always
- * returns a Graph result; an unexpected engine failure still returns one.
+ * Runs an accepted plan in dependency order with bounded concurrency: up to
+ * three read-only nodes overlap, an implementer runs alone, and admission
+ * follows plan position without overtaking. A node starts only while holding
+ * the Run's shared gate lease and a graph token reservation. Failures block
+ * dependents while independent branches continue. Cancellation drains in-flight
+ * work and never relabels a graph whose work is already terminal. An accepted
+ * graph always returns a Graph result; an unexpected engine failure still
+ * returns one.
  */
 export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   const clock = options.clock ?? systemGraphClock;
@@ -107,6 +152,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     ...(options.recordSink ? { sink: options.recordSink } : {}),
   });
   const facts = new Map<string, NodeRunFacts>();
+  const inFlight = new Map<string, RunningNode>();
   let usage = emptyUsage();
   const graphBudget: GraphBudgetLimits = options.graphBudget ?? {
     maxTokens: DEFAULT_GRAPH_MAX_TOKENS,
@@ -116,14 +162,18 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     maxTokens: DEFAULT_SUBAGENT_MAX_TOKENS,
     timeoutMs: DEFAULT_SUBAGENT_TIMEOUT_MS,
   };
+  const gate = options.gate;
   const ledger = new TokenLedger(graphBudget.maxTokens);
   // The admission window starts at acceptance, before plan_started is written.
   const startedAt = clock.nowIso();
   const startedMono = clock.monotonicMs();
   const deadlineMono = startedMono + graphBudget.timeMs;
+  /** Set once no further node can start; admitted work drains, then settles. */
+  let exhaustion: GraphBudgetDimension | null = null;
 
   const executeNode = async (
     node: AcceptedPlanNode,
+    lease: DelegationLease,
   ): Promise<DelegationExecutionFacts> => {
     try {
       return await options.executor.execute({
@@ -136,6 +186,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
           ? { sessionId: options.sessionId }
           : {}),
         signal: options.signal,
+        lease,
       });
     } catch (error) {
       // One broken adapter must not fail the graph; the node carries the code.
@@ -188,6 +239,222 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     }
   };
 
+  /**
+   * Applies every completion observed in the same tick in plan position order,
+   * so identical outcomes produce identical statuses and record order.
+   */
+  const applySettled = async (): Promise<void> => {
+    const settled = [...inFlight.values()]
+      .filter((entry) => entry.settlement !== undefined)
+      .sort((left, right) => left.index - right.index);
+
+    for (const entry of settled) {
+      inFlight.delete(entry.id);
+      const settlement = entry.settlement;
+      if (settlement === undefined) {
+        continue;
+      }
+      const execution = settlement.facts;
+      const finishedAt = settlement.finishedAt;
+
+      // Termination releases the unused allowance and charges observed usage.
+      // The capacity lease was already released at settlement.
+      ledger.settle(entry.reservation, execution.usage.totalTokens);
+      usage = addUsage(usage, execution.usage);
+      const durationMs = Math.max(
+        0,
+        Math.round(settlement.finishedMono - entry.startedMono),
+      );
+      const projection = projectExecution(execution);
+      const nodeFacts: NodeRunFacts = {
+        usage: execution.usage,
+        startedAt: entry.startedAt,
+        finishedAt,
+        durationMs,
+        transcriptPath: execution.transcriptPath ?? null,
+        envelope: projection.envelope,
+        error: projection.error,
+      };
+      facts.set(entry.id, nodeFacts);
+
+      const outcome = projection.outcome;
+      // Cancellation wins over a non-completed outcome; the sweep owns that
+      // terminal status. A genuine completed result is preserved.
+      if (options.signal.aborted && outcome !== "completed") {
+        // A cancelled node reports cancellation evidence, not a failure.
+        nodeFacts.envelope = cancelledEnvelope(projection.envelope);
+        nodeFacts.error = null;
+        continue;
+      }
+
+      const blocked = state.finishNode(entry.id, outcome);
+      await recordFinished(entry.id, outcome, finishedAt);
+      for (const blockedId of blocked) {
+        await recordFinished(blockedId, "blocked", finishedAt, {
+          ...(state.node(blockedId).blockedBy !== undefined
+            ? { blockedBy: state.node(blockedId).blockedBy }
+            : {}),
+          reason: blockedReason(state, blockedId),
+        });
+      }
+    }
+  };
+
+  const countInFlight = (kind: DelegationKind): number => {
+    let count = 0;
+    for (const entry of inFlight.values()) {
+      if (entry.kind === kind) {
+        count += 1;
+      }
+    }
+    return count;
+  };
+
+  const admissionSnapshot = (): AdmissionSnapshot => ({
+    ready: state.readyNodes().map((node) => ({
+      id: node.id,
+      kind: delegationKindFor(node.type),
+    })),
+    inFlightReadOnly: countInFlight("read-only"),
+    inFlightExclusive: countInFlight("exclusive"),
+    maxReadOnly: MAX_CONCURRENT_READ_ONLY_DELEGATIONS,
+    availableTokens: ledger.available,
+    allowance: nodeAllowance,
+    nowMs: clock.monotonicMs(),
+    deadlineMs: deadlineMono,
+  });
+
+  /**
+   * Starts one decided batch in plan order. The node is `running` only after
+   * the shared gate lease is held, so node timings exclude gate queueing.
+   */
+  const admitBatch = async (nodeIds: readonly string[]): Promise<void> => {
+    for (const id of nodeIds) {
+      const node = nodesById.get(id);
+      if (!node) {
+        throw new Error(`Accepted plan lost node "${id}".`);
+      }
+
+      // A gate wait can let the ledger move; never reserve what is gone.
+      if (!ledger.canReserve(nodeAllowance.maxTokens)) {
+        return;
+      }
+      if (clock.monotonicMs() + nodeAllowance.timeoutMs > deadlineMono) {
+        exhaustion = "time";
+        return;
+      }
+      ledger.reserve(nodeAllowance.maxTokens);
+
+      let lease: DelegationLease;
+      try {
+        lease = await gate.acquire(
+          delegationKindFor(node.type),
+          options.signal,
+        );
+      } catch (error) {
+        ledger.release(nodeAllowance.maxTokens);
+        if (options.signal.aborted) {
+          return;
+        }
+        throw error;
+      }
+
+      // The deadline can pass while the gate is queued; a full node timeout
+      // must still fit immediately before the child starts.
+      if (clock.monotonicMs() + nodeAllowance.timeoutMs > deadlineMono) {
+        lease.release();
+        ledger.release(nodeAllowance.maxTokens);
+        exhaustion = "time";
+        return;
+      }
+      if (options.signal.aborted) {
+        lease.release();
+        ledger.release(nodeAllowance.maxTokens);
+        return;
+      }
+
+      const nodeStartedAt = clock.nowIso();
+      const nodeStartedMono = clock.monotonicMs();
+      state.startNode(node.id);
+      await writer.record({
+        type: "node_started",
+        nodeId: node.id,
+        attempt: NODE_ATTEMPT,
+        subagentType: node.type,
+        kind: node.type === "implementer" ? "implementer" : "read-only",
+        startedAt: clock.nowIso(),
+      });
+
+      // An abort may land while the start append is in flight; the sweep then
+      // owns this node and the executor must not be called.
+      if (options.signal.aborted) {
+        lease.release();
+        ledger.release(nodeAllowance.maxTokens);
+        return;
+      }
+
+      const entry: RunningNode = {
+        id: node.id,
+        index: node.index,
+        kind: delegationKindFor(node.type),
+        lease,
+        reservation: nodeAllowance.maxTokens,
+        startedAt: nodeStartedAt,
+        startedMono: nodeStartedMono,
+        promise: Promise.resolve(),
+      };
+      inFlight.set(node.id, entry);
+      entry.promise = executeNode(node, lease).then((execution) => {
+        // Settlement is the child's terminal instant: timings and capacity end
+        // here, even while the batch application waits for its plan-order turn.
+        entry.settlement = {
+          facts: execution,
+          finishedAt: clock.nowIso(),
+          finishedMono: clock.monotonicMs(),
+        };
+        entry.lease.release();
+      });
+    }
+  };
+
+  /**
+   * Waits for the next settlement, then gives every child that settled in the
+   * same tick its chance to mark itself: microtasks drain before the immediate
+   * runs, so the next apply pass sees the whole batch in plan order.
+   */
+  const waitForCompletion = async (): Promise<void> => {
+    const pending = [...inFlight.values()].filter(
+      (entry) => entry.settlement === undefined,
+    );
+    if (pending.length === 0) {
+      return;
+    }
+    await Promise.race(pending.map((entry) => entry.promise));
+    // `setImmediate` is the next event-loop turn without a timer clamp (the
+    // setTimeout minimum is ~15 ms on Windows and would dominate cheap graphs).
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+
+  /**
+   * Cancellation drain: no further admission, every in-flight child settles
+   * with its partial evidence, then the sweep cancels every unstarted node.
+   */
+  const drainAndCancel = async (): Promise<void> => {
+    await Promise.allSettled(
+      [...inFlight.values()].map((entry) => entry.promise),
+    );
+    await applySettled();
+    if (!state.requestCancellation()) {
+      return;
+    }
+    const finishedAt = clock.nowIso();
+    for (const nodeId of state.cancelNonTerminal()) {
+      await recordFinished(nodeId, "cancelled", finishedAt, {
+        reason: "graph_cancelled",
+      });
+    }
+  };
+
   try {
     await writer.record({
       type: "plan_started",
@@ -210,116 +477,38 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     });
 
     while (true) {
+      await applySettled();
+
       if (options.signal.aborted) {
-        if (state.requestCancellation()) {
-          const finishedAt = clock.nowIso();
-          for (const nodeId of state.cancelNonTerminal()) {
-            await recordFinished(nodeId, "cancelled", finishedAt, {
-              reason: "graph_cancelled",
-            });
-          }
+        await drainAndCancel();
+        break;
+      }
+
+      if (exhaustion === null) {
+        // Readiness is a fact, not an admission: every eligible pending node
+        // becomes ready, and admission follows plan position among them.
+        state.refreshReadiness();
+        const decision = decideAdmission(admissionSnapshot());
+        if (decision.type === "admit") {
+          await admitBatch(decision.nodeIds);
+        } else if (decision.type === "exhaust") {
+          exhaustion = decision.dimension;
+        }
+        // An abort during a gate wait leaves the drain to the next iteration.
+        if (options.signal.aborted) {
+          continue;
+        }
+      }
+
+      if (inFlight.size === 0) {
+        // Admitted work is terminal; an exhausted graph refuses what is left.
+        if (exhaustion !== null) {
+          await exhaust(exhaustion);
         }
         break;
       }
 
-      // Readiness is a fact, not an admission: every eligible pending node
-      // becomes ready, and the next admission takes the earliest of them.
-      state.refreshReadiness();
-      const next = state.readyNodes()[0]?.id;
-      if (next === undefined) {
-        break;
-      }
-
-      const node = nodesById.get(next);
-      if (!node) {
-        throw new Error(`Accepted plan lost node "${next}".`);
-      }
-
-      // Admission: the full token allowance and a full node timeout must fit.
-      const admissionMono = clock.monotonicMs();
-      const refusal = checkAdmission({
-        ledger,
-        nodeTokens: nodeAllowance.maxTokens,
-        nodeTimeoutMs: nodeAllowance.timeoutMs,
-        nowMs: admissionMono,
-        deadlineMs: deadlineMono,
-      });
-      if (refusal !== null) {
-        await exhaust(refusal);
-        break;
-      }
-      ledger.reserve(nodeAllowance.maxTokens);
-
-      // The deadline can pass between the decision and the start; a full node
-      // timeout must still fit immediately before the node starts.
-      if (clock.monotonicMs() + nodeAllowance.timeoutMs > deadlineMono) {
-        ledger.release(nodeAllowance.maxTokens);
-        await exhaust("time");
-        break;
-      }
-
-      state.startNode(node.id);
-      await writer.record({
-        type: "node_started",
-        nodeId: node.id,
-        attempt: NODE_ATTEMPT,
-        subagentType: node.type,
-        kind: node.type === "implementer" ? "implementer" : "read-only",
-        startedAt: clock.nowIso(),
-      });
-
-      // An abort may land while the start append is in flight; the sweep then
-      // owns this node and the executor must not be called.
-      if (options.signal.aborted) {
-        ledger.release(nodeAllowance.maxTokens);
-        continue;
-      }
-
-      // No queueing between admission and start in the sequential engine, so
-      // admission is the node's monotonic start.
-      const nodeStartedAt = clock.nowIso();
-      const nodeStartedMono = admissionMono;
-      const execution = await executeNode(node);
-      // Termination releases the unused allowance and charges observed usage.
-      ledger.settle(nodeAllowance.maxTokens, execution.usage.totalTokens);
-      const finishedAt = clock.nowIso();
-      const durationMs = Math.max(
-        0,
-        Math.round(clock.monotonicMs() - nodeStartedMono),
-      );
-      usage = addUsage(usage, execution.usage);
-      const projection = projectExecution(execution);
-      const nodeFacts: NodeRunFacts = {
-        usage: execution.usage,
-        startedAt: nodeStartedAt,
-        finishedAt,
-        durationMs,
-        transcriptPath: execution.transcriptPath ?? null,
-        envelope: projection.envelope,
-        error: projection.error,
-      };
-      facts.set(node.id, nodeFacts);
-
-      const outcome = projection.outcome;
-      // Cancellation wins over a non-completed outcome; the sweep owns that
-      // terminal status. A genuine completed result is preserved.
-      if (options.signal.aborted && outcome !== "completed") {
-        // A cancelled node reports cancellation evidence, not a failure.
-        nodeFacts.envelope = cancelledEnvelope(projection.envelope);
-        nodeFacts.error = null;
-        continue;
-      }
-
-      const blocked = state.finishNode(node.id, outcome);
-      await recordFinished(node.id, outcome, finishedAt);
-      for (const blockedId of blocked) {
-        await recordFinished(blockedId, "blocked", finishedAt, {
-          ...(state.node(blockedId).blockedBy !== undefined
-            ? { blockedBy: state.node(blockedId).blockedBy }
-            : {}),
-          reason: blockedReason(state, blockedId),
-        });
-      }
+      await waitForCompletion();
     }
 
     if (!state.isFinalizable()) {

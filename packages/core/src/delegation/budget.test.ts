@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  checkAdmission,
   DEFAULT_GRAPH_MAX_TOKENS,
   DEFAULT_GRAPH_TIMEOUT_MS,
   graphBudgetReason,
@@ -99,61 +98,6 @@ describe("TokenLedger", () => {
     expect(() => ledger.reserve(-1)).toThrow();
     expect(() => ledger.reserve(1.5)).toThrow();
     expect(() => ledger.settle(10, -1)).toThrow();
-  });
-});
-
-describe("checkAdmission", () => {
-  const deadlineMs = 1_000_000;
-
-  it("admits when tokens and time both fit", () => {
-    expect(
-      checkAdmission({
-        ledger: new TokenLedger(500),
-        nodeTokens: 100,
-        nodeTimeoutMs: 10_000,
-        nowMs: 500_000,
-        deadlineMs,
-      }),
-    ).toBeNull();
-  });
-
-  it("admits a node whose full timeout ends exactly at the deadline", () => {
-    expect(
-      checkAdmission({
-        ledger: new TokenLedger(500),
-        nodeTokens: 100,
-        nodeTimeoutMs: 10_000,
-        nowMs: deadlineMs - 10_000,
-        deadlineMs,
-      }),
-    ).toBeNull();
-  });
-
-  it("refuses tokens when the graph cannot fund the full allowance", () => {
-    const ledger = new TokenLedger(100);
-    ledger.settle(0, 40);
-
-    expect(
-      checkAdmission({
-        ledger,
-        nodeTokens: 100,
-        nodeTimeoutMs: 10_000,
-        nowMs: 0,
-        deadlineMs,
-      }),
-    ).toBe("tokens");
-  });
-
-  it("refuses time when the full timeout no longer fits before the deadline", () => {
-    expect(
-      checkAdmission({
-        ledger: new TokenLedger(500),
-        nodeTokens: 100,
-        nodeTimeoutMs: 10_000,
-        nowMs: deadlineMs - 9_999,
-        deadlineMs,
-      }),
-    ).toBe("time");
   });
 });
 

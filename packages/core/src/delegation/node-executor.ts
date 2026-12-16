@@ -1,3 +1,4 @@
+import type { DelegationLease } from "../delegation-scheduler.js";
 import type {
   SubagentBudgetKind,
   SubagentTaskResult,
@@ -35,6 +36,12 @@ export interface NodeExecutionInput {
   attempt: number;
   sessionId?: string;
   signal: AbortSignal;
+  /**
+   * Capacity the engine already holds for this node. The adapter runs the
+   * child under this lease instead of acquiring another one; ownership of the
+   * release transfers with it, and the engine's release stays idempotent.
+   */
+  lease?: DelegationLease;
 }
 
 /**
