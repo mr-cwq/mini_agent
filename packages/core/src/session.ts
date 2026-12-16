@@ -302,6 +302,27 @@ function looksLikeSessionPath(reference: string): boolean {
   );
 }
 
+/**
+ * Resolves a session reference (full id, unique prefix, or `.jsonl` path) to
+ * its file path using the same rules as session resume.
+ */
+export async function resolveSessionPath(
+  directory: string,
+  reference: string,
+  cwd: string = process.cwd(),
+): Promise<string> {
+  return (await resolveSessionFile(directory, reference, cwd)).path;
+}
+
+/**
+ * Lists `.jsonl` session file paths in a directory, sorted by file name.
+ * A missing directory is empty.
+ */
+export async function listSessionPaths(directory: string): Promise<string[]> {
+  const names = await listSessionFiles(directory);
+  return names.map((name) => path.join(directory, name));
+}
+
 async function resolveSessionFile(
   directory: string,
   reference: string,

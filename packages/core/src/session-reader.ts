@@ -50,6 +50,39 @@ export type SessionReadResult =
   | { ok: true; session: ScannedSession }
   | { ok: false; reason: "missing_start" | "invalid_start" };
 
+export type JsonlEntry =
+  | { lineNumber: number; record: Record<string, unknown> }
+  | { lineNumber: number; malformed: true };
+
+/**
+ * The single tolerant JSONL decoder: blank lines are skipped, malformed lines
+ * and non-object values are reported with their 1-based line number, and
+ * everything else is yielded in file order. Callers own record-type warnings.
+ */
+export function decodeSessionJsonl(content: string): JsonlEntry[] {
+  const entries: JsonlEntry[] = [];
+  const lines = content.split(/\r?\n/);
+  for (const [index, line] of lines.entries()) {
+    if (line.trim() === "") {
+      continue;
+    }
+    const lineNumber = index + 1;
+    let record: unknown;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      entries.push({ lineNumber, malformed: true });
+      continue;
+    }
+    if (!isRecord(record)) {
+      entries.push({ lineNumber, malformed: true });
+      continue;
+    }
+    entries.push({ lineNumber, record });
+  }
+  return entries;
+}
+
 /**
  * Reads one session JSONL file exactly once and decodes every record it needs.
  * Malformed records become warnings; an unusable header fails the scan so
@@ -70,23 +103,14 @@ export async function readSessionFile(
   let messageCount = 0;
   let runCount = 0;
 
-  const lines = content.split(/\r?\n/);
-  for (const [index, line] of lines.entries()) {
-    if (line.trim() === "") {
+  for (const entry of decodeSessionJsonl(content)) {
+    if ("malformed" in entry) {
+      warnings.push(
+        `Skipped malformed session record at line ${entry.lineNumber}.`,
+      );
       continue;
     }
-
-    let record: unknown;
-    try {
-      record = JSON.parse(line);
-    } catch {
-      warnings.push(`Skipped malformed session record at line ${index + 1}.`);
-      continue;
-    }
-    if (!isRecord(record)) {
-      warnings.push(`Skipped malformed session record at line ${index + 1}.`);
-      continue;
-    }
+    const { lineNumber, record } = entry;
 
     switch (record.type) {
       case "session_start": {
@@ -119,7 +143,7 @@ export async function readSessionFile(
         if (message) {
           messages.push(message);
         } else {
-          warnings.push(`Skipped malformed message at line ${index + 1}.`);
+          warnings.push(`Skipped malformed message at line ${lineNumber}.`);
         }
         break;
       }
@@ -130,7 +154,7 @@ export async function readSessionFile(
           compaction = { ...parsed, messageIndex: messages.length };
         } else {
           warnings.push(
-            `Skipped malformed compaction record at line ${index + 1}.`,
+            `Skipped malformed compaction record at line ${lineNumber}.`,
           );
         }
         break;
@@ -140,7 +164,9 @@ export async function readSessionFile(
         if (parsedUsage) {
           usage = addUsage(usage, parsedUsage);
         } else {
-          warnings.push(`Skipped malformed usage record at line ${index + 1}.`);
+          warnings.push(
+            `Skipped malformed usage record at line ${lineNumber}.`,
+          );
         }
         break;
       }
