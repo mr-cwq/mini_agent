@@ -1,5 +1,10 @@
 import type { SubagentType } from "../subagent.js";
 import {
+  type GraphBudgetDimension,
+  type GraphBudgetReason,
+  graphBudgetReason,
+} from "./budget.js";
+import {
   type ApplySkipReason,
   type ApplyStatus,
   countGraphStatuses,
@@ -69,6 +74,8 @@ export interface NodeView
   readonly applyStatus: ApplyStatus;
   readonly applyReason?: ApplySkipReason;
   readonly blockedBy?: readonly string[];
+  /** Budget reason set by the graph-budget sweep. */
+  readonly reason?: GraphBudgetReason;
 }
 
 interface MutableNodeState
@@ -77,6 +84,7 @@ interface MutableNodeState
   applyStatus: ApplyStatus;
   applyReason?: ApplySkipReason;
   blockedBy?: readonly string[];
+  reason?: GraphBudgetReason;
 }
 
 /**
@@ -358,6 +366,38 @@ export class GraphState {
     return cancelled.map((node) => node.id);
   }
 
+  /**
+   * Graph budget exhaustion: every node that never started becomes
+   * `budget_exceeded` with the graph-scoped reason. There is no blocked
+   * cascade: the whole remaining graph is out of budget.
+   */
+  markUnstartedBudgetExceeded(
+    dimension: GraphBudgetDimension,
+  ): readonly { id: string; reason: GraphBudgetReason }[] {
+    this.assertRunning();
+    if (this.cancellationEffective) {
+      throw new GraphStateError(
+        "Cannot exhaust the graph budget after cancellation took effect.",
+      );
+    }
+
+    const reason = graphBudgetReason(dimension);
+    const exhausted: { id: string; reason: GraphBudgetReason }[] = [];
+    for (const id of this.order) {
+      const node = this.requireNode(id);
+      if (node.status !== "pending" && node.status !== "ready") {
+        continue;
+      }
+      node.status = "budget_exceeded";
+      node.reason = reason;
+      // An unstarted node owes no apply, even when it is an implementer.
+      node.applyStatus = "not_applicable";
+      node.applyReason = undefined;
+      exhausted.push({ id, reason });
+    }
+    return exhausted;
+  }
+
   get finalized(): boolean {
     return this.graphStatus !== "running";
   }
@@ -437,6 +477,7 @@ export class GraphState {
         ? { applyReason: node.applyReason }
         : {}),
       ...(node.blockedBy !== undefined ? { blockedBy: node.blockedBy } : {}),
+      ...(node.reason !== undefined ? { reason: node.reason } : {}),
     });
   }
 

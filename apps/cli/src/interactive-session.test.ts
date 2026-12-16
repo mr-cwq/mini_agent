@@ -59,7 +59,11 @@ function makeConfig(overrides: Partial<MiniAgentConfig> = {}): MiniAgentConfig {
     permissions: "plan",
     compaction: { threshold: 0.8, keepMessages: 2 },
     subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
-    delegation: { nonGitImplementers: "reject" },
+    delegation: {
+      nonGitImplementers: "reject",
+      graphMaxTokens: 500_000,
+      graphTimeoutMs: 1_800_000,
+    },
     ...overrides,
   };
 }

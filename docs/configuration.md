@@ -56,7 +56,9 @@ validation produces a readable error that names the offending path.
     "timeoutMs": 600000
   },
   "delegation": {
-    "nonGitImplementers": "reject"
+    "nonGitImplementers": "reject",
+    "graphMaxTokens": 500000,
+    "graphTimeoutMs": 1800000
   }
 }
 ```
@@ -95,15 +97,17 @@ A reviewer is a subagent **type**, not a model role.
 
 ### Other keys
 
-| Key                             | Default  | Meaning                                                  |
-| ------------------------------- | -------- | -------------------------------------------------------- |
-| `maxSteps`                      | `50`     | Maximum model steps in one Run.                          |
-| `permissions`                   | `plan`   | `plan`, `ask`, or `auto`.                                |
-| `compaction.threshold`          | `0.8`    | Fraction of the context window that triggers compaction. |
-| `compaction.keepMessages`       | `6`      | Recent messages kept after compaction.                   |
-| `subagents.maxTokens`           | `100000` | Token budget for one subagent.                           |
-| `subagents.timeoutMs`           | `600000` | Time budget for one subagent, in milliseconds.           |
-| `delegation.nonGitImplementers` | `reject` | `reject` or `serial-unisolated` in a non-git workspace.  |
+| Key                             | Default   | Meaning                                                  |
+| ------------------------------- | --------- | -------------------------------------------------------- |
+| `maxSteps`                      | `50`      | Maximum model steps in one Run.                          |
+| `permissions`                   | `plan`    | `plan`, `ask`, or `auto`.                                |
+| `compaction.threshold`          | `0.8`     | Fraction of the context window that triggers compaction. |
+| `compaction.keepMessages`       | `6`       | Recent messages kept after compaction.                   |
+| `subagents.maxTokens`           | `100000`  | Token budget for one subagent.                           |
+| `subagents.timeoutMs`           | `600000`  | Time budget for one subagent, in milliseconds.           |
+| `delegation.nonGitImplementers` | `reject`  | `reject` or `serial-unisolated` in a non-git workspace.  |
+| `delegation.graphMaxTokens`     | `500000`  | Token allowance for all nodes in one graph.              |
+| `delegation.graphTimeoutMs`     | `1800000` | Admission window for one graph, in milliseconds.         |
 
 ## Environment variables
 
@@ -114,6 +118,8 @@ A reviewer is a subagent **type**, not a model role.
 | `MINI_AGENT_SUBAGENT_MAX_TOKENS`             | Overrides `subagents.maxTokens`.                        |
 | `MINI_AGENT_SUBAGENT_TIMEOUT_MS`             | Overrides `subagents.timeoutMs`.                        |
 | `MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS` | Overrides `delegation.nonGitImplementers`.              |
+| `MINI_AGENT_DELEGATION_GRAPH_MAX_TOKENS`     | Overrides `delegation.graphMaxTokens`.                  |
+| `MINI_AGENT_DELEGATION_GRAPH_TIMEOUT_MS`     | Overrides `delegation.graphTimeoutMs`.                  |
 | `MINI_AGENT_BASE_URL`                        | Sets `models.main.baseURL`.                             |
 | `MINI_AGENT_MODEL`                           | Sets `models.main.model`.                               |
 | `MINI_AGENT_API_KEY_ENV`                     | Sets `models.main.apiKeyEnv`.                           |
@@ -134,6 +140,12 @@ isolation warning to the Graph result. A git workspace always rejects
 implementers until worktree isolation ships, including when the workspace is a
 repository subdirectory or the repository probe fails. The policy is
 config-only: plans, prompts, and model input cannot enable it.
+
+Each graph also has a token budget and an admission window
+(`delegation.graphMaxTokens` / `delegation.graphTimeoutMs`). A node's allowance
+still comes from `subagents.maxTokens` and `subagents.timeoutMs`; the graph
+limits decide how many nodes may be admitted. A node the graph cannot fund never
+starts and reports `budget_exceeded` with `graph_budget_exceeded`.
 
 ## CLI overrides
 

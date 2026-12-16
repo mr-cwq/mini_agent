@@ -3,6 +3,8 @@ import {
   ApprovalRuleStore,
   CheckpointManager,
   createPermissionPolicy,
+  DEFAULT_GRAPH_MAX_TOKENS,
+  DEFAULT_GRAPH_TIMEOUT_MS,
   type LLMProvider,
   type MiniAgentConfig,
   type ModelProfile,
@@ -67,7 +69,11 @@ export async function createEvalRuntime(
     permissions: mode,
     compaction: { threshold: 0.8, keepMessages: 6 },
     subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
-    delegation: { nonGitImplementers: "reject" },
+    delegation: {
+      nonGitImplementers: "reject",
+      graphMaxTokens: DEFAULT_GRAPH_MAX_TOKENS,
+      graphTimeoutMs: DEFAULT_GRAPH_TIMEOUT_MS,
+    },
   };
 
   const runtime: Runtime = {

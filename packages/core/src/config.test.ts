@@ -190,6 +190,8 @@ describe("loadConfig", () => {
     });
     expect(defaults.config.delegation).toEqual({
       nonGitImplementers: "reject",
+      graphMaxTokens: 500_000,
+      graphTimeoutMs: 1_800_000,
     });
 
     await writeFile(
@@ -206,6 +208,8 @@ describe("loadConfig", () => {
     });
     expect(fromFile.config.delegation).toEqual({
       nonGitImplementers: "reject",
+      graphMaxTokens: 500_000,
+      graphTimeoutMs: 1_800_000,
     });
 
     const fromEnvironment = await loadConfig({
@@ -218,7 +222,90 @@ describe("loadConfig", () => {
     });
     expect(fromEnvironment.config.delegation).toEqual({
       nonGitImplementers: "serial-unisolated",
+      graphMaxTokens: 500_000,
+      graphTimeoutMs: 1_800_000,
     });
+  });
+
+  it("defaults and layers graph budgets", async () => {
+    const missing = path.join(root, "missing.json");
+    const defaults = await loadConfig({
+      cwd: root,
+      env: {},
+      globalConfigPath: missing,
+      projectConfigPath: missing,
+    });
+    expect(defaults.config.delegation).toMatchObject({
+      graphMaxTokens: 500_000,
+      graphTimeoutMs: 1_800_000,
+    });
+
+    const globalPath = path.join(root, "global.json");
+    const projectPath = path.join(root, "project.json");
+    await writeFile(
+      globalPath,
+      JSON.stringify({ delegation: { graphMaxTokens: 200_000 } }),
+    );
+    await writeFile(
+      projectPath,
+      JSON.stringify({ delegation: { graphTimeoutMs: 900_000 } }),
+    );
+
+    const layered = await loadConfig({
+      cwd: root,
+      env: {
+        MINI_AGENT_DELEGATION_GRAPH_MAX_TOKENS: "150000",
+        MINI_AGENT_DELEGATION_GRAPH_TIMEOUT_MS: "600000",
+      },
+      globalConfigPath: globalPath,
+      projectConfigPath: projectPath,
+    });
+    expect(layered.config.delegation).toMatchObject({
+      graphMaxTokens: 150_000,
+      graphTimeoutMs: 600_000,
+    });
+
+    const fromFile = await loadConfig({
+      cwd: root,
+      env: {},
+      globalConfigPath: globalPath,
+      projectConfigPath: projectPath,
+    });
+    expect(fromFile.config.delegation).toMatchObject({
+      graphMaxTokens: 200_000,
+      graphTimeoutMs: 900_000,
+    });
+  });
+
+  it("rejects invalid graph budgets", async () => {
+    const missing = path.join(root, "missing.json");
+
+    for (const value of [0, -1, 1.5, "not-a-number"]) {
+      const projectPath = path.join(root, `project-${String(value)}.json`);
+      await writeFile(
+        projectPath,
+        JSON.stringify({ delegation: { graphMaxTokens: value } }),
+      );
+      await expect(
+        loadConfig({
+          cwd: root,
+          env: {},
+          globalConfigPath: missing,
+          projectConfigPath: projectPath,
+        }),
+      ).rejects.toThrow(ConfigError);
+    }
+
+    for (const value of ["0", "-1", "1.5", "abc", "Infinity"]) {
+      await expect(
+        loadConfig({
+          cwd: root,
+          env: { MINI_AGENT_DELEGATION_GRAPH_TIMEOUT_MS: value },
+          globalConfigPath: missing,
+          projectConfigPath: missing,
+        }),
+      ).rejects.toThrow(ConfigError);
+    }
   });
 
   it("rejects an unknown non-git implementer policy", async () => {
@@ -340,7 +427,11 @@ describe("resolveCompactionProfile", () => {
       permissions: "plan" as const,
       compaction: { threshold: 0.8, keepMessages: 6 },
       subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
-      delegation: { nonGitImplementers: "reject" as const },
+      delegation: {
+        nonGitImplementers: "reject" as const,
+        graphMaxTokens: 500_000,
+        graphTimeoutMs: 1_800_000,
+      },
     };
   }
 
@@ -392,7 +483,11 @@ describe("resolveSubagentProfile", () => {
       permissions: "plan" as const,
       compaction: { threshold: 0.8, keepMessages: 6 },
       subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
-      delegation: { nonGitImplementers: "reject" as const },
+      delegation: {
+        nonGitImplementers: "reject" as const,
+        graphMaxTokens: 500_000,
+        graphTimeoutMs: 1_800_000,
+      },
     };
   }
 

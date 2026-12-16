@@ -2,9 +2,19 @@ export type DelegationKind = "read-only" | "exclusive";
 
 export const MAX_CONCURRENT_READ_ONLY_DELEGATIONS = 3;
 
+/**
+ * Capacity held for one delegation. A lease is granted only when the scheduler
+ * admits the delegation's kind, and `release` returns that capacity exactly
+ * once no matter how many times it is called.
+ */
+export interface DelegationLease {
+  readonly kind: DelegationKind;
+  release(): void;
+}
+
 interface QueueEntry {
   kind: DelegationKind;
-  start(): void;
+  start(lease: DelegationLease): void;
   cleanup?: () => void;
 }
 
@@ -14,6 +24,11 @@ interface QueueEntry {
  * active read-only work and block new read-only work until they finish. The
  * queue is FIFO, so an exclusive delegation cannot be starved by later
  * read-only delegations.
+ *
+ * Callers that need to hold capacity across a longer-lived operation (for
+ * example a graph node that keeps its lease while its child Run executes) use
+ * `acquire` and release the returned lease; `run` is the acquire/release
+ * convenience wrapper.
  */
 export class DelegationScheduler {
   private activeReadOnly = 0;
@@ -25,20 +40,23 @@ export class DelegationScheduler {
     work: () => Promise<T>,
     signal?: AbortSignal,
   ): Promise<T> {
-    await this.acquire(kind, signal);
+    const lease = await this.acquire(kind, signal);
     try {
       return await work();
     } finally {
-      this.release(kind);
+      lease.release();
     }
   }
 
-  private acquire(kind: DelegationKind, signal?: AbortSignal): Promise<void> {
+  acquire(
+    kind: DelegationKind,
+    signal?: AbortSignal,
+  ): Promise<DelegationLease> {
     if (signal?.aborted) {
       return Promise.reject(abortReason(signal));
     }
 
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<DelegationLease>((resolve, reject) => {
       const entry: QueueEntry = {
         kind,
         start: resolve,
@@ -48,6 +66,8 @@ export class DelegationScheduler {
         const index = this.queue.indexOf(entry);
         if (index >= 0) {
           this.queue.splice(index, 1);
+          // An aborted head may have been the only thing blocking later work.
+          this.drain();
         }
         reject(abortReason(signal));
       };
@@ -80,7 +100,7 @@ export class DelegationScheduler {
         this.queue.shift();
         this.exclusiveActive = true;
         next.cleanup?.();
-        next.start();
+        next.start(this.createLease("exclusive"));
         return;
       }
 
@@ -90,17 +110,27 @@ export class DelegationScheduler {
       this.queue.shift();
       this.activeReadOnly += 1;
       next.cleanup?.();
-      next.start();
+      next.start(this.createLease("read-only"));
     }
   }
 
-  private release(kind: DelegationKind): void {
-    if (kind === "exclusive") {
-      this.exclusiveActive = false;
-    } else {
-      this.activeReadOnly -= 1;
-    }
-    this.drain();
+  private createLease(kind: DelegationKind): DelegationLease {
+    let released = false;
+    return {
+      kind,
+      release: () => {
+        if (released) {
+          return;
+        }
+        released = true;
+        if (kind === "exclusive") {
+          this.exclusiveActive = false;
+        } else {
+          this.activeReadOnly -= 1;
+        }
+        this.drain();
+      },
+    };
   }
 }
 

@@ -227,21 +227,22 @@ with `--live`, are manual, and are not a CI gate. See
 
 ## ADR index
 
-| ADR                                                      | Decision                                      |
-| -------------------------------------------------------- | --------------------------------------------- |
-| [0001](adr/0001-from-scratch-agent-loop.md)              | Build the agent loop from scratch             |
-| [0002](adr/0002-openai-chat-completions-wire-format.md)  | OpenAI Chat Completions is the v1 wire format |
-| [0003](adr/0003-monorepo-layout.md)                      | Four-package monorepo                         |
-| [0004](adr/0004-subagent-execution-model.md)             | Orchestrator plus typed subagents             |
-| [0005](adr/0005-permissions-and-checkpoints.md)          | Permission modes and checkpoints              |
-| [0006](adr/0006-run-level-file-snapshots.md)             | One run-level file snapshot                   |
-| [0007](adr/0007-approval-rules.md)                       | Approval scopes and matching rules            |
-| [0008](adr/0008-secret-containment.md)                   | Filtered environment and output redaction     |
-| [0009](adr/0009-approval-and-todo-events.md)             | Approval and todo events                      |
-| [0010](adr/0010-checkpoints-and-run-locks.md)            | Checkpoints and run locks                     |
-| [0011](adr/0011-subagent-task-contract.md)               | The task tool and result contract             |
-| [0012](adr/0012-session-continuity-compaction-resume.md) | Session continuity, compaction, resume        |
-| [0013](adr/0013-m4-architecture-deepening.md)            | Prepared tools and M4 module boundaries       |
-| [0014](adr/0014-m5-distribution-eval-and-release.md)     | Distribution, eval gating, 0.1 release        |
-| [0015](adr/0015-delegation-engine.md)                    | Delegation Engine for v0.2.0                  |
-| [0016](adr/0016-delegation-protocol-bounds.md)           | Bounded delegation rejections, v1 field names |
+| ADR                                                        | Decision                                      |
+| ---------------------------------------------------------- | --------------------------------------------- |
+| [0001](adr/0001-from-scratch-agent-loop.md)                | Build the agent loop from scratch             |
+| [0002](adr/0002-openai-chat-completions-wire-format.md)    | OpenAI Chat Completions is the v1 wire format |
+| [0003](adr/0003-monorepo-layout.md)                        | Four-package monorepo                         |
+| [0004](adr/0004-subagent-execution-model.md)               | Orchestrator plus typed subagents             |
+| [0005](adr/0005-permissions-and-checkpoints.md)            | Permission modes and checkpoints              |
+| [0006](adr/0006-run-level-file-snapshots.md)               | One run-level file snapshot                   |
+| [0007](adr/0007-approval-rules.md)                         | Approval scopes and matching rules            |
+| [0008](adr/0008-secret-containment.md)                     | Filtered environment and output redaction     |
+| [0009](adr/0009-approval-and-todo-events.md)               | Approval and todo events                      |
+| [0010](adr/0010-checkpoints-and-run-locks.md)              | Checkpoints and run locks                     |
+| [0011](adr/0011-subagent-task-contract.md)                 | The task tool and result contract             |
+| [0012](adr/0012-session-continuity-compaction-resume.md)   | Session continuity, compaction, resume        |
+| [0013](adr/0013-m4-architecture-deepening.md)              | Prepared tools and M4 module boundaries       |
+| [0014](adr/0014-m5-distribution-eval-and-release.md)       | Distribution, eval gating, 0.1 release        |
+| [0015](adr/0015-delegation-engine.md)                      | Delegation Engine for v0.2.0                  |
+| [0016](adr/0016-delegation-protocol-bounds.md)             | Bounded delegation rejections, v1 field names |
+| [0017](adr/0017-concurrent-admission-and-graph-budgets.md) | Concurrent admission and graph budgets        |

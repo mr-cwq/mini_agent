@@ -6,6 +6,10 @@ import {
   DEFAULT_COMPACTION_THRESHOLD,
   DEFAULT_KEEP_MESSAGES,
 } from "./compaction.js";
+import {
+  DEFAULT_GRAPH_MAX_TOKENS,
+  DEFAULT_GRAPH_TIMEOUT_MS,
+} from "./delegation/budget.js";
 import { ConfigError } from "./errors.js";
 import type { PermissionMode } from "./permissions.js";
 import {
@@ -73,8 +77,22 @@ export const delegationConfigSchema = z
     nonGitImplementers: z
       .enum(NON_GIT_IMPLEMENTER_POLICIES)
       .default(DEFAULT_NON_GIT_IMPLEMENTERS),
+    graphMaxTokens: z
+      .number()
+      .int()
+      .positive()
+      .default(DEFAULT_GRAPH_MAX_TOKENS),
+    graphTimeoutMs: z
+      .number()
+      .int()
+      .positive()
+      .default(DEFAULT_GRAPH_TIMEOUT_MS),
   })
-  .default({ nonGitImplementers: DEFAULT_NON_GIT_IMPLEMENTERS });
+  .default({
+    nonGitImplementers: DEFAULT_NON_GIT_IMPLEMENTERS,
+    graphMaxTokens: DEFAULT_GRAPH_MAX_TOKENS,
+    graphTimeoutMs: DEFAULT_GRAPH_TIMEOUT_MS,
+  });
 
 export type DelegationConfig = z.infer<typeof delegationConfigSchema>;
 
@@ -212,6 +230,20 @@ function applyEnvironment(
     merged.delegation = {
       ...asRecord(merged.delegation),
       nonGitImplementers: env.MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS,
+    };
+  }
+
+  if (env.MINI_AGENT_DELEGATION_GRAPH_MAX_TOKENS) {
+    merged.delegation = {
+      ...asRecord(merged.delegation),
+      graphMaxTokens: Number(env.MINI_AGENT_DELEGATION_GRAPH_MAX_TOKENS),
+    };
+  }
+
+  if (env.MINI_AGENT_DELEGATION_GRAPH_TIMEOUT_MS) {
+    merged.delegation = {
+      ...asRecord(merged.delegation),
+      graphTimeoutMs: Number(env.MINI_AGENT_DELEGATION_GRAPH_TIMEOUT_MS),
     };
   }
 

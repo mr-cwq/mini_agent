@@ -523,6 +523,71 @@ describe("task_plan tool", () => {
     },
   );
 
+  it("passes configured subagent and graph budgets to the engine", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_plan",
+            name: "task_plan",
+            arguments: planArguments([SCAN]),
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([]);
+    const test = harness(parent, subagent);
+
+    const result = await runAgent(
+      "delegate",
+      options(test, {
+        subagentBudget: { maxTokens: 100, timeoutMs: 600_000 },
+        delegationPolicy: {
+          nonGitImplementers: "reject",
+          graphMaxTokens: 50,
+          graphTimeoutMs: 1_800_000,
+        },
+      }),
+    );
+    const graph = JSON.parse(
+      toolResultFor(result.messages, "call_plan")?.content ?? "{}",
+    ) as {
+      status: string;
+      nodes: Array<{
+        status: string;
+        usage: { totalTokens: number };
+        timings: { startedAt: string | null };
+        error: { code: string; details: { dimension: string } } | null;
+      }>;
+    };
+
+    expect(graph.status).toBe("failed");
+    expect(graph.nodes[0]).toMatchObject({
+      status: "budget_exceeded",
+      usage: { totalTokens: 0 },
+      timings: { startedAt: null },
+      error: {
+        code: "graph_budget_exceeded",
+        details: { dimension: "tokens" },
+      },
+    });
+    expect(subagent.requests).toHaveLength(0);
+    expect(test.records[0]).toMatchObject({
+      type: "plan_started",
+      budgets: { tokens: 50, timeMs: 1_800_000 },
+    });
+    expect(
+      test.records.find(
+        (record) => record.type === "node_finished" && record.nodeId === "scan",
+      ),
+    ).toMatchObject({
+      status: "budget_exceeded",
+      reason: "graph_tokens",
+      startedAt: null,
+    });
+  });
+
   it("runs implementers serially with the configured non-git opt-in", async () => {
     const parent = new FakeProvider([
       {
@@ -545,7 +610,11 @@ describe("task_plan tool", () => {
     const result = await runAgent(
       "delegate",
       options(test, {
-        delegationPolicy: { nonGitImplementers: "serial-unisolated" },
+        delegationPolicy: {
+          nonGitImplementers: "serial-unisolated",
+          graphMaxTokens: 500_000,
+          graphTimeoutMs: 1_800_000,
+        },
       }),
     );
     const graph = JSON.parse(
