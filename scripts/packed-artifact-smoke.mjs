@@ -295,7 +295,12 @@ async function main() {
       .filter((line) => line.trim() !== "")
       .map((line) => JSON.parse(line));
     const types = records.map((record) => record.type);
-    for (const expected of ["session_start", "run_start", "run_end"]) {
+    for (const expected of [
+      "session_start",
+      "run_start",
+      "message",
+      "run_end",
+    ]) {
       if (!types.includes(expected)) {
         fail(`The session record is missing ${expected}.`);
       }
