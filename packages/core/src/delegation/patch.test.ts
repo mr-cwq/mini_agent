@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { captureBaseline } from "./baseline.js";
 import {
+  addTrackedSymlink,
   buildGitTree,
   createGitRepo,
   git,
@@ -252,16 +253,9 @@ describe.skipIf(!gitAvailable)("generateTreePatch", () => {
       { path: "target.txt", content: "target\n" },
       { path: "other.txt", content: "other\n" },
     ]);
-    const trackedLinkOid = git(root, ["hash-object", "-w", "--stdin"], {
-      input: "target.txt",
+    await addTrackedSymlink(root, "link", "target.txt", {
+      commitMessage: "tracked symlink",
     });
-    git(root, [
-      "update-index",
-      "--add",
-      "--cacheinfo",
-      `120000,${trackedLinkOid},link`,
-    ]);
-    git(root, ["commit", "-qm", "tracked symlink"]);
     const base = headTree(root);
     const scriptOid = git(root, ["rev-parse", `HEAD:script.sh`]);
     const linkOid = git(root, ["hash-object", "-w", "--stdin"], {
@@ -442,7 +436,6 @@ describe.skipIf(!gitAvailable)("worktree and rollback patches", () => {
         content: "export const app = 2;\n",
       },
       { path: "src/new.ts", content: "export const added = true;\n" },
-      { path: ".env", content: "SECRET=fixture\n" },
     ]);
 
     const change = await generateWorktreeChangePatch({ worktree });
@@ -455,10 +448,6 @@ describe.skipIf(!gitAvailable)("worktree and rollback patches", () => {
       "src/app.ts",
       "src/new.ts",
     ]);
-    expect(change.summary.files.some((file) => file.path === ".env")).toBe(
-      false,
-    );
-    expect(change.patch).not.toContain("SECRET=fixture");
     expect(
       git(root, ["status", "--porcelain"])
         .split("\n")
@@ -486,6 +475,69 @@ describe.skipIf(!gitAvailable)("worktree and rollback patches", () => {
       empty: true,
       resultTree: baseline.tree,
     });
+  });
+
+  it("rejects worktree excluded paths and oversized tracked changes instead of omitting them", async () => {
+    root = await createGitRepo("mini-agent-patch-worktree-excluded-", [
+      { path: "src/app.ts", content: "export const app = 1;\n" },
+    ]);
+    const baseline = await captureBaseline({ workspaceRoot: root });
+
+    const secretWorktree = await createWorktree({
+      workspaceRoot: root,
+      planId: PLAN_ID,
+      nodeId: "secret",
+      attempt: 1,
+      baseline: { tree: baseline.tree, fingerprint: baseline.fingerprint },
+    });
+    await writeFiles(secretWorktree.path, [
+      { path: ".env", content: "SECRET=fixture\n" },
+    ]);
+    const secretError = await generateWorktreeChangePatch({
+      worktree: secretWorktree,
+    }).catch((caught: unknown) => caught);
+    expect(secretError).toBeInstanceOf(PatchError);
+    expect(secretError).toMatchObject({
+      reason: "unsupported_excluded_path",
+      details: {
+        paths: [".env"],
+        excludedReasons: [{ path: ".env", reason: "secret-like" }],
+      },
+    });
+    expect((secretError as Error).message).not.toContain("SECRET=fixture");
+
+    if (process.platform !== "win32") {
+      const linkWorktree = await createWorktree({
+        workspaceRoot: root,
+        planId: PLAN_ID,
+        nodeId: "link",
+        attempt: 1,
+        baseline: { tree: baseline.tree, fingerprint: baseline.fingerprint },
+      });
+      await symlink("src/app.ts", path.join(linkWorktree.path, "link.ts"));
+      await expectPatchError(
+        generateWorktreeChangePatch({ worktree: linkWorktree }),
+        { reason: "unsupported_excluded_path" },
+      );
+    }
+
+    const oversizedWorktree = await createWorktree({
+      workspaceRoot: root,
+      planId: PLAN_ID,
+      nodeId: "oversized",
+      attempt: 1,
+      baseline: { tree: baseline.tree, fingerprint: baseline.fingerprint },
+    });
+    await writeFiles(oversizedWorktree.path, [
+      { path: "src/app.ts", content: "export const app = 2;\n" },
+    ]);
+    await expectPatchError(
+      generateWorktreeChangePatch({
+        worktree: oversizedWorktree,
+        maxFileBytes: 4,
+      }),
+      { reason: "patch_too_large", cause: "oversized_tracked_change" },
+    );
   });
 
   it("generates validated forward and reverse rollback patches", async () => {
@@ -535,6 +587,49 @@ describe.skipIf(!gitAvailable)("worktree and rollback patches", () => {
       { reason: "unsupported_symlink", cause: "symlink_unsupported" },
     );
   });
+
+  it.skipIf(process.platform === "win32")(
+    "generates Linux rollback patches with mode and symlink changes",
+    async () => {
+      root = await createGitRepo("mini-agent-patch-rollback-linux-", [
+        { path: "script.sh", content: "#!/bin/sh\necho hi\n" },
+        { path: "target.txt", content: "target\n" },
+        { path: "other.txt", content: "other\n" },
+      ]);
+      await addTrackedSymlink(root, "link", "target.txt", {
+        commitMessage: "tracked symlink",
+      });
+      const preTree = headTree(root);
+      const scriptOid = git(root, ["rev-parse", "HEAD:script.sh"]);
+      const linkOid = git(root, ["hash-object", "-w", "--stdin"], {
+        input: "other.txt",
+      });
+      const postTree = await buildGitTree(root, preTree, [
+        { type: "set", path: "script.sh", mode: "100755", oid: scriptOid },
+        { type: "set", path: "link", mode: "120000", oid: linkOid },
+      ]);
+
+      const patches = await generateRollbackPatches({
+        workspaceRoot: root,
+        preTree,
+        postTree,
+        platform: "linux",
+      });
+
+      expect(patches.forward.summary.modeChanges).toEqual([
+        { path: "script.sh", from: "100644", to: "100755" },
+      ]);
+      expect(patches.forward.summary.symlinks).toEqual([
+        { path: "link", change: "modify", target: "other.txt" },
+      ]);
+      expect(patches.reverse.summary.modeChanges).toEqual([
+        { path: "script.sh", from: "100755", to: "100644" },
+      ]);
+      expect(patches.reverse.summary.symlinks).toEqual([
+        { path: "link", change: "modify", target: "target.txt" },
+      ]);
+    },
+  );
 
   it("does not create or modify repository files while generating a patch", async () => {
     root = await createGitRepo("mini-agent-patch-readonly-", [

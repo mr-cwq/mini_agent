@@ -12,7 +12,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   type ApplyExecutionOutcome,
   type ApplyIdentity,
-  applyErrorCodeFor,
   checkApplyDrift,
   recordApplyConflict,
   stageThenLandApply,
@@ -24,6 +23,7 @@ import {
 } from "./apply-paths.js";
 import { captureBaseline, type WorkspaceBaseline } from "./baseline.js";
 import {
+  addTrackedSymlink,
   buildGitTree,
   createGitRepo,
   git,
@@ -87,6 +87,7 @@ async function preparePatch(
 async function expectConflict(
   outcome: ApplyExecutionOutcome,
   reason: string,
+  errorCode: string,
 ): Promise<Extract<ApplyExecutionOutcome, { status: "conflict" }>> {
   expect(outcome.status, JSON.stringify(outcome)).toBe("conflict");
   if (outcome.status !== "conflict") {
@@ -94,7 +95,7 @@ async function expectConflict(
   }
   expect(outcome).toMatchObject({
     reason,
-    errorCode: applyErrorCodeFor(outcome.reason),
+    errorCode,
   });
   return outcome;
 }
@@ -290,7 +291,11 @@ describe.skipIf(!gitAvailable)("stageThenLandApply", () => {
       patch,
     });
 
-    const conflict = await expectConflict(outcome, "baseline_drift");
+    const conflict = await expectConflict(
+      outcome,
+      "baseline_drift",
+      "baseline_drift",
+    );
     expect(conflict.errorCode).toBe("baseline_drift");
     expect(conflict.details).toMatchObject({
       expectedTree: baseline.tree,
@@ -354,7 +359,11 @@ describe.skipIf(!gitAvailable)("stageThenLandApply", () => {
       patch,
     });
 
-    const conflict = await expectConflict(outcome, "merge_conflict");
+    const conflict = await expectConflict(
+      outcome,
+      "merge_conflict",
+      "apply_conflict",
+    );
     expect(conflict.errorCode).toBe("apply_conflict");
     expect(conflict.conflictRef).toBe(applyArtifactPaths(id).conflict);
     expect(await readFile(path.join(root, "conflict.txt"), "utf8")).toBe(
@@ -400,7 +409,11 @@ describe.skipIf(!gitAvailable)("stageThenLandApply", () => {
       patch: corrupt,
     });
 
-    const conflict = await expectConflict(outcome, "patch_rejected");
+    const conflict = await expectConflict(
+      outcome,
+      "patch_rejected",
+      "apply_conflict",
+    );
     expect(conflict.errorCode).toBe("apply_conflict");
     expect(await readFile(path.join(root, "a.txt"), "utf8")).toMatch(
       /^a\r?\n$/,
@@ -444,7 +457,11 @@ describe.skipIf(!gitAvailable)("stageThenLandApply", () => {
       patch,
     });
 
-    const conflict = await expectConflict(outcome, "materialize_failed");
+    const conflict = await expectConflict(
+      outcome,
+      "materialize_failed",
+      "apply_conflict",
+    );
     expect(conflict.errorCode).toBe("apply_conflict");
     expect(conflict.details?.cause).toBe("materialize_failed");
     expect(await readFile(path.join(root, "a.txt"), "utf8")).toMatch(
@@ -496,7 +513,11 @@ describe.skipIf(!gitAvailable)("stageThenLandApply", () => {
       },
     });
 
-    const conflict = await expectConflict(outcome, "apply_race");
+    const conflict = await expectConflict(
+      outcome,
+      "apply_race",
+      "apply_conflict",
+    );
     expect(conflict.details?.cause).toBe("post_fingerprint_mismatch");
     expect(normalize(await readFile(path.join(root, "a.txt"), "utf8"))).toBe(
       "a2\n",
@@ -620,6 +641,9 @@ describe.skipIf(!gitAvailable)("stageThenLandApply", () => {
     });
 
     expect(reverse.status).toBe("applied");
+    if (reverse.status !== "applied") {
+      return;
+    }
     expect(await readFile(path.join(root, "a.txt"), "utf8")).toMatch(
       /^a\r?\n$/,
     );
@@ -629,6 +653,26 @@ describe.skipIf(!gitAvailable)("stageThenLandApply", () => {
     expect(await pathExists(path.join(root, "new.txt"))).toBe(false);
     expect(await readFile(path.join(root, ".git", "index"))).toEqual(
       indexBefore,
+    );
+
+    const restored = await stageThenLandApply({
+      workspaceRoot: root,
+      identity: {
+        ...identity(3, { nodeId: "restore" }),
+        applySequence: 3,
+      },
+      baseline: {
+        tree: reverse.postTree,
+        fingerprint: reverse.postFingerprint,
+      },
+      patch: patches.forward,
+    });
+    expect(restored.status).toBe("applied");
+    expect(await readFile(path.join(root, "a.txt"), "utf8")).toMatch(
+      /^a2\r?\n$/,
+    );
+    expect(await readFile(path.join(root, "new.txt"), "utf8")).toMatch(
+      /^new\r?\n$/,
     );
   });
 
@@ -662,7 +706,7 @@ describe.skipIf(!gitAvailable)("stageThenLandApply", () => {
       baseline: baselineFacts(baseline),
       patch: patches.reverse,
     });
-    await expectConflict(conflictOutcome, "merge_conflict");
+    await expectConflict(conflictOutcome, "merge_conflict", "apply_conflict");
 
     root = await createGitRepo("mini-agent-apply-reverse-race-", [
       { path: "a.txt", content: "post\n" },
@@ -697,7 +741,7 @@ describe.skipIf(!gitAvailable)("stageThenLandApply", () => {
         return captureBaseline(options);
       },
     });
-    await expectConflict(raceOutcome, "apply_race");
+    await expectConflict(raceOutcome, "apply_race", "apply_conflict");
   });
 
   it.skipIf(process.platform === "win32")(
@@ -708,16 +752,9 @@ describe.skipIf(!gitAvailable)("stageThenLandApply", () => {
         { path: "target.txt", content: "target\n" },
         { path: "other.txt", content: "other\n" },
       ]);
-      const trackedLinkOid = git(root, ["hash-object", "-w", "--stdin"], {
-        input: "target.txt",
+      await addTrackedSymlink(root, "link", "target.txt", {
+        commitMessage: "tracked symlink",
       });
-      git(root, [
-        "update-index",
-        "--add",
-        "--cacheinfo",
-        `120000,${trackedLinkOid},link`,
-      ]);
-      git(root, ["commit", "-qm", "tracked symlink"]);
       git(root, ["checkout", "HEAD", "--", "link"]);
       const baseline = await captureBaseline({
         workspaceRoot: root,
@@ -758,6 +795,72 @@ describe.skipIf(!gitAvailable)("stageThenLandApply", () => {
       expect(await readFile(path.join(root, ".git", "index"))).toEqual(
         indexBefore,
       );
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "applies and reverses Linux rollback patches with mode and symlink changes",
+    async () => {
+      root = await createGitRepo("mini-agent-apply-rollback-linux-", [
+        { path: "script.sh", content: "#!/bin/sh\necho hi\n" },
+        { path: "target.txt", content: "target\n" },
+        { path: "other.txt", content: "other\n" },
+      ]);
+      await addTrackedSymlink(root, "link", "target.txt", {
+        commitMessage: "tracked symlink",
+      });
+      git(root, ["checkout", "HEAD", "--", "link"]);
+      const baseline = await captureBaseline({
+        workspaceRoot: root,
+        platform: "linux",
+      });
+      const scriptOid = git(root, ["rev-parse", "HEAD:script.sh"]);
+      const linkOid = git(root, ["hash-object", "-w", "--stdin"], {
+        input: "other.txt",
+      });
+      const postTree = await buildGitTree(root, baseline.tree, [
+        { type: "set", path: "script.sh", mode: "100755", oid: scriptOid },
+        { type: "set", path: "link", mode: "120000", oid: linkOid },
+      ]);
+      const patches = await generateRollbackPatches({
+        workspaceRoot: root,
+        preTree: baseline.tree,
+        postTree,
+        platform: "linux",
+      });
+
+      const forward = await stageThenLandApply({
+        workspaceRoot: root,
+        identity: { ...identity(1), applySequence: 1 },
+        baseline: baselineFacts(baseline),
+        patch: patches.forward,
+        platform: "linux",
+      });
+      expect(forward.status).toBe("applied");
+      if (forward.status !== "applied") {
+        return;
+      }
+      expect((await lstat(path.join(root, "script.sh"))).mode & 0o111).not.toBe(
+        0,
+      );
+      expect(await readlink(path.join(root, "link"))).toBe("other.txt");
+
+      const reverse = await stageThenLandApply({
+        workspaceRoot: root,
+        identity: {
+          ...identity(2, { nodeId: "rollback" }),
+          applySequence: 2,
+        },
+        baseline: {
+          tree: forward.postTree,
+          fingerprint: forward.postFingerprint,
+        },
+        patch: patches.reverse,
+        platform: "linux",
+      });
+      expect(reverse.status).toBe("applied");
+      expect((await lstat(path.join(root, "script.sh"))).mode & 0o111).toBe(0);
+      expect(await readlink(path.join(root, "link"))).toBe("target.txt");
     },
   );
 

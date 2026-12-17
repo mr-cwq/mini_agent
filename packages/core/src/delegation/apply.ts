@@ -1,20 +1,28 @@
 import { randomUUID } from "node:crypto";
-import {
-  chmod,
-  mkdir,
-  rename,
-  rm,
-  rmdir,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import path from "node:path";
 import { ensurePrivateDirectory } from "../private-dir.js";
-import { isInsideWorkspace } from "../workspace-path.js";
 import {
-  APPLY_ID_PATTERN,
-  type ApplyArtifactPaths,
-  type ApplyAttemptIdentity,
+  type ApplyConflictReason,
+  type ApplyErrorCode,
+  type ApplyFailureReason,
+  type ApplyIdentity,
+  applyErrorCodeFor,
+  assertApplyIdentity,
+  boundMessage,
+  buildApplyManifest,
+  recordApplyConflict,
+  recordApplyFailure,
+  writeApplyChangePatch,
+  writeApplyLog,
+  writeApplyManifest,
+} from "./apply-artifacts.js";
+import {
+  type MaterializeTreeChangeOptions,
+  type MaterializeTreeChangeResult,
+  materializeTreeChange,
+} from "./apply-materialize.js";
+import {
   applyArtifactPaths,
   applyTreeRefName,
   assertPositiveApplyInteger,
@@ -22,123 +30,25 @@ import {
 import {
   BaselineError,
   captureBaseline,
-  computeBaselineFingerprint,
+  computeBaselineTreeFingerprint,
   retainBaselineRef,
   type WorkspaceBaseline,
 } from "./baseline.js";
-import { fixedExcludedReason, isSafeRepoPath } from "./baseline-policy.js";
 import { GitCommandError, runGit } from "./git.js";
-import {
-  errorMessage,
-  isAbortError,
-  lstatOrUndefined,
-} from "./isolation-fs.js";
-import {
-  isBaselineFingerprint,
-  isGitObjectId,
-  isSafeRelativePosixPath,
-} from "./isolation-paths.js";
-import {
-  type ChangePatch,
-  type PatchFileSummary,
-  type PatchModeChange,
-  type PatchSymlinkChange,
-  readTreeDiffEntries,
-} from "./patch.js";
+import { errorMessage, isAbortError } from "./isolation-fs.js";
+import { isBaselineFingerprint, isGitObjectId } from "./isolation-paths.js";
+import type { ChangePatch } from "./patch.js";
 
-export const APPLY_POLICY = "delegation-apply-v1";
-export const APPLY_MANIFEST_VERSION = 1;
-export const APPLY_CONFLICT_VERSION = 1;
+export * from "./apply-artifacts.js";
+export type {
+  MaterializeTreeChangeBehavior,
+  MaterializeTreeChangeOptions,
+  MaterializeTreeChangeResult,
+} from "./apply-materialize.js";
+export { materializeTreeChange } from "./apply-materialize.js";
+
 const MAX_CONFLICT_PATHS = 100;
 const MAX_LOG_LINE_LENGTH = 2_000;
-
-export type ApplyConflictReason =
-  | "baseline_drift"
-  | "merge_conflict"
-  | "patch_rejected"
-  | "patch_too_large"
-  | "unsupported_path"
-  | "unsupported_file_type"
-  | "unsupported_file_mode"
-  | "unsupported_symlink"
-  | "unsupported_excluded_path"
-  | "unsupported_change"
-  | "safety_checkpoint_incomplete"
-  | "apply_race"
-  | "apply_interrupted"
-  | "materialize_failed";
-
-export type ApplyFailureReason =
-  "io_error" | "git_unavailable" | "apply_exception" | "worktree_missing";
-
-export type ApplyErrorCode =
-  | "apply_conflict"
-  | "baseline_drift"
-  | "apply_failed"
-  | "worktree_missing"
-  | "apply_approval_denied";
-
-export interface ApplyIdentity extends ApplyAttemptIdentity {
-  readonly applyId: string;
-  readonly applySequence?: number;
-}
-
-export interface ApplyManifestError {
-  readonly code: string;
-  readonly message: string;
-  readonly details?: Record<string, unknown>;
-}
-
-export interface ApplyManifest {
-  readonly version: typeof APPLY_MANIFEST_VERSION;
-  readonly policy: typeof APPLY_POLICY;
-  readonly applyId: string;
-  readonly planId: string;
-  readonly nodeId: string;
-  readonly attempt: number;
-  readonly applyAttempt: number;
-  readonly applySequence?: number;
-  readonly status: "prepared" | "applied" | "conflict" | "failed";
-  readonly preTree?: string;
-  readonly preFingerprint?: string;
-  readonly postTree?: string;
-  readonly postFingerprint?: string;
-  readonly patchRef?: string;
-  readonly patchHash?: string;
-  readonly filesChanged?: number;
-  readonly files?: readonly PatchFileSummary[];
-  readonly binaryFiles?: readonly string[];
-  readonly modeChanges?: readonly PatchModeChange[];
-  readonly symlinks?: readonly PatchSymlinkChange[];
-  readonly warnings?: readonly string[];
-  readonly reason?: string;
-  readonly error?: ApplyManifestError;
-  readonly conflictRef?: string | null;
-}
-
-export interface ApplyConflictArtifact {
-  readonly version: typeof APPLY_CONFLICT_VERSION;
-  readonly policy: typeof APPLY_POLICY;
-  readonly applyId: string;
-  readonly planId: string;
-  readonly nodeId: string;
-  readonly attempt: number;
-  readonly applyAttempt: number;
-  readonly applySequence?: number;
-  readonly reason: ApplyConflictReason;
-  readonly errorCode: ApplyErrorCode;
-  readonly message: string;
-  readonly details?: Record<string, unknown>;
-  readonly patchRef?: string;
-  readonly patchHash?: string;
-  readonly preTree?: string;
-  readonly preFingerprint?: string;
-  readonly postTree?: string;
-  readonly postFingerprint?: string;
-  readonly filesChanged?: number;
-  readonly warnings?: readonly string[];
-  readonly conflictPaths?: readonly string[];
-}
 
 export interface ApplyPreparedEvidence {
   readonly preTree: string;
@@ -194,15 +104,23 @@ export interface StageThenLandApplyOptions {
 export interface ApplyExecutionBase {
   readonly applyId: string;
   readonly applySequence: number;
-  readonly patchRef: string;
-  readonly manifestRef: string;
-  readonly logRef: string;
   readonly patchHash: string;
   readonly warnings: readonly string[];
 }
 
+interface ApplyTreeFacts {
+  readonly preTree?: string;
+  readonly preFingerprint?: string;
+  readonly postTree?: string;
+  readonly postFingerprint?: string;
+  readonly filesChanged?: number;
+}
+
 export interface ApplyAppliedOutcome extends ApplyExecutionBase {
   readonly status: "applied";
+  readonly patchRef: string;
+  readonly manifestRef: string;
+  readonly logRef: string;
   readonly preTree: string;
   readonly preFingerprint: string;
   readonly postTree: string;
@@ -216,6 +134,9 @@ export interface ApplyConflictOutcome extends ApplyExecutionBase {
   readonly errorCode: ApplyErrorCode;
   readonly message: string;
   readonly details?: Record<string, unknown>;
+  readonly patchRef: string;
+  readonly manifestRef: string;
+  readonly logRef: string;
   readonly conflictRef: string;
   readonly preTree?: string;
   readonly preFingerprint?: string;
@@ -230,6 +151,9 @@ export interface ApplyFailedOutcome extends ApplyExecutionBase {
   readonly errorCode: ApplyErrorCode;
   readonly message: string;
   readonly details?: Record<string, unknown>;
+  readonly patchRef?: string;
+  readonly manifestRef?: string;
+  readonly logRef?: string;
   readonly preTree?: string;
   readonly preFingerprint?: string;
   readonly postTree?: string;
@@ -240,315 +164,34 @@ export interface ApplyFailedOutcome extends ApplyExecutionBase {
 export type ApplyExecutionOutcome =
   ApplyAppliedOutcome | ApplyConflictOutcome | ApplyFailedOutcome;
 
-export interface MaterializeTreeChangeOptions {
-  readonly workspaceRoot: string;
-  readonly fromTree: string;
-  readonly toTree: string;
-  readonly platform?: NodeJS.Platform;
-  readonly signal?: AbortSignal;
-}
+type CachedMergeResult =
+  | { readonly kind: "merged"; readonly mergedTree: string }
+  | {
+      readonly kind: "conflict";
+      readonly reason: "merge_conflict" | "patch_rejected";
+      readonly message: string;
+      readonly details: Record<string, unknown>;
+      readonly conflictPaths: readonly string[];
+    }
+  | {
+      readonly kind: "failed";
+      readonly reason: ApplyFailureReason;
+      readonly message: string;
+      readonly details?: Record<string, unknown>;
+    };
 
-export interface MaterializeTreeChangeResult {
-  readonly changedPaths: readonly string[];
-}
-
-export interface WriteApplyChangePatchOptions {
-  readonly workspaceRoot: string;
-  readonly identity: ApplyIdentity;
-  readonly patch: ChangePatch;
-}
-
-export interface RecordApplyConflictOptions {
-  readonly workspaceRoot: string;
-  readonly identity: ApplyIdentity;
-  readonly patch?: ChangePatch;
-  readonly patchRef?: string;
-  readonly reason: ApplyConflictReason;
-  readonly errorCode?: ApplyErrorCode;
-  readonly message: string;
-  readonly details?: Record<string, unknown>;
-  readonly preTree?: string;
-  readonly preFingerprint?: string;
-  readonly postTree?: string;
-  readonly postFingerprint?: string;
-  readonly filesChanged?: number;
-  readonly warnings?: readonly string[];
-  readonly conflictPaths?: readonly string[];
-  readonly log?: string;
-}
-
-export interface RecordedApplyConflict {
-  readonly paths: ApplyArtifactPaths;
-  readonly patchRef?: string;
-  readonly manifestRef: string;
-  readonly logRef: string;
-  readonly conflictRef: string;
-  readonly manifest: ApplyManifest;
-  readonly conflict: ApplyConflictArtifact;
-}
-
-export interface RecordApplyFailureOptions {
-  readonly workspaceRoot: string;
-  readonly identity: ApplyIdentity;
-  readonly patch?: ChangePatch;
-  readonly patchRef?: string;
-  readonly reason: ApplyFailureReason;
-  readonly errorCode?: ApplyErrorCode;
-  readonly message: string;
-  readonly details?: Record<string, unknown>;
-  readonly preTree?: string;
-  readonly preFingerprint?: string;
-  readonly postTree?: string;
-  readonly postFingerprint?: string;
-  readonly filesChanged?: number;
-  readonly warnings?: readonly string[];
-  readonly log?: string;
-}
-
-export interface RecordedApplyFailure {
-  readonly paths: ApplyArtifactPaths;
-  readonly patchRef?: string;
-  readonly manifestRef: string;
-  readonly logRef: string;
-  readonly manifest: ApplyManifest;
-}
-
-export function applyErrorCodeFor(
-  reason: ApplyConflictReason | ApplyFailureReason,
-): ApplyErrorCode {
-  switch (reason) {
-    case "baseline_drift":
-      return "baseline_drift";
-    case "io_error":
-    case "git_unavailable":
-    case "apply_exception":
-      return "apply_failed";
-    case "worktree_missing":
-      return "worktree_missing";
-    default:
-      return "apply_conflict";
-  }
-}
-
-export async function writeApplyChangePatch(
-  options: WriteApplyChangePatchOptions,
-): Promise<{ paths: ApplyArtifactPaths; patchRef: string }> {
-  const paths = applyArtifactPaths(options.identity);
-  await writePrivateFile(
-    options.workspaceRoot,
-    paths.patch,
-    options.patch.patch,
-  );
-  return { paths, patchRef: paths.patch };
-}
-
-export async function writeApplyManifest(options: {
-  readonly workspaceRoot: string;
-  readonly identity: ApplyIdentity;
-  readonly manifest: ApplyManifest;
-}): Promise<string> {
-  const paths = applyArtifactPaths(options.identity);
-  await writePrivateFile(
-    options.workspaceRoot,
-    paths.manifest,
-    `${JSON.stringify(options.manifest, null, 2)}\n`,
-  );
-  return paths.manifest;
-}
-
-export async function writeApplyLog(options: {
-  readonly workspaceRoot: string;
-  readonly identity: ApplyIdentity;
-  readonly log: string;
-}): Promise<string> {
-  const paths = applyArtifactPaths(options.identity);
-  await writePrivateFile(options.workspaceRoot, paths.log, options.log);
-  return paths.log;
-}
-
-export async function writeApplyConflictJson(options: {
-  readonly workspaceRoot: string;
-  readonly identity: ApplyIdentity;
-  readonly conflict: ApplyConflictArtifact;
-}): Promise<string> {
-  const paths = applyArtifactPaths(options.identity);
-  await writePrivateFile(
-    options.workspaceRoot,
-    paths.conflict,
-    `${JSON.stringify(options.conflict, null, 2)}\n`,
-  );
-  return paths.conflict;
-}
-
-/**
- * Persists terminal conflict evidence (patch when known, manifest, log, and
- * conflict.json) and returns the conflict pointer plus its artifact refs.
- */
-export async function recordApplyConflict(
-  options: RecordApplyConflictOptions,
-): Promise<RecordedApplyConflict> {
-  assertApplyIdentity(options.identity);
-  const paths = applyArtifactPaths(options.identity);
-  let patchRef = options.patchRef;
-  if (options.patch !== undefined) {
-    await writeApplyChangePatch({
-      workspaceRoot: options.workspaceRoot,
-      identity: options.identity,
-      patch: options.patch,
-    });
-    patchRef = paths.patch;
-  }
-  const errorCode = options.errorCode ?? applyErrorCodeFor(options.reason);
-  const warnings = [
-    ...(options.warnings ?? options.patch?.summary.warnings ?? []),
-  ];
-  const filesChanged =
-    options.filesChanged ?? options.patch?.summary.filesChanged;
-  const error: ApplyManifestError = {
-    code: errorCode,
-    message: options.message,
-    ...(options.details !== undefined ? { details: options.details } : {}),
-  };
-  const conflict: ApplyConflictArtifact = {
-    version: APPLY_CONFLICT_VERSION,
-    policy: APPLY_POLICY,
-    applyId: options.identity.applyId,
-    planId: options.identity.planId,
-    nodeId: options.identity.nodeId,
-    attempt: options.identity.attempt,
-    applyAttempt: options.identity.applyAttempt,
-    ...(options.identity.applySequence !== undefined
-      ? { applySequence: options.identity.applySequence }
-      : {}),
-    reason: options.reason,
-    errorCode,
-    message: options.message,
-    ...(options.details !== undefined ? { details: options.details } : {}),
-    ...(patchRef !== undefined ? { patchRef } : {}),
-    ...(options.patch !== undefined
-      ? { patchHash: options.patch.patchHash }
-      : {}),
-    ...(options.preTree !== undefined ? { preTree: options.preTree } : {}),
-    ...(options.preFingerprint !== undefined
-      ? { preFingerprint: options.preFingerprint }
-      : {}),
-    ...(options.postTree !== undefined ? { postTree: options.postTree } : {}),
-    ...(options.postFingerprint !== undefined
-      ? { postFingerprint: options.postFingerprint }
-      : {}),
-    ...(filesChanged !== undefined ? { filesChanged } : {}),
-    ...(warnings.length > 0 ? { warnings } : {}),
-    ...(options.conflictPaths !== undefined && options.conflictPaths.length > 0
-      ? {
-          conflictPaths: options.conflictPaths.slice(0, MAX_CONFLICT_PATHS),
-        }
-      : {}),
-  };
-  const manifest = buildManifest({
-    identity: options.identity,
-    status: "conflict",
-    patch: options.patch,
-    patchRef,
-    warnings,
-    filesChanged,
-    preTree: options.preTree,
-    preFingerprint: options.preFingerprint,
-    postTree: options.postTree,
-    postFingerprint: options.postFingerprint,
-    reason: options.reason,
-    error,
-    conflictRef: paths.conflict,
-  });
-  const log =
-    options.log ??
-    `apply ${options.identity.applyId} conflict ${options.reason}: ${options.message}\n`;
-  await writeApplyLog({
-    workspaceRoot: options.workspaceRoot,
-    identity: options.identity,
-    log,
-  });
-  await writeApplyConflictJson({
-    workspaceRoot: options.workspaceRoot,
-    identity: options.identity,
-    conflict,
-  });
-  await writeApplyManifest({
-    workspaceRoot: options.workspaceRoot,
-    identity: options.identity,
-    manifest,
-  });
-  return {
-    paths,
-    ...(patchRef !== undefined ? { patchRef } : {}),
-    manifestRef: paths.manifest,
-    logRef: paths.log,
-    conflictRef: paths.conflict,
-    manifest,
-    conflict,
-  };
-}
-
-export async function recordApplyFailure(
-  options: RecordApplyFailureOptions,
-): Promise<RecordedApplyFailure> {
-  assertApplyIdentity(options.identity);
-  const paths = applyArtifactPaths(options.identity);
-  let patchRef = options.patchRef;
-  if (options.patch !== undefined) {
-    await writeApplyChangePatch({
-      workspaceRoot: options.workspaceRoot,
-      identity: options.identity,
-      patch: options.patch,
-    });
-    patchRef = paths.patch;
-  }
-  const errorCode = options.errorCode ?? applyErrorCodeFor(options.reason);
-  const warnings = [
-    ...(options.warnings ?? options.patch?.summary.warnings ?? []),
-  ];
-  const filesChanged =
-    options.filesChanged ?? options.patch?.summary.filesChanged;
-  const error: ApplyManifestError = {
-    code: errorCode,
-    message: options.message,
-    ...(options.details !== undefined ? { details: options.details } : {}),
-  };
-  const manifest = buildManifest({
-    identity: options.identity,
-    status: "failed",
-    patch: options.patch,
-    patchRef,
-    warnings,
-    filesChanged,
-    preTree: options.preTree,
-    preFingerprint: options.preFingerprint,
-    postTree: options.postTree,
-    postFingerprint: options.postFingerprint,
-    reason: options.reason,
-    error,
-    conflictRef: null,
-  });
-  const log =
-    options.log ??
-    `apply ${options.identity.applyId} failed ${options.reason}: ${options.message}\n`;
-  await writeApplyLog({
-    workspaceRoot: options.workspaceRoot,
-    identity: options.identity,
-    log,
-  });
-  await writeApplyManifest({
-    workspaceRoot: options.workspaceRoot,
-    identity: options.identity,
-    manifest,
-  });
-  return {
-    paths,
-    ...(patchRef !== undefined ? { patchRef } : {}),
-    manifestRef: paths.manifest,
-    logRef: paths.log,
-    manifest,
-  };
-}
+type CaptureFailureClassification =
+  | {
+      readonly kind: "failed";
+      readonly reason: ApplyFailureReason;
+      readonly message: string;
+      readonly details?: Record<string, unknown>;
+    }
+  | {
+      readonly kind: "drift";
+      readonly message: string;
+      readonly details: Record<string, unknown>;
+    };
 
 export async function checkApplyDrift(
   options: CheckApplyDriftOptions,
@@ -563,10 +206,10 @@ export async function checkApplyDrift(
   if (current.fingerprint === options.baseline.fingerprint) {
     return { ok: true, baseline: current };
   }
-  const changedPaths = await listTreeChangedPaths(
+  const details = await describeDrift(
     options.workspaceRoot,
-    options.baseline.tree,
-    current.tree,
+    options.baseline,
+    current,
     options.signal,
   );
   return {
@@ -574,13 +217,7 @@ export async function checkApplyDrift(
     reason: "baseline_drift",
     message:
       "The parent workspace changed since the node baseline was captured.",
-    details: {
-      expectedTree: options.baseline.tree,
-      expectedFingerprint: options.baseline.fingerprint,
-      actualTree: current.tree,
-      actualFingerprint: current.fingerprint,
-      changedPaths,
-    },
+    details,
   };
 }
 
@@ -609,24 +246,107 @@ export async function stageThenLandApply(
   const paths = applyArtifactPaths(identity);
   const baseWarnings = [...options.patch.summary.warnings];
   const patchRef = paths.patch;
-  const manifestRef = paths.manifest;
-  const logRef = paths.log;
   const log: string[] = [];
   const capture = options.captureBaseline ?? captureBaseline;
+  const filesChanged = options.patch.summary.filesChanged;
+  const outcomeBase = {
+    applyId: identity.applyId,
+    applySequence: options.identity.applySequence,
+    patchHash: options.patch.patchHash,
+    warnings: baseWarnings,
+  } as const;
 
   const writeLog = (line: string): void => {
     log.push(line.slice(0, MAX_LOG_LINE_LENGTH));
   };
   const logText = (): string => `${log.join("\n")}\n`;
-  const baseOutcome = {
-    applyId: identity.applyId,
-    applySequence: options.identity.applySequence,
-    patchRef,
-    manifestRef,
-    logRef,
-    patchHash: options.patch.patchHash,
-    warnings: baseWarnings,
-  } as const;
+
+  const failed = async (input: {
+    reason: ApplyFailureReason;
+    errorCode?: ApplyErrorCode;
+    message: string;
+    details?: Record<string, unknown>;
+    trees?: ApplyTreeFacts;
+    writeArtifacts?: boolean;
+  }): Promise<ApplyFailedOutcome> => {
+    const errorCode = input.errorCode ?? applyErrorCodeFor(input.reason);
+    const message = boundMessage(input.message);
+    const trees = input.trees ?? {};
+    if (input.writeArtifacts === false) {
+      return {
+        ...outcomeBase,
+        status: "failed",
+        reason: input.reason,
+        errorCode,
+        message,
+        ...(input.details !== undefined ? { details: input.details } : {}),
+        ...trees,
+      };
+    }
+    const recorded = await recordApplyFailure({
+      workspaceRoot: options.workspaceRoot,
+      identity,
+      patch: options.patch,
+      reason: input.reason,
+      errorCode,
+      message,
+      ...(input.details !== undefined ? { details: input.details } : {}),
+      ...trees,
+      log: logText(),
+    });
+    return {
+      ...outcomeBase,
+      status: "failed",
+      reason: input.reason,
+      errorCode,
+      message,
+      ...(input.details !== undefined ? { details: input.details } : {}),
+      ...trees,
+      patchRef: recorded.patchRef,
+      manifestRef: recorded.manifestRef,
+      logRef: recorded.logRef,
+    };
+  };
+
+  const conflicted = async (input: {
+    reason: ApplyConflictReason;
+    errorCode?: ApplyErrorCode;
+    message: string;
+    details?: Record<string, unknown>;
+    conflictPaths?: readonly string[];
+    trees?: ApplyTreeFacts;
+  }): Promise<ApplyConflictOutcome> => {
+    const errorCode = input.errorCode ?? applyErrorCodeFor(input.reason);
+    const message = boundMessage(input.message);
+    const trees = input.trees ?? {};
+    const recorded = await recordApplyConflict({
+      workspaceRoot: options.workspaceRoot,
+      identity,
+      patch: options.patch,
+      reason: input.reason,
+      errorCode,
+      message,
+      ...(input.details !== undefined ? { details: input.details } : {}),
+      ...(input.conflictPaths !== undefined
+        ? { conflictPaths: input.conflictPaths }
+        : {}),
+      ...trees,
+      log: logText(),
+    });
+    return {
+      ...outcomeBase,
+      status: "conflict",
+      reason: input.reason,
+      errorCode,
+      message,
+      ...(input.details !== undefined ? { details: input.details } : {}),
+      ...trees,
+      patchRef: recorded.patchRef ?? patchRef,
+      manifestRef: recorded.manifestRef,
+      logRef: recorded.logRef,
+      conflictRef: recorded.conflictRef,
+    };
+  };
 
   try {
     await writeApplyChangePatch({
@@ -635,20 +355,18 @@ export async function stageThenLandApply(
       patch: options.patch,
     });
   } catch (error) {
-    return {
-      ...baseOutcome,
-      status: "failed",
+    return failed({
       reason: "io_error",
-      errorCode: "apply_failed",
       message: `Could not write change.patch: ${errorMessage(error)}`,
       details: { cause: "artifact_write_failed" },
-    };
+      writeArtifacts: false,
+    });
   }
   writeLog(
-    `apply ${identity.applyId} ${identity.planId}/${identity.nodeId} attempt=${identity.attempt} applyAttempt=${identity.applyAttempt} sequence=${options.identity.applySequence}`,
+    `apply ${identity.applyId} ${identity.planId}/${identity.nodeId} attempt=${identity.attempt} applyAttempt=${identity.applyAttempt} sequence=${identity.applySequence}`,
   );
   writeLog(
-    `patch ${options.patch.patchHash} files=${options.patch.summary.filesChanged} bytes=${options.patch.patchBytes} compressed=${options.patch.compressedBytes}`,
+    `patch ${options.patch.patchHash} files=${filesChanged} bytes=${options.patch.patchBytes} compressed=${options.patch.compressedBytes}`,
   );
 
   let current: WorkspaceBaseline;
@@ -665,95 +383,44 @@ export async function stageThenLandApply(
     const classification = classifyCaptureFailure(error);
     writeLog(`drift capture failed: ${classification.message}`);
     if (classification.kind === "drift") {
-      const recorded = await recordApplyConflict({
-        workspaceRoot: options.workspaceRoot,
-        identity,
-        patch: options.patch,
+      return conflicted({
         reason: "baseline_drift",
         errorCode: "baseline_drift",
         message: classification.message,
         details: classification.details,
-        filesChanged: options.patch.summary.filesChanged,
-        log: logText(),
+        trees: { filesChanged },
       });
-      return {
-        ...baseOutcome,
-        status: "conflict",
-        reason: "baseline_drift",
-        errorCode: "baseline_drift",
-        message: classification.message,
-        details: classification.details,
-        conflictRef: recorded.conflictRef,
-        filesChanged: options.patch.summary.filesChanged,
-      };
     }
-    const recorded = await recordApplyFailure({
-      workspaceRoot: options.workspaceRoot,
-      identity,
-      patch: options.patch,
+    return failed({
       reason: classification.reason,
-      errorCode: applyErrorCodeFor(classification.reason),
       message: classification.message,
       details: classification.details,
-      log: logText(),
+      trees: { filesChanged },
     });
-    return {
-      ...baseOutcome,
-      status: "failed",
-      reason: classification.reason,
-      errorCode: applyErrorCodeFor(classification.reason),
-      message: classification.message,
-      details: classification.details,
-      filesChanged: options.patch.summary.filesChanged,
-      manifestRef: recorded.manifestRef,
-      patchRef: recorded.patchRef ?? patchRef,
-    };
   }
 
   if (current.fingerprint !== options.baseline.fingerprint) {
-    const changedPaths = await listTreeChangedPaths(
+    const details = await describeDrift(
       options.workspaceRoot,
-      options.baseline.tree,
-      current.tree,
+      options.baseline,
+      current,
       options.signal,
     );
-    const details: ApplyDriftDetails = {
-      expectedTree: options.baseline.tree,
-      expectedFingerprint: options.baseline.fingerprint,
-      actualTree: current.tree,
-      actualFingerprint: current.fingerprint,
-      changedPaths,
-    };
-    const message =
-      "The parent workspace changed since the node baseline was captured.";
     writeLog(
-      `drift conflict expected=${details.expectedFingerprint} actual=${details.actualFingerprint} paths=${changedPaths.join(",")}`,
+      `drift conflict expected=${details.expectedFingerprint} actual=${details.actualFingerprint} paths=${details.changedPaths.join(",")}`,
     );
-    const recorded = await recordApplyConflict({
-      workspaceRoot: options.workspaceRoot,
-      identity,
-      patch: options.patch,
+    return conflicted({
       reason: "baseline_drift",
       errorCode: "baseline_drift",
-      message,
+      message:
+        "The parent workspace changed since the node baseline was captured.",
       details: { ...details },
-      preTree: current.tree,
-      preFingerprint: current.fingerprint,
-      filesChanged: options.patch.summary.filesChanged,
-      log: logText(),
+      trees: {
+        preTree: current.tree,
+        preFingerprint: current.fingerprint,
+        filesChanged,
+      },
     });
-    return {
-      ...baseOutcome,
-      status: "conflict",
-      reason: "baseline_drift",
-      errorCode: "baseline_drift",
-      message,
-      details: { ...details },
-      conflictRef: recorded.conflictRef,
-      preTree: current.tree,
-      preFingerprint: current.fingerprint,
-      filesChanged: options.patch.summary.filesChanged,
-    };
   }
 
   let merged: CachedMergeResult;
@@ -772,115 +439,60 @@ export async function stageThenLandApply(
     }
     const classification = classifyApplyFailure(error);
     writeLog(`apply failed: ${classification.message}`);
-    const recorded = await recordApplyFailure({
-      workspaceRoot: options.workspaceRoot,
-      identity,
-      patch: options.patch,
+    return failed({
       reason: classification.reason,
-      errorCode: applyErrorCodeFor(classification.reason),
       message: classification.message,
       details: classification.details,
-      preTree: current.tree,
-      preFingerprint: current.fingerprint,
-      filesChanged: options.patch.summary.filesChanged,
-      log: logText(),
+      trees: {
+        preTree: current.tree,
+        preFingerprint: current.fingerprint,
+        filesChanged,
+      },
     });
-    return {
-      ...baseOutcome,
-      status: "failed",
-      reason: classification.reason,
-      errorCode: applyErrorCodeFor(classification.reason),
-      message: classification.message,
-      details: classification.details,
-      preTree: current.tree,
-      preFingerprint: current.fingerprint,
-      filesChanged: options.patch.summary.filesChanged,
-      manifestRef: recorded.manifestRef,
-      patchRef: recorded.patchRef ?? patchRef,
-    };
   }
 
   if (merged.kind === "failed") {
     writeLog(`cached merge failed: ${merged.message}`);
-    const recorded = await recordApplyFailure({
-      workspaceRoot: options.workspaceRoot,
-      identity,
-      patch: options.patch,
+    return failed({
       reason: merged.reason,
-      errorCode: applyErrorCodeFor(merged.reason),
       message: merged.message,
       details: merged.details,
-      preTree: current.tree,
-      preFingerprint: current.fingerprint,
-      filesChanged: options.patch.summary.filesChanged,
-      log: logText(),
+      trees: {
+        preTree: current.tree,
+        preFingerprint: current.fingerprint,
+        filesChanged,
+      },
     });
-    return {
-      ...baseOutcome,
-      status: "failed",
-      reason: merged.reason,
-      errorCode: applyErrorCodeFor(merged.reason),
-      message: merged.message,
-      details: merged.details,
-      preTree: current.tree,
-      preFingerprint: current.fingerprint,
-      filesChanged: options.patch.summary.filesChanged,
-      manifestRef: recorded.manifestRef,
-      patchRef: recorded.patchRef ?? patchRef,
-    };
   }
   if (merged.kind === "conflict") {
     writeLog(`cached merge conflict ${merged.reason}: ${merged.message}`);
-    const recorded = await recordApplyConflict({
-      workspaceRoot: options.workspaceRoot,
-      identity,
-      patch: options.patch,
+    return conflicted({
       reason: merged.reason,
-      errorCode: applyErrorCodeFor(merged.reason),
       message: merged.message,
       details: merged.details,
       conflictPaths: merged.conflictPaths,
-      preTree: current.tree,
-      preFingerprint: current.fingerprint,
-      filesChanged: options.patch.summary.filesChanged,
-      log: logText(),
+      trees: {
+        preTree: current.tree,
+        preFingerprint: current.fingerprint,
+        filesChanged,
+      },
     });
-    return {
-      ...baseOutcome,
-      status: "conflict",
-      reason: merged.reason,
-      errorCode: applyErrorCodeFor(merged.reason),
-      message: merged.message,
-      details: merged.details,
-      conflictRef: recorded.conflictRef,
-      preTree: current.tree,
-      preFingerprint: current.fingerprint,
-      filesChanged: options.patch.summary.filesChanged,
-    };
   }
 
   const mergedTree = merged.mergedTree;
-  const postFingerprint = computeBaselineFingerprint({
-    head: current.head,
-    tree: mergedTree,
-    objectFormat: current.manifest.repository.objectFormat,
-    coreFileMode: current.manifest.repository.coreFileMode,
-    coreSymlinks: current.manifest.repository.coreSymlinks,
-    coreAutocrlf: current.manifest.repository.coreAutocrlf,
-    platform: current.manifest.repository.platform,
-  });
+  const postFingerprint = computeBaselineTreeFingerprint(current, mergedTree);
   writeLog(`merged tree=${mergedTree} postFingerprint=${postFingerprint}`);
 
   try {
     await retainBaselineRef(
       options.workspaceRoot,
-      applyTreeRefName(identity.planId, options.identity.applySequence, "pre"),
+      applyTreeRefName(identity.planId, identity.applySequence, "pre"),
       current.tree,
       options.signal ? { signal: options.signal } : {},
     );
     await retainBaselineRef(
       options.workspaceRoot,
-      applyTreeRefName(identity.planId, options.identity.applySequence, "post"),
+      applyTreeRefName(identity.planId, identity.applySequence, "post"),
       mergedTree,
       options.signal ? { signal: options.signal } : {},
     );
@@ -890,36 +502,18 @@ export async function stageThenLandApply(
     }
     const classification = classifyApplyFailure(error, "io_error");
     writeLog(`could not retain apply tree refs: ${classification.message}`);
-    const recorded = await recordApplyFailure({
-      workspaceRoot: options.workspaceRoot,
-      identity,
-      patch: options.patch,
+    return failed({
       reason: classification.reason,
-      errorCode: applyErrorCodeFor(classification.reason),
       message: classification.message,
       details: classification.details,
-      preTree: current.tree,
-      preFingerprint: current.fingerprint,
-      postTree: mergedTree,
-      postFingerprint,
-      filesChanged: options.patch.summary.filesChanged,
-      log: logText(),
+      trees: {
+        preTree: current.tree,
+        preFingerprint: current.fingerprint,
+        postTree: mergedTree,
+        postFingerprint,
+        filesChanged,
+      },
     });
-    return {
-      ...baseOutcome,
-      status: "failed",
-      reason: classification.reason,
-      errorCode: applyErrorCodeFor(classification.reason),
-      message: classification.message,
-      details: classification.details,
-      preTree: current.tree,
-      preFingerprint: current.fingerprint,
-      postTree: mergedTree,
-      postFingerprint,
-      filesChanged: options.patch.summary.filesChanged,
-      manifestRef: recorded.manifestRef,
-      patchRef: recorded.patchRef ?? patchRef,
-    };
   }
 
   const prepared: ApplyPreparedEvidence = {
@@ -928,12 +522,12 @@ export async function stageThenLandApply(
     postTree: mergedTree,
     postFingerprint,
     patchHash: options.patch.patchHash,
-    filesChanged: options.patch.summary.filesChanged,
+    filesChanged,
     patchRef,
-    manifestRef,
-    logRef,
+    manifestRef: paths.manifest,
+    logRef: paths.log,
   };
-  const preparedManifest = buildManifest({
+  const preparedManifest = buildApplyManifest({
     identity,
     status: "prepared",
     patch: options.patch,
@@ -942,7 +536,7 @@ export async function stageThenLandApply(
     preFingerprint: current.fingerprint,
     postTree: mergedTree,
     postFingerprint,
-    filesChanged: options.patch.summary.filesChanged,
+    filesChanged,
     warnings: baseWarnings,
   });
   try {
@@ -957,19 +551,18 @@ export async function stageThenLandApply(
       manifest: preparedManifest,
     });
   } catch (error) {
-    return {
-      ...baseOutcome,
-      status: "failed",
+    return failed({
       reason: "io_error",
-      errorCode: "apply_failed",
       message: `Could not persist prepared apply evidence: ${errorMessage(error)}`,
       details: { cause: "artifact_write_failed" },
-      preTree: current.tree,
-      preFingerprint: current.fingerprint,
-      postTree: mergedTree,
-      postFingerprint,
-      filesChanged: options.patch.summary.filesChanged,
-    };
+      trees: {
+        preTree: current.tree,
+        preFingerprint: current.fingerprint,
+        postTree: mergedTree,
+        postFingerprint,
+        filesChanged,
+      },
+    });
   }
   if (options.onPrepared !== undefined) {
     try {
@@ -985,17 +578,23 @@ export async function stageThenLandApply(
     }
   }
 
+  const treeFacts: ApplyTreeFacts = {
+    preTree: current.tree,
+    preFingerprint: current.fingerprint,
+    postTree: mergedTree,
+    postFingerprint,
+    filesChanged,
+  };
   const materialize = options.materialize ?? materializeTreeChange;
-  let materializeResult: MaterializeTreeChangeResult;
   try {
-    materializeResult = await materialize({
+    const result = await materialize({
       workspaceRoot: options.workspaceRoot,
       fromTree: current.tree,
       toTree: mergedTree,
       platform,
       ...(options.signal ? { signal: options.signal } : {}),
     });
-    writeLog(`materialized paths=${materializeResult.changedPaths.join(",")}`);
+    writeLog(`materialized paths=${result.changedPaths.join(",")}`);
   } catch (error) {
     if (isAbortError(error) || options.signal?.aborted) {
       throw error;
@@ -1003,56 +602,36 @@ export async function stageThenLandApply(
     writeLog(`materialization failed: ${errorMessage(error)}`);
     let restoreError: string | undefined;
     try {
-      await restoreTreeChange({
-        workspaceRoot: options.workspaceRoot,
-        fromTree: mergedTree,
-        toTree: current.tree,
-        platform,
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
+      await materializeTreeChange(
+        {
+          workspaceRoot: options.workspaceRoot,
+          fromTree: mergedTree,
+          toTree: current.tree,
+          platform,
+          ...(options.signal ? { signal: options.signal } : {}),
+        },
+        { tolerateDirectories: true },
+      );
       writeLog("restored pre-image paths after materialization failure");
     } catch (restoreCaught) {
       if (isAbortError(restoreCaught) || options.signal?.aborted) {
         throw restoreCaught;
       }
-      restoreError = errorMessage(restoreCaught);
+      restoreError = boundMessage(errorMessage(restoreCaught));
       writeLog(`pre-image restore failed: ${restoreError}`);
     }
-    const details = {
-      cause: "materialize_failed",
-      error: errorMessage(error),
-      ...(restoreError !== undefined ? { restoreError } : {}),
-    };
-    const message = `Materializing the patch failed: ${errorMessage(error)}`;
-    const recorded = await recordApplyConflict({
-      workspaceRoot: options.workspaceRoot,
-      identity,
-      patch: options.patch,
+    const failureMessage = boundMessage(errorMessage(error));
+    return conflicted({
       reason: "materialize_failed",
       errorCode: "apply_conflict",
-      message,
-      details: { ...details },
-      preTree: current.tree,
-      preFingerprint: current.fingerprint,
-      postTree: mergedTree,
-      postFingerprint,
-      filesChanged: options.patch.summary.filesChanged,
-      log: logText(),
+      message: `Materializing the patch failed: ${failureMessage}`,
+      details: {
+        cause: "materialize_failed",
+        error: failureMessage,
+        ...(restoreError !== undefined ? { restoreError } : {}),
+      },
+      trees: treeFacts,
     });
-    return {
-      ...baseOutcome,
-      status: "conflict",
-      reason: "materialize_failed",
-      errorCode: "apply_conflict",
-      message,
-      details,
-      conflictRef: recorded.conflictRef,
-      preTree: current.tree,
-      preFingerprint: current.fingerprint,
-      postTree: mergedTree,
-      postFingerprint,
-      filesChanged: options.patch.summary.filesChanged,
-    };
   }
 
   let actual: WorkspaceBaseline;
@@ -1066,41 +645,18 @@ export async function stageThenLandApply(
     if (isAbortError(error) || options.signal?.aborted) {
       throw error;
     }
-    const message = `Could not verify the applied workspace: ${errorMessage(error)}`;
-    writeLog(`post-check capture failed: ${errorMessage(error)}`);
-    const details = {
-      cause: "post_check_capture_failed",
-      error: errorMessage(error),
-    };
-    const recorded = await recordApplyConflict({
-      workspaceRoot: options.workspaceRoot,
-      identity,
-      patch: options.patch,
+    const captureMessage = boundMessage(errorMessage(error));
+    writeLog(`post-check capture failed: ${captureMessage}`);
+    return conflicted({
       reason: "apply_race",
       errorCode: "apply_conflict",
-      message,
-      details: { ...details },
-      preTree: current.tree,
-      preFingerprint: current.fingerprint,
-      postTree: mergedTree,
-      postFingerprint,
-      filesChanged: options.patch.summary.filesChanged,
-      log: logText(),
+      message: `Could not verify the applied workspace: ${captureMessage}`,
+      details: {
+        cause: "post_check_capture_failed",
+        error: captureMessage,
+      },
+      trees: treeFacts,
     });
-    return {
-      ...baseOutcome,
-      status: "conflict",
-      reason: "apply_race",
-      errorCode: "apply_conflict",
-      message,
-      details,
-      conflictRef: recorded.conflictRef,
-      preTree: current.tree,
-      preFingerprint: current.fingerprint,
-      postTree: mergedTree,
-      postFingerprint,
-      filesChanged: options.patch.summary.filesChanged,
-    };
   }
   if (actual.fingerprint !== postFingerprint || actual.tree !== mergedTree) {
     const race = actual.fingerprint !== current.fingerprint;
@@ -1110,49 +666,26 @@ export async function stageThenLandApply(
     const message = race
       ? "The parent workspace changed during materialization; evidence was preserved without automatic restore."
       : "Materialization did not produce the expected post-image.";
-    const details = {
-      cause: race ? "post_fingerprint_mismatch" : "post_check_returned_pre",
-      expectedPostTree: mergedTree,
-      expectedPostFingerprint: postFingerprint,
-      actualTree: actual.tree,
-      actualFingerprint: actual.fingerprint,
-    };
     writeLog(
       `post-check ${reason} actual=${actual.fingerprint} expected=${postFingerprint}`,
     );
-    const recorded = await recordApplyConflict({
-      workspaceRoot: options.workspaceRoot,
-      identity,
-      patch: options.patch,
+    return conflicted({
       reason,
       errorCode: "apply_conflict",
       message,
-      details: { ...details },
-      preTree: current.tree,
-      preFingerprint: current.fingerprint,
-      postTree: mergedTree,
-      postFingerprint,
-      filesChanged: options.patch.summary.filesChanged,
-      log: logText(),
+      details: {
+        cause: race ? "post_fingerprint_mismatch" : "post_check_returned_pre",
+        expectedPostTree: mergedTree,
+        expectedPostFingerprint: postFingerprint,
+        actualTree: actual.tree,
+        actualFingerprint: actual.fingerprint,
+      },
+      trees: treeFacts,
     });
-    return {
-      ...baseOutcome,
-      status: "conflict",
-      reason,
-      errorCode: "apply_conflict",
-      message,
-      details,
-      conflictRef: recorded.conflictRef,
-      preTree: current.tree,
-      preFingerprint: current.fingerprint,
-      postTree: mergedTree,
-      postFingerprint,
-      filesChanged: options.patch.summary.filesChanged,
-    };
   }
 
   writeLog(`applied pre=${current.tree} post=${mergedTree}`);
-  const appliedManifest = buildManifest({
+  const appliedManifest = buildApplyManifest({
     identity,
     status: "applied",
     patch: options.patch,
@@ -1161,7 +694,7 @@ export async function stageThenLandApply(
     preFingerprint: current.fingerprint,
     postTree: mergedTree,
     postFingerprint,
-    filesChanged: options.patch.summary.filesChanged,
+    filesChanged,
     warnings: baseWarnings,
     conflictRef: null,
   });
@@ -1176,123 +709,18 @@ export async function stageThenLandApply(
     manifest: appliedManifest,
   });
   return {
-    ...baseOutcome,
+    ...outcomeBase,
     status: "applied",
+    patchRef,
+    manifestRef: paths.manifest,
+    logRef: paths.log,
     preTree: current.tree,
     preFingerprint: current.fingerprint,
     postTree: mergedTree,
     postFingerprint,
-    filesChanged: options.patch.summary.filesChanged,
+    filesChanged,
   };
 }
-
-/**
- * Restores only the paths differing between two trees into the working tree
- * without modifying the real index. Used for apply materialization and for
- * restoring the pre-image after a failed materialization.
- */
-export async function materializeTreeChange(
-  options: MaterializeTreeChangeOptions,
-): Promise<MaterializeTreeChangeResult> {
-  return materializeTree(options, false);
-}
-
-async function restoreTreeChange(
-  options: MaterializeTreeChangeOptions,
-): Promise<MaterializeTreeChangeResult> {
-  return materializeTree(options, true);
-}
-
-async function materializeTree(
-  options: MaterializeTreeChangeOptions,
-  tolerateDirectories: boolean,
-): Promise<MaterializeTreeChangeResult> {
-  const platform = options.platform ?? process.platform;
-  if (!isGitObjectId(options.fromTree) || !isGitObjectId(options.toTree)) {
-    throw new Error("Materialization requires valid git tree object ids.");
-  }
-  const entries = await readTreeDiffEntries(
-    options.workspaceRoot,
-    options.fromTree,
-    options.toTree,
-    options.signal ? { signal: options.signal } : {},
-  );
-  if (entries.length === 0) {
-    return { changedPaths: [] };
-  }
-  for (const entry of entries) {
-    assertMaterializePath(entry.path, platform);
-  }
-  const root = path.resolve(options.workspaceRoot);
-  const deletions = entries
-    .filter((entry) => entry.newMode === "000000")
-    .sort((left, right) => compareDeletedPaths(left.path, right.path));
-  for (const entry of deletions) {
-    const target = path.join(root, ...entry.path.split("/"));
-    assertInsideRoot(root, target);
-    const info = await lstatOrUndefined(target);
-    if (info === undefined) {
-      await pruneEmptyParents(root, path.dirname(target));
-      continue;
-    }
-    if (info.isDirectory()) {
-      if (tolerateDirectories) {
-        await pruneEmptyParents(root, path.dirname(target));
-        continue;
-      }
-      throw new Error(`Cannot remove directory at patch path "${entry.path}".`);
-    }
-    await unlink(target);
-    await pruneEmptyParents(root, path.dirname(target));
-  }
-  const writes = entries
-    .filter((entry) => entry.newMode !== "000000")
-    .sort((left, right) => compareWrittenPaths(left.path, right.path));
-  for (const entry of writes) {
-    const target = path.join(root, ...entry.path.split("/"));
-    assertInsideRoot(root, target);
-    await mkdir(path.dirname(target), { recursive: true });
-    const info = await lstatOrUndefined(target);
-    if (info?.isDirectory()) {
-      try {
-        await rmdir(target);
-      } catch (error) {
-        throw new Error(
-          `Cannot replace non-empty directory at patch path "${entry.path}": ${errorMessage(error)}`,
-        );
-      }
-    }
-  }
-  const writePaths = writes.map((entry) => entry.path);
-  for (let offset = 0; offset < writePaths.length; offset += 100) {
-    const batch = writePaths.slice(offset, offset + 100);
-    await runGit(
-      ["restore", "--source", options.toTree, "--worktree", "--", ...batch],
-      {
-        cwd: root,
-        env: { GIT_OPTIONAL_LOCKS: "0", GIT_LITERAL_PATHSPECS: "1" },
-        ...(options.signal ? { signal: options.signal } : {}),
-      },
-    );
-  }
-  return { changedPaths: [...entries.map((entry) => entry.path)].sort() };
-}
-
-type CachedMergeResult =
-  | { readonly kind: "merged"; readonly mergedTree: string }
-  | {
-      readonly kind: "conflict";
-      readonly reason: "merge_conflict" | "patch_rejected";
-      readonly message: string;
-      readonly details: Record<string, unknown>;
-      readonly conflictPaths: readonly string[];
-    }
-  | {
-      readonly kind: "failed";
-      readonly reason: ApplyFailureReason;
-      readonly message: string;
-      readonly details?: Record<string, unknown>;
-    };
 
 async function runCachedMerge(input: {
   workspaceRoot: string;
@@ -1323,7 +751,7 @@ async function runCachedMerge(input: {
       });
     } catch (error) {
       input.writeLog(
-        `git update-index refresh: ${errorMessage(error).slice(0, 500)}`,
+        `git update-index refresh: ${boundMessage(errorMessage(error))}`,
       );
     }
     try {
@@ -1336,11 +764,11 @@ async function runCachedMerge(input: {
     } catch (error) {
       if (error instanceof GitCommandError) {
         input.writeLog(
-          `git apply --check: exit=${String(error.exitCode)} ${error.stderr.trim().slice(0, 500)}`,
+          `git apply --check: exit=${String(error.exitCode)} ${boundMessage(error.stderr.trim())}`,
         );
       } else {
         input.writeLog(
-          `git apply --check: ${errorMessage(error).slice(0, 500)}`,
+          `git apply --check: ${boundMessage(errorMessage(error))}`,
         );
       }
     }
@@ -1368,12 +796,17 @@ async function runCachedMerge(input: {
       const conflictPaths = parseUnmergedPaths(unmergedRaw);
       const reason: "merge_conflict" | "patch_rejected" =
         unmergedRaw !== "" ? "merge_conflict" : "patch_rejected";
+      const shortError = boundMessage(errorMessage(error));
       const message =
         reason === "merge_conflict"
           ? "The patch conflicts with the current parent workspace."
-          : `The patch could not be applied: ${errorMessage(error)}`;
+          : `The patch could not be applied: ${shortError}`;
+      const stderr =
+        error instanceof GitCommandError
+          ? boundMessage(error.stderr.trim())
+          : undefined;
       input.writeLog(
-        `git apply --cached --3way failed (${reason}): ${errorMessage(error).slice(0, 500)}`,
+        `git apply --cached --3way failed (${reason}): ${shortError}`,
       );
       return {
         kind: "conflict",
@@ -1382,10 +815,7 @@ async function runCachedMerge(input: {
         details: {
           cause:
             reason === "merge_conflict" ? "merge_conflict" : "patch_rejected",
-          stderr:
-            error instanceof GitCommandError
-              ? error.stderr.trim().slice(0, 1_000)
-              : undefined,
+          ...(stderr !== undefined && stderr !== "" ? { stderr } : {}),
         },
         conflictPaths,
       };
@@ -1420,77 +850,27 @@ async function runCachedMerge(input: {
   }
 }
 
-function buildManifest(input: {
-  identity: ApplyIdentity;
-  status: ApplyManifest["status"];
-  patch?: ChangePatch;
-  patchRef?: string;
-  preTree?: string;
-  preFingerprint?: string;
-  postTree?: string;
-  postFingerprint?: string;
-  filesChanged?: number;
-  warnings: readonly string[];
-  reason?: string;
-  error?: ApplyManifestError;
-  conflictRef?: string | null;
-}): ApplyManifest {
+async function describeDrift(
+  workspaceRoot: string,
+  baseline: { readonly tree: string; readonly fingerprint: string },
+  current: WorkspaceBaseline,
+  signal: AbortSignal | undefined,
+): Promise<ApplyDriftDetails> {
   return {
-    version: APPLY_MANIFEST_VERSION,
-    policy: APPLY_POLICY,
-    applyId: input.identity.applyId,
-    planId: input.identity.planId,
-    nodeId: input.identity.nodeId,
-    attempt: input.identity.attempt,
-    applyAttempt: input.identity.applyAttempt,
-    ...(input.identity.applySequence !== undefined
-      ? { applySequence: input.identity.applySequence }
-      : {}),
-    status: input.status,
-    ...(input.preTree !== undefined ? { preTree: input.preTree } : {}),
-    ...(input.preFingerprint !== undefined
-      ? { preFingerprint: input.preFingerprint }
-      : {}),
-    ...(input.postTree !== undefined ? { postTree: input.postTree } : {}),
-    ...(input.postFingerprint !== undefined
-      ? { postFingerprint: input.postFingerprint }
-      : {}),
-    ...(input.patchRef !== undefined ? { patchRef: input.patchRef } : {}),
-    ...(input.patch !== undefined
-      ? {
-          patchHash: input.patch.patchHash,
-          files: input.patch.summary.files,
-          binaryFiles: input.patch.summary.binaryFiles,
-          modeChanges: input.patch.summary.modeChanges,
-          symlinks: input.patch.summary.symlinks,
-        }
-      : {}),
-    ...(input.filesChanged !== undefined
-      ? { filesChanged: input.filesChanged }
-      : input.patch !== undefined
-        ? { filesChanged: input.patch.summary.filesChanged }
-        : {}),
-    ...(input.warnings.length > 0 ? { warnings: input.warnings } : {}),
-    ...(input.reason !== undefined ? { reason: input.reason } : {}),
-    ...(input.error !== undefined ? { error: input.error } : {}),
-    ...(input.conflictRef !== undefined
-      ? { conflictRef: input.conflictRef }
-      : {}),
+    expectedTree: baseline.tree,
+    expectedFingerprint: baseline.fingerprint,
+    actualTree: current.tree,
+    actualFingerprint: current.fingerprint,
+    changedPaths: await listTreeChangedPaths(
+      workspaceRoot,
+      baseline.tree,
+      current.tree,
+      signal,
+    ),
   };
 }
 
-function classifyCaptureFailure(error: unknown):
-  | {
-      readonly kind: "failed";
-      readonly reason: ApplyFailureReason;
-      readonly message: string;
-      readonly details?: Record<string, unknown>;
-    }
-  | {
-      readonly kind: "drift";
-      readonly message: string;
-      readonly details: Record<string, unknown>;
-    } {
+function classifyCaptureFailure(error: unknown): CaptureFailureClassification {
   if (isGitUnavailable(error)) {
     return {
       kind: "failed",
@@ -1550,63 +930,6 @@ function isGitUnavailable(error: unknown): boolean {
   return error instanceof GitCommandError && error.spawnCode === "ENOENT";
 }
 
-function assertApplyIdentity(identity: ApplyIdentity): void {
-  applyArtifactPaths(identity);
-  if (!APPLY_ID_PATTERN.test(identity.applyId)) {
-    throw new Error(`Unsafe apply id: ${identity.applyId}`);
-  }
-  if (identity.applySequence !== undefined) {
-    assertPositiveApplyInteger(identity.applySequence, "Apply sequence");
-  }
-}
-
-function assertMaterializePath(
-  repoPath: string,
-  platform: NodeJS.Platform,
-): void {
-  if (
-    !isSafeRelativePosixPath(repoPath) ||
-    !isSafeRepoPath(repoPath, platform)
-  ) {
-    throw new Error(`Unsafe materialization path: ${repoPath}`);
-  }
-  if (fixedExcludedReason(repoPath, platform) !== undefined) {
-    throw new Error(`Refusing to materialize excluded path: ${repoPath}`);
-  }
-}
-
-function assertInsideRoot(root: string, target: string): void {
-  if (!isInsideWorkspace(root, target)) {
-    throw new Error(`Materialization path escapes the workspace: ${target}`);
-  }
-}
-
-function compareDeletedPaths(left: string, right: string): number {
-  const depth = right.split("/").length - left.split("/").length;
-  return depth !== 0 ? depth : left < right ? 1 : left > right ? -1 : 0;
-}
-
-function compareWrittenPaths(left: string, right: string): number {
-  const depth = left.split("/").length - right.split("/").length;
-  return depth !== 0 ? depth : left < right ? -1 : left > right ? 1 : 0;
-}
-
-async function pruneEmptyParents(root: string, start: string): Promise<void> {
-  let current = start;
-  while (current !== root && isInsideWorkspace(root, current)) {
-    try {
-      await rmdir(current);
-    } catch {
-      break;
-    }
-    const parent = path.dirname(current);
-    if (parent === current) {
-      break;
-    }
-    current = parent;
-  }
-}
-
 async function listTreeChangedPaths(
   workspaceRoot: string,
   fromTree: string,
@@ -1653,25 +976,4 @@ function parseUnmergedPaths(raw: string): string[] {
     }
   }
   return [...paths].sort().slice(0, MAX_CONFLICT_PATHS);
-}
-
-async function writePrivateFile(
-  workspaceRoot: string,
-  relativePosix: string,
-  content: string,
-): Promise<void> {
-  const target = path.join(workspaceRoot, ...relativePosix.split("/"));
-  await ensurePrivateDirectory(path.dirname(target));
-  const temporary = path.join(
-    path.dirname(target),
-    `.${path.basename(target)}.${randomUUID()}.tmp`,
-  );
-  try {
-    await writeFile(temporary, content, { encoding: "utf8", mode: 0o600 });
-    await chmod(temporary, 0o600).catch(() => undefined);
-    await rename(temporary, target);
-  } catch (error) {
-    await rm(temporary, { force: true }).catch(() => undefined);
-    throw error;
-  }
 }

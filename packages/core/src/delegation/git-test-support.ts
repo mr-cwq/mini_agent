@@ -131,6 +131,24 @@ export async function buildGitTree(
   }
 }
 
+/** Adds a tracked symlink at repoPath and commits it without touching the working tree. */
+export async function addTrackedSymlink(
+  root: string,
+  repoPath: string,
+  target: string,
+  options: { commitMessage?: string } = {},
+): Promise<string> {
+  const oid = git(root, ["hash-object", "-w", "--stdin"], { input: target });
+  git(root, [
+    "update-index",
+    "--add",
+    "--cacheinfo",
+    `120000,${oid},${repoPath}`,
+  ]);
+  git(root, ["commit", "-qm", options.commitMessage ?? "track symlink"]);
+  return oid;
+}
+
 export async function writeFiles(
   root: string,
   files: readonly TestGitFile[],

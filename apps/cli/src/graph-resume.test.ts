@@ -18,6 +18,8 @@ import {
   captureBaseline,
   countGraphStatuses,
   createPermissionPolicy,
+  DEFAULT_APPLY_MAX_PATCH_BYTES,
+  DEFAULT_APPLY_MAX_PATCH_FILES,
   emptyUsage,
   type GraphRecord,
   type IsolationMode,
@@ -404,8 +406,8 @@ async function makeRuntime(
       nonGitImplementers: overrides.nonGitImplementers ?? "reject",
       graphMaxTokens: overrides.graphMaxTokens ?? 500_000,
       graphTimeoutMs: overrides.graphTimeoutMs ?? 1_800_000,
-      applyMaxPatchBytes: 10 * 1024 * 1024,
-      applyMaxPatchFiles: 5_000,
+      applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
+      applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
     },
   };
   return {

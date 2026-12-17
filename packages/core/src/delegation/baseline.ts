@@ -467,6 +467,22 @@ export function computeBaselineFingerprint(
   return `bl1-${createHash("sha256").update(payload).digest("hex")}`;
 }
 
+/** Fingerprints an arbitrary tree with the captured repository metadata and HEAD. */
+export function computeBaselineTreeFingerprint(
+  baseline: WorkspaceBaseline,
+  tree: string,
+): string {
+  return computeBaselineFingerprint({
+    head: baseline.head,
+    tree,
+    objectFormat: baseline.manifest.repository.objectFormat,
+    coreFileMode: baseline.manifest.repository.coreFileMode,
+    coreSymlinks: baseline.manifest.repository.coreSymlinks,
+    coreAutocrlf: baseline.manifest.repository.coreAutocrlf,
+    platform: baseline.manifest.repository.platform,
+  });
+}
+
 export async function retainBaselineRef(
   workspaceRoot: string,
   refName: string,

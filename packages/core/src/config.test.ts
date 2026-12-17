@@ -9,6 +9,10 @@ import {
   resolveModelProfile,
   resolveSubagentProfile,
 } from "./config.js";
+import {
+  DEFAULT_APPLY_MAX_PATCH_BYTES,
+  DEFAULT_APPLY_MAX_PATCH_FILES,
+} from "./delegation/patch.js";
 import { ConfigError } from "./errors.js";
 
 let root: string;
@@ -192,8 +196,8 @@ describe("loadConfig", () => {
       nonGitImplementers: "reject",
       graphMaxTokens: 500_000,
       graphTimeoutMs: 1_800_000,
-      applyMaxPatchBytes: 10 * 1024 * 1024,
-      applyMaxPatchFiles: 5_000,
+      applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
+      applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
     });
 
     await writeFile(
@@ -212,8 +216,8 @@ describe("loadConfig", () => {
       nonGitImplementers: "reject",
       graphMaxTokens: 500_000,
       graphTimeoutMs: 1_800_000,
-      applyMaxPatchBytes: 10 * 1024 * 1024,
-      applyMaxPatchFiles: 5_000,
+      applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
+      applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
     });
 
     const fromEnvironment = await loadConfig({
@@ -228,8 +232,8 @@ describe("loadConfig", () => {
       nonGitImplementers: "serial-unisolated",
       graphMaxTokens: 500_000,
       graphTimeoutMs: 1_800_000,
-      applyMaxPatchBytes: 10 * 1024 * 1024,
-      applyMaxPatchFiles: 5_000,
+      applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
+      applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
     });
   });
 
@@ -323,8 +327,8 @@ describe("loadConfig", () => {
       projectConfigPath: missing,
     });
     expect(defaults.config.delegation).toMatchObject({
-      applyMaxPatchBytes: 10 * 1024 * 1024,
-      applyMaxPatchFiles: 5_000,
+      applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
+      applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
     });
 
     const projectPath = path.join(root, "project.json");
@@ -517,8 +521,8 @@ describe("resolveCompactionProfile", () => {
         nonGitImplementers: "reject" as const,
         graphMaxTokens: 500_000,
         graphTimeoutMs: 1_800_000,
-        applyMaxPatchBytes: 10 * 1024 * 1024,
-        applyMaxPatchFiles: 5_000,
+        applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
+        applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
       },
     };
   }
@@ -575,8 +579,8 @@ describe("resolveSubagentProfile", () => {
         nonGitImplementers: "reject" as const,
         graphMaxTokens: 500_000,
         graphTimeoutMs: 1_800_000,
-        applyMaxPatchBytes: 10 * 1024 * 1024,
-        applyMaxPatchFiles: 5_000,
+        applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
+        applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
       },
     };
   }

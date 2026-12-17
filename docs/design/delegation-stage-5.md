@@ -10,7 +10,9 @@
 ```text
 packages/core/src/delegation/
   patch.ts        tree diff summary, change/reverse/forward patch generation, path/file-type/cap validation
-  apply.ts        stage-then-land, materialization, apply artifacts/manifests/logs, conflict evidence, private refs, ApplyService
+  apply.ts        stage-then-land, cached merge, conflict/drift/race classification, private refs, ApplyService
+  apply-artifacts.ts  apply identity/artifact paths, manifest/log/conflict/failure writers and error-code mapping
+  apply-materialize.ts tree-to-worktree materialization, path safety, deletion/pruning and restore behavior
   rollback.ts     suffix rollback planning/execution, rollback manifests, forward restoration, RollbackService
   records.ts      + applyMode/taskCallId, apply_started/prepared/finished/recovered/rollback records
   reconstruct.ts  + apply record validation, attempts, legacy compatibility, recovery evidence, post-terminal audit

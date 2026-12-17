@@ -23,6 +23,7 @@ import {
   writeBaselineManifest,
 } from "./baseline.js";
 import {
+  addTrackedSymlink,
   createGitRepo,
   git,
   gitAvailable,
@@ -303,11 +304,9 @@ describe.skipIf(!gitAvailable)("captureBaseline fail-closed cases", () => {
     root = await createGitRepo("mini-agent-symlink-", [
       { path: "README.md", content: "root\n" },
     ]);
-    const oid = git(root, ["hash-object", "-w", "--stdin"], {
-      input: "../outside",
+    await addTrackedSymlink(root, "escape", "../outside", {
+      commitMessage: "symlink",
     });
-    git(root, ["update-index", "--add", "--cacheinfo", `120000,${oid},escape`]);
-    git(root, ["commit", "-qm", "symlink"]);
 
     await expect(
       captureBaseline({
@@ -336,16 +335,9 @@ describe.skipIf(!gitAvailable)("captureBaseline fail-closed cases", () => {
     root = await createGitRepo("mini-agent-symlink-abs-", [
       { path: "README.md", content: "root\n" },
     ]);
-    const absolute = git(root, ["hash-object", "-w", "--stdin"], {
-      input: "/etc/passwd",
+    await addTrackedSymlink(root, "abs", "/etc/passwd", {
+      commitMessage: "absolute-symlink",
     });
-    git(root, [
-      "update-index",
-      "--add",
-      "--cacheinfo",
-      `120000,${absolute},abs`,
-    ]);
-    git(root, ["commit", "-qm", "absolute-symlink"]);
     await expect(
       captureBaseline({ workspaceRoot: root, platform: "linux" }),
     ).rejects.toMatchObject({
@@ -376,11 +368,9 @@ describe.skipIf(!gitAvailable)("captureBaseline fail-closed cases", () => {
     root = await createGitRepo("mini-agent-symlink-ok-", [
       { path: "target.txt", content: "target\n" },
     ]);
-    const oid = git(root, ["hash-object", "-w", "--stdin"], {
-      input: "target.txt",
+    await addTrackedSymlink(root, "link", "target.txt", {
+      commitMessage: "symlink",
     });
-    git(root, ["update-index", "--add", "--cacheinfo", `120000,${oid},link`]);
-    git(root, ["commit", "-qm", "symlink"]);
 
     if (process.platform !== "win32") {
       await symlink("target.txt", path.join(root, "link"));
@@ -405,11 +395,9 @@ describe.skipIf(!gitAvailable)("captureBaseline fail-closed cases", () => {
         { path: "target.txt", content: "target\n" },
         { path: "other.txt", content: "other\n" },
       ]);
-      const oid = git(root, ["hash-object", "-w", "--stdin"], {
-        input: "target.txt",
+      await addTrackedSymlink(root, "link", "target.txt", {
+        commitMessage: "symlink",
       });
-      git(root, ["update-index", "--add", "--cacheinfo", `120000,${oid},link`]);
-      git(root, ["commit", "-qm", "symlink"]);
       await symlink("other.txt", path.join(root, "link"));
 
       const baseline = await captureBaseline({

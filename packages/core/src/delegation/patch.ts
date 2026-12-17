@@ -12,7 +12,7 @@ import {
   symlinkTargetViolation,
 } from "./baseline-policy.js";
 import { GitCommandError, runGit } from "./git.js";
-import { isGitObjectId, isSafeRelativePosixPath } from "./isolation-paths.js";
+import { isGitObjectId } from "./isolation-paths.js";
 import {
   type CaptureWorktreeResultOptions,
   captureWorktreeResult,
@@ -218,7 +218,7 @@ export async function generateTreePatch(
     options.toTree,
     options.signal ? { signal: options.signal } : {},
   );
-  await validateTreeDiff({
+  const symlinkTargets = await validateTreeDiff({
     workspaceRoot: options.workspaceRoot,
     platform,
     entries,
@@ -239,12 +239,11 @@ export async function generateTreePatch(
     options.toTree,
     options.signal,
   );
-  const summary = await buildSummary({
-    workspaceRoot: options.workspaceRoot,
+  const summary = buildSummary({
     platform,
     entries,
     numstat,
-    signal: options.signal,
+    symlinkTargets,
   });
 
   const empty = entries.length === 0;
@@ -318,6 +317,25 @@ export async function generateWorktreeChangePatch(
   } catch (error) {
     throw mapCaptureError(error);
   }
+  const unsupportedExcluded = result.manifest.excluded.filter(
+    (entry) =>
+      !(entry.path === ".mini-agent/" && entry.reason === "agent-state"),
+  );
+  if (unsupportedExcluded.length > 0) {
+    throw new PatchError(
+      "unsupported_excluded_path",
+      `Worktree contains excluded paths that cannot be landed (${unsupportedExcluded
+        .map((entry) => entry.path)
+        .join(", ")}).`,
+      {
+        paths: unsupportedExcluded.map((entry) => entry.path),
+        excludedReasons: unsupportedExcluded.map((entry) => ({
+          path: entry.path,
+          reason: entry.reason,
+        })),
+      },
+    );
+  }
   const patch = await generateTreePatch({
     workspaceRoot: options.worktree.workspaceRoot,
     fromTree: options.worktree.baselineTree,
@@ -362,7 +380,8 @@ async function validateTreeDiff(input: {
   entries: readonly TreeDiffEntry[];
   toTree: string;
   signal?: AbortSignal;
-}): Promise<void> {
+}): Promise<Map<string, string>> {
+  const symlinkTargets = new Map<string, string>();
   const collisions = findCaseCollisions(
     input.entries.map((entry) => entry.path),
   );
@@ -432,8 +451,10 @@ async function validateTreeDiff(input: {
           },
         );
       }
+      symlinkTargets.set(entry.path, target);
     }
   }
+  return symlinkTargets;
 }
 
 async function validatePatchPath(
@@ -441,13 +462,6 @@ async function validatePatchPath(
   platform: NodeJS.Platform,
   workspaceRoot: string,
 ): Promise<void> {
-  if (!isSafeRelativePosixPath(entry.path)) {
-    throw new PatchError(
-      "unsupported_path",
-      `Unsupported patch path "${entry.path}".`,
-      { path: entry.path, cause: "unsafe_path" },
-    );
-  }
   if (!isSafeRepoPath(entry.path, platform)) {
     throw new PatchError(
       "unsupported_path",
@@ -561,13 +575,12 @@ async function readNumstat(
   return result;
 }
 
-async function buildSummary(input: {
-  workspaceRoot: string;
+function buildSummary(input: {
   platform: NodeJS.Platform;
   entries: readonly TreeDiffEntry[];
   numstat: ReadonlyMap<string, NumstatEntry>;
-  signal?: AbortSignal;
-}): Promise<ChangePatchSummary> {
+  symlinkTargets: ReadonlyMap<string, string>;
+}): ChangePatchSummary {
   const files: PatchFileSummary[] = [];
   const modeChanges: PatchModeChange[] = [];
   const symlinks: PatchSymlinkChange[] = [];
@@ -588,25 +601,17 @@ async function buildSummary(input: {
       insertions: 0,
       deletions: 0,
     };
-    let symlinkTarget: string | undefined;
-    if (
+    const symlinkTarget =
       input.platform !== "win32" &&
       entry.newMode === "120000" &&
       entry.newOid !== "0".repeat(entry.newOid.length)
-    ) {
-      try {
-        symlinkTarget = await runGit(["cat-file", "blob", entry.newOid], {
-          cwd: input.workspaceRoot,
-          env: { GIT_OPTIONAL_LOCKS: "0" },
-          ...(input.signal ? { signal: input.signal } : {}),
-        });
-      } catch (error) {
-        throw mapPatchGitError(error);
-      }
+        ? input.symlinkTargets.get(entry.path)
+        : undefined;
+    if (symlinkTarget !== undefined) {
       symlinks.push({
         path: entry.path,
         change,
-        ...(symlinkTarget !== undefined ? { target: symlinkTarget } : {}),
+        target: symlinkTarget,
       });
       rawWarnings.push(`symlink: ${entry.path}`);
     } else if (entry.oldMode === "120000" || entry.newMode === "120000") {
@@ -717,11 +722,26 @@ function mapCaptureError(error: unknown): PatchError {
     const paths = Array.isArray(error.details.paths)
       ? error.details.paths
       : undefined;
-    const shared = { cause, ...(paths ? { paths } : {}) };
-    if (cause === "excluded_path_changed") {
+    const limit =
+      typeof error.details.limit === "number" ? error.details.limit : undefined;
+    const observed =
+      typeof error.details.observed === "number"
+        ? error.details.observed
+        : undefined;
+    const shared = {
+      cause,
+      ...(paths ? { paths } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      ...(observed !== undefined ? { observed } : {}),
+    };
+    if (cause === "excluded_path_changed" || cause === "tracked_agent_state") {
       return new PatchError("unsupported_excluded_path", error.message, shared);
     }
-    if (cause === "tracked_path_is_symlink") {
+    if (
+      cause === "tracked_path_is_symlink" ||
+      cause === "tracked_symlink_unsupported" ||
+      cause === "symlink_unsupported"
+    ) {
       return new PatchError("unsupported_symlink", error.message, shared);
     }
     if (
@@ -732,11 +752,17 @@ function mapCaptureError(error: unknown): PatchError {
     ) {
       return new PatchError("unsupported_file_type", error.message, shared);
     }
+    if (cause === "unsupported_file_mode") {
+      return new PatchError("unsupported_file_mode", error.message, shared);
+    }
     if (
-      cause === "unsafe_path" ||
-      cause === "path_case_collision" ||
-      cause === "tracked_agent_state"
+      cause === "oversized_tracked_change" ||
+      cause === "file_cap_exceeded" ||
+      cause === "byte_cap_exceeded"
     ) {
+      return new PatchError("patch_too_large", error.message, shared);
+    }
+    if (cause === "unsafe_path" || cause === "path_case_collision") {
       return new PatchError("unsupported_path", error.message, shared);
     }
     return new PatchError("io_error", error.message, shared);
