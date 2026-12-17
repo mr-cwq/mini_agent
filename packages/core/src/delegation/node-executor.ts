@@ -35,6 +35,12 @@ export interface NodeExecutionInput {
   prompt: string;
   /** 1 in Stage 1; resume creates higher attempts. */
   attempt: number;
+  /**
+   * Resolved workspace root for this node's child Run. Worktree-isolated
+   * implementers receive their worktree root here; absent means the parent
+   * workspace root.
+   */
+  executionRoot?: string;
   sessionId?: string;
   signal: AbortSignal;
   /**
@@ -56,12 +62,18 @@ export interface NodeExecutor {
 /** Worktree facts prepared before a worktree-isolated node starts. */
 export interface NodeIsolationStart {
   readonly worktree: NodeWorktreeFacts;
+  /** Absolute execution root the executor must run against. */
+  readonly executionRoot?: string;
 }
 
 /** Worktree outcome resolved after an isolated node settles. */
 export interface NodeIsolationFinish {
   readonly worktreePreserved: boolean;
+  /** Canonical transcript pointer when archiving succeeded. */
+  readonly transcriptPath?: string;
   readonly liveTranscriptPath?: string;
+  /** Bounded warnings from archiving, result capture, or cleanup. */
+  readonly warnings?: readonly string[];
 }
 
 /**
@@ -75,4 +87,13 @@ export interface NodeIsolation {
     facts: DelegationExecutionFacts;
     worktree: NodeWorktreeFacts;
   }): Promise<NodeIsolationFinish>;
+  /**
+   * Removes a worktree prepared for an attempt that was never recorded as
+   * started (for example, the `node_started` append failed or cancellation won
+   * before start). Optional so tests can provide only prepare/finalize.
+   */
+  discard?(
+    input: NodeExecutionInput,
+    worktree: NodeWorktreeFacts,
+  ): Promise<void>;
 }

@@ -38,12 +38,14 @@ import {
   type NodeOutcome,
   type NodeView,
 } from "./graph-state.js";
+import { IsolationProvisioningError } from "./isolation.js";
 import type {
   DelegationExecutionFacts,
   NodeExecutionInput,
   NodeExecutor,
   NodeIsolation,
   NodeIsolationFinish,
+  NodeIsolationStart,
 } from "./node-executor.js";
 import {
   countGraphStatuses,
@@ -255,6 +257,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   }
   const signal = runController.signal;
   const facts = resumeSeed?.facts ?? new Map<string, NodeRunFacts>();
+  const isolationWarnings: string[] = [];
   const inFlight = new Map<string, RunningNode>();
   let usage = resume ? resume.priorUsage : emptyUsage();
   const graphBudget: GraphBudgetLimits = options.graphBudget ?? {
@@ -280,6 +283,21 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   const releaseAdmission = (lease: DelegationLease): void => {
     lease.release();
     ledger.release(nodeAllowance.maxTokens);
+  };
+  const discardPrepared = async (
+    input: NodeExecutionInput,
+    worktree: NodeWorktreeFacts | undefined,
+  ): Promise<void> => {
+    if (!worktree || !options.isolation?.discard) {
+      return;
+    }
+    try {
+      await options.isolation.discard(input, worktree);
+    } catch (error) {
+      isolationWarnings.push(
+        `Could not discard prepared worktree ${worktree.path}: ${errorMessage(error)}`,
+      );
+    }
   };
 
   const executeNode = async (
@@ -329,6 +347,40 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     });
   };
 
+  const recordProvisioningFailure = async (
+    nodeId: string,
+    error: unknown,
+  ): Promise<void> => {
+    const failure = provisioningFailureOf(error);
+    const finishedAt = clock.nowIso();
+    const nodeError: NodeError = {
+      code: failure.code,
+      message: failure.message,
+      ...(Object.keys(failure.details).length > 0
+        ? { details: failure.details }
+        : {}),
+    };
+    const blocked = state.failReadyNode(nodeId);
+    facts.set(nodeId, {
+      usage: emptyUsage(),
+      startedAt: null,
+      finishedAt: null,
+      durationMs: null,
+      transcriptPath: null,
+      envelope: null,
+      error: nodeError,
+    });
+    await recordFinished(nodeId, "failed", finishedAt);
+    for (const blockedId of blocked) {
+      await recordFinished(blockedId, "blocked", finishedAt, {
+        ...(state.node(blockedId).blockedBy !== undefined
+          ? { blockedBy: state.node(blockedId).blockedBy }
+          : {}),
+        reason: blockedReason(state, blockedId),
+      });
+    }
+  };
+
   const exhaust = async (dimension: GraphBudgetDimension): Promise<void> => {
     // The shortfall is graph-scoped: every unstarted node is refused with the
     // same dimension and there is no blocked cascade.
@@ -365,6 +417,9 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       }
       const execution = settlement.facts;
       const finishedAt = settlement.finishedAt;
+      if (settlement.isolationFinish?.warnings !== undefined) {
+        isolationWarnings.push(...settlement.isolationFinish.warnings);
+      }
 
       // Termination releases the unused allowance and charges observed usage.
       // The capacity lease was already released at settlement.
@@ -393,7 +448,10 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         startedAt: entry.startedAt,
         finishedAt,
         durationMs,
-        transcriptPath: execution.transcriptPath ?? null,
+        transcriptPath:
+          settlement.isolationFinish?.transcriptPath ??
+          execution.transcriptPath ??
+          null,
         ...(worktree ? { worktree } : {}),
         ...(worktreePreserved !== undefined ? { worktreePreserved } : {}),
         ...(settlement.isolationFinish?.liveTranscriptPath !== undefined
@@ -507,7 +565,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       }
 
       const attempt = state.attemptOf(node.id);
-      const input: NodeExecutionInput = {
+      const baseInput: NodeExecutionInput = {
         planId: plan.planId,
         nodeId: node.id,
         type: node.type,
@@ -519,15 +577,33 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         signal,
         lease,
       };
-      let worktree: NodeWorktreeFacts | undefined;
+      let isolationStart: NodeIsolationStart | undefined;
       if (options.isolation) {
         try {
-          worktree = (await options.isolation.prepare(input))?.worktree;
+          isolationStart = await options.isolation.prepare(baseInput);
         } catch (error) {
           releaseAdmission(lease);
-          throw error;
+          if (signal.aborted) {
+            return;
+          }
+          await recordProvisioningFailure(node.id, error);
+          continue;
         }
       }
+      const worktree = isolationStart?.worktree;
+      const input: NodeExecutionInput =
+        isolationStart?.executionRoot !== undefined
+          ? { ...baseInput, executionRoot: isolationStart.executionRoot }
+          : baseInput;
+
+      // An abort may land during provisioning; the node never started, so its
+      // prepared worktree is discarded and the cancellation sweep records it.
+      if (signal.aborted) {
+        releaseAdmission(lease);
+        await discardPrepared(input, worktree);
+        return;
+      }
+
       const nodeStartedAt = clock.nowIso();
       const nodeStartedMono = clock.monotonicMs();
       state.startNode(node.id);
@@ -544,8 +620,10 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         });
       } catch (error) {
         // The append failed: no child starts and the lease/token come back
-        // before the non-durable error unwinds the engine.
+        // before the non-durable error unwinds the engine. The prepared
+        // worktree was never recorded as started, so discard it.
         releaseAdmission(lease);
+        await discardPrepared(input, worktree);
         throw error;
       }
 
@@ -590,7 +668,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       };
       inFlight.set(node.id, entry);
       entry.promise = executeNode(input).then(async (execution) => {
-        let factsOut = execution;
+        const factsOut = execution;
         let isolationFinish: NodeIsolationFinish | undefined;
         if (worktree && options.isolation) {
           try {
@@ -600,8 +678,12 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
               worktree,
             });
           } catch (error) {
-            factsOut = internalFailureFacts(error);
-            isolationFinish = { worktreePreserved: true };
+            isolationFinish = {
+              worktreePreserved: true,
+              warnings: [
+                `Could not finalize worktree ${worktree.path}: ${errorMessage(error)}. The worktree was preserved.`,
+              ],
+            };
           }
         }
         // Settlement is the child's terminal instant: timings and capacity end
@@ -791,11 +873,16 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         }
 
         if (inFlight.size === 0) {
-          // Admitted work is terminal; an exhausted graph refuses what is left.
+          // An exhausted graph refuses what is left. Otherwise, a node that
+          // failed provisioning before start may have left independent ready
+          // branches to admit, so the loop continues until none remain.
           if (exhaustion !== null) {
             await exhaust(exhaustion);
+            break;
           }
-          break;
+          if (state.readyNodes().length === 0) {
+            break;
+          }
         }
 
         await waitForCompletion();
@@ -816,7 +903,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       0,
       Math.round(clock.monotonicMs() - startedMono),
     );
-    const warnings = [...(options.warnings ?? [])];
+    const warnings = [...(options.warnings ?? []), ...isolationWarnings];
     const result = projectGraphResult({
       planId: plan.planId,
       status,
@@ -1078,6 +1165,63 @@ function projectExecution(execution: DelegationExecutionFacts): NodeProjection {
         error: failure ?? { code: "subagent_error", message: source.error },
       };
   }
+}
+
+interface ProvisioningFailure {
+  readonly code: "worktree_creation_failed" | "execution_root_failed";
+  readonly reason: string;
+  readonly message: string;
+  readonly details: Record<string, unknown>;
+}
+
+/**
+ * Normalizes any prepare failure into the stable node provisioning codes so
+ * one broken isolation backend fails the node instead of the whole graph.
+ */
+function provisioningFailureOf(error: unknown): ProvisioningFailure {
+  if (error instanceof IsolationProvisioningError) {
+    return {
+      code: error.code,
+      reason: error.reason,
+      message: error.message,
+      details: { ...error.details },
+    };
+  }
+  const record = error as {
+    code?: unknown;
+    reason?: unknown;
+    details?: unknown;
+  } | null;
+  const explicitCode =
+    record !== null &&
+    typeof record === "object" &&
+    (record.code === "execution_root_failed" ||
+      record.code === "worktree_creation_failed")
+      ? record.code
+      : undefined;
+  const code = explicitCode ?? "worktree_creation_failed";
+  const reason =
+    record !== null &&
+    typeof record === "object" &&
+    typeof record.reason === "string"
+      ? record.reason
+      : code === "worktree_creation_failed"
+        ? "worktree_unavailable"
+        : "execution_root_unavailable";
+  const details =
+    record !== null &&
+    typeof record === "object" &&
+    record.details !== null &&
+    typeof record.details === "object" &&
+    !Array.isArray(record.details)
+      ? { ...(record.details as Record<string, unknown>) }
+      : {};
+  return {
+    code,
+    reason,
+    message: errorMessage(error),
+    details: { ...details, reason },
+  };
 }
 
 function internalFailureFacts(error: unknown): DelegationExecutionFacts {

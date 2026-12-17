@@ -1,8 +1,20 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { graphNodeTranscriptPath, SubagentTranscript } from "./subagent.js";
+import {
+  archiveGraphNodeTranscript,
+  graphNodeTranscriptArchivePath,
+  graphNodeTranscriptPath,
+  SubagentTranscript,
+} from "./subagent.js";
 
 let workspace: string;
 
@@ -53,6 +65,65 @@ describe("graph node transcripts", () => {
         "attempt-1.jsonl",
       ),
     );
+  });
+
+  it("prefixes Windows-reserved transcript segments safely", () => {
+    const filePath = graphNodeTranscriptPath(workspace, "con", {
+      planId: "aux",
+      nodeId: "nul",
+      attempt: 1,
+    });
+
+    expect(filePath).toBe(
+      path.join(
+        workspace,
+        ".mini-agent",
+        "subagents",
+        "_con",
+        "_aux",
+        "_nul",
+        "attempt-1.jsonl",
+      ),
+    );
+  });
+
+  it("archives a live transcript atomically at the canonical path", async () => {
+    const sourceDirectory = path.join(workspace, "tmp");
+    await mkdir(sourceDirectory, { recursive: true });
+    const sourcePath = path.join(sourceDirectory, "live.jsonl");
+    await writeFile(sourcePath, '{"type":"subagent_start"}\n', "utf8");
+
+    const archived = await archiveGraphNodeTranscript({
+      sourcePath,
+      workspaceRoot: workspace,
+      planId: "plan_abc",
+      nodeId: "node-a",
+      attempt: 2,
+    });
+
+    expect(archived).toBe(
+      graphNodeTranscriptArchivePath("plan_abc", "node-a", 2),
+    );
+    expect(archived).toBe(
+      ".mini-agent/delegation/plan_abc/node-node-a/attempt-2/transcript.jsonl",
+    );
+    const target = path.join(workspace, ...archived.split("/"));
+    await expect(readFile(target, "utf8")).resolves.toBe(
+      '{"type":"subagent_start"}\n',
+    );
+    await expect(readFile(sourcePath, "utf8")).resolves.toBe(
+      '{"type":"subagent_start"}\n',
+    );
+    if (process.platform !== "win32") {
+      // Windows does not enforce POSIX file modes; the profile ACL applies.
+      expect((await stat(target)).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it("rejects an invalid archive attempt", () => {
+    expect(() =>
+      graphNodeTranscriptArchivePath("plan_abc", "node-a", 0),
+    ).toThrow();
   });
 
   it("creates a graph transcript with a POSIX relative path and node identity", async () => {

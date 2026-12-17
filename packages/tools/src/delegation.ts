@@ -2,6 +2,7 @@ import {
   type AgentEvent,
   addUsage,
   buildSubagentPrompt,
+  createAttemptCheckpoint,
   DEFAULT_SUBAGENT_MAX_TOKENS,
   DEFAULT_SUBAGENT_TIMEOUT_MS,
   type DelegationContext,
@@ -54,6 +55,12 @@ export interface DelegationRequest {
   toolCallId: string;
   /** Graph-node identity; selects the plan/node transcript layout. */
   graphNode?: GraphNodeKey;
+  /**
+   * Worktree execution root for an isolated graph implementer. When present,
+   * the child Run resolves its tools, prompt, transcript, shell cwd, and
+   * checkpoint against this root and drops the parent approval rules.
+   */
+  executionRoot?: string;
 }
 
 export type { DelegationContext } from "@mini-agent/core";
@@ -113,9 +120,15 @@ async function runDelegationUnderLease(
   behavior: DelegationBehavior,
   lease: DelegationLease | undefined,
 ): Promise<DelegationExecutionFacts> {
-  const { type, prompt, sessionId, toolCallId, graphNode } = request;
+  const { type, prompt, sessionId, toolCallId, graphNode, executionRoot } =
+    request;
   const { execution, signal, runtime, emit } = context;
-  const workspaceRoot = execution.workspaceRoot;
+  const isolated = executionRoot !== undefined;
+  const workspaceRoot = isolated ? executionRoot : execution.workspaceRoot;
+  const nodeCheckpoint =
+    isolated && execution.permissions.mode === "auto"
+      ? createAttemptCheckpoint({ workspaceRoot })
+      : undefined;
   const submission: { result?: SubagentResult } = {};
   const transcript =
     sessionId === undefined
@@ -283,12 +296,20 @@ async function runDelegationUnderLease(
 
       const childExecution = (
         maxSteps: number | undefined,
-      ): RunExecutionContext => ({
-        ...execution,
-        provider: execution.subagentProvider ?? execution.provider,
-        model: execution.subagentModel ?? execution.model,
-        ...(maxSteps !== undefined ? { maxSteps } : {}),
-      });
+      ): RunExecutionContext => {
+        const child: RunExecutionContext = {
+          ...execution,
+          provider: execution.subagentProvider ?? execution.provider,
+          model: execution.subagentModel ?? execution.model,
+          ...(maxSteps !== undefined ? { maxSteps } : {}),
+        };
+        if (isolated) {
+          child.workspaceRoot = workspaceRoot;
+          child.approvalRules = undefined;
+          child.checkpoint = nodeCheckpoint;
+        }
+        return child;
+      };
 
       const runChild = (
         childPrompt: string,
@@ -307,7 +328,9 @@ async function runDelegationUnderLease(
           approvalAttribution: {
             type,
             taskCallId: toolCallId,
-            ...(graphNode !== undefined ? { nodeId: graphNode.nodeId } : {}),
+            ...(graphNode !== undefined
+              ? { nodeId: graphNode.nodeId, planId: graphNode.planId }
+              : {}),
           },
           sessionId,
           delegationDepth: context.runtime.depth + 1,

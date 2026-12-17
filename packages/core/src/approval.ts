@@ -20,6 +20,8 @@ export interface SubagentApproval {
   taskCallId: string;
   /** The Delegation node, when the call came from a graph. */
   nodeId?: string;
+  /** The Delegation plan that owns the graph node, when present. */
+  planId?: string;
 }
 
 export interface ApprovalRequest {
@@ -54,10 +56,15 @@ export function describeApprovalAttribution(
   if (!request.subagent) {
     return undefined;
   }
-  const { type, taskCallId, nodeId } = request.subagent;
-  return nodeId === undefined
-    ? `subagent ${type} · ${taskCallId}`
-    : `subagent ${type} · ${taskCallId} · node ${nodeId}`;
+  const { type, taskCallId, nodeId, planId } = request.subagent;
+  const parts = [`subagent ${type}`, taskCallId];
+  if (nodeId !== undefined) {
+    parts.push(`node ${nodeId}`);
+  }
+  if (planId !== undefined) {
+    parts.push(`plan ${planId}`);
+  }
+  return parts.join(" · ");
 }
 
 export function describeApprovalPreview(request: ApprovalRequest): string {

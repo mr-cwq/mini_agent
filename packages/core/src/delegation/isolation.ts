@@ -1,0 +1,656 @@
+import { realpath, rm } from "node:fs/promises";
+import path from "node:path";
+import { ensurePrivateDirectory } from "../private-dir.js";
+import {
+  type ArchiveGraphNodeTranscriptOptions,
+  archiveGraphNodeTranscript,
+} from "../subagent.js";
+import { sameFilesystemPath } from "../workspace-path.js";
+import {
+  BaselineError,
+  captureBaseline,
+  removeBaselineRef,
+  retainBaselineRef,
+  type WorkspaceBaseline,
+  writeBaselineManifest,
+} from "./baseline.js";
+import { errorMessage, lstatOrUndefined } from "./isolation-fs.js";
+import {
+  assertSafePlanId,
+  graphBaselineRefName,
+  isSafeRelativePosixPath,
+  MAX_TRANSCRIPT_PATH_LENGTH,
+  nodeBaselineRefName,
+  WorktreeError,
+  worktreeAbsolutePath,
+} from "./isolation-paths.js";
+import type {
+  DelegationExecutionFacts,
+  NodeExecutionInput,
+  NodeIsolation,
+  NodeIsolationFinish,
+  NodeIsolationStart,
+} from "./node-executor.js";
+import type { GraphBaselineFacts, NodeWorktreeFacts } from "./records.js";
+import {
+  captureWorktreeResult,
+  createWorktree,
+  type ManagedWorktree,
+  preserveWorktree,
+  removeWorktree,
+} from "./worktree.js";
+
+/** Provisioning failure codes recorded on a node that never started. */
+export type ProvisioningFailureCode =
+  "worktree_creation_failed" | "execution_root_failed";
+
+/** A node-level provisioning failure with its specific cause for records. */
+export class IsolationProvisioningError extends Error {
+  readonly code: ProvisioningFailureCode;
+  readonly reason: string;
+  readonly details: Record<string, unknown>;
+
+  constructor(
+    code: ProvisioningFailureCode,
+    reason: string,
+    message: string,
+    details: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = "IsolationProvisioningError";
+    this.code = code;
+    this.reason = reason;
+    this.details = { reason, ...details };
+  }
+}
+
+export interface PrepareGraphBaselineOptions {
+  readonly workspaceRoot: string;
+  readonly planId: string;
+  readonly implementerNodeIds: readonly string[];
+  readonly platform?: NodeJS.Platform;
+  readonly signal?: AbortSignal;
+}
+
+export type PrepareGraphBaselineOutcome =
+  | {
+      readonly ok: true;
+      readonly baseline: GraphBaselineFacts;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      readonly message: string;
+      readonly details: Record<string, unknown>;
+    };
+
+/** Workspace-relative POSIX manifest path for an accepted graph baseline. */
+export function graphBaselineManifestPath(planId: string): string {
+  assertSafePlanId(planId);
+  return `.mini-agent/delegation/${planId}/baseline.json`;
+}
+
+/**
+ * Validates worktree path budgets, captures the graph baseline, writes its
+ * private manifest, and retains the graph baseline tree with a private ref.
+ * Nothing here starts a node or creates a worktree; a failure rejects the plan.
+ */
+export async function prepareGraphBaseline(
+  options: PrepareGraphBaselineOptions,
+): Promise<PrepareGraphBaselineOutcome> {
+  const platform = options.platform ?? process.platform;
+  let normalizedPlanId: string;
+  try {
+    assertSafePlanId(options.planId);
+    normalizedPlanId = options.planId;
+  } catch (error) {
+    return {
+      ok: false,
+      reason: "worktree_unavailable",
+      message: errorMessage(error),
+      details: { cause: "unsafe_plan_id" },
+    };
+  }
+
+  let workspaceRoot: string;
+  try {
+    workspaceRoot = await realpath(options.workspaceRoot);
+  } catch (error) {
+    return {
+      ok: false,
+      reason: "worktree_unavailable",
+      message: `Workspace cannot be resolved for worktree isolation: ${errorMessage(error)}`,
+      details: { cause: "workspace_missing" },
+    };
+  }
+
+  for (const nodeId of options.implementerNodeIds) {
+    try {
+      worktreeAbsolutePath(
+        workspaceRoot,
+        normalizedPlanId,
+        nodeId,
+        1,
+        platform,
+      );
+    } catch (error) {
+      if (error instanceof WorktreeError) {
+        return {
+          ok: false,
+          reason:
+            error.reason === "worktree_path_too_long"
+              ? error.reason
+              : "worktree_unavailable",
+          message: error.message,
+          details: { ...error.details, nodeId },
+        };
+      }
+      return {
+        ok: false,
+        reason: "worktree_unavailable",
+        message: errorMessage(error),
+        details: { cause: "worktree_path_invalid", nodeId },
+      };
+    }
+  }
+
+  let baseline: WorkspaceBaseline;
+  try {
+    baseline = await captureBaseline({
+      workspaceRoot,
+      platform,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+  } catch (error) {
+    if (isAbortError(error)) {
+      throw error;
+    }
+    const reason =
+      error instanceof BaselineError
+        ? mapBaselineReason(error.reason)
+        : "baseline_incomplete";
+    const details = error instanceof BaselineError ? { ...error.details } : {};
+    return {
+      ok: false,
+      reason,
+      message:
+        reason === "git_subdirectory"
+          ? "Implementer nodes require the workspace to be the root of its git repository."
+          : errorMessage(error),
+      details,
+    };
+  }
+
+  const manifestPath = path.join(
+    workspaceRoot,
+    ...graphBaselineManifestPath(normalizedPlanId).split("/"),
+  );
+  try {
+    await writeBaselineManifest(manifestPath, baseline.manifest);
+  } catch (error) {
+    return {
+      ok: false,
+      reason: "baseline_incomplete",
+      message: `Could not write the graph baseline manifest: ${errorMessage(error)}`,
+      details: { cause: "manifest_write_failed" },
+    };
+  }
+
+  try {
+    await retainBaselineRef(
+      workspaceRoot,
+      graphBaselineRefName(normalizedPlanId),
+      baseline.tree,
+      options.signal ? { signal: options.signal } : {},
+    );
+  } catch (error) {
+    await rm(manifestPath, { force: true }).catch(() => undefined);
+    if (isAbortError(error)) {
+      throw error;
+    }
+    const reason =
+      error instanceof BaselineError
+        ? mapBaselineReason(error.reason)
+        : "baseline_incomplete";
+    const details =
+      error instanceof BaselineError
+        ? { ...error.details }
+        : { cause: "ref_update_failed" };
+    return {
+      ok: false,
+      reason,
+      message: errorMessage(error),
+      details,
+    };
+  }
+
+  return {
+    ok: true,
+    baseline: { tree: baseline.tree, fingerprint: baseline.fingerprint },
+  };
+}
+
+export interface WorktreeIsolationOptions {
+  readonly workspaceRoot: string;
+  readonly platform?: NodeJS.Platform;
+  readonly cleanupRetries?: number;
+  readonly cleanupRetryDelayMs?: number;
+  /** Test seams default to the real baseline/worktree/transcript operations. */
+  readonly captureBaseline?: typeof captureBaseline;
+  readonly createWorktree?: typeof createWorktree;
+  readonly removeWorktree?: typeof removeWorktree;
+  readonly captureWorktreeResult?: typeof captureWorktreeResult;
+  readonly preserveWorktree?: typeof preserveWorktree;
+  readonly archiveTranscript?: typeof archiveGraphNodeTranscript;
+  readonly prepareExecutionRoot?: (root: string) => Promise<void>;
+}
+
+interface PreparedAttempt {
+  readonly managed: ManagedWorktree;
+}
+
+/**
+ * Engine-facing isolation service for one graph run. It owns node baselines,
+ * worktree provisioning, transcript archiving, result-tree comparison, and the
+ * preserve/remove decision; executors only receive a resolved execution root.
+ */
+export class WorktreeIsolation implements NodeIsolation {
+  private readonly workspaceRoot: string;
+  private readonly platform: NodeJS.Platform;
+  private readonly cleanupRetries?: number;
+  private readonly cleanupRetryDelayMs?: number;
+  private readonly captureBaselineFn: typeof captureBaseline;
+  private readonly createWorktreeFn: typeof createWorktree;
+  private readonly removeWorktreeFn: typeof removeWorktree;
+  private readonly captureWorktreeResultFn: typeof captureWorktreeResult;
+  private readonly preserveWorktreeFn: typeof preserveWorktree;
+  private readonly archiveTranscriptFn: typeof archiveGraphNodeTranscript;
+  private readonly prepareExecutionRootFn: (root: string) => Promise<void>;
+  private readonly attempts = new Map<string, PreparedAttempt>();
+
+  constructor(options: WorktreeIsolationOptions) {
+    this.workspaceRoot = options.workspaceRoot;
+    this.platform = options.platform ?? process.platform;
+    if (options.cleanupRetries !== undefined) {
+      this.cleanupRetries = options.cleanupRetries;
+    }
+    if (options.cleanupRetryDelayMs !== undefined) {
+      this.cleanupRetryDelayMs = options.cleanupRetryDelayMs;
+    }
+    this.captureBaselineFn = options.captureBaseline ?? captureBaseline;
+    this.createWorktreeFn = options.createWorktree ?? createWorktree;
+    this.removeWorktreeFn = options.removeWorktree ?? removeWorktree;
+    this.captureWorktreeResultFn =
+      options.captureWorktreeResult ?? captureWorktreeResult;
+    this.preserveWorktreeFn = options.preserveWorktree ?? preserveWorktree;
+    this.archiveTranscriptFn =
+      options.archiveTranscript ?? archiveGraphNodeTranscript;
+    this.prepareExecutionRootFn =
+      options.prepareExecutionRoot ?? prepareExecutionRoot;
+  }
+
+  async prepare(
+    input: NodeExecutionInput,
+  ): Promise<NodeIsolationStart | undefined> {
+    if (input.type !== "implementer") {
+      return undefined;
+    }
+    const safeInput = input.signal;
+    let baseline: WorkspaceBaseline;
+    try {
+      baseline = await this.captureBaselineFn({
+        workspaceRoot: this.workspaceRoot,
+        platform: this.platform,
+        ...(safeInput ? { signal: safeInput } : {}),
+      });
+    } catch (error) {
+      throw provisioningError("worktree_creation_failed", error, {
+        stage: "baseline",
+      });
+    }
+
+    let refName: string;
+    try {
+      refName = nodeBaselineRefName(
+        input.planId,
+        input.nodeId,
+        input.attempt,
+      );
+    } catch (error) {
+      throw provisioningError("worktree_creation_failed", error, {
+        stage: "baseline",
+      });
+    }
+    try {
+      await retainBaselineRef(
+        this.workspaceRoot,
+        refName,
+        baseline.tree,
+        safeInput ? { signal: safeInput } : {},
+      );
+    } catch (error) {
+      await this.removeNodeRefBestEffort(
+        input.planId,
+        input.nodeId,
+        input.attempt,
+      );
+      throw provisioningError("worktree_creation_failed", error, {
+        stage: "baseline_ref",
+      });
+    }
+
+    let managed: ManagedWorktree;
+    try {
+      managed = await this.createWorktreeFn({
+        workspaceRoot: this.workspaceRoot,
+        planId: input.planId,
+        nodeId: input.nodeId,
+        attempt: input.attempt,
+        baseline: {
+          tree: baseline.tree,
+          fingerprint: baseline.fingerprint,
+        },
+        platform: this.platform,
+        ...(safeInput ? { signal: safeInput } : {}),
+        ...(this.cleanupRetries !== undefined
+          ? { cleanupRetries: this.cleanupRetries }
+          : {}),
+        ...(this.cleanupRetryDelayMs !== undefined
+          ? { cleanupRetryDelayMs: this.cleanupRetryDelayMs }
+          : {}),
+      });
+    } catch (error) {
+      await this.removeNodeRefBestEffort(
+        input.planId,
+        input.nodeId,
+        input.attempt,
+      );
+      throw provisioningError("worktree_creation_failed", error, {
+        stage: "worktree",
+      });
+    }
+
+    try {
+      await this.prepareExecutionRootFn(managed.path);
+    } catch (error) {
+      let cleanupWarning: string | undefined;
+      try {
+        await this.removeWorktreeFn(managed, {
+          ...(this.cleanupRetries !== undefined
+            ? { retries: this.cleanupRetries }
+            : {}),
+          ...(this.cleanupRetryDelayMs !== undefined
+            ? { retryDelayMs: this.cleanupRetryDelayMs }
+            : {}),
+        });
+      } catch (cleanupError) {
+        cleanupWarning = errorMessage(cleanupError);
+      }
+      if (cleanupWarning === undefined) {
+        await this.removeNodeRefBestEffort(
+          input.planId,
+          input.nodeId,
+          input.attempt,
+        );
+      }
+      throw provisioningError("execution_root_failed", error, {
+        stage: "execution_root",
+        ...(cleanupWarning !== undefined ? { cleanupWarning } : {}),
+      });
+    }
+
+    const worktree: NodeWorktreeFacts = {
+      path: managed.relativePath,
+      nodeBaselineTree: managed.baselineTree,
+      baselineFingerprint: managed.baselineFingerprint,
+    };
+    this.attempts.set(attemptKey(input), { managed });
+    return { worktree, executionRoot: managed.path };
+  }
+
+  async discard(
+    input: NodeExecutionInput,
+    _worktree: NodeWorktreeFacts,
+  ): Promise<void> {
+    const key = attemptKey(input);
+    const attempt = this.attempts.get(key);
+    this.attempts.delete(key);
+    if (!attempt) {
+      return;
+    }
+    await this.removeWorktreeFn(attempt.managed, {
+      ...(this.cleanupRetries !== undefined
+        ? { retries: this.cleanupRetries }
+        : {}),
+      ...(this.cleanupRetryDelayMs !== undefined
+        ? { retryDelayMs: this.cleanupRetryDelayMs }
+        : {}),
+    });
+  }
+
+  async finalize(input: {
+    input: NodeExecutionInput;
+    facts: DelegationExecutionFacts;
+    worktree: NodeWorktreeFacts;
+  }): Promise<NodeIsolationFinish> {
+    const attempt = this.attempts.get(attemptKey(input.input));
+    this.attempts.delete(attemptKey(input.input));
+    if (!attempt) {
+      return {
+        worktreePreserved: true,
+        warnings: [
+          `Worktree ${input.worktree.path} was not in the prepared state; preserving it without cleanup.`,
+        ],
+      };
+    }
+    const { managed } = attempt;
+    const warnings: string[] = [];
+
+    const transcriptPointer = input.facts.transcriptPath;
+    const liveRelative =
+      typeof transcriptPointer === "string" &&
+      isSafeRelativePosixPath(transcriptPointer, {
+        maxLength: MAX_TRANSCRIPT_PATH_LENGTH,
+      })
+        ? transcriptPointer
+        : undefined;
+    if (transcriptPointer !== undefined && liveRelative === undefined) {
+      warnings.push(
+        `Live transcript pointer for worktree ${managed.relativePath} was unsafe; the worktree was preserved.`,
+      );
+    }
+    const livePath =
+      liveRelative === undefined
+        ? undefined
+        : path.join(managed.path, ...liveRelative.split("/"));
+    const liveWorkspacePath =
+      liveRelative === undefined
+        ? undefined
+        : `${managed.relativePath}/${liveRelative}`;
+    const safeLiveWorkspacePath =
+      liveWorkspacePath !== undefined &&
+      isSafeRelativePosixPath(liveWorkspacePath, {
+        maxLength: MAX_TRANSCRIPT_PATH_LENGTH,
+      })
+        ? liveWorkspacePath
+        : undefined;
+
+    let liveExists = false;
+    if (livePath !== undefined) {
+      const info = await lstatOrUndefined(livePath);
+      liveExists =
+        info !== undefined && !info.isSymbolicLink() && info.isFile();
+      if (!liveExists) {
+        warnings.push(
+          `Live transcript for worktree ${managed.relativePath} was missing or invalid; the worktree was preserved.`,
+        );
+      }
+    }
+
+    let archivedPath: string | undefined;
+    if (livePath !== undefined && liveExists) {
+      try {
+        archivedPath = await this.archiveTranscriptFn({
+          sourcePath: livePath,
+          workspaceRoot: managed.workspaceRoot,
+          planId: input.input.planId,
+          nodeId: input.input.nodeId,
+          attempt: input.input.attempt,
+        } satisfies ArchiveGraphNodeTranscriptOptions);
+      } catch (error) {
+        warnings.push(
+          `Could not archive the transcript for worktree ${managed.relativePath}: ${errorMessage(error)}. The worktree was preserved.`,
+        );
+      }
+    }
+
+    const archiveFailed =
+      transcriptPointer !== undefined && archivedPath === undefined;
+    const completed =
+      input.facts.envelope.status === "completed" &&
+      input.facts.failure === undefined;
+    let preserved = true;
+
+    if (completed && !archiveFailed) {
+      try {
+        const result = await this.captureWorktreeResultFn(managed, {
+          platform: this.platform,
+        });
+        if (result.tree === managed.baselineTree) {
+          try {
+            await this.removeWorktreeFn(managed, {
+              ...(this.cleanupRetries !== undefined
+                ? { retries: this.cleanupRetries }
+                : {}),
+              ...(this.cleanupRetryDelayMs !== undefined
+                ? { retryDelayMs: this.cleanupRetryDelayMs }
+                : {}),
+            });
+            preserved = false;
+          } catch (error) {
+            warnings.push(
+              `Could not remove clean worktree ${managed.relativePath}: ${errorMessage(error)}. It was preserved.`,
+            );
+          }
+        }
+      } catch (error) {
+        warnings.push(
+          `Could not capture the result tree for worktree ${managed.relativePath}: ${errorMessage(error)}. The worktree was preserved.`,
+        );
+      }
+    }
+
+    if (preserved) {
+      try {
+        const state = await this.preserveWorktreeFn(managed);
+        if (!state.exists) {
+          warnings.push(
+            `Preserved worktree ${managed.relativePath} is missing at finalization.`,
+          );
+        }
+      } catch (error) {
+        warnings.push(
+          `Could not verify preserved worktree ${managed.relativePath}: ${errorMessage(error)}.`,
+        );
+      }
+    }
+
+    const transcriptPath = archivedPath ?? safeLiveWorkspacePath;
+    return {
+      worktreePreserved: preserved,
+      ...(transcriptPath !== undefined ? { transcriptPath } : {}),
+      ...(preserved && safeLiveWorkspacePath !== undefined
+        ? { liveTranscriptPath: safeLiveWorkspacePath }
+        : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
+  }
+
+  private async removeNodeRefBestEffort(
+    planId: string,
+    nodeId: string,
+    attemptNumber: number,
+  ): Promise<void> {
+    try {
+      await removeBaselineRef(
+        this.workspaceRoot,
+        nodeBaselineRefName(planId, nodeId, attemptNumber),
+      );
+    } catch {
+      // Best-effort cleanup after a failed preparation; the node never started.
+    }
+  }
+}
+
+/** The default execution-root preparation verifies and prepares agent state. */
+async function prepareExecutionRoot(root: string): Promise<void> {
+  const info = await lstatOrUndefined(root);
+  if (info === undefined) {
+    throw new WorktreeError(
+      "worktree_missing",
+      `Worktree is missing before execution: ${root}`,
+    );
+  }
+  if (info.isSymbolicLink() || !info.isDirectory()) {
+    throw new WorktreeError(
+      "worktree_path_unsafe",
+      `Worktree execution root is not a managed directory: ${root}`,
+    );
+  }
+  const canonical = await realpath(root);
+  if (!sameFilesystemPath(canonical, root)) {
+    throw new WorktreeError(
+      "worktree_path_unsafe",
+      `Worktree execution root did not canonicalise as expected: ${root}`,
+    );
+  }
+  await ensurePrivateDirectory(path.join(root, ".mini-agent"));
+}
+
+function attemptKey(input: {
+  planId: string;
+  nodeId: string;
+  attempt: number;
+}): string {
+  return `${input.planId}\0${input.nodeId}\0${input.attempt}`;
+}
+
+function provisioningError(
+  code: ProvisioningFailureCode,
+  error: unknown,
+  extra: Record<string, unknown>,
+): IsolationProvisioningError {
+  const reason =
+    error instanceof BaselineError ||
+    error instanceof WorktreeError ||
+    (isRecord(error) && typeof error.reason === "string")
+      ? String((error as { reason: unknown }).reason)
+      : code === "worktree_creation_failed"
+        ? "worktree_unavailable"
+        : "execution_root_unavailable";
+  const details =
+    error instanceof Error && "details" in error && isRecord(error.details)
+      ? { ...error.details }
+      : {};
+  return new IsolationProvisioningError(code, reason, errorMessage(error), {
+    ...extra,
+    ...details,
+  });
+}
+
+function mapBaselineReason(reason: string): string {
+  switch (reason) {
+    case "workspace_not_repo_root":
+      return "git_subdirectory";
+    default:
+      return reason;
+  }
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

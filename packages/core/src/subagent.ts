@@ -1,6 +1,19 @@
-import { appendFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import {
+  appendFile,
+  chmod,
+  copyFile,
+  lstat,
+  rename,
+  rm,
+} from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import {
+  assertSafePlanId,
+  isWindowsReservedSegment,
+  nodeDirectorySegment,
+} from "./delegation/isolation-paths.js";
 import type { PermissionMode } from "./permissions.js";
 import { ensurePrivateDirectory } from "./private-dir.js";
 import { loadPrompt } from "./prompts.js";
@@ -73,7 +86,18 @@ const UNSAFE_TRANSCRIPT_SEGMENT = /[^a-zA-Z0-9._-]/g;
 
 function transcriptSegment(value: string): string {
   const safe = value.replace(UNSAFE_TRANSCRIPT_SEGMENT, "_");
-  return safe === "" || safe === "." || safe === ".." ? "delegation" : safe;
+  let segment =
+    safe === "" || safe === "." || safe === ".." ? "delegation" : safe;
+  if (
+    segment !== "." &&
+    segment !== ".." &&
+    (segment.endsWith(".") ||
+      segment.endsWith(" ") ||
+      isWindowsReservedSegment(segment))
+  ) {
+    segment = `_${segment}`;
+  }
+  return segment;
 }
 
 export function subagentTranscriptPath(
@@ -123,6 +147,61 @@ export interface SubagentTranscriptOptions {
   toolCallId: string;
   subagentType: SubagentType;
   prompt: string;
+}
+
+/** Canonical workspace-relative archive path for a graph node transcript. */
+export function graphNodeTranscriptArchivePath(
+  planId: string,
+  nodeId: string,
+  attempt: number,
+): string {
+  assertSafePlanId(planId);
+  if (!Number.isInteger(attempt) || attempt < 1) {
+    throw new Error("Graph transcript attempt must be a positive integer.");
+  }
+  return `.mini-agent/delegation/${planId}/${nodeDirectorySegment(nodeId)}/attempt-${attempt}/transcript.jsonl`;
+}
+
+export interface ArchiveGraphNodeTranscriptOptions {
+  readonly sourcePath: string;
+  readonly workspaceRoot: string;
+  readonly planId: string;
+  readonly nodeId: string;
+  readonly attempt: number;
+}
+
+/**
+ * Atomically copies one live transcript from a node worktree into the
+ * workspace's private delegation archive and returns its workspace-relative
+ * POSIX path. The source is never modified.
+ */
+export async function archiveGraphNodeTranscript(
+  options: ArchiveGraphNodeTranscriptOptions,
+): Promise<string> {
+  const info = await lstat(options.sourcePath);
+  if (info.isSymbolicLink() || !info.isFile()) {
+    throw new Error("Live transcript is not a regular file.");
+  }
+  const relativePath = graphNodeTranscriptArchivePath(
+    options.planId,
+    options.nodeId,
+    options.attempt,
+  );
+  const target = path.join(options.workspaceRoot, ...relativePath.split("/"));
+  await ensurePrivateDirectory(path.dirname(target));
+  const temporary = path.join(
+    path.dirname(target),
+    `.transcript.${randomUUID()}.tmp`,
+  );
+  try {
+    await copyFile(options.sourcePath, temporary);
+    await chmod(temporary, 0o600).catch(() => undefined);
+    await rename(temporary, target);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
+  return relativePath;
 }
 
 export interface GraphNodeTranscriptOptions extends GraphNodeKey {

@@ -17,10 +17,14 @@ export const NON_GIT_OPT_IN_SOURCE = "delegation.nonGitImplementers";
 
 /** Non-contract reasons carried in `details`; ADR-0016 keeps one code. */
 export const ISOLATION_REASONS = {
-  worktreeUnavailable: "worktree_isolation_unavailable",
+  worktreeUnavailable: "worktree_unavailable",
   gitSubdirectory: "git_subdirectory",
   probeFailed: "repository_probe_failed",
   nonGitWorkspace: "non_git_workspace",
+  baselineUnborn: "baseline_unborn",
+  baselineIncomplete: "baseline_incomplete",
+  baselineUnsupported: "baseline_unsupported",
+  worktreePathTooLong: "worktree_path_too_long",
 } as const;
 
 const GIT_PROBE_TIMEOUT_MS = 5_000;
@@ -50,8 +54,9 @@ export type PreflightOutcome =
 /**
  * Decides whether the plan's implementers may run. Read-only plans need no
  * probe. Implementers require the workspace to be the root of a git repository
- * where worktree isolation can land; until it does, the whole plan is rejected.
- * A non-git workspace may opt into serial, unisolated execution by config only.
+ * so the graph can capture a baseline and land worktrees; the caller captures
+ * and validates the graph baseline before plan_started. A non-git workspace may
+ * opt into serial, unisolated execution by config only.
  */
 export async function preflightPlan(
   options: PreflightPlanOptions,
@@ -79,10 +84,7 @@ export async function preflightPlan(
 
   switch (repository) {
     case "git-top-level":
-      return reject(
-        ISOLATION_REASONS.worktreeUnavailable,
-        "Implementer nodes require worktree isolation, which is not available in this version.",
-      );
+      return { ok: true, isolationMode: "worktree", warnings: [] };
     case "git-subdirectory":
       return reject(
         ISOLATION_REASONS.gitSubdirectory,
