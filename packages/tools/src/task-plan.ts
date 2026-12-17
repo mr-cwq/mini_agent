@@ -1,4 +1,5 @@
 import {
+  type ApplyMode,
   createAcceptedPlan,
   createPlanId,
   DEFAULT_GRAPH_MAX_TOKENS,
@@ -23,6 +24,7 @@ import {
   type SubagentType,
   type ToolResult,
   validatePlan,
+  WorktreeApplyService,
   WorktreeIsolation,
 } from "@mini-agent/core";
 import { runDelegationExecution } from "./delegation.js";
@@ -109,6 +111,8 @@ export const taskPlanTool: ReadOnlyTool = {
 
       let baseline: GraphBaselineFacts | undefined;
       let isolation: NodeIsolation | undefined;
+      let applyMode: ApplyMode = "not_applicable";
+      const taskCallId = context.toolCallId ?? "task_plan";
       if (preflight.isolationMode === "worktree") {
         const implementerNodeIds = plan.nodes
           .filter((node) => node.type === "implementer")
@@ -136,7 +140,19 @@ export const taskPlanTool: ReadOnlyTool = {
         isolation = new WorktreeIsolation({
           workspaceRoot: context.workspaceRoot,
         });
+        applyMode = "pending";
       }
+      const apply =
+        applyMode === "pending"
+          ? new WorktreeApplyService({
+              ...(delegationPolicy?.applyMaxPatchBytes !== undefined
+                ? { maxPatchBytes: delegationPolicy.applyMaxPatchBytes }
+                : {}),
+              ...(delegationPolicy?.applyMaxPatchFiles !== undefined
+                ? { maxPatchFiles: delegationPolicy.applyMaxPatchFiles }
+                : {}),
+            })
+          : undefined;
 
       const result = await runGraph({
         plan: createAcceptedPlan({
@@ -149,7 +165,7 @@ export const taskPlanTool: ReadOnlyTool = {
             dependsOn: node.dependsOn,
           })),
         }),
-        executor: createNodeExecutor(delegation, context.toolCallId),
+        executor: createNodeExecutor(delegation, taskCallId),
         gate: runtime,
         signal: context.signal,
         permissionMode,
@@ -163,6 +179,23 @@ export const taskPlanTool: ReadOnlyTool = {
           timeoutMs: subagentBudget?.timeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS,
         },
         isolationMode: preflight.isolationMode,
+        applyMode,
+        workspaceRoot: context.workspaceRoot,
+        taskCallId,
+        ...(apply !== undefined ? { apply } : {}),
+        applyRuntime: {
+          ...(delegation.execution.approver !== undefined
+            ? { approver: delegation.execution.approver }
+            : {}),
+          ...(delegation.execution.checkpoint !== undefined
+            ? { checkpoint: delegation.execution.checkpoint }
+            : {}),
+          emit: delegation.emit,
+          ...(delegation.onApprovalResolved !== undefined
+            ? { onApprovalResolved: delegation.onApprovalResolved }
+            : {}),
+          taskCallId,
+        },
         ...(baseline !== undefined ? { baseline } : {}),
         ...(isolation !== undefined ? { isolation } : {}),
         ...(preflight.isolationSource !== undefined
@@ -213,6 +246,7 @@ function createNodeExecutor(
           ...(input.executionRoot !== undefined
             ? { executionRoot: input.executionRoot }
             : {}),
+          ...(input.retainLease === true ? { holdLease: true } : {}),
         },
         // The engine's signal also aborts when the session turns non-durable,
         // so in-flight children stop with the graph.

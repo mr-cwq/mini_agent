@@ -32,13 +32,13 @@ import type {
   DelegationExecutionFacts,
   NodeExecutionInput,
   NodeIsolation,
+  NodeIsolationCleanup,
   NodeIsolationFinish,
   NodeIsolationStart,
 } from "./node-executor.js";
 import { ISOLATION_REASONS } from "./preflight.js";
 import type { GraphBaselineFacts, NodeWorktreeFacts } from "./records.js";
 import {
-  captureWorktreeResult,
   createWorktree,
   type ManagedWorktree,
   preserveWorktree,
@@ -212,6 +212,11 @@ export async function prepareGraphBaseline(
   };
 }
 
+interface ManagedAttempt {
+  readonly managed: ManagedWorktree;
+  cleanupAllowed: boolean;
+}
+
 export interface WorktreeIsolationOptions {
   readonly workspaceRoot: string;
   readonly platform?: NodeJS.Platform;
@@ -221,7 +226,6 @@ export interface WorktreeIsolationOptions {
   readonly captureBaseline?: typeof captureBaseline;
   readonly createWorktree?: typeof createWorktree;
   readonly removeWorktree?: typeof removeWorktree;
-  readonly captureWorktreeResult?: typeof captureWorktreeResult;
   readonly preserveWorktree?: typeof preserveWorktree;
   readonly archiveTranscript?: typeof archiveGraphNodeTranscript;
   readonly prepareExecutionRoot?: (root: string) => Promise<void>;
@@ -240,11 +244,10 @@ export class WorktreeIsolation implements NodeIsolation {
   private readonly captureBaselineFn: typeof captureBaseline;
   private readonly createWorktreeFn: typeof createWorktree;
   private readonly removeWorktreeFn: typeof removeWorktree;
-  private readonly captureWorktreeResultFn: typeof captureWorktreeResult;
   private readonly preserveWorktreeFn: typeof preserveWorktree;
   private readonly archiveTranscriptFn: typeof archiveGraphNodeTranscript;
   private readonly prepareExecutionRootFn: (root: string) => Promise<void>;
-  private readonly attempts = new Map<string, ManagedWorktree>();
+  private readonly worktrees = new Map<string, ManagedAttempt>();
 
   constructor(options: WorktreeIsolationOptions) {
     this.workspaceRoot = options.workspaceRoot;
@@ -258,8 +261,6 @@ export class WorktreeIsolation implements NodeIsolation {
     this.captureBaselineFn = options.captureBaseline ?? captureBaseline;
     this.createWorktreeFn = options.createWorktree ?? createWorktree;
     this.removeWorktreeFn = options.removeWorktree ?? removeWorktree;
-    this.captureWorktreeResultFn =
-      options.captureWorktreeResult ?? captureWorktreeResult;
     this.preserveWorktreeFn = options.preserveWorktree ?? preserveWorktree;
     this.archiveTranscriptFn =
       options.archiveTranscript ?? archiveGraphNodeTranscript;
@@ -366,7 +367,10 @@ export class WorktreeIsolation implements NodeIsolation {
       nodeBaselineTree: managed.baselineTree,
       baselineFingerprint: managed.baselineFingerprint,
     };
-    this.attempts.set(attemptKey(input), managed);
+    this.worktrees.set(attemptKey(input), {
+      managed,
+      cleanupAllowed: false,
+    });
     return { worktree, executionRoot: managed.path };
   }
 
@@ -375,12 +379,12 @@ export class WorktreeIsolation implements NodeIsolation {
     _worktree: NodeWorktreeFacts,
   ): Promise<void> {
     const key = attemptKey(input);
-    const managed = this.attempts.get(key);
-    this.attempts.delete(key);
-    if (!managed) {
+    const attempt = this.worktrees.get(key);
+    this.worktrees.delete(key);
+    if (!attempt) {
       return;
     }
-    await this.removeWorktreeFn(managed, this.removeCleanupOptions());
+    await this.removeWorktreeFn(attempt.managed, this.removeCleanupOptions());
   }
 
   async finalize(input: {
@@ -388,9 +392,8 @@ export class WorktreeIsolation implements NodeIsolation {
     facts: DelegationExecutionFacts;
     worktree: NodeWorktreeFacts;
   }): Promise<NodeIsolationFinish> {
-    const managed = this.attempts.get(attemptKey(input.input));
-    this.attempts.delete(attemptKey(input.input));
-    if (!managed) {
+    const attempt = this.worktrees.get(attemptKey(input.input));
+    if (!attempt) {
       return {
         worktreePreserved: true,
         warnings: [
@@ -399,6 +402,7 @@ export class WorktreeIsolation implements NodeIsolation {
       };
     }
     const warnings: string[] = [];
+    const managed = attempt.managed;
 
     const transcriptPointer = input.facts.transcriptPath;
     const liveRelative =
@@ -458,59 +462,74 @@ export class WorktreeIsolation implements NodeIsolation {
       }
     }
 
-    const completed =
-      input.facts.envelope.status === "completed" &&
-      input.facts.failure === undefined;
-    let preserved = true;
-
-    // Cleanup requires an archived transcript; without one the worktree stays
-    // as evidence (for example when the Run has no session to transcribe).
-    if (completed && archivedPath !== undefined) {
-      try {
-        const result = await this.captureWorktreeResultFn(managed, {
-          platform: this.platform,
-        });
-        if (result.tree === managed.baselineTree) {
-          try {
-            await this.removeWorktreeFn(managed, this.removeCleanupOptions());
-            preserved = false;
-          } catch (error) {
-            warnings.push(
-              `Could not remove clean worktree ${managed.relativePath}: ${errorMessage(error)}. It was preserved.`,
-            );
-          }
-        }
-      } catch (error) {
+    // Stage 5 moves cleanup to apply settlement: every completed worktree is
+    // preserved here so the apply service can capture its result and archive
+    // evidence before cleanupApplied removes it. Cleanup is only allowed once
+    // the transcript was archived durably.
+    attempt.cleanupAllowed = archivedPath !== undefined;
+    try {
+      const state = await this.preserveWorktreeFn(managed);
+      if (!state.exists) {
         warnings.push(
-          `Could not capture the result tree for worktree ${managed.relativePath}: ${errorMessage(error)}. The worktree was preserved.`,
+          `Preserved worktree ${managed.relativePath} is missing at finalization.`,
         );
       }
+    } catch (error) {
+      warnings.push(
+        `Could not verify preserved worktree ${managed.relativePath}: ${errorMessage(error)}.`,
+      );
     }
-
-    if (preserved) {
-      try {
-        const state = await this.preserveWorktreeFn(managed);
-        if (!state.exists) {
-          warnings.push(
-            `Preserved worktree ${managed.relativePath} is missing at finalization.`,
-          );
-        }
-      } catch (error) {
-        warnings.push(
-          `Could not verify preserved worktree ${managed.relativePath}: ${errorMessage(error)}.`,
-        );
-      }
-    }
-
     const transcriptPath = archivedPath ?? safeLiveWorkspacePath;
     return {
-      worktreePreserved: preserved,
+      worktreePreserved: true,
       ...(transcriptPath !== undefined ? { transcriptPath } : {}),
-      ...(preserved && safeLiveWorkspacePath !== undefined
+      ...(safeLiveWorkspacePath !== undefined
         ? { liveTranscriptPath: safeLiveWorkspacePath }
         : {}),
       ...(warnings.length > 0 ? { warnings } : {}),
     };
+  }
+
+  async cleanupApplied(input: {
+    input: NodeExecutionInput;
+    worktree: NodeWorktreeFacts;
+  }): Promise<NodeIsolationCleanup> {
+    const key = attemptKey(input.input);
+    const attempt = this.worktrees.get(key);
+    if (!attempt) {
+      return {
+        worktreePreserved: true,
+        warnings: [
+          `Worktree ${input.worktree.path} was not in the prepared state; preserving it without cleanup.`,
+        ],
+      };
+    }
+    if (!attempt.cleanupAllowed) {
+      return { worktreePreserved: true };
+    }
+    try {
+      await this.removeWorktreeFn(attempt.managed, this.removeCleanupOptions());
+      this.worktrees.delete(key);
+      return { worktreePreserved: false };
+    } catch (error) {
+      let exists = true;
+      try {
+        exists = (await lstatOrUndefined(attempt.managed.path)) !== undefined;
+      } catch {
+        exists = true;
+      }
+      if (!exists) {
+        this.worktrees.delete(key);
+      }
+      return {
+        worktreePreserved: exists,
+        warnings: [
+          exists
+            ? `Could not remove worktree ${attempt.managed.relativePath}: ${errorMessage(error)}. It was preserved.`
+            : `Worktree ${attempt.managed.relativePath} was removed, but cleanup reported: ${errorMessage(error)}.`,
+        ],
+      };
+    }
   }
 
   private createCleanupOptions(): {

@@ -41,10 +41,10 @@ async function fileText(filePath: string): Promise<string> {
 }
 
 /**
- * Stage 4 conformance: runs one implementer in a real git fixture workspace
- * and verifies the dirty/untracked graph baseline, isolated worktree changes,
- * unchanged parent workspace, preserved worktree evidence, archived transcript,
- * and reconstructed records.
+ * Stage 5 conformance: runs one implementer in a real git fixture workspace
+ * and verifies the dirty/untracked graph baseline, worktree apply with
+ * evidence, cleanup after landing, archived transcript, and reconstructed
+ * apply state.
  */
 export const delegationIsolationScenario: EvalScenario = {
   name: "delegation-isolation",
@@ -126,6 +126,16 @@ export const delegationIsolationScenario: EvalScenario = {
         subagentModel: "subagent-model",
         permissions: createPermissionPolicy("auto"),
         workspaceRoot: workspace,
+        checkpoint: {
+          async createCheckpoint() {
+            return {
+              checkpointId: "cp_eval_isolation",
+              complete: true,
+              fileCount: 0,
+              bytes: 0,
+            };
+          },
+        },
       },
       tools: createBuiltinTools(),
       system: "parent system",
@@ -147,11 +157,13 @@ export const delegationIsolationScenario: EvalScenario = {
     assert.equal(node.id, "change");
     assert.equal(node.status, "completed");
     assert.equal(node.envelope?.summary, "Updated the greeting.");
-    assert.equal(node.apply.status, "not_applicable");
+    assert.equal(node.apply.status, "applied");
+    assert.equal(node.apply.error, null);
+    assert.equal(node.apply.conflictRef, null);
     const worktreePath = `.mini-agent/worktrees/${graph.planId}/node-change/attempt-1`;
     const archivePath = `.mini-agent/delegation/${graph.planId}/node-change/attempt-1/transcript.jsonl`;
     assert.equal(node.worktree?.path, worktreePath);
-    assert.equal(node.worktree?.status, "preserved");
+    assert.equal(node.worktree?.status, "removed");
     assert.match(
       node.worktree?.baselineFingerprint ?? "",
       /^bl1-[0-9a-f]{64}$/,
@@ -164,6 +176,8 @@ export const delegationIsolationScenario: EvalScenario = {
     assert.equal(planStarted?.type, "plan_started");
     assert.ok(planStarted && planStarted.type === "plan_started");
     assert.equal(planStarted.isolationMode, "worktree");
+    assert.equal(planStarted.applyMode, "pending");
+    assert.equal(planStarted.taskCallId, "call_plan");
     const baseline = planStarted.baseline;
     assert.ok(baseline, "Expected plan_started baseline facts.");
     assert.match(baseline.tree, /^[0-9a-f]{40,64}$/);
@@ -179,11 +193,35 @@ export const delegationIsolationScenario: EvalScenario = {
     assert.ok(finished && finished.type === "node_finished");
     assert.equal(finished.status, "completed");
     assert.equal(finished.worktreePreserved, true);
+    assert.equal(finished.applyStatus, "pending");
     assert.equal(finished.transcriptPath, archivePath);
     assert.equal(
       finished.liveTranscriptPath,
       `${worktreePath}/.mini-agent/subagents/${SESSION_ID}/${graph.planId}/change/attempt-1.jsonl`,
     );
+    const applyStarted = records.find(
+      (record) => record.type === "apply_started",
+    );
+    assert.ok(applyStarted && applyStarted.type === "apply_started");
+    assert.equal(applyStarted.applySequence, 1);
+    assert.equal(applyStarted.safetyCheckpointId, "cp_eval_isolation");
+    assert.deepEqual(applyStarted.approval, { required: false });
+    const applyPrepared = records.find(
+      (record) => record.type === "apply_prepared",
+    );
+    assert.ok(applyPrepared && applyPrepared.type === "apply_prepared");
+    assert.equal(applyPrepared.applySequence, 1);
+    assert.equal(applyPrepared.filesChanged, 1);
+    const applyFinished = records.find(
+      (record) => record.type === "apply_finished",
+    );
+    assert.ok(applyFinished && applyFinished.type === "apply_finished");
+    assert.equal(applyFinished.status, "applied");
+    assert.equal(applyFinished.applySequence, 1);
+    assert.equal(applyFinished.worktreePreserved, false);
+    assert.equal(applyFinished.error, null);
+    assert.equal(applyFinished.conflictRef, null);
+    assert.equal(applyFinished.checkpointId, "cp_eval_isolation");
 
     const manifestPath = path.join(
       workspace,
@@ -228,7 +266,12 @@ export const delegationIsolationScenario: EvalScenario = {
       baseline.tree,
     );
 
-    // The parent workspace is unchanged by the isolated implementer.
+    // The parent workspace landed the greeting while preserving dirty/untracked
+    // baseline files and excluding untracked secrets.
+    assert.equal(
+      await fileText(path.join(workspace, "src", "greeting.ts")),
+      GREETING,
+    );
     assert.equal(
       await fileText(path.join(workspace, "src", "app.ts")),
       DIRTY_APP,
@@ -241,34 +284,39 @@ export const delegationIsolationScenario: EvalScenario = {
       await fileText(path.join(workspace, ".env")),
       "SECRET=fixture\n",
     );
-    await assert.rejects(
-      readFile(path.join(workspace, "src", "greeting.ts"), "utf8"),
-      { code: "ENOENT" },
-    );
-
-    // The preserved dirty worktree holds the baseline plus the new change.
     const worktreeRoot = path.join(
       canonicalWorkspace,
       ...worktreePath.split("/"),
     );
-    assert.equal(
-      await fileText(path.join(worktreeRoot, "src", "app.ts")),
-      DIRTY_APP,
+    await assert.rejects(
+      readFile(path.join(worktreeRoot, "src", "greeting.ts"), "utf8"),
+      {
+        code: "ENOENT",
+      },
     );
-    assert.equal(
-      await fileText(path.join(worktreeRoot, "notes", "dirty.txt")),
-      UNTRACKED,
+    const applyDir = path.join(
+      workspace,
+      ".mini-agent",
+      "delegation",
+      graph.planId,
+      "node-change",
+      "attempt-1",
+      "apply-1",
     );
-    assert.equal(
-      await fileText(path.join(worktreeRoot, "src", "greeting.ts")),
-      GREETING,
+    for (const file of ["change.patch", "apply-manifest.json", "apply.log"]) {
+      await readFile(path.join(applyDir, file), "utf8");
+    }
+    await assert.rejects(
+      readFile(path.join(applyDir, "conflict.json"), "utf8"),
+      { code: "ENOENT" },
     );
-    await assert.rejects(readFile(path.join(worktreeRoot, ".env"), "utf8"), {
-      code: "ENOENT",
-    });
+    const applyManifest = JSON.parse(
+      await readFile(path.join(applyDir, "apply-manifest.json"), "utf8"),
+    ) as Record<string, unknown>;
+    assert.equal(applyManifest.status, "applied");
+    assert.equal(applyManifest.filesChanged, 1);
 
-    // The transcript is archived before cleanup; the preserved worktree keeps
-    // its live transcript too.
+    // The transcript is archived before worktree cleanup.
     const archive = await readFile(
       path.join(workspace, ...archivePath.split("/")),
       "utf8",
@@ -289,12 +337,19 @@ export const delegationIsolationScenario: EvalScenario = {
       "completed",
     );
     assert.ok(finished.liveTranscriptPath);
-    await fileText(
-      path.join(canonicalWorkspace, ...finished.liveTranscriptPath.split("/")),
+    await assert.rejects(
+      readFile(
+        path.join(
+          canonicalWorkspace,
+          ...finished.liveTranscriptPath.split("/"),
+        ),
+        "utf8",
+      ),
+      { code: "ENOENT" },
     );
 
     // Records appended to the session file reconstruct the completed graph
-    // with its preserved worktree and archived transcript evidence.
+    // with its applied status, removed worktree, and archived transcript.
     const sessionRecords = await readSessionRecords(store.path);
     assert.equal(sessionRecords.malformedLines, 0);
     expectRecordTypes(sessionRecords.records, [
@@ -302,6 +357,9 @@ export const delegationIsolationScenario: EvalScenario = {
       "plan_started",
       "node_started",
       "node_finished",
+      "apply_started",
+      "apply_prepared",
+      "apply_finished",
       "graph_finished",
     ]);
     const scan = scanDelegationRecords(await readFile(store.path, "utf8"));
@@ -318,9 +376,10 @@ export const delegationIsolationScenario: EvalScenario = {
     const rebuiltNode = rebuilt.nodes[0];
     assert.equal(rebuiltNode?.id, "change");
     assert.equal(rebuiltNode?.status, "completed");
+    assert.equal(rebuiltNode?.apply.status, "applied");
     assert.equal(rebuiltNode?.transcriptPath, archivePath);
     assert.equal(rebuiltNode?.worktree?.path, worktreePath);
-    assert.equal(rebuiltNode?.worktree?.status, "preserved");
+    assert.equal(rebuiltNode?.worktree?.status, "removed");
     assert.equal(
       rebuiltNode?.worktree?.baselineFingerprint,
       baseline.fingerprint,

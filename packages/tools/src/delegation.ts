@@ -61,6 +61,11 @@ export interface DelegationRequest {
    * checkpoint against this root and drops the parent approval rules.
    */
   executionRoot?: string;
+  /**
+   * When true, the caller keeps ownership of `lease` after this execution so
+   * implementer exclusivity spans the following apply. The engine releases it.
+   */
+  holdLease?: boolean;
 }
 
 export type { DelegationContext } from "@mini-agent/core";
@@ -96,7 +101,9 @@ export async function runDelegationExecution(
 ): Promise<DelegationExecutionFacts> {
   const behavior = SUBAGENT_BEHAVIOR[request.type];
   if (lease !== undefined && lease.kind !== behavior.kind) {
-    lease.release();
+    if (request.holdLease !== true) {
+      lease.release();
+    }
     const message = `A ${lease.kind} lease cannot run a ${behavior.kind} delegation.`;
     return {
       envelope: { status: "error", error: message },
@@ -108,7 +115,9 @@ export async function runDelegationExecution(
   try {
     return await runDelegationUnderLease(request, context, behavior, lease);
   } finally {
-    lease?.release();
+    if (request.holdLease !== true) {
+      lease?.release();
+    }
   }
 }
 

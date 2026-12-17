@@ -2,13 +2,32 @@ import type { PermissionMode } from "../permissions.js";
 import type { SubagentType } from "../subagent.js";
 import type { Usage } from "../types.js";
 import type { NodeEnvelope } from "./graph-result.js";
-import type { GraphCounts, RejectionIssue } from "./protocol.js";
+import type { ApplyStatus, GraphCounts, RejectionIssue } from "./protocol.js";
 
 /** Bounds the record schema only; independent of the protocol version. */
 export const RECORD_VERSION = 1;
 
 /** The isolation a graph ran under. */
 export type IsolationMode = "none" | "worktree" | "serial-unisolated";
+
+/** Whether a Stage 5 worktree plan owes ordered applies. */
+export type ApplyMode = "not_applicable" | "pending";
+
+/** Bounded approval facts recorded on apply records. */
+export type ApplyApprovalFacts =
+  | { required: false }
+  | {
+      required: true;
+      outcome: "allowed" | "denied";
+      attributedTo: string;
+    };
+
+/** Bounded apply error recorded on terminal apply records. */
+export interface ApplyRecordError {
+  code: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
 
 /** Baseline facts recorded for an accepted worktree plan. */
 export interface GraphBaselineFacts {
@@ -79,6 +98,10 @@ export type GraphRecordBody =
       isolationSource?: string;
       /** Warnings the graph starts with, such as disabled implementer isolation. */
       warnings?: string[];
+      /** Present on Stage 5 worktree implementer plans; absent on legacy records. */
+      applyMode?: ApplyMode;
+      /** The parent task call that admitted the plan. */
+      taskCallId?: string;
       /** Required for accepted worktree plans; absent on older/non-worktree records. */
       baseline?: GraphBaselineFacts;
       /** Graph token and admission-deadline limits resolved at acceptance. */
@@ -120,6 +143,8 @@ export type GraphRecordBody =
       liveTranscriptPath?: string;
       /** Required on finishes whose start recorded a worktree. */
       worktreePreserved?: boolean;
+      /** Apply lifecycle status at node finish. */
+      applyStatus?: ApplyStatus;
       /** Bounded projection of the node's envelope; absent when none exists. */
       envelope?: NodeEnvelope;
       error?: {
@@ -142,6 +167,57 @@ export type GraphRecordBody =
       finishedAt: string;
       durationMs: number;
       summary: string;
+    }
+  | {
+      type: "apply_started";
+      nodeId: string;
+      attempt: number;
+      applyAttempt: number;
+      applyId: string;
+      applySequence: number;
+      patchRef: string;
+      preFingerprint: string;
+      approval: ApplyApprovalFacts;
+      safetyCheckpointId?: string;
+    }
+  | {
+      type: "apply_prepared";
+      nodeId: string;
+      attempt: number;
+      applyAttempt: number;
+      applyId: string;
+      applySequence: number;
+      preTree: string;
+      preFingerprint: string;
+      mergedTree: string;
+      postFingerprint: string;
+      patchHash: string;
+      filesChanged: number;
+    }
+  | {
+      type: "apply_finished";
+      nodeId: string;
+      attempt: number;
+      applyAttempt: number;
+      applyId: string;
+      status: "applied" | "conflict" | "failed" | "skipped";
+      applySequence?: number;
+      preTree?: string;
+      postTree?: string;
+      preFingerprint?: string;
+      postFingerprint?: string;
+      filesChanged?: number;
+      patchRef?: string;
+      startedAt?: string;
+      finishedAt?: string;
+      durationMs?: number;
+      reason?: string;
+      error: ApplyRecordError | null;
+      conflictRef: string | null;
+      approval: ApplyApprovalFacts;
+      checkpointId?: string;
+      worktreePreserved: boolean;
+      warnings?: string[];
     }
   | ({
       type: "graph_resumed";

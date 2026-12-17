@@ -23,6 +23,7 @@ import {
 import {
   APPLY_STATUSES,
   type ApplyStatus,
+  applyStatusSucceeded,
   countGraphStatuses,
   type GraphCounts,
   NODE_STATUSES,
@@ -31,6 +32,7 @@ import {
   type RejectionIssue,
 } from "./protocol.js";
 import {
+  type ApplyMode,
   type GraphBaselineFacts,
   type GraphRecord,
   type IsolationMode,
@@ -167,7 +169,16 @@ export interface ReconstructedPlan {
   readonly isolationMode: IsolationMode;
   readonly isolationSource?: string;
   readonly baseline?: GraphBaselineFacts;
+  readonly applyMode?: ApplyMode;
+  readonly taskCallId?: string;
   readonly warnings: readonly string[];
+}
+
+export interface ReconstructedApply {
+  readonly status: ApplyStatus;
+  readonly reason?: string;
+  readonly error: NodeError | null;
+  readonly conflictRef: string | null;
 }
 
 export interface ReconstructedNode {
@@ -181,6 +192,7 @@ export interface ReconstructedNode {
   readonly timings: NodeTimings;
   readonly transcriptPath: string | null;
   readonly worktree?: NodeWorktreeEvidence;
+  readonly apply?: ReconstructedApply;
   readonly envelope: NodeEnvelope | null;
   readonly error: NodeError | null;
   readonly blockedBy?: readonly string[];
@@ -499,7 +511,21 @@ export function reconstructGraph(
 
   const { state } = walk;
   const baseWarnings = [...preWalkWarnings, ...state.resumeWarnings];
-  const effective = deriveEffectiveNodes(plan.nodes, state.trackers);
+  const effectiveBase = deriveEffectiveNodes(plan.nodes, state.trackers);
+  const applyDerivation =
+    plan.applyMode === "pending"
+      ? deriveApplyFacts(plan, effectiveBase, ignored)
+      : { ok: true as const, nodes: effectiveBase };
+  if (!applyDerivation.ok) {
+    return buildCorruptGraph({
+      planId,
+      records: meaningful,
+      reason: "record_corrupt",
+      scanWarnings: [...baseWarnings, applyDerivation.warning],
+      nodes: effectiveBase,
+    });
+  }
+  const effective = applyDerivation.nodes;
   const usage = sumUsage(state.finishRecords);
   const nodesInput = toNodeInputs(plan.nodes, effective);
 
@@ -524,7 +550,7 @@ export function reconstructGraph(
     const recomputedCounts = countGraphStatuses(
       effective.map((node) => ({
         status: node.status,
-        applyStatus: "not_applicable" as const,
+        applyStatus: node.apply?.status ?? "not_applicable",
       })),
     );
     const finalValid =
@@ -949,6 +975,178 @@ function isGraphBudgetExceeded(
   );
 }
 
+interface ParsedApplyFinish {
+  readonly nodeId: string;
+  readonly attempt: number;
+  readonly applyId: string;
+  readonly status: "applied" | "conflict" | "failed" | "skipped";
+  readonly reason?: string;
+  readonly error: NodeError | null;
+  readonly conflictRef: string | null;
+  readonly worktreePreserved: boolean;
+}
+
+type ApplyDerivation =
+  | { readonly ok: true; readonly nodes: ReconstructedNode[] }
+  | { readonly ok: false; readonly warning: string };
+
+function deriveApplyFacts(
+  plan: ReconstructedPlan,
+  nodes: readonly ReconstructedNode[],
+  ignored: readonly IgnoredGraphRecord[],
+): ApplyDerivation {
+  const planNodeIds = new Set(plan.nodes.map((node) => node.id));
+  const finished = new Map<string, ParsedApplyFinish>();
+  for (const record of ignored) {
+    if (record.type !== "apply_finished") {
+      continue;
+    }
+    const parsed = parseApplyFinished(record.payload);
+    if (!parsed || !planNodeIds.has(parsed.nodeId)) {
+      return {
+        ok: false,
+        warning: `Delegation graph ${record.planId} has a malformed or unknown apply_finished record.`,
+      };
+    }
+    const key = applyFactKey(parsed.nodeId, parsed.attempt);
+    if (finished.has(key)) {
+      return {
+        ok: false,
+        warning: `Delegation graph ${record.planId} has duplicate apply_finished records for node "${parsed.nodeId}".`,
+      };
+    }
+    finished.set(key, parsed);
+  }
+
+  const result = nodes.map((node): ReconstructedNode => {
+    if (node.type !== "implementer") {
+      return {
+        ...node,
+        apply: { status: "not_applicable", error: null, conflictRef: null },
+      };
+    }
+    if (node.status === "completed") {
+      const finish =
+        node.attempt === null
+          ? undefined
+          : finished.get(applyFactKey(node.id, node.attempt));
+      if (finish === undefined) {
+        return {
+          ...node,
+          apply: { status: "pending", error: null, conflictRef: null },
+        };
+      }
+      return {
+        ...node,
+        ...(node.worktree
+          ? {
+              worktree: {
+                ...node.worktree,
+                status: finish.worktreePreserved ? "preserved" : "removed",
+              },
+            }
+          : {}),
+        apply: {
+          status: finish.status,
+          ...(finish.reason !== undefined ? { reason: finish.reason } : {}),
+          error: finish.error,
+          conflictRef: finish.conflictRef,
+        },
+      };
+    }
+    if (node.status === "interrupted") {
+      return {
+        ...node,
+        apply: { status: "pending", error: null, conflictRef: null },
+      };
+    }
+    const reason = skippedApplyReasonFor(node);
+    return {
+      ...node,
+      apply: {
+        status: "skipped",
+        ...(reason !== undefined ? { reason } : {}),
+        error: null,
+        conflictRef: null,
+      },
+    };
+  });
+  return { ok: true, nodes: result };
+}
+
+function applyFactKey(nodeId: string, attempt: number): string {
+  return `${nodeId}\0${attempt}`;
+}
+
+function skippedApplyReasonFor(node: ReconstructedNode): string | undefined {
+  switch (node.status) {
+    case "failed":
+      return "node_failed";
+    case "budget_exceeded":
+      return "node_budget_exceeded";
+    case "blocked":
+      return "node_blocked";
+    case "cancelled":
+      return node.started ? "node_not_completed" : "node_cancelled";
+    default:
+      return undefined;
+  }
+}
+
+function parseApplyFinished(
+  payload: Record<string, unknown>,
+): ParsedApplyFinish | undefined {
+  if (
+    typeof payload.nodeId !== "string" ||
+    !isPositiveInteger(payload.attempt) ||
+    typeof payload.applyId !== "string" ||
+    (payload.status !== "applied" &&
+      payload.status !== "conflict" &&
+      payload.status !== "failed" &&
+      payload.status !== "skipped") ||
+    (payload.reason !== undefined && typeof payload.reason !== "string") ||
+    (payload.conflictRef !== null && typeof payload.conflictRef !== "string") ||
+    typeof payload.worktreePreserved !== "boolean"
+  ) {
+    return undefined;
+  }
+  const error = parseApplyError(payload.error);
+  if (error === undefined) {
+    return undefined;
+  }
+  return {
+    nodeId: payload.nodeId,
+    attempt: payload.attempt,
+    applyId: payload.applyId,
+    status: payload.status,
+    ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}),
+    error,
+    conflictRef: payload.conflictRef,
+    worktreePreserved: payload.worktreePreserved,
+  };
+}
+
+function parseApplyError(value: unknown): NodeError | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  if (
+    !isRecord(value) ||
+    typeof value.code !== "string" ||
+    typeof value.message !== "string"
+  ) {
+    return undefined;
+  }
+  if (value.details !== undefined && !isRecord(value.details)) {
+    return undefined;
+  }
+  return {
+    code: value.code,
+    message: value.message,
+    ...(value.details !== undefined ? { details: { ...value.details } } : {}),
+  };
+}
+
 function deriveEffectiveNodes(
   planNodes: readonly PlanStartedNode[],
   trackers: ReadonlyMap<string, NodeTracker>,
@@ -1153,11 +1351,20 @@ function toNodeInputs(
       id: node.id,
       type: node.type,
       status: node.status,
-      apply: {
-        status: "not_applicable" as const,
-        error: null,
-        conflictRef: null,
-      },
+      apply: node.apply
+        ? {
+            status: node.apply.status,
+            ...(node.apply.reason !== undefined
+              ? { reason: node.apply.reason }
+              : {}),
+            error: node.apply.error,
+            conflictRef: node.apply.conflictRef,
+          }
+        : {
+            status: "not_applicable" as const,
+            error: null,
+            conflictRef: null,
+          },
       usage: node.usage,
       timings: node.timings,
       transcriptPath: node.transcriptPath,
@@ -1194,10 +1401,20 @@ function recomputedFinalStatuses(
   const natural: LiveGraphStatus =
     completed === 0
       ? "failed"
-      : completed === nodes.length
+      : nodes.every((node) => nodeSucceeded(node))
         ? "completed"
         : "partial";
   return [natural];
+}
+
+function nodeSucceeded(node: ReconstructedNode): boolean {
+  if (node.status !== "completed") {
+    return false;
+  }
+  const apply = node.apply;
+  return apply === undefined
+    ? true
+    : applyStatusSucceeded(apply.status, apply.reason);
 }
 
 function sumUsage(
@@ -1432,6 +1649,10 @@ function toReconstructedPlan(
     ...(record.baseline !== undefined
       ? { baseline: { ...record.baseline } }
       : {}),
+    ...(record.applyMode !== undefined ? { applyMode: record.applyMode } : {}),
+    ...(record.taskCallId !== undefined
+      ? { taskCallId: record.taskCallId }
+      : {}),
     warnings: record.warnings ?? [],
   };
 }
@@ -1659,6 +1880,16 @@ function parsePlanStarted(
   if (raw.warnings !== undefined && !isStringArray(raw.warnings)) {
     return undefined;
   }
+  if (
+    raw.applyMode !== undefined &&
+    raw.applyMode !== "pending" &&
+    raw.applyMode !== "not_applicable"
+  ) {
+    return undefined;
+  }
+  if (raw.taskCallId !== undefined && typeof raw.taskCallId !== "string") {
+    return undefined;
+  }
   const baseline = parseBaselineFacts(raw.baseline);
   return {
     type: "plan_started",
@@ -1670,6 +1901,12 @@ function parsePlanStarted(
       : {}),
     ...(Array.isArray(raw.warnings)
       ? { warnings: [...(raw.warnings as string[])] }
+      : {}),
+    ...(raw.applyMode === "pending" || raw.applyMode === "not_applicable"
+      ? { applyMode: raw.applyMode }
+      : {}),
+    ...(typeof raw.taskCallId === "string"
+      ? { taskCallId: raw.taskCallId }
       : {}),
     ...(baseline ? { baseline } : {}),
     budgets: {

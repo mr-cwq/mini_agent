@@ -110,6 +110,18 @@ export function nodeStatusBlocksDependents(status: NodeStatus): boolean {
   );
 }
 
+/** Apply statuses that satisfy dependents and count as a successful landing. */
+export function applyStatusSucceeded(
+  status: ApplyStatus,
+  reason?: string,
+): boolean {
+  return (
+    status === "applied" ||
+    status === "not_applicable" ||
+    (status === "skipped" && reason === "empty_patch")
+  );
+}
+
 export type ApplySkipReason =
   | "empty_patch"
   | "node_failed"

@@ -11,7 +11,20 @@ export type ApprovalPreview =
       diff?: string;
     }
   | { kind: "command"; command: string; cwd: string; timeoutMs: number }
-  | { kind: "tool"; summary: string };
+  | { kind: "tool"; summary: string }
+  | {
+      kind: "apply";
+      planId: string;
+      nodeId: string;
+      applyId: string;
+      applySequence: number;
+      patchRef: string;
+      filesChanged: number;
+      insertions: number;
+      deletions: number;
+      warnings: readonly string[];
+      baselineFingerprint: string;
+    };
 
 export interface SubagentApproval {
   /** The subagent type that requested the approval. */
@@ -22,6 +35,10 @@ export interface SubagentApproval {
   nodeId?: string;
   /** The Delegation plan that owns the graph node, when present. */
   planId?: string;
+  /** The apply attempt when the approval is for landing node work. */
+  applyId?: string;
+  /** The candidate monotonic apply sequence for the apply approval. */
+  applySequence?: number;
 }
 
 export interface ApprovalRequest {
@@ -56,13 +73,21 @@ export function describeApprovalAttribution(
   if (!request.subagent) {
     return undefined;
   }
-  const { type, taskCallId, nodeId, planId } = request.subagent;
+  const { type, taskCallId, nodeId, planId, applyId, applySequence } =
+    request.subagent;
   const parts = [`subagent ${type}`, taskCallId];
   if (nodeId !== undefined) {
     parts.push(`node ${nodeId}`);
   }
   if (planId !== undefined) {
     parts.push(`plan ${planId}`);
+  }
+  if (applyId !== undefined) {
+    parts.push(
+      applySequence !== undefined
+        ? `apply ${applyId} #${applySequence}`
+        : `apply ${applyId}`,
+    );
   }
   return parts.join(" · ");
 }
@@ -86,6 +111,13 @@ export function describeApprovalPreview(request: ApprovalRequest): string {
     }
     case "tool": {
       return preview.summary;
+    }
+    case "apply": {
+      const warnings =
+        preview.warnings.length > 0
+          ? `\nwarnings:\n${preview.warnings.map((warning) => `- ${warning}`).join("\n")}`
+          : "";
+      return `apply: plan ${preview.planId} · node ${preview.nodeId} · ${preview.applyId} #${preview.applySequence}\npatch: ${preview.patchRef}\nfiles: ${preview.filesChanged} (+${preview.insertions} -${preview.deletions})\nbaseline: ${preview.baselineFingerprint}${warnings}`;
     }
   }
 }

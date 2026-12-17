@@ -29,6 +29,7 @@ const ENVELOPE_NEXT_STEP_CODE_POINTS = 500;
 const ENVELOPE_ERROR_CODE_POINTS = 1_000;
 const NODE_ERROR_CODE_POINTS = 1_000;
 const APPLY_ERROR_CODE_POINTS = 1_000;
+const APPLY_REASON_CODE_POINTS = 200;
 
 export class GraphResultError extends Error {
   constructor(message: string) {
@@ -80,12 +81,14 @@ export interface GraphTimings {
 
 export interface ApplyResultInput {
   status: ApplyStatus;
+  reason?: string;
   error?: NodeError | null;
   conflictRef?: string | null;
 }
 
 export interface ApplyResult {
   status: ApplyStatus;
+  reason?: string;
   error: NodeError | null;
   conflictRef: string | null;
 }
@@ -441,6 +444,14 @@ function projectNode(node: GraphNodeResultInput): GraphNodeResultEntry {
     status: node.status,
     apply: {
       status: node.apply.status,
+      ...(node.apply.reason !== undefined && node.apply.reason !== ""
+        ? {
+            reason: truncateCodePoints(
+              node.apply.reason,
+              APPLY_REASON_CODE_POINTS,
+            ),
+          }
+        : {}),
       error: applyError.error,
       conflictRef: node.apply.conflictRef ?? null,
     },
@@ -694,6 +705,11 @@ function buildSummary(
     let line = `- ${node.id} ${node.type}: ${node.status}`;
     if (node.type === "implementer") {
       line += `; apply ${node.apply.status}`;
+      if (node.apply.error) {
+        const code = truncateCodePoints(node.apply.error.code, 64);
+        shortened = shortened || code !== node.apply.error.code;
+        line += `; ${code}`;
+      }
     }
     if (node.error) {
       const code = truncateCodePoints(node.error.code, 64);

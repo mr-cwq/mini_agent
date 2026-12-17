@@ -229,7 +229,7 @@ type TranscriptMode = "present" | "missing" | "archive-failure";
 describe.skipIf(!gitAvailable)(
   "worktree preserve and clean rules (property)",
   () => {
-    it("preserves unless a completed implementer is unchanged and archived, then removes it", async () => {
+    it("always preserves at finalize and removes only through cleanupApplied", async () => {
       const repo = await createGitRepo("mini-agent-prop-worktree-");
       try {
         const random = randomSource(WORKTREE_SEED);
@@ -299,18 +299,13 @@ describe.skipIf(!gitAvailable)(
           });
 
           const archived = testCase.transcript === "present";
-          const shouldPreserve = !(
-            testCase.outcome === "completed" &&
-            !testCase.dirty &&
-            archived
-          );
           const label = `case ${index} (${testCase.outcome}, dirty=${testCase.dirty}, transcript=${testCase.transcript})`;
-          expect(finish.worktreePreserved, label).toBe(shouldPreserve);
-          expect(await pathExists(worktreeRoot), label).toBe(shouldPreserve);
+          expect(finish.worktreePreserved, label).toBe(true);
+          expect(await pathExists(worktreeRoot), label).toBe(true);
           expect(
             hasGitRef(repo, nodeBaselineRefName(TEST_PLAN_ID, nodeId, 1)),
             label,
-          ).toBe(shouldPreserve);
+          ).toBe(true);
 
           const archiveRelative = `.mini-agent/delegation/${TEST_PLAN_ID}/node-${nodeId}/attempt-1/transcript.jsonl`;
           if (archived) {
@@ -319,13 +314,9 @@ describe.skipIf(!gitAvailable)(
               readFile(path.join(repo, ...archiveRelative.split("/")), "utf8"),
               label,
             ).resolves.toContain("subagent_start");
-            if (shouldPreserve) {
-              expect(finish.liveTranscriptPath, label).toBe(
-                `${prepared.worktree.path}/${liveRelative}`,
-              );
-            } else {
-              expect(finish.liveTranscriptPath, label).toBeUndefined();
-            }
+            expect(finish.liveTranscriptPath, label).toBe(
+              `${prepared.worktree.path}/${liveRelative}`,
+            );
             expect(finish.warnings, label).toBeUndefined();
           } else if (testCase.transcript === "archive-failure") {
             const liveWorkspacePath = `${prepared.worktree.path}/${liveRelative}`;
@@ -337,6 +328,17 @@ describe.skipIf(!gitAvailable)(
             expect(finish.liveTranscriptPath, label).toBeUndefined();
             expect(finish.warnings, label).toBeUndefined();
           }
+
+          const cleanup = await isolation.cleanupApplied({
+            input,
+            worktree: prepared.worktree,
+          });
+          expect(cleanup.worktreePreserved, label).toBe(!archived);
+          expect(await pathExists(worktreeRoot), label).toBe(!archived);
+          expect(
+            hasGitRef(repo, nodeBaselineRefName(TEST_PLAN_ID, nodeId, 1)),
+            label,
+          ).toBe(!archived);
         }
       } finally {
         await rm(repo, { recursive: true, force: true });

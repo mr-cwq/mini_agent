@@ -243,6 +243,34 @@ describe("projectGraphResult", () => {
     expect(result.nodes[0]?.apply.error?.message).toHaveLength(1_000);
   });
 
+  it("projects optional apply reasons and caps them", () => {
+    const reason = "r".repeat(500);
+    const result = projectGraphResult(
+      input({
+        status: "partial",
+        nodes: [
+          node({
+            id: "b",
+            type: "implementer",
+            status: "completed",
+            apply: {
+              status: "conflict",
+              reason,
+              error: { code: "apply_conflict", message: "Patch conflict." },
+              conflictRef: "conflict.json",
+            },
+          }),
+        ],
+      }),
+    );
+
+    expect(result.nodes[0]?.apply.reason).toHaveLength(200);
+    expect(result.nodes[0]?.apply.reason?.endsWith("…")).toBe(true);
+    expect(result.summary).toContain(
+      "- b implementer: completed; apply conflict; apply_conflict",
+    );
+  });
+
   it("preserves structured node error details", () => {
     const result = projectGraphResult(
       input({

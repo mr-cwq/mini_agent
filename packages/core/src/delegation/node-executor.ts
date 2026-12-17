@@ -44,6 +44,12 @@ export interface NodeExecutionInput {
   sessionId?: string;
   signal: AbortSignal;
   /**
+   * True when the engine retains the capacity lease after the child Run so
+   * implementer exclusivity spans the subsequent apply. The executor must not
+   * release the lease; the engine releases it when the apply settles.
+   */
+  retainLease?: boolean;
+  /**
    * Capacity the engine already holds for this node. The adapter runs the
    * child under this lease instead of acquiring another one; ownership of the
    * release transfers with it, and the engine's release stays idempotent.
@@ -76,6 +82,12 @@ export interface NodeIsolationFinish {
   readonly warnings?: readonly string[];
 }
 
+/** Result of post-apply cleanup for a preserved worktree. */
+export interface NodeIsolationCleanup {
+  readonly worktreePreserved: boolean;
+  readonly warnings?: readonly string[];
+}
+
 /**
  * Optional engine-facing isolation hooks. The engine owns the lifecycle:
  * prepare runs before `node_started`; finalize runs before `node_finished`.
@@ -96,4 +108,13 @@ export interface NodeIsolation {
     input: NodeExecutionInput,
     worktree: NodeWorktreeFacts,
   ): Promise<void>;
+  /**
+   * Removes a completed implementer's preserved worktree after a durable
+   * `applied` or `skipped(empty_patch)` outcome. Returns whether the worktree
+   * remains; cleanup failures preserve it with a warning.
+   */
+  cleanupApplied?(input: {
+    input: NodeExecutionInput;
+    worktree: NodeWorktreeFacts;
+  }): Promise<NodeIsolationCleanup>;
 }
