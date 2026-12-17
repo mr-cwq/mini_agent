@@ -14,7 +14,11 @@ import {
   type WorkspaceBaseline,
   writeBaselineManifest,
 } from "./baseline.js";
-import { errorMessage, lstatOrUndefined } from "./isolation-fs.js";
+import {
+  errorMessage,
+  isAbortError,
+  lstatOrUndefined,
+} from "./isolation-fs.js";
 import {
   assertSafePlanId,
   graphBaselineRefName,
@@ -660,10 +664,6 @@ function mapBaselineReason(reason: string): string {
     default:
       return reason;
   }
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

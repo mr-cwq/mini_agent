@@ -1,8 +1,20 @@
-import { access, mkdir, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureBaseline } from "./baseline.js";
-import { createGitRepo, gitAvailable, writeFiles } from "./git-test-support.js";
+import {
+  createGitRepo,
+  git,
+  gitAvailable,
+  writeFiles,
+} from "./git-test-support.js";
 import { worktreeRelativePath } from "./isolation-paths.js";
 import type { NodeExecutor } from "./node-executor.js";
 import { reconstructGraph, scanDelegationRecords } from "./reconstruct.js";
@@ -186,153 +198,218 @@ describe("resume isolation validation", () => {
     } satisfies Partial<GraphResumeError>);
   });
 
-  it("warns about a missing old worktree without blocking validation", async () => {
-    if (!gitAvailable) {
-      return;
-    }
-    root = await createGitRepo();
-    const baseline = await captureBaseline({ workspaceRoot: root });
-    const { reconstructed } = reconstruct([
-      planStarted([{ id: "build", type: "implementer" }], {
-        tree: baseline.tree,
-        fingerprint: baseline.fingerprint,
-      }),
-      {
-        ...implementerStarted(2, {
+  it.skipIf(!gitAvailable)(
+    "warns about a missing old worktree without blocking validation",
+    async () => {
+      root = await createGitRepo();
+      const baseline = await captureBaseline({ workspaceRoot: root });
+      const { reconstructed } = reconstruct([
+        planStarted([{ id: "build", type: "implementer" }], {
+          tree: baseline.tree,
+          fingerprint: baseline.fingerprint,
+        }),
+        {
+          ...implementerStarted(2, {
+            path: worktreeRelativePath(TEST_PLAN_ID, "build", 1),
+            nodeBaselineTree: baseline.tree,
+            baselineFingerprint: baseline.fingerprint,
+          }),
+        },
+      ]);
+
+      const outcome = await validateResumeIsolation({
+        reconstruction: reconstructed,
+        workspaceRoot: root,
+        policy: "reject",
+      });
+
+      expect(outcome).toMatchObject({ ok: true, required: true });
+      if (!outcome.ok) {
+        return;
+      }
+      expect(outcome.warnings).toHaveLength(1);
+      expect(outcome.warnings[0]).toMatch(/missing/i);
+      expect(outcome.warnings[0]).toContain(
+        worktreeRelativePath(TEST_PLAN_ID, "build", 1),
+      );
+      expect(
+        await exists(
+          path.join(
+            root,
+            ".mini-agent",
+            "delegation",
+            TEST_PLAN_ID,
+            "baseline.json",
+          ),
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it.skipIf(!gitAvailable)(
+    "rejects an unsafe or occupied next worktree path before starting",
+    async () => {
+      root = await createGitRepo();
+      await mkdir(path.join(root, ".mini-agent"), { recursive: true });
+      await writeFile(path.join(root, ".mini-agent", "worktrees"), "blocked");
+      const baseline = await captureBaseline({ workspaceRoot: root });
+      const { reconstructed } = reconstruct([
+        planStarted([{ id: "build", type: "implementer" }], {
+          tree: baseline.tree,
+          fingerprint: baseline.fingerprint,
+        }),
+        implementerStarted(2, {
           path: worktreeRelativePath(TEST_PLAN_ID, "build", 1),
           nodeBaselineTree: baseline.tree,
           baselineFingerprint: baseline.fingerprint,
         }),
-      },
-    ]);
+      ]);
 
-    const outcome = await validateResumeIsolation({
-      reconstruction: reconstructed,
-      workspaceRoot: root,
-      policy: "reject",
-    });
+      const outcome = await validateResumeIsolation({
+        reconstruction: reconstructed,
+        workspaceRoot: root,
+        policy: "reject",
+      });
 
-    expect(outcome).toMatchObject({ ok: true, required: true });
-    if (!outcome.ok) {
-      return;
-    }
-    expect(outcome.warnings).toHaveLength(1);
-    expect(outcome.warnings[0]).toMatch(/missing/i);
-    expect(outcome.warnings[0]).toContain(
-      worktreeRelativePath(TEST_PLAN_ID, "build", 1),
-    );
-    expect(
-      await exists(
-        path.join(
-          root,
-          ".mini-agent",
-          "delegation",
-          TEST_PLAN_ID,
-          "baseline.json",
-        ),
-      ),
-    ).toBe(false);
-  });
+      expect(outcome).toMatchObject({
+        ok: false,
+        reason: "worktree_unavailable",
+        details: { cause: "worktree_path_unsafe", nodeId: "build", attempt: 2 },
+      });
 
-  it("rejects an unsafe or occupied next worktree path before starting", async () => {
-    if (!gitAvailable) {
-      return;
-    }
-    root = await createGitRepo();
-    await mkdir(path.join(root, ".mini-agent"), { recursive: true });
-    await writeFile(path.join(root, ".mini-agent", "worktrees"), "blocked");
-    const baseline = await captureBaseline({ workspaceRoot: root });
-    const { reconstructed } = reconstruct([
-      planStarted([{ id: "build", type: "implementer" }], {
-        tree: baseline.tree,
-        fingerprint: baseline.fingerprint,
-      }),
-      implementerStarted(2, {
-        path: worktreeRelativePath(TEST_PLAN_ID, "build", 1),
-        nodeBaselineTree: baseline.tree,
-        baselineFingerprint: baseline.fingerprint,
-      }),
-    ]);
+      await rm(path.join(root, ".mini-agent", "worktrees"));
+      const occupied = path.join(
+        root,
+        ...worktreeRelativePath(TEST_PLAN_ID, "build", 2).split("/"),
+      );
+      await mkdir(occupied, { recursive: true });
+      const occupiedOutcome = await validateResumeIsolation({
+        reconstruction: reconstructed,
+        workspaceRoot: root,
+        policy: "reject",
+      });
+      expect(occupiedOutcome).toMatchObject({
+        ok: false,
+        reason: "worktree_unavailable",
+        details: { cause: "path_exists", nodeId: "build", attempt: 2 },
+      });
+    },
+  );
 
-    const outcome = await validateResumeIsolation({
-      reconstruction: reconstructed,
-      workspaceRoot: root,
-      policy: "reject",
-    });
-
-    expect(outcome).toMatchObject({
-      ok: false,
-      reason: "worktree_unavailable",
-      details: { cause: "worktree_path_unsafe", nodeId: "build", attempt: 2 },
-    });
-
-    await rm(path.join(root, ".mini-agent", "worktrees"));
-    const occupied = path.join(
-      root,
-      ...worktreeRelativePath(TEST_PLAN_ID, "build", 2).split("/"),
-    );
-    await mkdir(occupied, { recursive: true });
-    const occupiedOutcome = await validateResumeIsolation({
-      reconstruction: reconstructed,
-      workspaceRoot: root,
-      policy: "reject",
-    });
-    expect(occupiedOutcome).toMatchObject({
-      ok: false,
-      reason: "worktree_unavailable",
-      details: { cause: "path_exists", nodeId: "build", attempt: 2 },
-    });
-  });
-
-  it("reports a baseline capture failure reason without persisting artifacts", async () => {
-    if (!gitAvailable) {
-      return;
-    }
-    root = await createGitRepo("mini-agent-resume-baseline-", [
-      { path: "README.md", content: "root\n" },
-      { path: ".env", content: "TOKEN=old\n" },
-    ]);
-    const baseline = await captureBaseline({ workspaceRoot: root });
-    await writeFiles(root, [{ path: ".env", content: "TOKEN=new\n" }]);
-    const { reconstructed } = reconstruct([
-      planStarted([{ id: "build", type: "implementer" }], {
-        tree: baseline.tree,
-        fingerprint: baseline.fingerprint,
-      }),
-      {
-        ...implementerStarted(2, {
+  it.skipIf(!gitAvailable)(
+    "rejects changed baseline repository metadata with baseline_unsupported",
+    async () => {
+      root = await createGitRepo();
+      const baseline = await captureBaseline({ workspaceRoot: root });
+      const manifestDirectory = path.join(
+        root,
+        ".mini-agent",
+        "delegation",
+        TEST_PLAN_ID,
+      );
+      await mkdir(manifestDirectory, { recursive: true });
+      await writeFile(
+        path.join(manifestDirectory, "baseline.json"),
+        JSON.stringify(baseline.manifest),
+        "utf8",
+      );
+      let currentAutocrlf: string | undefined;
+      try {
+        currentAutocrlf = git(root, [
+          "config",
+          "--get",
+          "core.autocrlf",
+        ]).trim();
+      } catch {
+        currentAutocrlf = undefined;
+      }
+      git(root, [
+        "config",
+        "core.autocrlf",
+        currentAutocrlf === "true" ? "false" : "true",
+      ]);
+      const { reconstructed } = reconstruct([
+        planStarted([{ id: "build", type: "implementer" }], {
+          tree: baseline.tree,
+          fingerprint: baseline.fingerprint,
+        }),
+        implementerStarted(2, {
           path: worktreeRelativePath(TEST_PLAN_ID, "build", 1),
           nodeBaselineTree: baseline.tree,
           baselineFingerprint: baseline.fingerprint,
         }),
-      },
-    ]);
+      ]);
 
-    const outcome = await validateResumeIsolation({
-      reconstruction: reconstructed,
-      workspaceRoot: root,
-      policy: "reject",
-    });
+      const outcome = await validateResumeIsolation({
+        reconstruction: reconstructed,
+        workspaceRoot: root,
+        policy: "reject",
+      });
 
-    expect(outcome).toMatchObject({
-      ok: false,
-      reason: "baseline_incomplete",
-      details: { cause: "excluded_path_changed", paths: [".env"] },
-    });
-    if (outcome.ok) {
-      return;
-    }
-    expect(outcome.message).toMatch(/baseline_incomplete/);
-    expect(
-      await exists(
-        path.join(
-          root,
-          ".mini-agent",
-          "delegation",
-          TEST_PLAN_ID,
-          "baseline.json",
+      expect(outcome).toMatchObject({
+        ok: false,
+        reason: "baseline_unsupported",
+        details: {
+          cause: "baseline_metadata_mismatch",
+          fields: ["coreAutocrlf"],
+        },
+      });
+      expect(
+        await readFile(path.join(manifestDirectory, "baseline.json"), "utf8"),
+      ).toBe(JSON.stringify(baseline.manifest));
+    },
+  );
+
+  it.skipIf(!gitAvailable)(
+    "reports a baseline capture failure reason without persisting artifacts",
+    async () => {
+      root = await createGitRepo("mini-agent-resume-baseline-", [
+        { path: "README.md", content: "root\n" },
+        { path: ".env", content: "TOKEN=old\n" },
+      ]);
+      const baseline = await captureBaseline({ workspaceRoot: root });
+      await writeFiles(root, [{ path: ".env", content: "TOKEN=new\n" }]);
+      const { reconstructed } = reconstruct([
+        planStarted([{ id: "build", type: "implementer" }], {
+          tree: baseline.tree,
+          fingerprint: baseline.fingerprint,
+        }),
+        {
+          ...implementerStarted(2, {
+            path: worktreeRelativePath(TEST_PLAN_ID, "build", 1),
+            nodeBaselineTree: baseline.tree,
+            baselineFingerprint: baseline.fingerprint,
+          }),
+        },
+      ]);
+
+      const outcome = await validateResumeIsolation({
+        reconstruction: reconstructed,
+        workspaceRoot: root,
+        policy: "reject",
+      });
+
+      expect(outcome).toMatchObject({
+        ok: false,
+        reason: "baseline_incomplete",
+        details: { cause: "excluded_path_changed", paths: [".env"] },
+      });
+      if (outcome.ok) {
+        return;
+      }
+      expect(outcome.message).toMatch(/baseline_incomplete/);
+      expect(
+        await exists(
+          path.join(
+            root,
+            ".mini-agent",
+            "delegation",
+            TEST_PLAN_ID,
+            "baseline.json",
+          ),
         ),
-      ),
-    ).toBe(false);
-  });
+      ).toBe(false);
+      expect(await readdir(path.join(root, ".mini-agent", "tmp"))).toEqual([]);
+    },
+  );
 });

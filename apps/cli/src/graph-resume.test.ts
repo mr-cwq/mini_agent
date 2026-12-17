@@ -1,8 +1,10 @@
+import { execFileSync } from "node:child_process";
 import {
   mkdir,
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rm,
   stat,
   writeFile,
@@ -13,6 +15,7 @@ import {
   ApprovalRuleStore,
   acquireRunLock,
   CheckpointManager,
+  captureBaseline,
   countGraphStatuses,
   createPermissionPolicy,
   emptyUsage,
@@ -28,9 +31,12 @@ import {
   type PermissionMode,
   type PlanStartedNode,
   type RecordedNodeStatus,
+  reconstructGraph,
   SessionStore,
   type SubagentType,
+  scanDelegationRecords,
   type Usage,
+  WorktreeIsolation,
 } from "@mini-agent/core";
 import { FakeProvider } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -69,6 +75,8 @@ const PAIR = NODES.slice(0, 2);
 const IMPLEMENTER: PlanStartedNode[] = [
   { id: "build", type: "implementer", dependsOn: [], prompt: "Build." },
 ];
+const BUILD = IMPLEMENTER[0] as PlanStartedNode;
+const SCAN = NODES[0] as PlanStartedNode;
 
 let workspace: string;
 let sessionsDir: string;
@@ -91,10 +99,81 @@ function at(tick: number): string {
   ).toISOString();
 }
 
+const SYNTHETIC_BASELINE = {
+  tree: "b".repeat(40),
+  fingerprint: `bl1-${"c".repeat(64)}`,
+};
+
+interface WorktreeFacts {
+  path: string;
+  nodeBaselineTree: string;
+  baselineFingerprint: string;
+}
+
+function worktreePath(nodeId: string, attempt: number): string {
+  return `.mini-agent/worktrees/${PLAN_ID}/node-${nodeId}/attempt-${attempt}`;
+}
+
+function worktreeFacts(
+  nodeId: string,
+  attempt: number,
+  baseline: { tree: string; fingerprint: string },
+): WorktreeFacts {
+  return {
+    path: worktreePath(nodeId, attempt),
+    nodeBaselineTree: baseline.tree,
+    baselineFingerprint: baseline.fingerprint,
+  };
+}
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync("git", ["-C", cwd, ...args], {
+    encoding: "utf8",
+    windowsHide: true,
+  }).trimEnd();
+}
+
+async function initGitRepo(): Promise<void> {
+  execFileSync("git", ["init", "-q", workspace], { windowsHide: true });
+  git(workspace, ["config", "user.email", "test@example.com"]);
+  git(workspace, ["config", "user.name", "Test User"]);
+  await mkdir(path.join(workspace, "src"), { recursive: true });
+  await writeFile(
+    path.join(workspace, "src", "a.ts"),
+    "export const a = 1;\n",
+    "utf8",
+  );
+  await writeFile(path.join(workspace, ".env"), "TOKEN=old\n", "utf8");
+  git(workspace, ["add", "-A"]);
+  git(workspace, ["commit", "-qm", "initial"]);
+}
+
+function gitRef(refName: string): string | undefined {
+  try {
+    return git(workspace, ["rev-parse", "--verify", "--quiet", refName]);
+  } catch {
+    return undefined;
+  }
+}
+
+function writeTurn(filePath: string, content: string, usage?: Usage) {
+  return {
+    toolCalls: [
+      {
+        id: `call_write_${filePath}`,
+        name: "write_file",
+        arguments: { path: filePath, content },
+      },
+    ],
+    ...(usage ? { usage } : {}),
+  };
+}
+
 interface PlanOptions {
   permissionMode?: PermissionMode;
   isolationMode?: IsolationMode;
   isolationSource?: string;
+  baseline?: { tree: string; fingerprint: string };
   budgets?: { tokens: number; timeMs: number };
   warnings?: string[];
 }
@@ -108,6 +187,8 @@ interface FinishedOptions {
   error?: NodeError;
   reason?: string;
   transcriptPath?: string;
+  liveTranscriptPath?: string;
+  worktreePreserved?: boolean;
 }
 
 class GraphRecords {
@@ -145,6 +226,9 @@ class GraphRecords {
       ...(options.isolationSource !== undefined
         ? { isolationSource: options.isolationSource }
         : {}),
+      ...(options.baseline !== undefined
+        ? { baseline: { ...options.baseline } }
+        : {}),
       ...(options.warnings !== undefined
         ? { warnings: [...options.warnings] }
         : {}),
@@ -164,7 +248,12 @@ class GraphRecords {
     return this;
   }
 
-  nodeStarted(nodeId: string, attempt: number, type: SubagentType = "explore") {
+  nodeStarted(
+    nodeId: string,
+    attempt: number,
+    type: SubagentType = "explore",
+    options: { worktree?: WorktreeFacts } = {},
+  ) {
     this.records.push({
       ...this.envelope(),
       type: "node_started",
@@ -174,6 +263,7 @@ class GraphRecords {
       kind: type === "implementer" ? "implementer" : "read-only",
       resumed: attempt > 1,
       startedAt: OLD_START,
+      ...(options.worktree !== undefined ? { worktree: options.worktree } : {}),
     });
     return this;
   }
@@ -200,6 +290,21 @@ class GraphRecords {
       ...(options.transcriptPath !== undefined
         ? { transcriptPath: options.transcriptPath }
         : {}),
+      ...(options.liveTranscriptPath !== undefined
+        ? { liveTranscriptPath: options.liveTranscriptPath }
+        : {}),
+      ...(options.worktreePreserved !== undefined
+        ? { worktreePreserved: options.worktreePreserved }
+        : {}),
+    });
+    return this;
+  }
+
+  cancelRequested() {
+    this.records.push({
+      ...this.envelope(),
+      type: "cancel_requested",
+      source: "user",
     });
     return this;
   }
@@ -262,6 +367,13 @@ async function readJsonl(
     .trim()
     .split(/\r?\n/)
     .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+async function graphRecordsFromSession(
+  filePath: string,
+): Promise<GraphRecord[]> {
+  const content = await readFile(filePath, "utf8");
+  return scanDelegationRecords(content).records as GraphRecord[];
 }
 
 interface RuntimeConfigOverrides {
@@ -1187,5 +1299,538 @@ describe("graph resume", () => {
       expect(lines.some((line) => line.type === "run_end")).toBe(false);
       expect(await fileExists(lockPath)).toBe(false);
     });
+  });
+  it("refuses an invalid baseline before graph_resumed or any node start", async () => {
+    await initGitRepo();
+    const baseline = await captureBaseline({ workspaceRoot: workspace });
+    const filePath = await writeSession(
+      "session-bad-baseline",
+      new GraphRecords()
+        .planStarted([BUILD], {
+          isolationMode: "worktree",
+          baseline: {
+            tree: baseline.tree,
+            fingerprint: baseline.fingerprint,
+          },
+        })
+        .nodeStarted("build", 1, "implementer", {
+          worktree: worktreeFacts("build", 1, baseline),
+        }).records,
+    );
+    const before = await readFile(filePath, "utf8");
+    await writeFile(path.join(workspace, ".env"), "TOKEN=new\n", "utf8");
+    const provider = new FakeProvider([]);
+
+    await expect(
+      injectedResume(PLAN_ID, "session-bad-baseline", provider),
+    ).rejects.toMatchObject({
+      name: "GraphResumeCommandError",
+      code: "isolation_unavailable",
+      planId: PLAN_ID,
+      reason: "baseline_incomplete",
+      message: expect.stringMatching(/baseline_incomplete/),
+    });
+
+    expect(provider.requests).toEqual([]);
+    await expect(readFile(filePath, "utf8")).resolves.toBe(before);
+    expect(
+      await fileExists(path.join(workspace, worktreePath("build", 2))),
+    ).toBe(false);
+    expect(await readdir(path.join(workspace, ".mini-agent", "tmp"))).toEqual(
+      [],
+    );
+    expect(await fileExists(lockPath)).toBe(false);
+  }, 30_000);
+
+  it("refuses an unborn repository with reason baseline_unborn", async () => {
+    execFileSync("git", ["init", "-q", workspace], { windowsHide: true });
+    const filePath = await writeSession(
+      "session-unborn",
+      new GraphRecords()
+        .planStarted([BUILD], {
+          isolationMode: "worktree",
+          baseline: SYNTHETIC_BASELINE,
+        })
+        .nodeStarted("build", 1, "implementer", {
+          worktree: worktreeFacts("build", 1, SYNTHETIC_BASELINE),
+        }).records,
+    );
+    const before = await readFile(filePath, "utf8");
+    const provider = new FakeProvider([]);
+
+    await expect(
+      injectedResume(PLAN_ID, "session-unborn", provider),
+    ).rejects.toMatchObject({
+      name: "GraphResumeCommandError",
+      code: "isolation_unavailable",
+      reason: "baseline_unborn",
+      message: expect.stringMatching(/baseline_unborn/),
+    });
+
+    expect(provider.requests).toEqual([]);
+    await expect(readFile(filePath, "utf8")).resolves.toBe(before);
+    expect(
+      await fileExists(path.join(workspace, ".mini-agent", "worktrees")),
+    ).toBe(false);
+  });
+
+  it("refuses a non-git workspace with a specific reason", async () => {
+    const filePath = await writeSession(
+      "session-non-git",
+      new GraphRecords()
+        .planStarted([BUILD], {
+          isolationMode: "worktree",
+          baseline: SYNTHETIC_BASELINE,
+        })
+        .nodeStarted("build", 1, "implementer", {
+          worktree: worktreeFacts("build", 1, SYNTHETIC_BASELINE),
+        }).records,
+    );
+    const before = await readFile(filePath, "utf8");
+    const provider = new FakeProvider([]);
+
+    await expect(
+      injectedResume(PLAN_ID, "session-non-git", provider),
+    ).rejects.toMatchObject({
+      name: "GraphResumeCommandError",
+      code: "isolation_unavailable",
+      reason: "non_git_workspace",
+      message: expect.stringMatching(/non_git_workspace/),
+    });
+
+    expect(provider.requests).toEqual([]);
+    await expect(readFile(filePath, "utf8")).resolves.toBe(before);
+    expect(
+      await fileExists(path.join(workspace, ".mini-agent", "worktrees")),
+    ).toBe(false);
+  });
+
+  it("runs a fresh attempt worktree from a fresh node baseline and preserves the old worktree", async () => {
+    await initGitRepo();
+    const baseline = await captureBaseline({ workspaceRoot: workspace });
+    const sessionId = "session-fresh-attempt";
+    const oldIsolation = new WorktreeIsolation({ workspaceRoot: workspace });
+    const oldPrepared = await oldIsolation.prepare({
+      planId: PLAN_ID,
+      nodeId: "build",
+      type: "implementer",
+      prompt: "Build.",
+      attempt: 1,
+      sessionId,
+      signal: new AbortController().signal,
+    });
+    const oldRoot = oldPrepared?.executionRoot;
+    if (!oldRoot) {
+      throw new Error("expected old worktree preparation");
+    }
+    await writeFile(
+      path.join(oldRoot, "old-change.txt"),
+      "old change\n",
+      "utf8",
+    );
+    await writeFile(
+      path.join(workspace, "fresh.txt"),
+      "fresh baseline\n",
+      "utf8",
+    );
+    const filePath = await writeSession(
+      sessionId,
+      new GraphRecords()
+        .planStarted([SCAN, BUILD], {
+          permissionMode: "auto",
+          isolationMode: "worktree",
+          baseline: {
+            tree: baseline.tree,
+            fingerprint: baseline.fingerprint,
+          },
+        })
+        .nodeStarted("scan", 1, "explore")
+        .nodeFinished("scan", 1, "completed", {
+          usage: USAGE,
+          startedAt: OLD_START,
+          finishedAt: OLD_FINISH,
+          durationMs: 1_000,
+          envelope: { status: "completed", summary: "scanned" },
+          transcriptPath:
+            ".mini-agent/subagents/session-fresh-attempt/placeholder.jsonl",
+        })
+        .nodeStarted("build", 1, "implementer", {
+          worktree: worktreeFacts("build", 1, baseline),
+        }).records,
+    );
+    const beforeContent = await readFile(filePath, "utf8");
+    const beforeScan = scanDelegationRecords(beforeContent);
+    const beforeReconstructed = reconstructGraph(beforeScan.records, PLAN_ID, {
+      warnings: beforeScan.warnings,
+    });
+    expect(beforeReconstructed).toMatchObject({
+      status: "interrupted",
+      resumable: true,
+    });
+    expect(
+      beforeReconstructed.nodes?.find((node) => node.id === "build"),
+    ).toMatchObject({
+      status: "interrupted",
+      attempt: 1,
+      worktree: {
+        path: worktreePath("build", 1),
+        status: "preserved",
+      },
+    });
+    const oldRef = gitRef(
+      `refs/mini-agent/delegation/${PLAN_ID}/node-build/attempt-1/baseline`,
+    );
+    expect(oldRef).toBe(baseline.tree);
+    const provider = new FakeProvider([
+      writeTurn("resumed.txt", "resumed\n", {
+        inputTokens: 3,
+        outputTokens: 2,
+        totalTokens: 5,
+      }),
+      submitTurn("resumed build", {
+        inputTokens: 7,
+        outputTokens: 3,
+        totalTokens: 10,
+      }),
+    ]);
+
+    const run = await injectedResume(PLAN_ID, sessionId, provider, {
+      config: { permissions: "auto" },
+    });
+
+    expect(run.result.status).toBe("completed");
+    expect(run.result.usage).toEqual({
+      inputTokens: 20,
+      outputTokens: 10,
+      totalTokens: 30,
+    });
+    const build = run.result.nodes.find((node) => node.id === "build");
+    expect(build).toMatchObject({
+      status: "completed",
+      transcriptPath: `.mini-agent/delegation/${PLAN_ID}/node-build/attempt-2/transcript.jsonl`,
+      worktree: {
+        path: worktreePath("build", 2),
+        status: "preserved",
+      },
+    });
+    expect(run.result.warnings).toBeUndefined();
+
+    // Old attempt stays untouched in place; its changes are never reused.
+    await expect(
+      readFile(path.join(oldRoot, "old-change.txt"), "utf8"),
+    ).resolves.toBe("old change\n");
+    expect(await fileExists(path.join(oldRoot, "fresh.txt"))).toBe(false);
+    expect(await fileExists(path.join(oldRoot, "resumed.txt"))).toBe(false);
+
+    // Fresh attempt runs in a new worktree from a fresh node baseline.
+    const canonicalWorkspace = await realpath(workspace);
+    const newRoot = path.join(
+      canonicalWorkspace,
+      ...worktreePath("build", 2).split("/"),
+    );
+    await expect(
+      readFile(path.join(newRoot, "fresh.txt"), "utf8"),
+    ).resolves.toMatch(/^fresh baseline\r?\n$/);
+    await expect(
+      readFile(path.join(newRoot, "resumed.txt"), "utf8"),
+    ).resolves.toBe("resumed\n");
+    expect(await fileExists(path.join(newRoot, "old-change.txt"))).toBe(false);
+    expect(await fileExists(path.join(workspace, "resumed.txt"))).toBe(false);
+
+    const newRef = gitRef(
+      `refs/mini-agent/delegation/${PLAN_ID}/node-build/attempt-2/baseline`,
+    );
+    expect(newRef).toBeDefined();
+    expect(newRef).not.toBe(baseline.tree);
+    expect(
+      gitRef(
+        `refs/mini-agent/delegation/${PLAN_ID}/node-build/attempt-1/baseline`,
+      ),
+    ).toBe(oldRef);
+    expect(
+      gitRef(`refs/mini-agent/delegation/${PLAN_ID}/baseline`),
+    ).toBeUndefined();
+    expect(
+      await fileExists(
+        path.join(
+          workspace,
+          ".mini-agent",
+          "delegation",
+          PLAN_ID,
+          "baseline.json",
+        ),
+      ),
+    ).toBe(false);
+
+    const records = await graphRecordsFromSession(filePath);
+    expect(
+      records.filter((record) => record.type === "plan_started"),
+    ).toHaveLength(1);
+    expect(
+      records.find((record) => record.type === "graph_resumed"),
+    ).toMatchObject({
+      graphAttempt: 2,
+      priorGraphAttempt: 1,
+      resumeAction: "continue",
+    });
+    expect(
+      records.find(
+        (record) =>
+          record.type === "node_started" &&
+          record.nodeId === "build" &&
+          record.attempt === 2,
+      ),
+    ).toMatchObject({
+      graphAttempt: 2,
+      resumed: true,
+      worktree: { path: worktreePath("build", 2) },
+    });
+    expect(
+      records.find(
+        (record) =>
+          record.type === "node_finished" &&
+          record.nodeId === "build" &&
+          record.attempt === 2,
+      ),
+    ).toMatchObject({
+      status: "completed",
+      worktreePreserved: true,
+      transcriptPath: `.mini-agent/delegation/${PLAN_ID}/node-build/attempt-2/transcript.jsonl`,
+    });
+    expect(records.at(-1)).toMatchObject({
+      type: "graph_finished",
+      status: "completed",
+    });
+
+    const content = await readFile(filePath, "utf8");
+    const scan = scanDelegationRecords(content);
+    const reconstructed = reconstructGraph(scan.records, PLAN_ID, {
+      warnings: scan.warnings,
+    });
+    expect(scan.warnings).toEqual([]);
+    expect(reconstructed).toMatchObject({
+      status: "completed",
+      graphAttempt: 2,
+    });
+    const reconstructedBuild = reconstructed.nodes?.find(
+      (node) => node.id === "build",
+    );
+    expect(reconstructedBuild).toMatchObject({
+      status: "completed",
+      attempt: 2,
+      transcriptPath: `.mini-agent/delegation/${PLAN_ID}/node-build/attempt-2/transcript.jsonl`,
+      worktree: {
+        path: worktreePath("build", 2),
+        status: "preserved",
+      },
+    });
+  }, 30_000);
+
+  it("warns without blocking when the old interrupted worktree is missing", async () => {
+    await initGitRepo();
+    const baseline = await captureBaseline({ workspaceRoot: workspace });
+    const sessionId = "session-missing-old";
+    const filePath = await writeSession(
+      sessionId,
+      new GraphRecords()
+        .planStarted([BUILD], {
+          permissionMode: "auto",
+          isolationMode: "worktree",
+          baseline: {
+            tree: baseline.tree,
+            fingerprint: baseline.fingerprint,
+          },
+        })
+        .nodeStarted("build", 1, "implementer", {
+          worktree: worktreeFacts("build", 1, baseline),
+        }).records,
+    );
+    expect(
+      await fileExists(path.join(workspace, worktreePath("build", 1))),
+    ).toBe(false);
+    const provider = new FakeProvider([
+      writeTurn("resumed.txt", "resumed\n"),
+      submitTurn("resumed build"),
+    ]);
+
+    const run = await injectedResume(PLAN_ID, sessionId, provider, {
+      config: { permissions: "auto" },
+    });
+
+    expect(run.result.status).toBe("completed");
+    expect(
+      run.result.warnings?.some(
+        (warning) =>
+          warning.includes('node "build"') &&
+          warning.includes(worktreePath("build", 1)) &&
+          /missing/i.test(warning),
+      ),
+    ).toBe(true);
+    expect(run.stderr()).toMatch(/\[warning\].*missing/i);
+    expect(
+      await fileExists(path.join(workspace, worktreePath("build", 1))),
+    ).toBe(false);
+    const newRoot = path.join(
+      await realpath(workspace),
+      ...worktreePath("build", 2).split("/"),
+    );
+    await expect(
+      readFile(path.join(newRoot, "resumed.txt"), "utf8"),
+    ).resolves.toBe("resumed\n");
+    const records = await graphRecordsFromSession(filePath);
+    expect(
+      records.some(
+        (record) =>
+          record.type === "node_started" &&
+          record.nodeId === "build" &&
+          record.attempt === 2,
+      ),
+    ).toBe(true);
+    expect(
+      records.find((record) => record.type === "graph_resumed"),
+    ).toMatchObject({ warnings: run.result.warnings });
+    const content = await readFile(filePath, "utf8");
+    const scan = scanDelegationRecords(content);
+    const reconstructed = reconstructGraph(scan.records, PLAN_ID, {
+      warnings: scan.warnings,
+    });
+    expect(
+      reconstructed.warnings.some((warning) => /missing/i.test(warning)),
+    ).toBe(true);
+    const reconstructedResult = reconstructed.result;
+    if (!("nodes" in reconstructedResult)) {
+      throw new Error("expected a Graph result");
+    }
+    expect(
+      reconstructedResult.warnings?.some((warning) => /missing/i.test(warning)),
+    ).toBe(true);
+  }, 30_000);
+
+  it("skips isolation validation for cancel resumes", async () => {
+    for (const sessionId of [
+      "session-cancel-wt",
+      "session-durable-cancel-wt",
+    ]) {
+      const records = new GraphRecords().planStarted([BUILD], {
+        isolationMode: "worktree",
+        baseline: SYNTHETIC_BASELINE,
+      });
+      if (sessionId.includes("durable")) {
+        records.cancelRequested();
+      }
+      await writeSession(sessionId, records.records);
+      const provider = new FakeProvider([]);
+      const run = await injectedResume(PLAN_ID, sessionId, provider, {
+        cancel: sessionId === "session-cancel-wt" ? true : undefined,
+        config: { nonGitImplementers: "reject" },
+      });
+
+      expect(run.result.status).toBe("cancelled");
+      expect(provider.requests).toEqual([]);
+      expect(
+        await fileExists(path.join(workspace, ".mini-agent", "worktrees")),
+      ).toBe(false);
+      expect(await fileExists(lockPath)).toBe(false);
+    }
+  });
+
+  it("skips isolation validation when only read-only work remains", async () => {
+    const sessionId = "session-readonly-only";
+    const filePath = await writeSession(
+      sessionId,
+      new GraphRecords()
+        .planStarted(
+          [
+            SCAN,
+            BUILD,
+            {
+              id: "report",
+              type: "reviewer",
+              dependsOn: ["build"],
+              prompt: "Report.",
+            },
+          ],
+          {
+            permissionMode: "ask",
+            isolationMode: "worktree",
+            baseline: SYNTHETIC_BASELINE,
+          },
+        )
+        .nodeStarted("scan", 1, "explore")
+        .nodeFinished("scan", 1, "completed", {
+          usage: USAGE,
+          startedAt: OLD_START,
+          finishedAt: OLD_FINISH,
+          durationMs: 1_000,
+          envelope: { status: "completed", summary: "scanned" },
+        })
+        .nodeStarted("build", 1, "implementer", {
+          worktree: worktreeFacts("build", 1, SYNTHETIC_BASELINE),
+        })
+        .nodeFinished("build", 1, "completed", {
+          usage: USAGE,
+          startedAt: OLD_START,
+          finishedAt: OLD_FINISH,
+          durationMs: 1_000,
+          envelope: { status: "completed", summary: "built" },
+          transcriptPath: `.mini-agent/delegation/${PLAN_ID}/node-build/attempt-1/transcript.jsonl`,
+          liveTranscriptPath: `${worktreePath("build", 1)}/.mini-agent/subagents/${sessionId}/${PLAN_ID}/build/attempt-1.jsonl`,
+          worktreePreserved: true,
+        }).records,
+    );
+    const provider = new FakeProvider([
+      submitTurn("reviewed", {
+        inputTokens: 3,
+        outputTokens: 2,
+        totalTokens: 5,
+      }),
+    ]);
+
+    // The workspace is not a git repository and the config rejects non-git
+    // implementers; only read-only work remains, so validation must be skipped.
+    const run = await injectedResume(PLAN_ID, sessionId, provider, {
+      config: { nonGitImplementers: "reject" },
+    });
+
+    expect(run.result.status).toBe("completed");
+    expect(provider.requests).toHaveLength(1);
+    const byId = new Map(run.result.nodes.map((node) => [node.id, node]));
+    expect(byId.get("build")).toMatchObject({
+      status: "completed",
+      transcriptPath: `.mini-agent/delegation/${PLAN_ID}/node-build/attempt-1/transcript.jsonl`,
+      worktree: {
+        path: worktreePath("build", 1),
+        status: "preserved",
+      },
+    });
+    expect(byId.get("report")).toMatchObject({ status: "completed" });
+    expect(run.result.usage).toEqual({
+      inputTokens: 23,
+      outputTokens: 12,
+      totalTokens: 35,
+    });
+    expect(
+      await fileExists(path.join(workspace, ".mini-agent", "worktrees")),
+    ).toBe(false);
+    const records = await graphRecordsFromSession(filePath);
+    expect(
+      records.filter((record) => record.type === "plan_started"),
+    ).toHaveLength(1);
+    expect(
+      records.some(
+        (record) =>
+          record.type === "node_started" &&
+          record.nodeId === "report" &&
+          record.attempt === 1,
+      ),
+    ).toBe(true);
+    expect(
+      records.some(
+        (record) =>
+          record.type === "node_started" &&
+          record.nodeId === "build" &&
+          record.attempt > 1,
+      ),
+    ).toBe(false);
   });
 });

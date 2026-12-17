@@ -823,6 +823,9 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         type: "graph_resumed",
         priorGraphAttempt: resume.priorGraphAttempt,
         resumeAction: resume.resumeAction,
+        ...(resume.warnings !== undefined && resume.warnings.length > 0
+          ? { warnings: [...resume.warnings] }
+          : {}),
       });
       if (cancelResume) {
         // Cancellation is already effective: never-started nodes are swept

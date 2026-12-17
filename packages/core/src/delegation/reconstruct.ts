@@ -485,19 +485,20 @@ export function reconstructGraph(
 
   const plan = toReconstructedPlan(first);
   const planWarnings = [...(first.warnings ?? [])];
-  const baseWarnings = [...planWarnings, ...scanWarnings];
+  const preWalkWarnings = [...planWarnings, ...scanWarnings];
   const walk = walkActiveRecords(first, active, plan);
   if (!walk.ok) {
     return buildCorruptGraph({
       planId,
       records: meaningful,
       reason: walk.reason,
-      scanWarnings: [...baseWarnings, walk.warning],
+      scanWarnings: [...preWalkWarnings, walk.warning],
       ...(walk.nodes ? { nodes: walk.nodes } : {}),
     });
   }
 
   const { state } = walk;
+  const baseWarnings = [...preWalkWarnings, ...state.resumeWarnings];
   const effective = deriveEffectiveNodes(plan.nodes, state.trackers);
   const usage = sumUsage(state.finishRecords);
   const nodesInput = toNodeInputs(plan.nodes, effective);
@@ -620,6 +621,7 @@ interface WalkState {
   finalRecord?: Extract<GraphRecord, { type: "graph_finished" }>;
   trackers: Map<string, NodeTracker>;
   finishRecords: Extract<GraphRecord, { type: "node_finished" }>[];
+  resumeWarnings: string[];
 }
 
 interface NodeTracker {
@@ -654,6 +656,7 @@ function walkActiveRecords(
     cancelResumeAttempt: false,
     trackers,
     finishRecords: [],
+    resumeWarnings: [],
   };
   const completed = new Set<string>();
   const fail = (warning: string): WalkFailure => ({
@@ -682,6 +685,9 @@ function walkActiveRecords(
       state.attemptStartedAt = record.at;
       state.attemptLastAt = record.at;
       state.cancelResumeAttempt = record.resumeAction === "cancel";
+      if (record.warnings !== undefined) {
+        state.resumeWarnings.push(...record.warnings);
+      }
       if (record.resumeAction === "cancel") {
         state.cancelIntent = true;
       }
@@ -1883,7 +1889,8 @@ function parseGraphResumed(
 ): NormalizedBody | undefined {
   if (
     !isPositiveInteger(raw.priorGraphAttempt) ||
-    (raw.resumeAction !== "continue" && raw.resumeAction !== "cancel")
+    (raw.resumeAction !== "continue" && raw.resumeAction !== "cancel") ||
+    (raw.warnings !== undefined && !isStringArray(raw.warnings))
   ) {
     return undefined;
   }
@@ -1891,6 +1898,9 @@ function parseGraphResumed(
     type: "graph_resumed",
     priorGraphAttempt: raw.priorGraphAttempt,
     resumeAction: raw.resumeAction,
+    ...(Array.isArray(raw.warnings)
+      ? { warnings: [...(raw.warnings as string[])] }
+      : {}),
   };
 }
 

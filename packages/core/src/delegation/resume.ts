@@ -1,8 +1,8 @@
-import { lstat, realpath } from "node:fs/promises";
+import { readFile, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import type { NonGitImplementerPolicy } from "../config.js";
 import type { RunLockGuard } from "../run-lock.js";
-import { captureBaseline } from "./baseline.js";
+import { captureBaseline, type WorkspaceBaseline } from "./baseline.js";
 import type { NodeBudgetAllowance } from "./budget.js";
 import {
   type DelegationGate,
@@ -12,7 +12,15 @@ import {
 } from "./graph-engine.js";
 import type { GraphResult } from "./graph-result.js";
 import { createAcceptedPlan, type SeedNodeStatus } from "./graph-state.js";
-import { describeBaselineCaptureFailure } from "./isolation.js";
+import {
+  describeBaselineCaptureFailure,
+  graphBaselineManifestPath,
+} from "./isolation.js";
+import {
+  errorMessage,
+  isAbortError,
+  lstatOrUndefined,
+} from "./isolation-fs.js";
 import {
   WorktreeError,
   worktreeAbsolutePath,
@@ -147,19 +155,7 @@ export async function validateResumeIsolation(
       ...(options.probe ? { probe: options.probe } : {}),
     });
     if (!preflight.ok) {
-      const issue = preflight.issues[0];
-      const reason =
-        typeof issue?.details?.reason === "string"
-          ? issue.details.reason
-          : ISOLATION_REASONS.worktreeUnavailable;
-      return {
-        ok: false,
-        reason,
-        message: `Delegation graph ${graph.planId} cannot be resumed: ${
-          issue?.message ?? "worktree isolation is unavailable"
-        } (${reason}).`,
-        ...(issue?.details !== undefined ? { details: issue.details } : {}),
-      };
+      return preflightFailure(graph.planId, preflight.issues[0]);
     }
     if (preflight.isolationMode !== "worktree") {
       return {
@@ -220,7 +216,7 @@ export async function validateResumeIsolation(
       let current = workspaceRoot;
       for (const segment of segments.slice(0, -1)) {
         current = path.join(current, segment);
-        const info = await lstat(current).catch(() => undefined);
+        const info = await lstatOrUndefined(current).catch(() => undefined);
         if (
           info !== undefined &&
           (info.isSymbolicLink() || !info.isDirectory())
@@ -238,7 +234,7 @@ export async function validateResumeIsolation(
         }
       }
       const target = path.join(workspaceRoot, ...segments);
-      const targetInfo = await lstat(target).catch(() => undefined);
+      const targetInfo = await lstatOrUndefined(target).catch(() => undefined);
       if (targetInfo !== undefined) {
         return {
           ok: false,
@@ -253,8 +249,15 @@ export async function validateResumeIsolation(
       }
     }
 
+    const agentDir = path.join(workspaceRoot, ".mini-agent");
+    const tmpDir = path.join(agentDir, "tmp");
+    const hadAgentDir =
+      (await lstatOrUndefined(agentDir).catch(() => undefined)) !== undefined;
+    const hadTmpDir =
+      (await lstatOrUndefined(tmpDir).catch(() => undefined)) !== undefined;
+    let validationBaseline: WorkspaceBaseline;
     try {
-      await captureBaseline({
+      validationBaseline = await captureBaseline({
         workspaceRoot,
         platform,
         ...(options.signal ? { signal: options.signal } : {}),
@@ -270,6 +273,26 @@ export async function validateResumeIsolation(
         message: `Delegation graph ${graph.planId} cannot be resumed: worktree baseline validation failed (${failure.reason}): ${failure.message}`,
         details: failure.details,
       };
+    } finally {
+      if (!hadTmpDir) {
+        await rm(tmpDir, { recursive: true, force: true }).catch(
+          () => undefined,
+        );
+      }
+      if (!hadAgentDir) {
+        await rm(agentDir, { recursive: true, force: true }).catch(
+          () => undefined,
+        );
+      }
+    }
+
+    const metadataFailure = await validateBaselineMetadata(
+      workspaceRoot,
+      graph.planId,
+      validationBaseline,
+    );
+    if (metadataFailure !== undefined) {
+      return metadataFailure;
     }
 
     const warnings: string[] = [];
@@ -286,7 +309,7 @@ export async function validateResumeIsolation(
         workspaceRoot,
         ...node.worktree.path.split("/"),
       );
-      const info = await lstat(oldPath).catch(() => undefined);
+      const info = await lstatOrUndefined(oldPath).catch(() => undefined);
       if (info === undefined || info.isSymbolicLink() || !info.isDirectory()) {
         warnings.push(
           `Interrupted implementer worktree for node "${node.id}" at ${node.worktree.path} is missing; resuming with a fresh worktree.`,
@@ -303,19 +326,7 @@ export async function validateResumeIsolation(
     ...(options.probe ? { probe: options.probe } : {}),
   });
   if (!preflight.ok) {
-    const issue = preflight.issues[0];
-    const reason =
-      typeof issue?.details?.reason === "string"
-        ? issue.details.reason
-        : ISOLATION_REASONS.worktreeUnavailable;
-    return {
-      ok: false,
-      reason,
-      message: `Delegation graph ${graph.planId} cannot be resumed: ${
-        issue?.message ?? "implementer isolation is unavailable"
-      }`,
-      ...(issue?.details !== undefined ? { details: issue.details } : {}),
-    };
+    return preflightFailure(graph.planId, preflight.issues[0]);
   }
   if (preflight.isolationMode !== plan.isolationMode) {
     return {
@@ -325,6 +336,115 @@ export async function validateResumeIsolation(
     };
   }
   return { ok: true, required: true, warnings: [] };
+}
+
+function preflightFailure(
+  planId: string,
+  issue: { message: string; details?: Record<string, unknown> } | undefined,
+): ResumeIsolationValidationOutcome {
+  const reason =
+    typeof issue?.details?.reason === "string"
+      ? issue.details.reason
+      : ISOLATION_REASONS.worktreeUnavailable;
+  return {
+    ok: false,
+    reason,
+    message: `Delegation graph ${planId} cannot be resumed: ${
+      issue?.message ?? "implementer isolation is unavailable"
+    } (${reason}).`,
+    ...(issue?.details !== undefined ? { details: issue.details } : {}),
+  };
+}
+
+const BASELINE_METADATA_FIELDS = [
+  "objectFormat",
+  "coreFileMode",
+  "coreSymlinks",
+  "coreAutocrlf",
+  "platform",
+] as const;
+
+async function validateBaselineMetadata(
+  workspaceRoot: string,
+  planId: string,
+  baseline: WorkspaceBaseline,
+): Promise<ResumeIsolationValidationOutcome | undefined> {
+  const manifestPath = path.join(
+    workspaceRoot,
+    ...graphBaselineManifestPath(planId).split("/"),
+  );
+  let raw: string;
+  try {
+    raw = await readFile(manifestPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return undefined;
+    }
+    return {
+      ok: false,
+      reason: ISOLATION_REASONS.baselineIncomplete,
+      message: `Delegation graph ${planId} cannot be resumed: graph baseline manifest could not be read (${ISOLATION_REASONS.baselineIncomplete}): ${errorMessage(error)}`,
+      details: { cause: "manifest_read_failed" },
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    return {
+      ok: false,
+      reason: ISOLATION_REASONS.baselineUnsupported,
+      message: `Delegation graph ${planId} cannot be resumed: graph baseline manifest is invalid (${ISOLATION_REASONS.baselineUnsupported}): ${errorMessage(error)}`,
+      details: { cause: "manifest_invalid" },
+    };
+  }
+  if (!isRecord(parsed)) {
+    return {
+      ok: false,
+      reason: ISOLATION_REASONS.baselineUnsupported,
+      message: `Delegation graph ${planId} cannot be resumed: graph baseline metadata is missing (${ISOLATION_REASONS.baselineUnsupported}).`,
+      details: { cause: "manifest_invalid" },
+    };
+  }
+  const repository = parsed.repository;
+  if (
+    !isRecord(repository) ||
+    BASELINE_METADATA_FIELDS.some((field) => repository[field] === undefined)
+  ) {
+    return {
+      ok: false,
+      reason: ISOLATION_REASONS.baselineUnsupported,
+      message: `Delegation graph ${planId} cannot be resumed: graph baseline metadata is missing (${ISOLATION_REASONS.baselineUnsupported}).`,
+      details: { cause: "manifest_invalid" },
+    };
+  }
+  const expected = repository;
+  const actual = baseline.manifest.repository;
+  const mismatched = BASELINE_METADATA_FIELDS.filter(
+    (field) => expected[field] !== actual[field],
+  );
+  if (mismatched.length === 0) {
+    return undefined;
+  }
+  return {
+    ok: false,
+    reason: ISOLATION_REASONS.baselineUnsupported,
+    message: `Delegation graph ${planId} cannot be resumed: worktree baseline metadata differs (${ISOLATION_REASONS.baselineUnsupported}): ${mismatched.join(", ")}.`,
+    details: {
+      cause: "baseline_metadata_mismatch",
+      fields: mismatched,
+      expected: Object.fromEntries(
+        mismatched.map((field) => [field, expected[field]]),
+      ),
+      actual: Object.fromEntries(
+        mismatched.map((field) => [field, actual[field]]),
+      ),
+    },
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
@@ -446,6 +566,10 @@ export async function resumeGraph(
       // Cumulative consumption of every prior attempt feeds the ledger.
       priorUsage,
       seed: { nodes: seedNodes },
+      ...(options.resumeWarnings !== undefined &&
+      options.resumeWarnings.length > 0
+        ? { warnings: [...options.resumeWarnings] }
+        : {}),
     },
   });
 }
@@ -481,12 +605,4 @@ function toSeedStatus(status: NodeStatus, planId: string): SeedNodeStatus {
 
 function isTokenCount(value: number): boolean {
   return Number.isInteger(value) && value >= 0;
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
