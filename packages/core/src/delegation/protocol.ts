@@ -122,6 +122,17 @@ export function applyStatusSucceeded(
   );
 }
 
+/** Terminal apply outcomes other than success block dependent nodes. */
+export function applyStatusBlocksDependents(
+  status: ApplyStatus,
+  reason?: string,
+): boolean {
+  return (
+    (TERMINAL_APPLY_STATUSES as readonly string[]).includes(status) &&
+    !applyStatusSucceeded(status, reason)
+  );
+}
+
 export type ApplySkipReason =
   | "empty_patch"
   | "node_failed"

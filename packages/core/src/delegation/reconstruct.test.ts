@@ -965,7 +965,12 @@ describe("reconstructGraph", () => {
     expect(reconstructed.resumable).toBe(false);
   });
 
-  it("ignores future-stage apply records without breaking sequence continuity", () => {
+  it("ignores apply records in legacy plans without applyMode", () => {
+    const tree = "b".repeat(40);
+    const postTree = "c".repeat(40);
+    const fingerprint = `bl1-${"a".repeat(64)}`;
+    const postFingerprint = `bl1-${"d".repeat(64)}`;
+    const patchRef = `.mini-agent/delegation/${PLAN_ID}/node-scan/attempt-1/apply-1/change.patch`;
     const content = toJsonl([
       planStarted(),
       nodeStarted(2),
@@ -976,8 +981,11 @@ describe("reconstructGraph", () => {
         nodeId: "scan",
         attempt: 1,
         applyAttempt: 1,
-        applyId: "apply_1",
+        applyId: "apply_legacy",
         applySequence: 1,
+        patchRef,
+        preFingerprint: fingerprint,
+        approval: { required: false },
       },
       {
         ...base(5),
@@ -985,12 +993,22 @@ describe("reconstructGraph", () => {
         nodeId: "scan",
         attempt: 1,
         applyAttempt: 1,
+        applyId: "apply_legacy",
         status: "applied",
+        applySequence: 1,
+        preTree: tree,
+        postTree,
+        preFingerprint: fingerprint,
+        postFingerprint: postFingerprint,
+        filesChanged: 1,
+        patchRef,
         startedAt: at(4),
         finishedAt: at(5),
         durationMs: 1_000,
-        filesChanged: 0,
-        patchRef: "patch_1",
+        error: null,
+        conflictRef: null,
+        approval: { required: false },
+        worktreePreserved: false,
       },
       nodeStarted(6, "report"),
       nodeFinished(7, "report"),
@@ -1005,6 +1023,12 @@ describe("reconstructGraph", () => {
     expect(scan.warnings).toEqual([]);
     expect(reconstructed.status).toBe("completed");
     expect(reconstructed.resumable).toBe(false);
+    const result = graphResultOf(reconstructed);
+    expect(result.nodes.map((node) => node.apply.status)).toEqual([
+      "not_applicable",
+      "not_applicable",
+    ]);
+    expect(result.counts.apply.not_applicable).toBe(2);
   });
 
   it("preserves sequence continuity for unknown record types and detects conflicts", () => {

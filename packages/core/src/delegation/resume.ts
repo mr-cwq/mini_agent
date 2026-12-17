@@ -1,12 +1,22 @@
 import { readFile, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import type { NonGitImplementerPolicy } from "../config.js";
-import type { RunLockGuard } from "../run-lock.js";
+import { type RunLockGuard, RunLockLostError } from "../run-lock.js";
+import type { ApplyRetrySource } from "./apply.js";
+import {
+  type ApplyRecoveryOutcome,
+  resolveApplyRecoveries,
+  resolveCancelledApplyRecoveries,
+} from "./apply-recovery.js";
+import type { ApplyService } from "./apply-service.js";
 import { captureBaseline, type WorkspaceBaseline } from "./baseline.js";
 import type { NodeBudgetAllowance } from "./budget.js";
 import {
   type DelegationGate,
+  type GraphApplyRuntime,
   type GraphClock,
+  type GraphResumeApplyRecovery,
+  type GraphResumeApplySeed,
   type GraphResumeSeedNode,
   runGraph,
 } from "./graph-engine.js";
@@ -70,6 +80,16 @@ export interface ResumeGraphOptions {
   gate: DelegationGate;
   /** Worktree isolation service required to resume pending implementers. */
   isolation?: NodeIsolation;
+  /** Apply side-effect service required for unresolved Stage 5 applies. */
+  apply?: ApplyService;
+  /** Parent approver, checkpoint, events, and attribution for apply recovery. */
+  applyRuntime?: GraphApplyRuntime;
+  /** Workspace root the apply service operates on. */
+  workspaceRoot?: string;
+  /** Resume call fallback used for apply approval attribution. */
+  taskCallId?: string;
+  /** Platform override for recovery fingerprints. */
+  platform?: NodeJS.Platform;
   /** Additional audit warnings from resume validation (e.g. missing worktrees). */
   resumeWarnings?: readonly string[];
   clock?: GraphClock;
@@ -99,6 +119,27 @@ export function pendingImplementerNodes(
     .filter(
       (node): node is ReconstructedNode =>
         node !== undefined && node.status === "interrupted",
+    );
+}
+
+/** Completed implementers whose apply still awaits settlement. */
+export function pendingApplyNodes(
+  graph: ReconstructedGraph,
+): readonly ReconstructedNode[] {
+  const plan = graph.plan;
+  const nodes = graph.nodes;
+  if (plan?.applyMode !== "pending" || !nodes) {
+    return [];
+  }
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  return plan.nodes
+    .filter((node) => node.type === "implementer")
+    .map((node) => byId.get(node.id))
+    .filter(
+      (node): node is ReconstructedNode =>
+        node !== undefined &&
+        node.status === "completed" &&
+        node.apply?.status === "pending",
     );
 }
 
@@ -143,7 +184,8 @@ export async function validateResumeIsolation(
     throw new GraphResumeError(graph.planId, graphNotResumableMessage(graph));
   }
   const pending = pendingImplementerNodes(graph);
-  if (pending.length === 0) {
+  const unresolvedApplies = pendingApplyNodes(graph);
+  if (pending.length === 0 && unresolvedApplies.length === 0) {
     return { ok: true, required: false, warnings: [] };
   }
 
@@ -504,7 +546,78 @@ export async function resumeGraph(
       dependsOn: node.dependsOn,
     })),
   });
-  const seedNodes: GraphResumeSeedNode[] = nodes.map((node) => ({
+  const cancel = options.cancel === true || graph.resumeAction === "cancel";
+  const pendingImplementers = pendingImplementerNodes(graph);
+  const pendingAppliesBeforeRecovery = pendingApplyNodes(graph);
+  if (
+    plan.applyMode === "pending" &&
+    !cancel &&
+    pendingAppliesBeforeRecovery.length > 0 &&
+    (options.apply === undefined || options.workspaceRoot === undefined)
+  ) {
+    throw new GraphResumeError(
+      graph.planId,
+      `Delegation graph ${graph.planId} cannot be resumed: apply and workspace capability are required for unresolved applies.`,
+    );
+  }
+  if (options.lock !== undefined && !(await options.lock.verify())) {
+    throw new RunLockLostError(
+      `The workspace run lock was lost before resuming delegation graph ${graph.planId}; no graph_resumed was written.`,
+    );
+  }
+  const needsWorktreeIsolation =
+    !cancel &&
+    plan.isolationMode === "worktree" &&
+    (pendingImplementers.length > 0 || pendingAppliesBeforeRecovery.length > 0);
+  if (needsWorktreeIsolation && options.isolation === undefined) {
+    throw new GraphResumeError(
+      graph.planId,
+      `Delegation graph ${graph.planId} cannot be resumed: worktree isolation is required for pending implementer nodes or unresolved applies.`,
+    );
+  }
+
+  let effectiveNodes: readonly ReconstructedNode[] = nodes;
+  let recoveryOutcomes: readonly ApplyRecoveryOutcome[] = [];
+  let retrySources: ReadonlyMap<string, ApplyRetrySource> = new Map();
+  let recoveryWarnings: readonly string[] = [];
+  if (plan.applyMode === "pending") {
+    if (cancel) {
+      const cancelled = resolveCancelledApplyRecoveries(nodes);
+      effectiveNodes = cancelled.nodes;
+      recoveryOutcomes = cancelled.outcomes;
+    } else if (
+      options.apply !== undefined &&
+      options.workspaceRoot !== undefined
+    ) {
+      const recovered = await resolveApplyRecoveries({
+        planId: graph.planId,
+        plan,
+        nodes,
+        workspaceRoot: options.workspaceRoot,
+        ...(options.applyRuntime?.checkpoint !== undefined
+          ? { checkpoint: options.applyRuntime.checkpoint }
+          : {}),
+        ...(needsWorktreeIsolation && options.isolation !== undefined
+          ? { isolation: options.isolation }
+          : {}),
+        ...(options.lock !== undefined ? { lock: options.lock } : {}),
+        signal: options.signal,
+        ...(options.platform !== undefined
+          ? { platform: options.platform }
+          : {}),
+      });
+      effectiveNodes = recovered.nodes;
+      recoveryOutcomes = recovered.outcomes;
+      retrySources = recovered.retrySources;
+      recoveryWarnings = recovered.warnings;
+    }
+  }
+  const combinedResumeWarnings = dedupeStrings([
+    ...(options.resumeWarnings ?? []),
+    ...recoveryWarnings,
+  ]);
+
+  const seedNodes: GraphResumeSeedNode[] = effectiveNodes.map((node) => ({
     id: node.id,
     status: toSeedStatus(node.status, graph.planId),
     attempt: node.attempt,
@@ -513,22 +626,102 @@ export async function resumeGraph(
     timings: node.timings,
     transcriptPath: node.transcriptPath,
     ...(node.worktree !== undefined ? { worktree: { ...node.worktree } } : {}),
+    ...(node.worktreeFacts !== undefined
+      ? { worktreeFacts: { ...node.worktreeFacts } }
+      : {}),
+    ...(node.worktree !== undefined
+      ? { worktreePreserved: node.worktree.status === "preserved" }
+      : {}),
+    ...(node.apply !== undefined
+      ? {
+          applyStatus: node.apply.status,
+          applyError: node.apply.error,
+          applyConflictRef: node.apply.conflictRef,
+          ...(node.apply.reason !== undefined
+            ? { applyReason: node.apply.reason }
+            : {}),
+        }
+      : {}),
+    finishedRecorded: node.recordedFinish === true,
     envelope: node.envelope,
     error: node.error,
     ...(node.blockedBy !== undefined ? { blockedBy: node.blockedBy } : {}),
   }));
-  const cancel = options.cancel === true || graph.resumeAction === "cancel";
-  const pendingImplementers = pendingImplementerNodes(graph);
-  const needsWorktreeIsolation =
-    !cancel &&
-    plan.isolationMode === "worktree" &&
-    pendingImplementers.length > 0;
-  if (needsWorktreeIsolation && options.isolation === undefined) {
-    throw new GraphResumeError(
-      graph.planId,
-      `Delegation graph ${graph.planId} cannot be resumed: worktree isolation is required for pending implementer nodes.`,
-    );
+
+  const applyRecoveries: GraphResumeApplyRecovery[] = recoveryOutcomes.map(
+    (outcome) => ({
+      nodeId: outcome.record.nodeId,
+      status: outcome.record.status as
+        | "applied"
+        | "conflict"
+        | "failed"
+        | "pending",
+      error: outcome.record.error ?? null,
+      conflictRef: outcome.record.conflictRef ?? null,
+      record: outcome.record,
+      ...(outcome.warnings !== undefined
+        ? { warnings: [...outcome.warnings] }
+        : {}),
+    }),
+  );
+
+  const pendingApplySeeds: GraphResumeApplySeed[] = [];
+  if (plan.applyMode === "pending" && !cancel) {
+    const pendingNodes = effectiveNodes
+      .filter(
+        (node) =>
+          node.type === "implementer" &&
+          node.status === "completed" &&
+          node.apply?.status === "pending",
+      )
+      .sort(
+        (left, right) =>
+          (left.finishedSeq ?? Number.MAX_SAFE_INTEGER) -
+            (right.finishedSeq ?? Number.MAX_SAFE_INTEGER) ||
+          (left.applyEvidence?.applySequence ?? Number.MAX_SAFE_INTEGER) -
+            (right.applyEvidence?.applySequence ?? Number.MAX_SAFE_INTEGER),
+      );
+    for (const node of pendingNodes) {
+      const evidence = node.applyEvidence;
+      const retrySource = retrySources.get(node.id);
+      let applyAttempt = evidence?.applyAttempt ?? 1;
+      let retry: ApplyRetrySource | undefined;
+      if (
+        retrySource !== undefined &&
+        (evidence?.state === "pending_retry" ||
+          evidence?.state === "running" ||
+          evidence?.state === "prepared" ||
+          evidence === undefined)
+      ) {
+        applyAttempt = (evidence?.applyAttempt ?? 0) + 1;
+        retry = retrySource;
+      } else if (
+        evidence?.state === "pending_retry" ||
+        evidence?.state === "running" ||
+        evidence?.state === "prepared"
+      ) {
+        // Recovery should have turned this into a conflict or a retry.
+        continue;
+      }
+      pendingApplySeeds.push({
+        nodeId: node.id,
+        attempt: node.attempt ?? 1,
+        applyAttempt,
+        ...(node.worktreeFacts !== undefined
+          ? { worktree: { ...node.worktreeFacts } }
+          : {}),
+        ...(retry !== undefined ? { retry } : {}),
+      });
+    }
   }
+
+  const fallbackTaskCallId =
+    options.taskCallId ?? options.applyRuntime?.taskCallId ?? "graph_resume";
+  const taskCallId = plan.taskCallId ?? fallbackTaskCallId;
+  const applyRuntime: GraphApplyRuntime | undefined =
+    plan.applyMode === "pending"
+      ? { ...(options.applyRuntime ?? {}), taskCallId }
+      : options.applyRuntime;
 
   return runGraph({
     plan: acceptedPlan,
@@ -537,13 +730,20 @@ export async function resumeGraph(
     gate: options.gate,
     permissionMode: plan.permissionMode,
     isolationMode: plan.isolationMode,
+    applyMode: plan.applyMode,
+    ...(options.apply !== undefined ? { apply: options.apply } : {}),
+    ...(applyRuntime !== undefined ? { applyRuntime } : {}),
+    ...(options.workspaceRoot !== undefined
+      ? { workspaceRoot: options.workspaceRoot }
+      : {}),
+    taskCallId,
     ...(needsWorktreeIsolation && options.isolation !== undefined
       ? { isolation: options.isolation }
       : {}),
     ...(plan.isolationSource !== undefined
       ? { isolationSource: plan.isolationSource }
       : {}),
-    warnings: [...plan.warnings, ...(options.resumeWarnings ?? [])],
+    warnings: [...plan.warnings, ...combinedResumeWarnings],
     graphBudget: {
       maxTokens: plan.budgets.tokens,
       timeMs: plan.budgets.timeMs,
@@ -566,12 +766,31 @@ export async function resumeGraph(
       // Cumulative consumption of every prior attempt feeds the ledger.
       priorUsage,
       seed: { nodes: seedNodes },
-      ...(options.resumeWarnings !== undefined &&
-      options.resumeWarnings.length > 0
-        ? { warnings: [...options.resumeWarnings] }
+      priorApplySequence: graph.applySequence ?? 0,
+      ...(applyRecoveries.length > 0 ? { applyRecoveries } : {}),
+      ...(pendingApplySeeds.length > 0
+        ? { pendingApplies: pendingApplySeeds }
+        : {}),
+      ...(graph.safetyCheckpointId !== undefined
+        ? { reuseCheckpointId: graph.safetyCheckpointId }
+        : {}),
+      ...(combinedResumeWarnings.length > 0
+        ? { warnings: [...combinedResumeWarnings] }
         : {}),
     },
   });
+}
+
+function dedupeStrings(values: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const value of values) {
+    if (!seen.has(value)) {
+      seen.add(value);
+      result.push(value);
+    }
+  }
+  return result;
 }
 
 function isGraphResult(

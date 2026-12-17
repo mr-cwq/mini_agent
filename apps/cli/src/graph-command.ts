@@ -2,9 +2,11 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import {
+  type ApprovalResolution,
   type Approver,
   acquireRunLock,
   ConfigError,
+  type GraphApplyRuntime,
   type GraphResult,
   GraphResumeError,
   graphNotResumableMessage,
@@ -27,6 +29,7 @@ import {
   scanDelegationRecords,
   validatePlan,
   validateResumeIsolation,
+  WorktreeApplyService,
 } from "@mini-agent/core";
 import type { Command } from "commander";
 import { parsePermissionMode } from "./options.js";
@@ -397,6 +400,28 @@ export async function graphResumeCommand(
     const nodeExecution = createGraphNodeExecution(runtime, {
       ...(options.approver ? { approver: options.approver } : {}),
     });
+    const apply =
+      plan.applyMode === "pending"
+        ? new WorktreeApplyService({
+            maxPatchBytes: runtime.config.delegation.applyMaxPatchBytes,
+            maxPatchFiles: runtime.config.delegation.applyMaxPatchFiles,
+          })
+        : undefined;
+    const taskCallId = plan.taskCallId ?? "graph_resume";
+    const approvalWrites: Promise<void>[] = [];
+    const applyRuntime: GraphApplyRuntime | undefined =
+      apply !== undefined
+        ? {
+            ...(options.approver ? { approver: options.approver } : {}),
+            checkpoint: runtime.checkpoints,
+            taskCallId,
+            onApprovalResolved: (resolution: ApprovalResolution) => {
+              approvalWrites.push(
+                store.recordApproval(resolution).catch(() => undefined),
+              );
+            },
+          }
+        : undefined;
     let result: GraphResult;
     try {
       result = await resumeGraph({
@@ -413,12 +438,18 @@ export async function graphResumeCommand(
           await store.recordDelegation(record);
         },
         lock,
+        ...(apply !== undefined ? { apply } : {}),
+        ...(applyRuntime !== undefined ? { applyRuntime } : {}),
+        workspaceRoot: runtime.cwd,
+        taskCallId,
         ...(isolation !== undefined ? { isolation } : {}),
         ...(resumeWarnings.length > 0 ? { resumeWarnings } : {}),
         ...(cancel ? { cancel: true } : {}),
       });
     } catch (error) {
       throw mapResumeFailure(error, planId);
+    } finally {
+      await Promise.allSettled(approvalWrites);
     }
 
     if (options.outputFormat === "json") {

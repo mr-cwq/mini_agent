@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AttemptCheckpoint, CheckpointManager } from "./checkpoint.js";
+import { acquireRunLock } from "./run-lock.js";
 
 let workspace: string;
 
@@ -167,6 +168,58 @@ describe("CheckpointManager", () => {
     await expect(readFile(path.join(workspace, "c.txt"), "utf8")).resolves.toBe(
       "new",
     );
+  });
+
+  it("inspects recorded checkpoints and rejects missing or unsafe ids", async () => {
+    await writeFile(path.join(workspace, "a.txt"), "one");
+    const manager = checkpointManager();
+    const recorded = await manager.createCheckpoint();
+
+    await expect(
+      manager.inspectCheckpoint(recorded.checkpointId as string),
+    ).resolves.toMatchObject({
+      checkpointId: recorded.checkpointId,
+      complete: true,
+      fileCount: 1,
+      bytes: 3,
+    });
+    await expect(
+      manager.inspectCheckpoint("cp_missing"),
+    ).resolves.toMatchObject({ complete: false });
+    await expect(
+      manager.inspectCheckpoint("../outside"),
+    ).resolves.toMatchObject({ complete: false });
+  });
+
+  it("owner-aware restore refuses foreign live locks and allows the owner", async () => {
+    await writeFile(path.join(workspace, "a.txt"), "one");
+    const manager = checkpointManager();
+    const recorded = await manager.createCheckpoint();
+    await writeFile(path.join(workspace, "a.txt"), "two");
+
+    const owner = await acquireRunLock(workspace);
+    try {
+      await expect(
+        manager.restore(recorded.checkpointId as string),
+      ).rejects.toThrow(/active run holds the lock/i);
+      await expect(
+        manager.restore(recorded.checkpointId as string, {
+          ownerLock: { verify: async () => false },
+        }),
+      ).rejects.toThrow(/active run holds the lock/i);
+      const restored = await manager.restore(recorded.checkpointId as string, {
+        ownerLock: owner,
+      });
+      expect(restored).toMatchObject({
+        restored: 1,
+        safetyCheckpointId: expect.any(String),
+      });
+      await expect(
+        readFile(path.join(workspace, "a.txt"), "utf8"),
+      ).resolves.toBe("one");
+    } finally {
+      await owner.release();
+    }
   });
 
   it("refuses to restore while a live run lock exists", async () => {

@@ -1,6 +1,11 @@
 import { realpath } from "node:fs/promises";
 import path from "node:path";
-import { checkApplyDrift, stageThenLandApply } from "./apply.js";
+import {
+  type ApplyRetrySource,
+  checkApplyDrift,
+  loadStoredApplyPatch,
+  stageThenLandApply,
+} from "./apply.js";
 import {
   type ApplyConflictReason,
   type ApplyErrorCode,
@@ -54,6 +59,11 @@ export interface ApplyPrepareInput {
   readonly maxPatchBytes?: number;
   readonly maxPatchFiles?: number;
   readonly signal?: AbortSignal;
+}
+
+export interface ApplyRetryPrepareInput extends ApplyPrepareInput {
+  /** The interrupted apply attempt' recorded evidence and patch source. */
+  readonly source: ApplyRetrySource;
 }
 
 export type ApplyPreparation =
@@ -161,6 +171,8 @@ export interface ApplyPreStartRecorded {
  */
 export interface ApplyService {
   prepare(input: ApplyPrepareInput): Promise<ApplyPreparation>;
+  /** Validates a stored patch and prepares a retry attempt without regenerating. */
+  prepareRetry?(input: ApplyRetryPrepareInput): Promise<ApplyPreparation>;
   execute(input: ApplyExecuteInput): Promise<ApplyExecutionResult>;
   /** Persists engine-decided pre-start evidence when the service supports it. */
   recordPreStart?(
@@ -287,6 +299,111 @@ export class WorktreeApplyService implements ApplyService {
       return { kind: "empty", info };
     }
 
+    return this.writeDriftAndPrepare(input, {
+      workspaceRoot,
+      platform,
+      patch,
+      info,
+      warnings: patch.summary.warnings,
+    });
+  }
+
+  async prepareRetry(input: ApplyRetryPrepareInput): Promise<ApplyPreparation> {
+    assertApplyIdentity(input.identity);
+    const platform = input.platform ?? this.platform ?? process.platform;
+    let workspaceRoot: string;
+    try {
+      workspaceRoot = await realpath(input.workspaceRoot);
+    } catch (error) {
+      return this.failedPreparation(input, {
+        reason: "io_error",
+        errorCode: "apply_failed",
+        message: `Workspace cannot be resolved for apply retry: ${errorMessage(error)}`,
+        details: { cause: "workspace_missing" },
+        warnings: [],
+      });
+    }
+    const loaded = await loadStoredApplyPatch({
+      workspaceRoot,
+      identity: {
+        planId: input.identity.planId,
+        nodeId: input.identity.nodeId,
+        attempt: input.identity.attempt,
+        applyAttempt: input.source.applyAttempt,
+      },
+      expected: input.source,
+      ...(this.maxPatchBytes !== undefined
+        ? { maxPatchBytes: this.maxPatchBytes }
+        : {}),
+      ...(this.maxPatchFiles !== undefined
+        ? { maxPatchFiles: this.maxPatchFiles }
+        : {}),
+    });
+    if (!loaded.ok) {
+      return this.recordConflictPreparation(input, {
+        workspaceRoot,
+        platform,
+        reason:
+          loaded.cause === "patch_too_large"
+            ? "patch_too_large"
+            : "apply_interrupted",
+        errorCode: "apply_conflict",
+        message: loaded.message,
+        details: {
+          cause: loaded.cause,
+          ...(loaded.details ?? {}),
+        },
+        warnings: [],
+      });
+    }
+    const stored = loaded.value;
+    if (
+      stored.preFingerprint !== undefined &&
+      stored.preFingerprint !== input.worktree.baselineFingerprint
+    ) {
+      return this.recordConflictPreparation(input, {
+        workspaceRoot,
+        platform,
+        reason: "baseline_drift",
+        errorCode: "baseline_drift",
+        message:
+          "Stored patch baseline does not match the node baseline fingerprint.",
+        details: {
+          expectedFingerprint: input.worktree.baselineFingerprint,
+          actualFingerprint: stored.preFingerprint,
+        },
+        patch: stored.patch,
+        warnings: stored.warnings,
+      });
+    }
+    return this.writeDriftAndPrepare(input, {
+      workspaceRoot,
+      platform,
+      patch: stored.patch,
+      info: {
+        patchRef: applyArtifactPaths(input.identity).patch,
+        patchHash: stored.patchHash,
+        filesChanged: stored.patch.summary.filesChanged,
+        insertions: stored.patch.summary.insertions,
+        deletions: stored.patch.summary.deletions,
+        warnings: stored.warnings,
+        baselineFingerprint: input.worktree.baselineFingerprint,
+      },
+      warnings: stored.warnings,
+    });
+  }
+
+  private async writeDriftAndPrepare(
+    input: ApplyPrepareInput,
+    context: {
+      readonly workspaceRoot: string;
+      readonly platform: NodeJS.Platform;
+      readonly patch: ChangePatch;
+      readonly info: ApplyPreparedInfo;
+      readonly warnings: readonly string[];
+    },
+  ): Promise<ApplyPreparation> {
+    const { workspaceRoot, platform, patch, warnings } = context;
     try {
       await writeApplyChangePatch({
         workspaceRoot,
@@ -302,7 +419,6 @@ export class WorktreeApplyService implements ApplyService {
         warnings: [],
       });
     }
-
     try {
       const drift = await checkApplyDrift({
         workspaceRoot,
@@ -322,7 +438,7 @@ export class WorktreeApplyService implements ApplyService {
           message: drift.message,
           details: { ...drift.details },
           patch,
-          warnings: patch.summary.warnings,
+          warnings,
           trees: {
             preTree: drift.details.actualTree,
             preFingerprint: drift.details.actualFingerprint,
@@ -346,7 +462,7 @@ export class WorktreeApplyService implements ApplyService {
           message: error.message,
           details: { ...error.details, cause: "excluded_path_changed" },
           patch,
-          warnings: patch.summary.warnings,
+          warnings,
         });
       }
       const classification = classifyError(error);
@@ -361,7 +477,7 @@ export class WorktreeApplyService implements ApplyService {
             ? { details: classification.details }
             : {}),
           patch,
-          warnings: patch.summary.warnings,
+          warnings,
         });
       }
       return this.recordFailurePreparation(input, {
@@ -374,16 +490,15 @@ export class WorktreeApplyService implements ApplyService {
           ? { details: classification.details }
           : {}),
         patch,
-        warnings: patch.summary.warnings,
+        warnings,
       });
     }
-
     this.prepared.set(input.identity.applyId, {
       workspaceRoot,
       platform,
       patch,
     });
-    return { kind: "ready", info };
+    return { kind: "ready", info: context.info };
   }
 
   async execute(input: ApplyExecuteInput): Promise<ApplyExecutionResult> {

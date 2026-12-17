@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 import { ensurePrivateDirectory } from "../private-dir.js";
 import {
   type ApplyConflictReason,
@@ -37,7 +38,13 @@ import {
 import { GitCommandError, runGit } from "./git.js";
 import { errorMessage, isAbortError } from "./isolation-fs.js";
 import { isBaselineFingerprint, isGitObjectId } from "./isolation-paths.js";
-import type { ChangePatch } from "./patch.js";
+import type {
+  ChangePatch,
+  PatchFileChange,
+  PatchFileSummary,
+  PatchModeChange,
+  PatchSymlinkChange,
+} from "./patch.js";
 
 export * from "./apply-artifacts.js";
 export type {
@@ -49,6 +56,817 @@ export { materializeTreeChange } from "./apply-materialize.js";
 
 const MAX_CONFLICT_PATHS = 100;
 const MAX_LOG_LINE_LENGTH = 2_000;
+
+/** Facts the engine recorded for an interrupted apply attempt. */
+export interface ApplyRetrySource {
+  readonly applyAttempt: number;
+  readonly applyId: string;
+  readonly applySequence?: number;
+  readonly preTree?: string;
+  readonly postTree?: string;
+  readonly preFingerprint?: string;
+  readonly postFingerprint?: string;
+  readonly patchHash?: string;
+  readonly patchRef?: string;
+  readonly filesChanged?: number;
+}
+
+export interface LoadStoredApplyPatchOptions {
+  readonly workspaceRoot: string;
+  readonly identity: {
+    readonly planId: string;
+    readonly nodeId: string;
+    readonly attempt: number;
+    readonly applyAttempt: number;
+  };
+  readonly expected: ApplyRetrySource;
+  readonly maxPatchBytes?: number;
+  readonly maxPatchFiles?: number;
+}
+
+export interface LoadedStoredApplyPatch {
+  readonly patch: ChangePatch;
+  readonly identity: LoadStoredApplyPatchOptions["identity"];
+  readonly applyId: string;
+  readonly applySequence?: number;
+  readonly patchRef: string;
+  readonly manifestRef?: string;
+  readonly preTree?: string;
+  readonly preFingerprint?: string;
+  readonly postTree?: string;
+  readonly postFingerprint?: string;
+  readonly filesChanged: number;
+  readonly patchHash: string;
+  readonly warnings: readonly string[];
+}
+
+export type LoadStoredApplyPatchOutcome =
+  | { readonly ok: true; readonly value: LoadedStoredApplyPatch }
+  | {
+      readonly ok: false;
+      readonly cause: string;
+      readonly message: string;
+      readonly details?: Record<string, unknown>;
+    };
+
+export interface ReplayStoredApplyOptions {
+  readonly workspaceRoot: string;
+  readonly stored: LoadedStoredApplyPatch;
+  readonly platform?: NodeJS.Platform;
+  readonly signal?: AbortSignal;
+  readonly captureBaseline?: typeof captureBaseline;
+  readonly materialize?: (
+    options: MaterializeTreeChangeOptions,
+  ) => Promise<MaterializeTreeChangeResult>;
+}
+
+export type ReplayStoredApplyOutcome =
+  | {
+      readonly ok: true;
+      readonly preTree: string;
+      readonly preFingerprint: string;
+      readonly postTree: string;
+      readonly postFingerprint: string;
+      readonly changedPaths: readonly string[];
+    }
+  | {
+      readonly ok: false;
+      readonly cause: string;
+      readonly message: string;
+      readonly details?: Record<string, unknown>;
+    };
+
+/**
+ * Validates and loads the immutable patch evidence of one prior apply attempt.
+ * The patch file hash, manifest identity, and recorded engine facts must agree
+ * before recovery may retry or replay anything.
+ */
+export async function loadStoredApplyPatch(
+  options: LoadStoredApplyPatchOptions,
+): Promise<LoadStoredApplyPatchOutcome> {
+  const paths = applyArtifactPaths(options.identity);
+  const patchPath = path.join(options.workspaceRoot, ...paths.patch.split("/"));
+  let patchText: string;
+  try {
+    patchText = await readFile(patchPath, "utf8");
+  } catch (error) {
+    return storedFailure(
+      "patch_missing",
+      `Stored change.patch could not be read: ${errorMessage(error)}`,
+    );
+  }
+  if (patchText === "") {
+    return storedFailure("patch_missing", "Stored change.patch is empty.");
+  }
+  const patchHash = `sha256-${createHash("sha256")
+    .update(patchText, "utf8")
+    .digest("hex")}`;
+  if (
+    options.expected.patchHash !== undefined &&
+    options.expected.patchHash !== patchHash
+  ) {
+    return storedFailure(
+      "patch_hash_mismatch",
+      "Stored change.patch does not match its recorded hash.",
+      {
+        expected: options.expected.patchHash,
+        actual: patchHash,
+      },
+    );
+  }
+  if (
+    options.expected.patchRef !== undefined &&
+    options.expected.patchRef !== paths.patch
+  ) {
+    return storedFailure(
+      "patch_ref_mismatch",
+      "Recorded patchRef does not point at this apply attempt's change.patch.",
+      { expected: options.expected.patchRef, actual: paths.patch },
+    );
+  }
+
+  const manifestPath = path.join(
+    options.workspaceRoot,
+    ...paths.manifest.split("/"),
+  );
+  let manifestText: string | undefined;
+  try {
+    manifestText = await readFile(manifestPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      return storedFailure(
+        "manifest_read_failed",
+        `Stored apply manifest could not be read: ${errorMessage(error)}`,
+      );
+    }
+  }
+  let summary: ChangePatch["summary"] | undefined;
+  let manifestFacts:
+    | {
+        preTree?: string;
+        postTree?: string;
+        preFingerprint?: string;
+        postFingerprint?: string;
+        filesChanged?: number;
+        patchHash: string;
+        warnings: readonly string[];
+      }
+    | undefined;
+  if (manifestText !== undefined) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(manifestText);
+    } catch (error) {
+      return storedFailure(
+        "manifest_invalid",
+        `Stored apply manifest is invalid JSON: ${errorMessage(error)}`,
+      );
+    }
+    const validation = validateStoredManifest(
+      parsed,
+      options.identity,
+      options.expected,
+      patchHash,
+    );
+    if (!validation.ok) {
+      return validation;
+    }
+    manifestFacts = validation.facts;
+    summary = validation.summary;
+  } else if (
+    options.expected.preTree !== undefined ||
+    options.expected.postFingerprint !== undefined ||
+    options.expected.postTree !== undefined
+  ) {
+    return storedFailure(
+      "manifest_missing",
+      "Stored apply manifest is missing for prepared apply evidence.",
+    );
+  }
+
+  if (summary === undefined) {
+    const fallback = await summarizeStoredPatch(
+      options.workspaceRoot,
+      patchPath,
+      patchText,
+    );
+    if (!fallback.ok) {
+      return fallback;
+    }
+    summary = fallback.summary;
+  }
+  const patchBytes = Buffer.byteLength(patchText, "utf8");
+  const compressedBytes = gzipSync(Buffer.from(patchText, "utf8")).length;
+  if (
+    options.maxPatchFiles !== undefined &&
+    summary.filesChanged > options.maxPatchFiles
+  ) {
+    return storedFailure(
+      "patch_too_large",
+      `Stored patch changes ${summary.filesChanged} files, exceeding the ${options.maxPatchFiles}-file cap.`,
+      { limit: options.maxPatchFiles, observed: summary.filesChanged },
+    );
+  }
+  if (
+    options.maxPatchBytes !== undefined &&
+    compressedBytes > options.maxPatchBytes
+  ) {
+    return storedFailure(
+      "patch_too_large",
+      `Stored patch compressed size ${compressedBytes} exceeds the ${options.maxPatchBytes}-byte cap.`,
+      { limit: options.maxPatchBytes, observed: compressedBytes },
+    );
+  }
+  const preTree = manifestFacts?.preTree ?? options.expected.preTree ?? "";
+  const postTree = manifestFacts?.postTree ?? options.expected.postTree ?? "";
+  const preFingerprint =
+    manifestFacts?.preFingerprint ?? options.expected.preFingerprint;
+  const postFingerprint =
+    manifestFacts?.postFingerprint ?? options.expected.postFingerprint;
+  if (
+    options.expected.preFingerprint !== undefined &&
+    manifestFacts?.preFingerprint !== undefined &&
+    options.expected.preFingerprint !== manifestFacts.preFingerprint
+  ) {
+    return storedFailure(
+      "manifest_mismatch",
+      "Stored apply manifest does not match the recorded pre-fingerprint.",
+    );
+  }
+  if (
+    options.expected.postFingerprint !== undefined &&
+    manifestFacts?.postFingerprint !== undefined &&
+    options.expected.postFingerprint !== manifestFacts.postFingerprint
+  ) {
+    return storedFailure(
+      "manifest_mismatch",
+      "Stored apply manifest does not match the recorded post-fingerprint.",
+    );
+  }
+  if (
+    options.expected.preTree !== undefined &&
+    manifestFacts?.preTree !== undefined &&
+    options.expected.preTree !== manifestFacts.preTree
+  ) {
+    return storedFailure(
+      "manifest_mismatch",
+      "Stored apply manifest does not match the recorded pre-tree.",
+    );
+  }
+  if (
+    options.expected.postTree !== undefined &&
+    manifestFacts?.postTree !== undefined &&
+    options.expected.postTree !== manifestFacts.postTree
+  ) {
+    return storedFailure(
+      "manifest_mismatch",
+      "Stored apply manifest does not match the recorded post-tree.",
+    );
+  }
+  const filesChanged =
+    manifestFacts?.filesChanged ??
+    options.expected.filesChanged ??
+    summary.filesChanged;
+  if (
+    options.expected.filesChanged !== undefined &&
+    manifestFacts?.filesChanged !== undefined &&
+    options.expected.filesChanged !== manifestFacts.filesChanged
+  ) {
+    return storedFailure(
+      "manifest_mismatch",
+      "Stored apply manifest does not match the recorded filesChanged count.",
+    );
+  }
+  const patch: ChangePatch = {
+    fromTree: preTree,
+    toTree: postTree,
+    patch: patchText,
+    patchHash,
+    patchBytes,
+    compressedBytes,
+    summary: { ...summary, filesChanged },
+    empty: false,
+  };
+  return {
+    ok: true,
+    value: {
+      patch,
+      identity: options.identity,
+      applyId: options.expected.applyId,
+      ...(options.expected.applySequence !== undefined
+        ? { applySequence: options.expected.applySequence }
+        : {}),
+      patchRef: paths.patch,
+      ...(manifestText !== undefined ? { manifestRef: paths.manifest } : {}),
+      ...(preTree !== "" ? { preTree } : {}),
+      ...(preFingerprint !== undefined ? { preFingerprint } : {}),
+      ...(postTree !== "" ? { postTree } : {}),
+      ...(postFingerprint !== undefined ? { postFingerprint } : {}),
+      filesChanged,
+      patchHash,
+      warnings: manifestFacts?.warnings ?? summary.warnings,
+    },
+  };
+}
+
+function storedFailure(
+  cause: string,
+  message: string,
+  details?: Record<string, unknown>,
+): {
+  readonly ok: false;
+  readonly cause: string;
+  readonly message: string;
+  readonly details?: Record<string, unknown>;
+} {
+  return {
+    ok: false,
+    cause,
+    message,
+    ...(details !== undefined ? { details } : {}),
+  };
+}
+
+function validateStoredManifest(
+  value: unknown,
+  identity: LoadStoredApplyPatchOptions["identity"],
+  expected: ApplyRetrySource,
+  patchHash: string,
+):
+  | {
+      readonly ok: true;
+      readonly facts: {
+        preTree?: string;
+        postTree?: string;
+        preFingerprint?: string;
+        postFingerprint?: string;
+        filesChanged?: number;
+        patchHash: string;
+        warnings: readonly string[];
+      };
+      readonly summary: ChangePatch["summary"];
+    }
+  | { readonly ok: false; readonly cause: string; readonly message: string } {
+  if (!isPlainRecord(value)) {
+    return storedFailure(
+      "manifest_invalid",
+      "Stored apply manifest is invalid.",
+    );
+  }
+  if (
+    value.applyId !== expected.applyId ||
+    value.planId !== identity.planId ||
+    value.nodeId !== identity.nodeId ||
+    value.attempt !== identity.attempt ||
+    value.applyAttempt !== identity.applyAttempt ||
+    (expected.applySequence !== undefined &&
+      value.applySequence !== expected.applySequence) ||
+    value.patchHash !== patchHash ||
+    (value.status !== "prepared" &&
+      value.status !== "applied" &&
+      value.status !== "conflict" &&
+      value.status !== "failed")
+  ) {
+    return storedFailure(
+      "manifest_identity_mismatch",
+      "Stored apply manifest does not match its apply identity or hash.",
+    );
+  }
+  const preTree = optionalString(value.preTree);
+  const postTree = optionalString(value.postTree);
+  const preFingerprint = optionalString(value.preFingerprint);
+  const postFingerprint = optionalString(value.postFingerprint);
+  if (
+    (value.preTree !== undefined && preTree === undefined) ||
+    (value.postTree !== undefined && postTree === undefined) ||
+    (value.preFingerprint !== undefined && preFingerprint === undefined) ||
+    (value.postFingerprint !== undefined && postFingerprint === undefined) ||
+    (preTree !== undefined && !isGitObjectId(preTree)) ||
+    (postTree !== undefined && !isGitObjectId(postTree)) ||
+    (preFingerprint !== undefined && !isBaselineFingerprint(preFingerprint)) ||
+    (postFingerprint !== undefined &&
+      !isBaselineFingerprint(postFingerprint)) ||
+    (value.filesChanged !== undefined &&
+      (typeof value.filesChanged !== "number" ||
+        !Number.isInteger(value.filesChanged) ||
+        value.filesChanged < 0))
+  ) {
+    return storedFailure(
+      "manifest_invalid",
+      "Stored apply manifest has invalid tree or fingerprint facts.",
+    );
+  }
+  const files = parseStoredFiles(value.files);
+  const binaryFiles = stringArray(value.binaryFiles);
+  const modeChanges = parseStoredModeChanges(value.modeChanges);
+  const symlinks = parseStoredSymlinks(value.symlinks);
+  const warnings = stringArray(value.warnings) ?? [];
+  if (
+    files === undefined ||
+    binaryFiles === undefined ||
+    modeChanges === undefined ||
+    symlinks === undefined
+  ) {
+    return storedFailure(
+      "manifest_invalid",
+      "Stored apply manifest has invalid file summary facts.",
+    );
+  }
+  const insertions = files.reduce((sum, file) => sum + file.insertions, 0);
+  const deletions = files.reduce((sum, file) => sum + file.deletions, 0);
+  const filesChanged =
+    typeof value.filesChanged === "number" ? value.filesChanged : files.length;
+  return {
+    ok: true,
+    facts: {
+      ...(preTree !== undefined ? { preTree } : {}),
+      ...(postTree !== undefined ? { postTree } : {}),
+      ...(preFingerprint !== undefined ? { preFingerprint } : {}),
+      ...(postFingerprint !== undefined ? { postFingerprint } : {}),
+      filesChanged,
+      patchHash,
+      warnings,
+    },
+    summary: {
+      filesChanged,
+      insertions,
+      deletions,
+      files,
+      binaryFiles,
+      modeChanges,
+      symlinks,
+      warnings,
+    },
+  };
+}
+
+async function summarizeStoredPatch(
+  workspaceRoot: string,
+  patchPath: string,
+  patchText: string,
+): Promise<
+  | { readonly ok: true; readonly summary: ChangePatch["summary"] }
+  | { readonly ok: false; readonly cause: string; readonly message: string }
+> {
+  let raw: string;
+  try {
+    raw = await runGit(["apply", "--numstat", patchPath], {
+      cwd: workspaceRoot,
+      env: { GIT_OPTIONAL_LOCKS: "0" },
+    });
+  } catch (error) {
+    return storedFailure(
+      "patch_summary_failed",
+      `Stored patch summary could not be computed: ${errorMessage(error)}`,
+    );
+  }
+  const files: PatchFileSummary[] = [];
+  let insertions = 0;
+  let deletions = 0;
+  const binaryFiles: string[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    if (line === "") {
+      continue;
+    }
+    const parts = line.split("\t");
+    const pathValue = parts.slice(2).join("\t");
+    if (pathValue === "") {
+      continue;
+    }
+    const added = parts[0] === "-" ? 0 : Number(parts[0]);
+    const removed = parts[1] === "-" ? 0 : Number(parts[1]);
+    const binary = parts[0] === "-" || parts[1] === "-";
+    if (!Number.isFinite(added) || !Number.isFinite(removed)) {
+      return storedFailure(
+        "patch_summary_failed",
+        "Stored patch numstat output is malformed.",
+      );
+    }
+    insertions += added;
+    deletions += removed;
+    if (binary) {
+      binaryFiles.push(pathValue);
+    }
+    files.push({
+      path: pathValue,
+      change: "modify",
+      binary,
+      insertions: added,
+      deletions: removed,
+      oldMode: "",
+      newMode: "",
+    });
+  }
+  if (files.length === 0 && patchText.trim() !== "") {
+    return storedFailure(
+      "patch_summary_failed",
+      "Stored patch has no readable file summary.",
+    );
+  }
+  return {
+    ok: true,
+    summary: {
+      filesChanged: files.length,
+      insertions,
+      deletions,
+      files,
+      binaryFiles,
+      modeChanges: [],
+      symlinks: [],
+      warnings: [],
+    },
+  };
+}
+
+function parseStoredFiles(value: unknown): PatchFileSummary[] | undefined {
+  if (value === undefined) {
+    return [];
+  }
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const files: PatchFileSummary[] = [];
+  for (const entry of value) {
+    if (!isPlainRecord(entry)) {
+      return undefined;
+    }
+    if (
+      typeof entry.path !== "string" ||
+      (entry.change !== "add" &&
+        entry.change !== "modify" &&
+        entry.change !== "delete") ||
+      typeof entry.binary !== "boolean" ||
+      typeof entry.insertions !== "number" ||
+      !Number.isFinite(entry.insertions) ||
+      typeof entry.deletions !== "number" ||
+      !Number.isFinite(entry.deletions) ||
+      typeof entry.oldMode !== "string" ||
+      typeof entry.newMode !== "string" ||
+      (entry.symlinkTarget !== undefined &&
+        typeof entry.symlinkTarget !== "string")
+    ) {
+      return undefined;
+    }
+    files.push({
+      path: entry.path,
+      change: entry.change as PatchFileChange,
+      binary: entry.binary,
+      insertions: entry.insertions,
+      deletions: entry.deletions,
+      oldMode: entry.oldMode,
+      newMode: entry.newMode,
+      ...(typeof entry.symlinkTarget === "string"
+        ? { symlinkTarget: entry.symlinkTarget }
+        : {}),
+    });
+  }
+  return files;
+}
+
+function parseStoredModeChanges(value: unknown): PatchModeChange[] | undefined {
+  if (value === undefined) {
+    return [];
+  }
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const changes: PatchModeChange[] = [];
+  for (const entry of value) {
+    if (
+      !isPlainRecord(entry) ||
+      typeof entry.path !== "string" ||
+      typeof entry.from !== "string" ||
+      typeof entry.to !== "string"
+    ) {
+      return undefined;
+    }
+    changes.push({ path: entry.path, from: entry.from, to: entry.to });
+  }
+  return changes;
+}
+
+function parseStoredSymlinks(value: unknown): PatchSymlinkChange[] | undefined {
+  if (value === undefined) {
+    return [];
+  }
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const symlinks: PatchSymlinkChange[] = [];
+  for (const entry of value) {
+    if (
+      !isPlainRecord(entry) ||
+      typeof entry.path !== "string" ||
+      (entry.change !== "add" &&
+        entry.change !== "modify" &&
+        entry.change !== "delete") ||
+      (entry.target !== undefined && typeof entry.target !== "string")
+    ) {
+      return undefined;
+    }
+    symlinks.push({
+      path: entry.path,
+      change: entry.change as PatchFileChange,
+      ...(typeof entry.target === "string" ? { target: entry.target } : {}),
+    });
+  }
+  return symlinks;
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function stringArray(value: unknown): string[] | undefined {
+  return Array.isArray(value) &&
+    value.every((entry) => typeof entry === "string")
+    ? [...(value as string[])]
+    : value === undefined
+      ? []
+      : undefined;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Replays one already-applied stored patch onto the current parent after a
+ * checkpoint restore. It verifies the expected pre-fingerprint, merges in a
+ * private index, materializes only differing paths, and requires the recorded
+ * post-fingerprint and post-tree.
+ */
+export async function replayStoredApplyPatch(
+  options: ReplayStoredApplyOptions,
+): Promise<ReplayStoredApplyOutcome> {
+  const { stored } = options;
+  if (
+    stored.preTree === undefined ||
+    stored.postTree === undefined ||
+    stored.preFingerprint === undefined ||
+    stored.postFingerprint === undefined
+  ) {
+    return replayFailure(
+      "evidence_incomplete",
+      "Stored patch evidence lacks pre/post trees or fingerprints.",
+    );
+  }
+  const platform = options.platform ?? process.platform;
+  const capture = options.captureBaseline ?? captureBaseline;
+  let current: WorkspaceBaseline;
+  try {
+    current = await capture({
+      workspaceRoot: options.workspaceRoot,
+      platform,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+  } catch (error) {
+    if (isAbortError(error) || options.signal?.aborted) {
+      throw error;
+    }
+    return replayFailure(
+      "capture_failed",
+      `Could not capture the parent workspace: ${errorMessage(error)}`,
+    );
+  }
+  if (current.fingerprint !== stored.preFingerprint) {
+    return replayFailure(
+      "pre_fingerprint_mismatch",
+      "Parent fingerprint does not match the stored apply's pre-fingerprint.",
+      {
+        expectedFingerprint: stored.preFingerprint,
+        actualFingerprint: current.fingerprint,
+      },
+    );
+  }
+  const patchPath = path.join(
+    options.workspaceRoot,
+    ...stored.patchRef.split("/"),
+  );
+  let merged: CachedMergeResult;
+  try {
+    merged = await runCachedMerge({
+      workspaceRoot: options.workspaceRoot,
+      current,
+      patchPath,
+      patch: stored.patch,
+      ...(options.signal ? { signal: options.signal } : {}),
+      writeLog: () => undefined,
+    });
+  } catch (error) {
+    if (isAbortError(error) || options.signal?.aborted) {
+      throw error;
+    }
+    return replayFailure(
+      "merge_failed",
+      `Stored patch merge failed: ${errorMessage(error)}`,
+    );
+  }
+  if (merged.kind === "failed" || merged.kind === "conflict") {
+    return replayFailure(`merge_${merged.kind}`, merged.message, {
+      reason: merged.kind === "conflict" ? merged.reason : merged.reason,
+    });
+  }
+  if (merged.mergedTree !== stored.postTree) {
+    return replayFailure(
+      "post_tree_mismatch",
+      "Stored patch merged to a different tree than recorded.",
+      { expectedTree: stored.postTree, actualTree: merged.mergedTree },
+    );
+  }
+  const materialize = options.materialize ?? materializeTreeChange;
+  let changedPaths: readonly string[];
+  try {
+    const result = await materialize({
+      workspaceRoot: options.workspaceRoot,
+      fromTree: current.tree,
+      toTree: merged.mergedTree,
+      platform,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+    changedPaths = result.changedPaths;
+  } catch (error) {
+    if (isAbortError(error) || options.signal?.aborted) {
+      throw error;
+    }
+    let restoreError: string | undefined;
+    try {
+      await materializeTreeChange(
+        {
+          workspaceRoot: options.workspaceRoot,
+          fromTree: merged.mergedTree,
+          toTree: current.tree,
+          platform,
+          ...(options.signal ? { signal: options.signal } : {}),
+        },
+        { tolerateDirectories: true },
+      );
+    } catch (restoreCaught) {
+      if (isAbortError(restoreCaught) || options.signal?.aborted) {
+        throw restoreCaught;
+      }
+      restoreError = errorMessage(restoreCaught);
+    }
+    return replayFailure(
+      "materialize_failed",
+      `Replaying the stored patch failed: ${errorMessage(error)}`,
+      { ...(restoreError !== undefined ? { restoreError } : {}) },
+    );
+  }
+  let actual: WorkspaceBaseline;
+  try {
+    actual = await capture({
+      workspaceRoot: options.workspaceRoot,
+      platform,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+  } catch (error) {
+    if (isAbortError(error) || options.signal?.aborted) {
+      throw error;
+    }
+    return replayFailure(
+      "post_check_failed",
+      `Could not verify the replayed parent workspace: ${errorMessage(error)}`,
+      { changedPaths: [...changedPaths] },
+    );
+  }
+  if (
+    actual.fingerprint !== stored.postFingerprint ||
+    actual.tree !== stored.postTree
+  ) {
+    return replayFailure(
+      "post_fingerprint_mismatch",
+      "Replayed patch did not produce the recorded post-fingerprint.",
+      {
+        expectedFingerprint: stored.postFingerprint,
+        actualFingerprint: actual.fingerprint,
+        expectedTree: stored.postTree,
+        actualTree: actual.tree,
+      },
+    );
+  }
+  return {
+    ok: true,
+    preTree: current.tree,
+    preFingerprint: current.fingerprint,
+    postTree: merged.mergedTree,
+    postFingerprint: actual.fingerprint,
+    changedPaths,
+  };
+}
+
+function replayFailure(
+  cause: string,
+  message: string,
+  details?: Record<string, unknown>,
+): ReplayStoredApplyOutcome {
+  return {
+    ok: false,
+    cause,
+    message,
+    ...(details !== undefined ? { details } : {}),
+  };
+}
 
 export interface ApplyPreparedEvidence {
   readonly preTree: string;

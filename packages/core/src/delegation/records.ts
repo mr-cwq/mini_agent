@@ -29,6 +29,16 @@ export interface ApplyRecordError {
   details?: Record<string, unknown>;
 }
 
+/** Effective statuses carried by `apply_recovered`; `pending` starts a retry. */
+export type ApplyRecoveredStatus =
+  "applied" | "conflict" | "failed" | "pending";
+
+/** A rollback audit step; never changes graph or apply status. */
+export interface ApplyRollbackRange {
+  readonly from: number;
+  readonly to: number;
+}
+
 /** Baseline facts recorded for an accepted worktree plan. */
 export interface GraphBaselineFacts {
   readonly tree: string;
@@ -219,6 +229,43 @@ export type GraphRecordBody =
       worktreePreserved: boolean;
       warnings?: string[];
     }
+  | {
+      type: "apply_recovered";
+      nodeId: string;
+      attempt: number;
+      applyAttempt: number;
+      applyId: string;
+      applySequence?: number;
+      status: ApplyRecoveredStatus;
+      reason: string;
+      preTree?: string;
+      postTree?: string;
+      preFingerprint?: string;
+      postFingerprint?: string;
+      filesChanged?: number;
+      patchRef?: string;
+      error?: ApplyRecordError | null;
+      conflictRef?: string | null;
+      checkpointId?: string;
+      worktreePreserved?: boolean;
+      warnings?: string[];
+    }
+  | {
+      type: "apply_rollback_finished";
+      nodeId: string;
+      applyId: string;
+      rollbackId: string;
+      status: "rolled_back" | "conflict";
+      applySequenceRange: [number, number];
+      startedAt: string;
+      finishedAt: string;
+      reason: string;
+      conflictRef?: string | null;
+      preTree?: string;
+      postTree?: string;
+      preFingerprint?: string;
+      postFingerprint?: string;
+    }
   | ({
       type: "graph_resumed";
     } & GraphResumedFields)
@@ -229,5 +276,11 @@ export type GraphRecordBody =
     };
 
 export type GraphRecord = GraphRecordEnvelope & GraphRecordBody;
+
+/** Apply recovery record body without the per-plan envelope. */
+export type ApplyRecoveredBody = Extract<
+  GraphRecordBody,
+  { type: "apply_recovered" }
+>;
 
 export type GraphRecordSink = (record: GraphRecord) => Promise<void>;

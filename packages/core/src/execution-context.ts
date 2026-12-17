@@ -1,6 +1,10 @@
 import type { ApprovalResolution, Approver } from "./approval.js";
 import type { ApprovalRuleStore } from "./approval-rules.js";
-import type { CheckpointOutcome } from "./checkpoint.js";
+import type {
+  CheckpointOutcome,
+  RestoreCounts,
+  RestoreOptions,
+} from "./checkpoint.js";
 import type { Compaction } from "./compaction.js";
 import type { DelegationConfig } from "./config.js";
 import type { DelegationRuntime } from "./delegation/runtime.js";
@@ -12,6 +16,13 @@ import type { SubagentBudget } from "./subagent.js";
 /** The Run's single checkpoint, created on first state change. */
 export interface RunCheckpoint {
   createCheckpoint(): Promise<CheckpointOutcome>;
+  /** Optional inspection used to reuse a recorded complete checkpoint. */
+  inspectCheckpoint?(checkpointId: string): Promise<CheckpointOutcome>;
+  /** Optional owner-aware restore used only by CR-03 apply recovery. */
+  restore?(
+    checkpointId: string,
+    options?: RestoreOptions,
+  ): Promise<RestoreCounts>;
 }
 
 /**

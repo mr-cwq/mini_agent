@@ -4,6 +4,7 @@ import { ensurePrivateDirectory } from "../private-dir.js";
 import {
   type ArchiveGraphNodeTranscriptOptions,
   archiveGraphNodeTranscript,
+  graphNodeTranscriptArchivePath,
 } from "../subagent.js";
 import { sameFilesystemPath } from "../workspace-path.js";
 import {
@@ -497,24 +498,95 @@ export class WorktreeIsolation implements NodeIsolation {
     const key = attemptKey(input.input);
     const attempt = this.worktrees.get(key);
     if (!attempt) {
+      return await this.cleanupResumedApply(input.input, input.worktree);
+    }
+    if (!attempt.cleanupAllowed) {
+      if (!(await this.hasArchivedTranscript(input.input))) {
+        return { worktreePreserved: true };
+      }
+    }
+    return await this.removeManagedWorktree(key, attempt.managed);
+  }
+
+  private async hasArchivedTranscript(
+    input: NodeExecutionInput,
+  ): Promise<boolean> {
+    let workspaceRoot: string;
+    try {
+      workspaceRoot = await realpath(this.workspaceRoot);
+    } catch {
+      workspaceRoot = path.resolve(this.workspaceRoot);
+    }
+    try {
+      const archiveRelative = graphNodeTranscriptArchivePath(
+        input.planId,
+        input.nodeId,
+        input.attempt,
+      );
+      const info = await lstatOrUndefined(
+        path.join(workspaceRoot, ...archiveRelative.split("/")),
+      );
+      return info !== undefined && !info.isSymbolicLink() && info.isFile();
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Cleanup for a preserved worktree from an earlier process. Cleanup is
+   * allowed only when its durable transcript archive exists; a missing archive
+   * or failed removal preserves the worktree with a bounded warning.
+   */
+  private async cleanupResumedApply(
+    input: NodeExecutionInput,
+    worktree: NodeWorktreeFacts,
+  ): Promise<NodeIsolationCleanup> {
+    let workspaceRoot: string;
+    try {
+      workspaceRoot = await realpath(this.workspaceRoot);
+    } catch {
+      workspaceRoot = path.resolve(this.workspaceRoot);
+    }
+    const managed: ManagedWorktree = {
+      workspaceRoot,
+      planId: input.planId,
+      nodeId: input.nodeId,
+      attempt: input.attempt,
+      path: path.join(workspaceRoot, ...worktree.path.split("/")),
+      relativePath: worktree.path,
+      baselineTree: worktree.nodeBaselineTree,
+      baselineFingerprint: worktree.baselineFingerprint,
+    };
+    if (!(await this.hasArchivedTranscript(input))) {
       return {
         worktreePreserved: true,
         warnings: [
-          `Worktree ${input.worktree.path} was not in the prepared state; preserving it without cleanup.`,
+          `Preserved worktree ${worktree.path} has no durable transcript archive; preserving it without cleanup.`,
         ],
       };
     }
-    if (!attempt.cleanupAllowed) {
-      return { worktreePreserved: true };
-    }
+    return await this.removeManagedWorktree(
+      attemptKey({
+        planId: input.planId,
+        nodeId: input.nodeId,
+        attempt: input.attempt,
+      }),
+      managed,
+    );
+  }
+
+  private async removeManagedWorktree(
+    key: string,
+    managed: ManagedWorktree,
+  ): Promise<NodeIsolationCleanup> {
     try {
-      await this.removeWorktreeFn(attempt.managed, this.removeCleanupOptions());
+      await this.removeWorktreeFn(managed, this.removeCleanupOptions());
       this.worktrees.delete(key);
       return { worktreePreserved: false };
     } catch (error) {
       let exists = true;
       try {
-        exists = (await lstatOrUndefined(attempt.managed.path)) !== undefined;
+        exists = (await lstatOrUndefined(managed.path)) !== undefined;
       } catch {
         exists = true;
       }
@@ -525,8 +597,8 @@ export class WorktreeIsolation implements NodeIsolation {
         worktreePreserved: exists,
         warnings: [
           exists
-            ? `Could not remove worktree ${attempt.managed.relativePath}: ${errorMessage(error)}. It was preserved.`
-            : `Worktree ${attempt.managed.relativePath} was removed, but cleanup reported: ${errorMessage(error)}.`,
+            ? `Could not remove worktree ${managed.relativePath}: ${errorMessage(error)}. It was preserved.`
+            : `Worktree ${managed.relativePath} was removed, but cleanup reported: ${errorMessage(error)}.`,
         ],
       };
     }
