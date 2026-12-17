@@ -10,6 +10,7 @@ import {
   runGraph,
 } from "./graph-engine.js";
 import { type AcceptedPlan, createAcceptedPlan } from "./graph-state.js";
+import { IsolationProvisioningError } from "./isolation.js";
 import type {
   DelegationExecutionFacts,
   DelegationFailureCode,
@@ -478,6 +479,271 @@ describe("runGraph", () => {
         status: "preserved",
       },
     });
+  });
+
+  it("records a worktree provisioning failure before start and continues independent branches", async () => {
+    const baseline = {
+      tree: "b".repeat(40),
+      fingerprint: `bl1-${"c".repeat(64)}`,
+    };
+    const plan = planOf([
+      { id: "change", type: "implementer" },
+      { id: "review", type: "reviewer", dependsOn: ["change"] },
+      { id: "scan", type: "explore" },
+    ]);
+    const { records, sink } = recordSink();
+    const { executor, calls } = executorOf({
+      scan: () => completed("scan"),
+      change: () => {
+        throw new Error("a node whose worktree failed must not run");
+      },
+      review: () => {
+        throw new Error("a blocked node must not run");
+      },
+    });
+    const isolation: NodeIsolation = {
+      prepare: async (input) => {
+        if (input.nodeId === "change") {
+          throw new IsolationProvisioningError(
+            "worktree_creation_failed",
+            "worktree_unavailable",
+            "Could not create worktree.",
+            { cause: "git_failed" },
+          );
+        }
+        return undefined;
+      },
+      finalize: async () => ({ worktreePreserved: true }),
+    };
+
+    const result = await run(plan, executor, {
+      isolationMode: "worktree",
+      baseline,
+      isolation,
+      recordSink: sink,
+    });
+
+    expect(calls.map((call) => call.nodeId)).toEqual(["scan"]);
+    expect(result.status).toBe("partial");
+    expect(result.nodes[0]).toMatchObject({
+      id: "change",
+      status: "failed",
+      transcriptPath: null,
+      error: {
+        code: "worktree_creation_failed",
+        message: "Could not create worktree.",
+        details: { reason: "worktree_unavailable", cause: "git_failed" },
+      },
+    });
+    expect(result.nodes[0]).not.toHaveProperty("worktree");
+    expect(result.nodes[1]).toMatchObject({
+      id: "review",
+      status: "blocked",
+      blockedBy: ["change"],
+    });
+    expect(result.nodes[2]).toMatchObject({ id: "scan", status: "completed" });
+
+    expect(
+      records.some(
+        (record) =>
+          record.type === "node_started" && record.nodeId === "change",
+      ),
+    ).toBe(false);
+    expect(
+      records.find(
+        (record) =>
+          record.type === "node_finished" && record.nodeId === "change",
+      ),
+    ).toMatchObject({
+      status: "failed",
+      startedAt: null,
+      durationMs: 0,
+      error: {
+        code: "worktree_creation_failed",
+        details: { reason: "worktree_unavailable", cause: "git_failed" },
+      },
+    });
+    expect(
+      records.find(
+        (record) =>
+          record.type === "node_finished" && record.nodeId === "review",
+      ),
+    ).toMatchObject({
+      status: "blocked",
+      blockedBy: ["change"],
+      reason: "upstream_failed",
+    });
+  });
+
+  it("records an execution-root provisioning failure without a start", async () => {
+    const baseline = {
+      tree: "b".repeat(40),
+      fingerprint: `bl1-${"c".repeat(64)}`,
+    };
+    const { records, sink } = recordSink();
+    const { executor, calls } = executorOf({
+      impl: () => {
+        throw new Error("the child must not run");
+      },
+    });
+    const isolation: NodeIsolation = {
+      prepare: async () => {
+        throw new IsolationProvisioningError(
+          "execution_root_failed",
+          "execution_root_unavailable",
+          "Could not prepare the execution root.",
+        );
+      },
+      finalize: async () => ({ worktreePreserved: true }),
+    };
+
+    const result = await run(
+      planOf([{ id: "impl", type: "implementer" }]),
+      executor,
+      {
+        isolationMode: "worktree",
+        baseline,
+        isolation,
+        recordSink: sink,
+      },
+    );
+
+    expect(calls).toEqual([]);
+    expect(result.status).toBe("failed");
+    expect(result.nodes[0]).toMatchObject({
+      status: "failed",
+      error: {
+        code: "execution_root_failed",
+        details: { reason: "execution_root_unavailable" },
+      },
+    });
+    expect(result.nodes[0]).not.toHaveProperty("worktree");
+    expect(
+      records.find((record) => record.type === "node_finished"),
+    ).toMatchObject({
+      error: { code: "execution_root_failed" },
+    });
+    expect(records.some((record) => record.type === "node_started")).toBe(
+      false,
+    );
+  });
+
+  it("discards a prepared worktree when the start record cannot be appended", async () => {
+    const baseline = {
+      tree: "b".repeat(40),
+      fingerprint: `bl1-${"c".repeat(64)}`,
+    };
+    const worktree = {
+      path: `.mini-agent/worktrees/${PLAN_ID}/node-impl/attempt-1`,
+      nodeBaselineTree: baseline.tree,
+      baselineFingerprint: baseline.fingerprint,
+    };
+    const discarded: string[] = [];
+    const { sink } = recordSink({ failAt: 2 });
+    const { executor, calls } = executorOf({ impl: () => completed("impl") });
+    const isolation: NodeIsolation = {
+      prepare: async () => ({ worktree }),
+      finalize: async () => ({ worktreePreserved: true }),
+      discard: async (_input, facts) => {
+        discarded.push(facts.path);
+      },
+    };
+
+    await expect(
+      run(planOf([{ id: "impl", type: "implementer" }]), executor, {
+        isolationMode: "worktree",
+        baseline,
+        isolation,
+        recordSink: sink,
+      }),
+    ).rejects.toMatchObject({ code: "session_not_durable" });
+
+    expect(calls).toEqual([]);
+    expect(discarded).toEqual([worktree.path]);
+  });
+
+  it("keeps a completed child outcome when finalization throws", async () => {
+    const baseline = {
+      tree: "b".repeat(40),
+      fingerprint: `bl1-${"c".repeat(64)}`,
+    };
+    const worktree = {
+      path: `.mini-agent/worktrees/${PLAN_ID}/node-impl/attempt-1`,
+      nodeBaselineTree: baseline.tree,
+      baselineFingerprint: baseline.fingerprint,
+    };
+    const { records, sink } = recordSink();
+    const liveRelative = `.mini-agent/subagents/session_1/${PLAN_ID}/impl/attempt-1.jsonl`;
+    const liveWorkspacePath = `${worktree.path}/${liveRelative}`;
+    const { executor } = executorOf({
+      impl: () => ({ ...completed("impl"), transcriptPath: liveRelative }),
+    });
+    const isolation: NodeIsolation = {
+      prepare: async () => ({ worktree }),
+      finalize: async () => {
+        throw new Error("finalizer exploded");
+      },
+    };
+
+    const result = await run(
+      planOf([{ id: "impl", type: "implementer" }]),
+      executor,
+      {
+        isolationMode: "worktree",
+        baseline,
+        isolation,
+        recordSink: sink,
+      },
+    );
+
+    expect(result.status).toBe("completed");
+    expect(result.nodes[0]).toMatchObject({
+      status: "completed",
+      transcriptPath: liveWorkspacePath,
+      worktree: { path: worktree.path, status: "preserved" },
+    });
+    expect(result.warnings?.join(" ")).toMatch(/finalize|preserv/i);
+    expect(
+      records.find((record) => record.type === "node_finished"),
+    ).toMatchObject({
+      status: "completed",
+      transcriptPath: liveWorkspacePath,
+      liveTranscriptPath: liveWorkspacePath,
+      worktreePreserved: true,
+    });
+  });
+
+  it("surfaces finalize warnings in the graph result", async () => {
+    const baseline = {
+      tree: "b".repeat(40),
+      fingerprint: `bl1-${"c".repeat(64)}`,
+    };
+    const worktree = {
+      path: `.mini-agent/worktrees/${PLAN_ID}/node-impl/attempt-1`,
+      nodeBaselineTree: baseline.tree,
+      baselineFingerprint: baseline.fingerprint,
+    };
+    const { executor } = executorOf({ impl: () => completed("impl") });
+    const isolation: NodeIsolation = {
+      prepare: async () => ({ worktree }),
+      finalize: async () => ({
+        worktreePreserved: true,
+        warnings: ["cleanup warning"],
+      }),
+    };
+
+    const result = await run(
+      planOf([{ id: "impl", type: "implementer" }]),
+      executor,
+      {
+        isolationMode: "worktree",
+        baseline,
+        isolation,
+        warnings: ["initial warning"],
+      },
+    );
+
+    expect(result.warnings).toEqual(["initial warning", "cleanup warning"]);
   });
 
   it("blocks dependents of a failed node while independent work continues", async () => {

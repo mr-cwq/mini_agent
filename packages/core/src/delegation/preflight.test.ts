@@ -48,20 +48,13 @@ describe("preflightPlan", () => {
     expect(classify).not.toHaveBeenCalled();
   });
 
-  it("rejects implementers in a git top-level workspace", async () => {
+  it("accepts implementers in a git top-level workspace in worktree mode", async () => {
     const { result } = preflight("git-top-level");
 
-    const outcome = await result;
-    if (outcome.ok) {
-      throw new Error("expected a rejection");
-    }
-    expect(outcome.issues).toHaveLength(1);
-    expect(outcome.issues[0]).toMatchObject({
-      code: "isolation_unavailable",
-      details: {
-        reason: "worktree_isolation_unavailable",
-        nodeIds: ["change"],
-      },
+    await expect(result).resolves.toEqual({
+      ok: true,
+      isolationMode: "worktree",
+      warnings: [],
     });
   });
 
@@ -134,12 +127,10 @@ describe("preflightPlan", () => {
       policy: "serial-unisolated",
     });
 
-    const outcome = await result;
-    if (outcome.ok) {
-      throw new Error("expected a rejection");
-    }
-    expect(outcome.issues[0]).toMatchObject({
-      details: { reason: "worktree_isolation_unavailable" },
+    await expect(result).resolves.toEqual({
+      ok: true,
+      isolationMode: "worktree",
+      warnings: [],
     });
   });
 });

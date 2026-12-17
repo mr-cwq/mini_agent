@@ -590,7 +590,7 @@ describe("task_plan tool", () => {
   });
 
   it.skipIf(!gitAvailable)(
-    "rejects implementers in a git workspace before any node",
+    "rejects implementers in an unborn git repository before any node",
     async () => {
       execFileSync("git", ["init", "-q", workspace], { windowsHide: true });
       const parent = new FakeProvider([
@@ -619,9 +619,12 @@ describe("task_plan tool", () => {
       expect(envelope.status).toBe("rejected");
       expect(envelope.errors[0]).toMatchObject({
         code: "isolation_unavailable",
-        details: { reason: "worktree_isolation_unavailable" },
+        details: { reason: "baseline_unborn" },
       });
       expect(subagent.requests).toHaveLength(0);
+      expect(
+        test.records.every((record) => record.type === "plan_rejected"),
+      ).toBe(true);
     },
   );
 

@@ -17,6 +17,9 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    // Real-git worktree/baseline fixtures are slow under parallel Windows runs.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     include: [
       "apps/**/*.test.ts",
       "apps/**/*.test.tsx",

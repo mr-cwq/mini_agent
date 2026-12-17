@@ -28,6 +28,30 @@ const MANIFEST_VERSION = 1;
 
 export class CheckpointError extends MiniAgentError {}
 
+/**
+ * One attempt's lazily created, memoized checkpoint. Primary and reminder
+ * child Runs share it, but it is discarded with the attempt and never crosses
+ * a resume or touches the parent Run checkpoint.
+ */
+export class AttemptCheckpoint {
+  private readonly manager: CheckpointManager;
+  private pending: Promise<CheckpointOutcome> | undefined;
+
+  constructor(options: CheckpointOptions) {
+    this.manager = new CheckpointManager(options);
+  }
+
+  createCheckpoint(): Promise<CheckpointOutcome> {
+    if (this.pending === undefined) {
+      this.pending = this.manager.createCheckpoint().catch((error: unknown) => {
+        this.pending = undefined;
+        throw error;
+      });
+    }
+    return this.pending;
+  }
+}
+
 export interface CheckpointOptions {
   workspaceRoot: string;
   maxBytes?: number;

@@ -129,6 +129,17 @@ describe("describeApprovalAttribution", () => {
     expect(
       describeApprovalAttribution({
         ...request,
+        subagent: {
+          type: "implementer",
+          taskCallId: "call_plan",
+          nodeId: "change",
+          planId: "plan_abc",
+        },
+      }),
+    ).toBe("subagent implementer · call_plan · node change · plan plan_abc");
+    expect(
+      describeApprovalAttribution({
+        ...request,
         subagent: { type: "implementer", taskCallId: "call_task" },
       }),
     ).toBe("subagent implementer · call_task");

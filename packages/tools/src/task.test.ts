@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   mkdir,
   mkdtemp,
@@ -108,6 +109,15 @@ class ConcurrencyProbe implements LLMProvider {
 }
 
 let workspace: string;
+
+const gitAvailable = (() => {
+  try {
+    execFileSync("git", ["--version"], { stdio: "ignore", windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+})();
 
 beforeEach(async () => {
   workspace = await mkdtemp(path.join(tmpdir(), "mini-agent-task-"));
@@ -1436,4 +1446,82 @@ describe("task tool", () => {
       transcriptPath: ".mini-agent/subagents/session_1/call_task.jsonl",
     });
   });
+
+  it.skipIf(!gitAvailable)(
+    "keeps task implementers in the parent workspace inside a git repository",
+    async () => {
+      execFileSync("git", ["init", "-q", workspace], { windowsHide: true });
+      execFileSync(
+        "git",
+        ["-C", workspace, "config", "user.email", "test@example.com"],
+        { windowsHide: true },
+      );
+      execFileSync("git", ["-C", workspace, "config", "user.name", "Test"], {
+        windowsHide: true,
+      });
+      execFileSync("git", ["-C", workspace, "add", "-A"], {
+        windowsHide: true,
+      });
+      execFileSync("git", ["-C", workspace, "commit", "-qm", "initial"], {
+        windowsHide: true,
+      });
+      const parent = new FakeProvider([
+        {
+          toolCalls: [
+            {
+              id: "call_task",
+              name: "task",
+              arguments: { type: "implementer", prompt: "Write src/e.ts." },
+            },
+          ],
+        },
+        { text: "parent done" },
+      ]);
+      const subagent = new FakeProvider([
+        {
+          toolCalls: [
+            {
+              id: "call_write",
+              name: "write_file",
+              arguments: {
+                path: "src/e.ts",
+                content: "export const e = 5;\n",
+              },
+            },
+          ],
+        },
+        {
+          toolCalls: [
+            {
+              id: "call_submit",
+              name: "submit_result",
+              arguments: { summary: "Wrote src/e.ts.", findings: [] },
+            },
+          ],
+        },
+      ]);
+      const test = harness(parent, subagent);
+
+      const result = await runAgent(
+        "delegate",
+        options(test, {
+          permissions: createPermissionPolicy("ask"),
+          approver: {
+            async request() {
+              return { scope: "once" };
+            },
+          },
+        }),
+      );
+
+      expect(result.reason).toBe("completed");
+      await expect(
+        readFile(path.join(workspace, "src", "e.ts"), "utf8"),
+      ).resolves.toBe("export const e = 5;\n");
+      await expect(
+        readdir(path.join(workspace, ".mini-agent", "worktrees")),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+    },
+    30_000,
+  );
 });

@@ -2,6 +2,7 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   stat,
@@ -11,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CheckpointManager } from "./checkpoint.js";
+import { AttemptCheckpoint, CheckpointManager } from "./checkpoint.js";
 
 let workspace: string;
 
@@ -28,6 +29,44 @@ function checkpointManager(
 ): CheckpointManager {
   return new CheckpointManager({ workspaceRoot: workspace, ...options });
 }
+
+describe("AttemptCheckpoint", () => {
+  it("creates one checkpoint lazily and memoizes it across callers", async () => {
+    await writeFile(path.join(workspace, "a.txt"), "a");
+    await writeFile(path.join(workspace, "b.txt"), "b");
+    const checkpoint = new AttemptCheckpoint({
+      workspaceRoot: workspace,
+      maxFiles: 1,
+    });
+    expect(checkpoint).toBeInstanceOf(AttemptCheckpoint);
+
+    const [first, second] = await Promise.all([
+      checkpoint.createCheckpoint(),
+      checkpoint.createCheckpoint(),
+    ]);
+    const third = await checkpoint.createCheckpoint();
+
+    expect(first.complete).toBe(false);
+    expect(second).toBe(first);
+    expect(third).toBe(first);
+    expect(
+      await readdir(path.join(workspace, ".mini-agent", "checkpoints")),
+    ).toEqual([]);
+  });
+
+  it("does not memoize a failed checkpoint creation", async () => {
+    const agentState = path.join(workspace, ".mini-agent");
+    await writeFile(agentState, "blocked", "utf8");
+    const checkpoint = new AttemptCheckpoint({ workspaceRoot: workspace });
+
+    await expect(checkpoint.createCheckpoint()).rejects.toThrow();
+    await rm(agentState);
+    const first = await checkpoint.createCheckpoint();
+    expect(first.complete).toBe(true);
+    const second = await checkpoint.createCheckpoint();
+    expect(second).toBe(first);
+  });
+});
 
 describe("CheckpointManager", () => {
   it("restores tracked files and leaves excluded files untouched", async () => {

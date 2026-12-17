@@ -75,6 +75,11 @@ attempt, including its tools, shell working directory, transcript, and node
 checkpoint.
 _Avoid_: sandbox, branch, copy
 
+**Node execution root**:
+The workspace root a node's child Run resolves against: the node worktree for
+an isolated implementer, otherwise the parent workspace.
+_Avoid_: cwd, workspace copy
+
 **Preserved worktree**:
 A node worktree kept after its attempt ends because it may contain unapplied
 changes or audit evidence.

@@ -7,10 +7,13 @@ import {
   DEFAULT_SUBAGENT_MAX_TOKENS,
   DEFAULT_SUBAGENT_TIMEOUT_MS,
   type DelegationContext,
+  type GraphBaselineFacts,
   type NodeExecutor,
+  type NodeIsolation,
   type PlanRejectionStage,
   planShapeSchema,
   preflightPlan,
+  prepareGraphBaseline,
   projectRejection,
   type ReadOnlyTool,
   type RejectionEnvelope,
@@ -20,6 +23,7 @@ import {
   type SubagentType,
   type ToolResult,
   validatePlan,
+  WorktreeIsolation,
 } from "@mini-agent/core";
 import { runDelegationExecution } from "./delegation.js";
 
@@ -32,7 +36,7 @@ import { runDelegationExecution } from "./delegation.js";
 export const taskPlanTool: ReadOnlyTool = {
   name: "task_plan",
   description:
-    "Run a plan of up to 8 subagent nodes in dependency order. Each node has a kebab-case id, a type (explore, reviewer, planner, or implementer), a prompt, and dependsOn ids; a node starts only after its dependencies complete. Independent read-only nodes run concurrently (up to three) and an implementer runs alone. Results follow plan order and include every node's status, usage, timings, transcript path, and bounded result. Implementer nodes require worktree isolation and are rejected unless the workspace explicitly opts into serial, unisolated execution. Returns a Graph result; an invalid plan returns a rejection.",
+    "Run a plan of up to 8 subagent nodes in dependency order. Each node has a kebab-case id, a type (explore, reviewer, planner, or implementer), a prompt, and dependsOn ids; a node starts only after its dependencies complete. Independent read-only nodes run concurrently (up to three) and an implementer runs alone. Results follow plan order and include every node's status, usage, timings, transcript path, and bounded result. Implementer nodes run in isolated worktrees when the workspace is the root of a git repository; a non-git workspace is rejected unless configuration explicitly opts into serial, unisolated execution. Returns a Graph result; an invalid plan returns a rejection.",
   schema: planShapeSchema,
   readOnly: true,
   async execute(args, context) {
@@ -103,6 +107,37 @@ export const taskPlanTool: ReadOnlyTool = {
         );
       }
 
+      let baseline: GraphBaselineFacts | undefined;
+      let isolation: NodeIsolation | undefined;
+      if (preflight.isolationMode === "worktree") {
+        const implementerNodeIds = plan.nodes
+          .filter((node) => node.type === "implementer")
+          .map((node) => node.id);
+        const baselineOutcome = await prepareGraphBaseline({
+          workspaceRoot: context.workspaceRoot,
+          planId,
+          implementerNodeIds,
+          signal: context.signal,
+        });
+        if (!baselineOutcome.ok) {
+          return await rejectAndRecord(delegation, planId, "preflight", [
+            {
+              code: "isolation_unavailable",
+              message: baselineOutcome.message,
+              details: {
+                ...baselineOutcome.details,
+                reason: baselineOutcome.reason,
+                nodeIds: implementerNodeIds,
+              },
+            },
+          ]);
+        }
+        baseline = baselineOutcome.baseline;
+        isolation = new WorktreeIsolation({
+          workspaceRoot: context.workspaceRoot,
+        });
+      }
+
       const result = await runGraph({
         plan: createAcceptedPlan({
           planId,
@@ -128,6 +163,8 @@ export const taskPlanTool: ReadOnlyTool = {
           timeoutMs: subagentBudget?.timeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS,
         },
         isolationMode: preflight.isolationMode,
+        ...(baseline !== undefined ? { baseline } : {}),
+        ...(isolation !== undefined ? { isolation } : {}),
         ...(preflight.isolationSource !== undefined
           ? { isolationSource: preflight.isolationSource }
           : {}),
@@ -173,6 +210,9 @@ function createNodeExecutor(
             nodeId: input.nodeId,
             attempt: input.attempt,
           },
+          ...(input.executionRoot !== undefined
+            ? { executionRoot: input.executionRoot }
+            : {}),
         },
         // The engine's signal also aborts when the session turns non-durable,
         // so in-flight children stop with the graph.
