@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
@@ -317,6 +318,58 @@ describe.skipIf(!gitAvailable)("captureBaseline fail-closed cases", () => {
       name: "BaselineError",
       reason: "baseline_unsupported",
     });
+    await expect(
+      captureBaseline({ workspaceRoot: root, platform: "win32" }),
+    ).rejects.toMatchObject({
+      reason: "baseline_unsupported",
+      details: { cause: "tracked_symlink_unsupported", paths: ["escape"] },
+    });
+    await expect(
+      captureBaseline({ workspaceRoot: root, platform: "linux" }),
+    ).rejects.toMatchObject({
+      reason: "baseline_unsupported",
+      details: { cause: "symlink_unsupported", paths: ["escape"] },
+    });
+
+    // Absolute targets are rejected from the git tree on every platform
+    // without requiring OS symlink privileges.
+    root = await createGitRepo("mini-agent-symlink-abs-", [
+      { path: "README.md", content: "root\n" },
+    ]);
+    const absolute = git(root, ["hash-object", "-w", "--stdin"], {
+      input: "/etc/passwd",
+    });
+    git(root, [
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      `120000,${absolute},abs`,
+    ]);
+    git(root, ["commit", "-qm", "absolute-symlink"]);
+    await expect(
+      captureBaseline({ workspaceRoot: root, platform: "linux" }),
+    ).rejects.toMatchObject({
+      reason: "baseline_unsupported",
+      details: { cause: "symlink_unsupported", paths: ["abs"] },
+    });
+  });
+
+  it("captures Linux executable modes from the git tree", async () => {
+    root = await createGitRepo();
+    git(root, ["update-index", "--chmod=+x", "README.md"]);
+    git(root, ["commit", "-qm", "executable"]);
+    if (process.platform !== "win32") {
+      await chmod(path.join(root, "README.md"), 0o755);
+    }
+
+    const baseline = await captureBaseline({
+      workspaceRoot: root,
+      platform: "linux",
+    });
+    expect(
+      baseline.manifest.included.find((file) => file.path === "README.md")
+        ?.mode,
+    ).toBe("100755");
   });
 
   it("accepts a relative tracked symlink staying inside the worktree on POSIX", async () => {
@@ -388,14 +441,28 @@ describe.skipIf(!gitAvailable)("captureBaseline fail-closed cases", () => {
 
   it("matches fixed secret excludes case-insensitively and rejects reserved names on Windows", async () => {
     root = await createGitRepo();
-    await writeFiles(root, [{ path: ".ENV", content: "SECRET=1\n" }]);
+    await writeFiles(root, [
+      { path: ".ENV", content: "SECRET=1\n" },
+      { path: ".Env.LOCAL", content: "SECRET=2\n" },
+      { path: "PRIVATE.KEY", content: "key\n" },
+      { path: "ID_RSA.pub", content: "rsa\n" },
+      { path: ".NPMRC", content: "token\n" },
+    ]);
     const baseline = await captureBaseline({
       workspaceRoot: root,
       platform: "win32",
     });
-    expect(
-      baseline.manifest.excluded.find((entry) => entry.path === ".ENV"),
-    ).toMatchObject({ reason: "secret-like" });
+    for (const name of [
+      ".ENV",
+      ".Env.LOCAL",
+      "PRIVATE.KEY",
+      "ID_RSA.pub",
+      ".NPMRC",
+    ]) {
+      expect(
+        baseline.manifest.excluded.find((entry) => entry.path === name),
+      ).toMatchObject({ reason: "secret-like" });
+    }
 
     const reservedRepo = await createGitRepo("mini-agent-reserved-", [
       { path: "README.md", content: "root\n" },
@@ -404,23 +471,32 @@ describe.skipIf(!gitAvailable)("captureBaseline fail-closed cases", () => {
       const blob = git(reservedRepo, ["hash-object", "-w", "--stdin"], {
         input: "x\n",
       });
-      const tree = git(reservedRepo, ["mktree"], {
-        input: `100644 blob ${blob}\tcon.txt\n`,
-      });
-      const commit = git(
-        reservedRepo,
-        ["commit-tree", tree, "-m", "reserved"],
-        {
-          input: "",
-        },
-      );
-      git(reservedRepo, ["update-ref", "HEAD", commit]);
-      await expect(
-        captureBaseline({ workspaceRoot: reservedRepo, platform: "win32" }),
-      ).rejects.toMatchObject({
-        reason: "baseline_unsupported",
-        details: { cause: "unsafe_path" },
-      });
+      for (const unsafe of [
+        "con.txt",
+        "aux",
+        "LPT1.txt",
+        "nul.tar.gz",
+        "trailing.",
+        "trailing ",
+      ]) {
+        const tree = git(reservedRepo, ["mktree"], {
+          input: `100644 blob ${blob}\t${unsafe}\n`,
+        });
+        const commit = git(
+          reservedRepo,
+          ["commit-tree", tree, "-m", "reserved"],
+          {
+            input: "",
+          },
+        );
+        git(reservedRepo, ["update-ref", "HEAD", commit]);
+        await expect(
+          captureBaseline({ workspaceRoot: reservedRepo, platform: "win32" }),
+        ).rejects.toMatchObject({
+          reason: "baseline_unsupported",
+          details: { cause: "unsafe_path", paths: [unsafe] },
+        });
+      }
     } finally {
       await rm(reservedRepo, { recursive: true, force: true });
     }

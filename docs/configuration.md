@@ -136,10 +136,10 @@ three variables are set.
 nodes in a non-git workspace. The default, `reject`, refuses the whole plan with
 `isolation_unavailable`; `serial-unisolated` runs implementers serially and
 directly in the workspace, reports apply `not_applicable`, and adds the
-isolation warning to the Graph result. A git workspace always rejects
-implementers until worktree isolation ships, including when the workspace is a
-repository subdirectory or the repository probe fails. The policy is
-config-only: plans, prompts, and model input cannot enable it.
+isolation warning to the Graph result. A git-top-level workspace always uses
+worktree isolation and ignores this opt-in; a repository subdirectory or a
+failed repository probe rejects implementers. The policy is config-only:
+plans, prompts, and model input cannot enable it.
 
 Each graph also has a token budget and an admission window
 (`delegation.graphMaxTokens` / `delegation.graphTimeoutMs`). A node's allowance

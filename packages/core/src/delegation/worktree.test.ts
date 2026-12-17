@@ -1,6 +1,8 @@
 import {
+  chmod,
   lstat,
   mkdir,
+  mkdtemp,
   readFile,
   realpath,
   rm,
@@ -8,6 +10,7 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -19,6 +22,7 @@ import {
   createGitRepo,
   git,
   gitAvailable,
+  initGitRepoAt,
   writeFiles,
 } from "./git-test-support.js";
 import { worktreeRelativePath } from "./isolation-paths.js";
@@ -85,6 +89,16 @@ describe("worktree path helpers", () => {
     ).toThrowError(WorktreeError);
     try {
       worktreeAbsolutePath(longRoot, PLAN_ID, "impl", 1, "win32");
+    } catch (error) {
+      expect(error).toMatchObject({ reason: "worktree_path_too_long" });
+    }
+
+    const longPosixRoot = `/${"a".repeat(1020)}`;
+    expect(() =>
+      worktreeAbsolutePath(longPosixRoot, PLAN_ID, "impl", 1, "linux"),
+    ).toThrowError(WorktreeError);
+    try {
+      worktreeAbsolutePath(longPosixRoot, PLAN_ID, "impl", 1, "linux");
     } catch (error) {
       expect(error).toMatchObject({ reason: "worktree_path_too_long" });
     }
@@ -340,6 +354,91 @@ describe.skipIf(!gitAvailable)("worktree lifecycle", () => {
     );
   });
 
+  it("creates and removes a worktree when the workspace path contains spaces", async () => {
+    root = await mkdtemp(path.join(tmpdir(), "mini-agent-spaces-"));
+    const repo = path.join(root, "repo with spaces");
+    await initGitRepoAt(repo, [
+      { path: "README.md", content: "root\n" },
+      { path: "edit.txt", content: "clean\n" },
+    ]);
+    await writeFiles(repo, [{ path: "edit.txt", content: "dirty\n" }]);
+    const baseline = await captureBaseline({ workspaceRoot: repo });
+    const worktree = await createWorktree({
+      workspaceRoot: repo,
+      planId: PLAN_ID,
+      nodeId: "impl",
+      attempt: 1,
+      baseline: { tree: baseline.tree, fingerprint: baseline.fingerprint },
+    });
+
+    expect(worktree.path).toContain("repo with spaces");
+    expect(
+      normalize(await readFile(path.join(worktree.path, "edit.txt"), "utf8")),
+    ).toBe("dirty\n");
+    await writeFiles(worktree.path, [
+      { path: "added.txt", content: "added\n" },
+    ]);
+    expect((await captureWorktreeResult(worktree)).tree).not.toBe(
+      baseline.tree,
+    );
+
+    await removeWorktree(worktree);
+    expect(await exists(worktree.path)).toBe(false);
+    expect(git(repo, ["worktree", "list", "--porcelain"])).not.toContain(
+      worktree.path.replaceAll("\\", "/"),
+    );
+    expect(normalize(await readFile(path.join(repo, "edit.txt"), "utf8"))).toBe(
+      "dirty\n",
+    );
+  }, 30_000);
+
+  // Windows cannot create symlinks without privileges and has no Unix file-mode
+  // semantics; git-tree symlink policy is tested cross-platform in baseline.test.ts.
+  it.skipIf(process.platform === "win32")(
+    "checks out Linux executable modes and relative symlinks into a worktree",
+    async () => {
+      root = await createGitRepo("mini-agent-linux-mode-", [
+        { path: "target.txt", content: "target\n" },
+      ]);
+      await chmod(path.join(root, "target.txt"), 0o755);
+      git(root, ["update-index", "--chmod=+x", "target.txt"]);
+      const oid = git(root, ["hash-object", "-w", "--stdin"], {
+        input: "target.txt",
+      });
+      git(root, ["update-index", "--add", "--cacheinfo", `120000,${oid},link`]);
+      git(root, ["commit", "-qm", "modes"]);
+      git(root, ["checkout", "HEAD", "--", "link"]);
+
+      const baseline = await captureBaseline({ workspaceRoot: root });
+      expect(
+        baseline.manifest.included.find((file) => file.path === "target.txt")
+          ?.mode,
+      ).toBe("100755");
+      expect(
+        baseline.manifest.included.find((file) => file.path === "link")?.mode,
+      ).toBe("120000");
+
+      const worktree = await createWorktree({
+        workspaceRoot: root,
+        planId: PLAN_ID,
+        nodeId: "impl",
+        attempt: 1,
+        baseline: { tree: baseline.tree, fingerprint: baseline.fingerprint },
+      });
+      expect(
+        (await lstat(path.join(worktree.path, "target.txt"))).mode & 0o111,
+      ).not.toBe(0);
+      expect(
+        (await lstat(path.join(worktree.path, "link"))).isSymbolicLink(),
+      ).toBe(true);
+      expect(await readFile(path.join(worktree.path, "link"), "utf8")).toBe(
+        "target\n",
+      );
+      expect((await captureWorktreeResult(worktree)).tree).toBe(baseline.tree);
+    },
+    30_000,
+  );
+
   it("refuses to create over an existing managed path", async () => {
     root = await createGitRepo();
     const baseline = await captureBaseline({ workspaceRoot: root });
@@ -394,5 +493,21 @@ describe("withCleanupRetries", () => {
       ),
     ).rejects.toThrow("still busy");
     expect(exhausted).toBe(3);
+  });
+
+  it("stops retrying when the signal aborts", async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    await expect(
+      withCleanupRetries(
+        async () => {
+          calls += 1;
+          controller.abort(new Error("stop"));
+          throw new Error("busy");
+        },
+        { retries: 5, retryDelayMs: 1, signal: controller.signal },
+      ),
+    ).rejects.toThrow("stop");
+    expect(calls).toBe(1);
   });
 });

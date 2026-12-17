@@ -6,6 +6,7 @@ import { compactionAndResumeScenario } from "./compaction-and-resume.ts";
 import { configPrecedenceScenario } from "./config-precedence.ts";
 import { delegationConcurrencyScenario } from "./delegation-concurrency.ts";
 import { delegationGraphScenario } from "./delegation-graph.ts";
+import { delegationIsolationScenario } from "./delegation-isolation.ts";
 import { delegationLimitsScenario } from "./delegation-limits.ts";
 import { delegationResumeScenario } from "./delegation-resume.ts";
 import { editAndShellVerificationScenario } from "./edit-and-shell-verification.ts";
@@ -36,6 +37,7 @@ export function createRegistry(): ScenarioRegistry {
     .register(delegationLimitsScenario)
     .register(delegationGraphScenario)
     .register(delegationConcurrencyScenario)
+    .register(delegationIsolationScenario)
     .register(delegationResumeScenario)
     .register(sessionToleranceScenario)
     .register(configPrecedenceScenario)

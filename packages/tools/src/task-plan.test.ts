@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -708,6 +708,15 @@ describe("task_plan tool", () => {
     ]);
     const subagent = new FakeProvider([
       submitTurn("scanned"),
+      {
+        toolCalls: [
+          {
+            id: "call_write_in_place",
+            name: "write_file",
+            arguments: { path: "in-place.txt", content: "unisolated\n" },
+          },
+        ],
+      },
       submitTurn("changed"),
     ]);
     const test = harness(parent, subagent);
@@ -715,6 +724,11 @@ describe("task_plan tool", () => {
     const result = await runAgent(
       "delegate",
       options(test, {
+        approver: {
+          async request() {
+            return { scope: "once" };
+          },
+        },
         delegationPolicy: {
           nonGitImplementers: "serial-unisolated",
           graphMaxTokens: 500_000,
@@ -737,17 +751,37 @@ describe("task_plan tool", () => {
       status: "completed",
       apply: { status: "not_applicable" },
     });
+    expect(graph.nodes[1]).not.toHaveProperty("worktree");
     expect(graph.warnings).toEqual([
       `${ISOLATION_DISABLED_WARNING} (config: ${NON_GIT_OPT_IN_SOURCE}=serial-unisolated)`,
     ]);
 
-    // The implementer child gets its writable tool set, never orchestration.
-    expect(subagent.requests).toHaveLength(2);
+    // The implementer child gets its writable tool set, never orchestration,
+    // and writes directly into the parent workspace without worktree state.
+    expect(subagent.requests).toHaveLength(3);
     const implementerTools = subagent.requests[1]?.tools.map(
       (tool) => tool.name,
     );
     expect(implementerTools).toContain("write_file");
     expect(implementerTools).not.toContain("task_plan");
+    await expect(
+      readFile(path.join(workspace, "in-place.txt"), "utf8"),
+    ).resolves.toBe("unisolated\n");
+    await expect(
+      access(path.join(workspace, ".mini-agent", "worktrees")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    const changeStarted = test.records.find(
+      (record) => record.type === "node_started" && record.nodeId === "change",
+    );
+    const changeFinished = test.records.find(
+      (record) => record.type === "node_finished" && record.nodeId === "change",
+    );
+    expect(changeStarted).toMatchObject({
+      subagentType: "implementer",
+      kind: "implementer",
+    });
+    expect(changeStarted).not.toHaveProperty("worktree");
+    expect(changeFinished).not.toHaveProperty("worktreePreserved");
 
     expect(test.records[0]).toMatchObject({
       type: "plan_started",
@@ -757,12 +791,6 @@ describe("task_plan tool", () => {
         `${ISOLATION_DISABLED_WARNING} (config: ${NON_GIT_OPT_IN_SOURCE}=serial-unisolated)`,
       ],
     });
-    expect(
-      test.records.find(
-        (record) =>
-          record.type === "node_started" && record.nodeId === "change",
-      ),
-    ).toMatchObject({ subagentType: "implementer", kind: "implementer" });
   });
 
   it("rejects a second simultaneous graph without queueing it", async () => {

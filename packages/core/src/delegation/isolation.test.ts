@@ -449,9 +449,13 @@ describe.skipIf(!gitAvailable)("WorktreeIsolation", () => {
     );
     await mkdir(unknownDirectory, { recursive: true });
     await writeFile(path.join(unknownDirectory, "keep.txt"), "keep", "utf8");
+    const cleanupOptions: unknown[] = [];
     const isolation = new WorktreeIsolation({
       workspaceRoot: root,
-      removeWorktree: async () => {
+      cleanupRetries: 2,
+      cleanupRetryDelayMs: 5,
+      removeWorktree: async (_worktree, options) => {
+        cleanupOptions.push(options);
         throw new Error("busy handle");
       },
     });
@@ -471,6 +475,7 @@ describe.skipIf(!gitAvailable)("WorktreeIsolation", () => {
 
     expect(finish.worktreePreserved).toBe(true);
     expect(finish.warnings?.join(" ")).toMatch(/remove|clean/i);
+    expect(cleanupOptions).toEqual([{ retries: 2, retryDelayMs: 5 }]);
     expect(await exists(rootPath)).toBe(true);
     await expect(
       readFile(path.join(unknownDirectory, "keep.txt"), "utf8"),

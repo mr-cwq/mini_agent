@@ -69,6 +69,22 @@ The workspace state captured immediately before an implementer attempt
 provisions its worktree; it includes earlier applied changes.
 _Avoid_: graph baseline, checkpoint
 
+**Baseline fingerprint**:
+A `bl1-` SHA-256 digest over a baseline's head, tree, capture policy, object
+format, and repository/platform metadata; recomputable to detect drift or
+incompatible resume.
+_Avoid_: hash, tree id
+
+**Baseline manifest**:
+The private `baseline.json` artifact for a captured baseline: included and
+excluded paths with reasons, counts, tree, fingerprint, and repository metadata.
+_Avoid_: snapshot, checkpoint
+
+**Private ref**:
+A `refs/mini-agent/delegation/...` ref that keeps baseline trees reachable
+without being a branch or user ref.
+_Avoid_: tag, branch
+
 **Node worktree**:
 The isolated linked git worktree that is the workspace for one implementer
 attempt, including its tools, shell working directory, transcript, and node
@@ -417,6 +433,17 @@ _Avoid_: timeout, limit
 The persisted record of one delegation's messages, separate from the parent
 session.
 _Avoid_: subagent log, child session
+
+**Live transcript**:
+A subagent transcript written inside the executing workspace or node worktree
+while the child runs.
+_Avoid_: raw log, temp transcript
+
+**Archived transcript**:
+The canonical transcript copy under
+`.mini-agent/delegation/<planId>/node-<nodeId>/attempt-<n>/transcript.jsonl`,
+written before worktree cleanup.
+_Avoid_: backup transcript, transcript
 
 **Subagent result**:
 The structured summary a subagent returns: findings, files it touched, and

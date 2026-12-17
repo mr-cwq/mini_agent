@@ -112,18 +112,22 @@ reference.
 | Other    | Unsupported | No guarantee; only Linux and Windows are tested.           |
 
 Windows cannot create symlinks without privileges and does not expose Unix file
-modes. Tests that require either are skipped on Windows; that is a documented
-capability boundary, not a claim that the behavior is verified there.
+modes. Tests that require either are skipped on Windows; Linux mode and
+relative symlink behavior runs on `ubuntu-latest`, while Windows path safety,
+tree-metadata symlink rejection, and cleanup retry bounds run on
+`windows-latest`. That is a documented capability boundary, not a claim that
+the behavior is verified there.
 
 ## Known limitations
 
-- MCP, hooks, `web_fetch`, Anthropic/Responses adapters, learned memory, and
-  worktrees are not implemented.
+- MCP, hooks, `web_fetch`, Anthropic/Responses adapters, learned memory,
+  delegation apply/conflict/rollback, and graph events/TUI are not implemented.
 - The workspace jail is path enforcement, not an OS sandbox. The catastrophic
   command deny list is defense in depth, not a sandbox claim.
 - `plan` mode is the default for non-interactive runs. Runs without a TTY have
   no approver, so state-changing calls are denied.
-- Windows symlink and Unix-mode guarantees are untested.
+- Windows symlink creation still requires privileges; worktree isolation rejects
+  tracked symlinks from git tree metadata there.
 - 0.1 is an experimental release; config and CLI changes may be breaking.
 
 Troubleshooting:

@@ -14,12 +14,12 @@
 
 ## CI topology
 
-| Job          | Scope                                                                             | Platform                         |
-| ------------ | --------------------------------------------------------------------------------- | -------------------------------- |
-| verify       | existing unit/integration suites, including new scheduler and protocol unit seams | ubuntu + windows                 |
-| offline eval | conformance scenarios in `pnpm eval`, `EVAL-01`                                   | ubuntu (Stage 4 plans + windows) |
-| packed smoke | installed artifact, tool-call round trip                                          | ubuntu + windows                 |
-| live eval    | `EVAL-02`, manual only                                                            | local                            |
+| Job          | Scope                                                                             | Platform         |
+| ------------ | --------------------------------------------------------------------------------- | ---------------- |
+| verify       | existing unit/integration suites, including new scheduler and protocol unit seams | ubuntu + windows |
+| offline eval | conformance scenarios in `pnpm eval`, `EVAL-01`                                   | ubuntu + windows |
+| packed smoke | installed artifact, tool-call round trip                                          | ubuntu + windows |
+| live eval    | `EVAL-02`, manual only                                                            | local            |
 
 The offline suite must stay under 2 minutes; the live graph under 15 minutes.
 
@@ -41,7 +41,8 @@ The offline suite must stay under 2 minutes; the live graph under 15 minutes.
 | BG-01..08, F-08..11            | `runAgent`         | node/graph token and time exhaustion, race                            | admitted nodes finish; unstarted budget_exceeded; no blocked cascade for graph budget; owed applies settle             | yes |
 | CN-01..06, F-12                | `runAgent`         | cancel while pending/running/applying                                 | pending/ready cancelled, running aborted, completed preserved, running apply settles, no same-tick start               | yes |
 | IS-01, F-03                    | `task_plan`        | baseline incomplete                                                   | graph rejected fail-closed; no worktree/node                                                                           | yes |
-| IS-02, IS-03                   | workspace          | worktree create/reuse/cleanup/preserve, confinement, non-git          | no debris; paths confined; non-git fails closed without opt-in                                                         | yes |
+| IS-02, IS-03                   | workspace          | worktree create/materialize/cleanup/preserve, confinement, non-git    | no debris; paths confined; non-git fails closed without opt-in                                                         | yes |
+| EVAL-01 isolation              | `task_plan` + git  | offline `delegation-isolation`                                        | dirty/untracked baseline; isolated change; parent unchanged; preserved worktree and archived transcript; reconstructs  | yes |
 | AP-01..07, F-13..16            | workspace          | clean apply, conflict, drift, I/O failure, approval, rollback audit   | correct apply status/facts; worktree preserved on conflict; dependents gated; apply status stays `applied` on rollback | yes |
 | CR-01..07, F-17..18            | session reader     | crash, interrupted, half-written, resume                              | completed/applied preserved; interrupted deterministically restarted; conflicting final fails closed to interrupted    | yes |
 | EV-01..07                      | event stream / TUI | lifecycle events, ordering, stream-json, TUI panel                    | one final event; graphSeq total order; per-node order; records reconstruct; TUI matches snapshot                       | yes |
@@ -63,12 +64,12 @@ The offline suite must stay under 2 minutes; the live graph under 15 minutes.
 | TR-01 `task` compatibility                          | `packages/tools/src/task.test.ts`, unchanged                                          |
 | End-to-end graph                                    | offline eval `delegation-graph`: order, statuses, summary, transcripts, records       |
 
-The verify jobs run the unit suites on ubuntu and windows; the end-to-end eval
-runs in the ubuntu offline job until Stage 4 extends the matrix. Stage 1 and
-Stage 2 rows (VC, SP, BG, CN, TR, PROTO, records) and Stage 3's read-only
-CR/F-17/F-18/COMPAT subset are delivered; IS and CR-02 are planned for Stage 4,
-while apply and later-stage rows (AP, CR-03, EV, PERF) stay deferred to their
-stages.
+The verify jobs run the unit suites on ubuntu and windows; from Stage 4 the
+offline eval runs on both as well. Stage 1 and Stage 2 rows (VC, SP, BG, CN,
+TR, PROTO, records) and Stage 3's read-only CR/F-17/F-18/COMPAT subset are
+delivered; Stage 4 delivers IS-01..03, CR-02, and the isolation eval row.
+Apply and later-stage rows (AP, CR-03, EV, PERF) remain deferred to Stages
+5–7.
 
 ## Stage 2 conformance evidence (2026-12-16)
 
@@ -80,7 +81,7 @@ stages.
 | CN-01..04, F-12 cancellation         | `graph-engine.test.ts` cancellation cases, `graph-engine.cancellation.property.test.ts`                                                                |
 | Records, batching, determinism       | `graph-engine.test.ts` record lifecycle, `task-plan.test.ts`, `apps/cli/src/runtime.test.ts`, both property suites                                     |
 | End-to-end concurrency               | offline eval `delegation-concurrency`: overlap peak 2, ready implementer waits for both reads and runs alone, start order and graphSeq, budget refusal |
-| Cross-platform                       | `verify (ubuntu-latest)` and `verify (windows-latest)` run the suites; the offline eval runs on ubuntu                                                 |
+| Cross-platform                       | `verify (ubuntu-latest)` and `verify (windows-latest)` run the suites; the offline eval ran on ubuntu at this gate                                     |
 
 Stage 2 limits under test are `delegation.graphMaxTokens` (default 500,000) and
 `delegation.graphTimeoutMs` (default 1,800,000), overridden by
@@ -95,7 +96,8 @@ dedicated unit and property suites; the offline scenario checks start order and
 `graphSeq`.
 
 Stage 2 unit and property suites run in both verify jobs; the offline scenario
-runs in the ubuntu job. Both passed on the Stage 2 gate run.
+ran in the ubuntu job at the Stage 2 gate (both OSes from Stage 4). Both passed
+on the Stage 2 gate run.
 
 ## Stage 3 conformance evidence (2026-12-16)
 
@@ -110,13 +112,13 @@ runs in the ubuntu job. Both passed on the Stage 2 gate run.
 | Old-session compatibility (COMPAT-01)          | `session.test.ts` "loads an old session without delegation records and without warnings" and "ignores every known delegation record type without warnings or reconstruction"; `reconstruct.test.ts` "returns no known records for an old session"; `apps/cli/src/graph-command.test.ts` `graph show` `none` envelope                                                                                                              |
 | CR-02/CR-03 worktree and apply recovery        | Deferred to Stages 4–5 by the Stage 3 non-goals; Stage 3 records contain no worktree or apply state, and read-only/unisolated implementers follow the same attempt-preservation rules above                                                                                                                                                                                                                                       |
 | End-to-end resume (EVAL-01)                    | offline eval `delegation-resume`: committed `evals/fixtures/delegation-resume/interrupted-session.jsonl` resumes a completed `scan` + never-started `report` through reconstruction and the seeded engine; `scan` never reaches the provider, `report` starts as node attempt 1 in graph attempt 2, `graphSeq` continues 4..7, and the reconstructed final is `completed`                                                         |
-| Cross-platform                                 | `verify (ubuntu-latest)` and `verify (windows-latest)` run the core and CLI suites; the offline eval runs on ubuntu; the resume eval is deterministic with no retries                                                                                                                                                                                                                                                             |
+| Cross-platform                                 | `verify (ubuntu-latest)` and `verify (windows-latest)` run the core and CLI suites; the offline eval ran on ubuntu at the Stage 3 gate (both OSes from Stage 4); the resume eval is deterministic with no retries                                                                                                                                                                                                                 |
 
 Stage 3's read-only scope covers CR-01, CR-04, CR-05, CR-06, CR-07, F-17, and
 F-18. Worktree preservation (CR-02) is delivered in Stage 4; apply recovery
 (CR-03) remains Stage 5. The Stage 3 unit and property suites run
-in both verify jobs; the offline `delegation-resume` scenario runs in the ubuntu
-job until the Stage 4 CI matrix change.
+in both verify jobs; the offline `delegation-resume` scenario runs on both OSes
+from the Stage 4 matrix change.
 
 Lock and checkpoint boundary: `graph show`/`list` take no Run lock and need no
 provider or credentials, reporting a live lock only as a hint. `graph resume`
@@ -131,24 +133,32 @@ checkpoint on a state-changing tool call; the original Run's checkpoint stays
 untouched for Stage 5 apply recovery. Isolated implementer nodes use a
 worktree-local node checkpoint and never inherit parent approval rules.
 
-## Stage 4 planned evidence (worktree isolation)
+## Stage 4 conformance evidence (2026-12-17)
 
-| Area                                      | Evidence target                                                                                                                                                                                                                                                                                                                                           |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| IS-01, F-03 baseline rejection            | real git baseline tests: dirty tracked + allowed untracked capture, fixed excludes/secret-like/untracked symlink/oversized/caps, tracked excluded change, unborn HEAD, subdirectory, gitlink/submodule, escaping tracked symlink; whole-plan `isolation_unavailable` before any node/worktree, no private ref/worktree debris                             |
-| IS-02, FL-04 worktree lifecycle           | real worktree tests: create/materialize dirty baseline, provisioning failure before `node_started` (`worktree_creation_failed`/`execution_root_failed`), clean unchanged removal, preserved dirty/failed/cancelled/budget/interrupted worktrees, cleanup retry/failure warning, best-effort prune, never delete unknown dirs                              |
-| IS-03, F-04 confinement                   | `runAgent` + `task_plan` in a real git workspace: file tools, repo map, prompt, shell cwd confined to worktree; parent workspace unchanged; worktree path traversal/symlink escape rejected; `task` and non-git opt-in unchanged                                                                                                                          |
-| Approval, checkpoint, transcript boundary | worktree child has no inherited approval rules; `ask` explicit approval with planId/nodeId attribution and session/workspace downgrade to once; parent rules file untouched; `auto` creates one worktree-local node checkpoint per attempt and never parent checkpoint; transcript archived to canonical path or live fallback warning on archive failure |
-| Records/result/reconstruction             | additive `"worktree"` mode/baseline/worktree/worktreePreserved/liveTranscriptPath and result `worktree` evidence; old sessions reconstruct unchanged; corrupt/missing worktree facts fail closed; interrupted implementers derive preserved; provisioning failure no-start records                                                                        |
-| CR-02 resume worktrees                    | CLI `graph resume`: re-validation before `graph_resumed`/starts (repo + full baseline), old worktree untouched at `attempt-<n>`, fresh node baseline/worktree at `attempt-<n+1>`, never reuse old changes, missing old warning, cancel/read-only skip                                                                                                     |
-| Windows/Linux coverage                    | verify suites run on ubuntu + windows; Windows path spaces/length/reserved names/case-insensitive excludes/tracked symlink via git tree mode/cleanup retries; Linux-only mode/symlink behavior explicit; offline eval matrix runs on ubuntu + windows                                                                                                     |
-| EVAL-01 isolation scenario                | offline `delegation-isolation`: real git fixture workspace, dirty/untracked baseline, isolated implementer writes in worktree, parent unchanged, worktree evidence and archived transcript, completed dirty worktree preserved, records reconstruct                                                                                                       |
+| Area                                      | Evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| IS-01, F-03 baseline rejection            | `baseline.test.ts`: dirty tracked/deletion/allowed untracked, fixed excludes (case-insensitive on Windows), untracked symlink excluded, oversized/caps, tracked excluded change, unborn, subdirectory, gitlink/submodule, case collision, escaping/absolute tracked symlink from tree metadata; `isolation.test.ts` `prepareGraphBaseline` (manifest/ref, path budget, no artifacts after rejection); `task-plan-isolation.test.ts` whole-plan `isolation_unavailable` before any node/worktree                                                                                                                       |
+| IS-02, FL-04 worktree lifecycle           | `worktree.test.ts`: create/materialize dirty baseline without touching parent index/status, spaces in workspace paths, result-tree comparison, preserve/force-remove/prune, forged/unknown paths untouched, partial cleanup, path budget; `isolation.test.ts`: provisioning failure before start (`worktree_creation_failed`/`execution_root_failed`), clean unchanged removal with archive, dirty/failed/cancelled/budget/interrupted preserve, archive/cleanup/result-capture failure warnings, no unknown-dir deletion; `graph-engine.test.ts` hook ordering/discard/finalize                                      |
+| IS-03, F-04 confinement                   | `task-plan-isolation.test.ts`: file tools, repo map, prompt, shell cwd confined to worktree; parent workspace unchanged; path traversal rejected; unisolated `task` in a git repo stays parent-scoped; non-git `serial-unisolated` opt-in writes in place with no worktree state (`task-plan.test.ts`)                                                                                                                                                                                                                                                                                                                |
+| Approval, checkpoint, transcript boundary | `task-plan-isolation.test.ts`: worktree child has no inherited approval rules, `ask` explicit plan/node-attributed approval, session/workspace scopes downgrade to once, parent rules file untouched, one worktree-local node checkpoint per attempt across reminder Runs, parent checkpoint untouched; `isolation.test.ts`: transcript archive path and live fallback warning; `subagent-transcript.test.ts` safe segments/atomic archive                                                                                                                                                                            |
+| Records/result/reconstruction             | `worktree-records.test.ts`: additive `"worktree"` mode/baseline/worktree/worktreePreserved/liveTranscriptPath and result `worktree` evidence, interrupted implementer derives preserved with null transcript, corrupt/missing facts fail closed, no-start `worktree_creation_failed`/`execution_root_failed` records expose no worktree facts, old sessions without delegation records reconstruct `none`, non-worktree sessions unchanged; `reconstruct.test.ts` old-session/no-record `none`; `graph-result.test.ts` bounded evidence; `isolation.property.test.ts`: fingerprint stability and preserve/clean rules |
+| CR-02 resume worktrees                    | `apps/cli/src/graph-resume.test.ts`: re-validation refusal before `graph_resumed`/starts (repo, full baseline, metadata compatibility), old worktree untouched at `attempt-<n>`, fresh node baseline/worktree at `attempt-<n+1>`, never reused changes, missing-old warning persisted in `graph_resumed.warnings` and reconstructed, cancel/read-only-only skip; `resume-isolation.test.ts`; `resume.property.test.ts`                                                                                                                                                                                                |
+| Windows/Linux coverage                    | `verify (ubuntu-latest)` and `verify (windows-latest)` run core/tools/CLI suites; `worktree.test.ts` spaces-in-path; `baseline.test.ts` Windows reserved/trailing/case-collision/case-insensitive excludes and tracked-symlink rejection from git tree mode `120000`; `worktree.test.ts`/`isolation.test.ts` cleanup retry bounds and unknown-directory safety; POSIX-only executable mode and relative tracked symlink checkout tests run on ubuntu-latest and are explicitly skipped on Windows; offline eval runs on ubuntu + windows                                                                              |
+| EVAL-01 isolation scenario                | offline `delegation-isolation` (fixture `delegation-isolation`): initializes a real git workspace, captures a dirty tracked + untracked graph baseline excluding `.env`/ignored files, runs one isolated implementer writing `src/greeting.ts` in the worktree, proves parent workspace unchanged, preserved dirty worktree evidence in record/result, archived and live transcripts, and reconstructed completed graph evidence on ubuntu + windows                                                                                                                                                                  |
+
+Stage 4 boundaries: no apply, conflict, drift, or rollback (Stage 5); no graph
+events, stream-json, or TUI panel (Stage 6); no automatic orphan GC/retention,
+worktree isolation for the `task` tool, OS sandboxing, or parallel implementers.
+`task` implementers and the non-git `serial-unisolated` opt-in stay on the
+parent workspace with no worktree facts. Preserved worktree and archive
+retention/cleanup remains Stage 5/7; the Stage 7 security review covers
+cross-platform apply behaviour and live-graph evidence.
 
 ## Property-based tests
 
 - Generator: 1–8 node DAGs with acyclic random edges, mixed types, random readiness order, random capacities/timeouts. Shrink failures; log seed.
 - Invariants: no node starts before dependencies complete and upstream applies land; read-only running ≤3; no implementer overlaps a child Run or apply; no read-only overlaps an implementer/apply; no start/apply after cancellation; every attempt reaches a terminal status or quiescent interruption; graph terminal classification is deterministic; reserved ≤ graph allowance.
-- Prior art: existing scheduler/delegation tests; Stage 3 adds `resume.property.test.ts` over random record sets and interruption points (deterministic reconstruction; terminal nodes never re-run).
+- Prior art: existing scheduler/delegation tests; Stage 3 adds `resume.property.test.ts` over random record sets and interruption points (deterministic reconstruction; terminal nodes never re-run); Stage 4 adds `isolation.property.test.ts` over random dirty/untracked baselines (fingerprint/tree stability and metadata sensitivity) and generated implementer outcomes (preserve unless completed unchanged and archived, then remove).
 
 ## Failure injection map
 
