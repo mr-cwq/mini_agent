@@ -91,17 +91,37 @@ A parent abort with a durable recorder writes `cancel_requested` before the
 cancellation sweep; `graph resume --cancel` uses `graph_resumed(resumeAction:
 "cancel")` only.
 
-A plan with implementer nodes requires worktree isolation, which this release
-does not provide. A git workspace rejects the whole plan, so no read-only node
-starts; a non-git workspace rejects it by default, and may opt into serial,
-unisolated execution with
+A plan with implementer nodes requires worktree isolation. In a git-top-level
+workspace, preflight captures the graph baseline and each implementer attempt
+runs in its own worktree under
+`.mini-agent/worktrees/<plan-id>/node-<node-id>/attempt-<n>/`; its file tools,
+shell cwd, repo map, prompt, transcript, and node checkpoint resolve there.
+Dirty completed, failed, cancelled, budget-exceeded, and interrupted
+worktrees are preserved for review; only completed unchanged worktrees with an
+archived transcript are removed. Records and Graph results carry bounded
+worktree evidence, and transcripts archive under
+`.mini-agent/delegation/<plan-id>/node-<node-id>/attempt-<n>/transcript.jsonl`.
+Baseline or worktree failures reject the plan before any node starts with
+`isolation_unavailable` and a specific `details.reason` (for example
+`non_git_workspace`, `git_subdirectory`, `baseline_unborn`,
+`baseline_incomplete`, `baseline_unsupported`, `worktree_unavailable`, or
+`worktree_path_too_long`). A non-git workspace rejects implementers by default
+and may opt into serial, unisolated execution with
 `delegation.nonGitImplementers: "serial-unisolated"` or
-`MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS`. See
-[configuration.md](configuration.md).
+`MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS`; `task` implementers stay in the
+parent workspace. See [configuration.md](configuration.md).
 
-Stage 3 limits: one graph per Run, no worktree creation or apply, no graph
-events, stream-json, or TUI graph panel, and no automatic resume on session
-load.
+Stage 4 limits: one graph per Run, no apply/conflict/rollback, no graph events,
+stream-json, or TUI graph panel, and no automatic resume on session load.
+Preserved worktrees stay in place until explicit later cleanup. Stage 4
+evidence lives in `packages/core/src/delegation/baseline.test.ts`,
+`worktree.test.ts`, `isolation.test.ts`, `isolation.property.test.ts`,
+`worktree-records.test.ts`, `packages/tools/src/task-plan-isolation.test.ts`,
+`apps/cli/src/graph-resume.test.ts`, and the offline `delegation-isolation`
+eval on ubuntu and windows; see [delegation-evaluation.md](design/delegation-evaluation.md).
+Stage 5 adds apply/conflict/rollback, Stage 6 adds graph events/stream-json/TUI,
+and Stage 7 adds orphan retention/GC, live-graph evidence, performance, and the
+security review.
 
 ## Delegation graph history and resume
 
@@ -137,11 +157,23 @@ for apply recovery. The lock is verified before the attempt, before each node
 admission, while waiting for children, and before finalization; lock loss
 cancels in-flight children, writes no `graph_finished`, and exits non-zero
 (`run_lock_lost`).
+When the recorded graph uses worktree mode and any implementer is pending or
+interrupted, resume re-validates the repository, worktree capability, full
+baseline capture, baseline metadata compatibility, and the next-attempt path
+before writing `graph_resumed` or starting any node; validation capture defines
+a fresh node baseline per attempt and does not replace `plan_started`. Each
+resumed implementer runs in a new `attempt-<n+1>` worktree; the old
+`attempt-<n>` worktree stays untouched in place, and a missing old worktree adds
+a warning to the `graph_resumed` record and result. `--cancel`, durable
+`cancel_requested`, or a resume with only terminal implementers skips isolation
+validation.
 `--cancel` or durable `cancel_requested` starts no nodes, keeps started
 interrupted attempts, cancels never-started nodes, and finalizes `cancelled`.
 Refusals exit non-zero with stable codes: `graph_not_resumable`,
 `record_schema_unsupported`, `graph_lock_held`, `isolation_unavailable`,
-`session_not_durable`, `run_lock_lost`, `session_mismatch`.
+`session_not_durable`, `run_lock_lost`, `session_mismatch`. An
+`isolation_unavailable` refusal includes the specific baseline/worktree reason
+and details for the failing gate.
 
 ## Output formats
 

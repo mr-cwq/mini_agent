@@ -232,39 +232,45 @@ describe("worktree record contract", () => {
     });
   });
 
-  it("accepts a provisioning failure without a start and exposes no worktree facts", () => {
-    const { scan, reconstructed } = scanAndReconstruct([
-      planStarted(),
-      {
-        ...base(2),
-        type: "node_finished",
-        nodeId: "impl",
-        attempt: 1,
-        status: "failed",
-        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-        startedAt: null,
-        finishedAt: at(2),
-        durationMs: 0,
-        error: {
-          code: "worktree_creation_failed",
-          message: "Could not create worktree.",
-          details: { reason: "worktree_unavailable" },
+  it.each([
+    ["worktree_creation_failed", "worktree_unavailable"],
+    ["execution_root_failed", "execution_root_unavailable"],
+  ] as const)(
+    "accepts a %s provisioning failure without a start and exposes no worktree facts",
+    (code, reason) => {
+      const { scan, reconstructed } = scanAndReconstruct([
+        planStarted(),
+        {
+          ...base(2),
+          type: "node_finished",
+          nodeId: "impl",
+          attempt: 1,
+          status: "failed",
+          usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+          startedAt: null,
+          finishedAt: at(2),
+          durationMs: 0,
+          error: {
+            code,
+            message: "Could not provision the worktree.",
+            details: { reason },
+          },
         },
-      },
-    ]);
-    expect(scan.warnings).toEqual([]);
-    expect(reconstructed).toMatchObject({
-      status: "interrupted",
-      resumable: true,
-    });
-    const node = graphResultOf(reconstructed).nodes[0];
-    expect(node).toMatchObject({
-      id: "impl",
-      status: "failed",
-      error: { code: "worktree_creation_failed" },
-    });
-    expect(node).not.toHaveProperty("worktree");
-  });
+      ]);
+      expect(scan.warnings).toEqual([]);
+      expect(reconstructed).toMatchObject({
+        status: "interrupted",
+        resumable: true,
+      });
+      const node = graphResultOf(reconstructed).nodes[0];
+      expect(node).toMatchObject({
+        id: "impl",
+        status: "failed",
+        error: { code },
+      });
+      expect(node).not.toHaveProperty("worktree");
+    },
+  );
 
   it("fails closed on missing or malformed baseline and worktree facts", () => {
     const missingBaseline = scanAndReconstruct([
@@ -416,6 +422,31 @@ describe("worktree record contract", () => {
       resumable: false,
       reason: "record_corrupt",
     });
+  });
+
+  it("keeps an old session without delegation records reconstructing none", () => {
+    const content = `${[
+      {
+        type: "session_start",
+        id: "session_1",
+        createdAt: at(0),
+        workspaceRoot: "/workspace",
+        model: "test-model",
+        profile: "main",
+        permissionMode: "ask",
+      },
+      {
+        type: "message",
+        message: { role: "user", parts: [{ type: "text", text: "hello" }] },
+      },
+    ]
+      .map((record) => JSON.stringify(record))
+      .join("\n")}\n`;
+
+    const scan = scanDelegationRecords(content);
+    expect(scan.records).toEqual([]);
+    expect(scan.warnings).toEqual([]);
+    expect(reconstructGraph(scan.records, PLAN_ID).status).toBe("none");
   });
 
   it("keeps non-worktree records and sessions compatible", () => {

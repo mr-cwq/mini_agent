@@ -45,8 +45,12 @@ jobs:
         run: pnpm pack:check
 
   eval:
-    name: offline eval
-    runs-on: ubuntu-latest
+    name: offline eval (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
 

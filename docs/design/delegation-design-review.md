@@ -54,7 +54,7 @@
 | Artifact/transcript retention and GC          | Stage 5/7 (#58/#59) |
 | Rollback audit event naming                   | Stage 5 (#57/#58)   |
 | Approval preview representation for apply     | Stage 5 (#59)       |
-| Native Linux worktree/apply CI verification   | Stage 4/5           |
+| Native Linux apply CI verification            | Stage 5             |
 | Live graph determinism and provider variation | Stage 7 (#61)       |
 | TUI graph-panel layout and keyboard           | Stage 6             |
 
@@ -146,6 +146,33 @@ irreversible boundary decisions are in [ADR-0019](../adr/0019-worktree-isolation
 - Additive `isolationMode: "worktree"`, baseline/worktree/preserved/live transcript record fields, and bounded node worktree evidence in the Graph result stay within `recordVersion: 1`; old sessions reconstruct unchanged. `graph resume` re-validates isolation before starting pending implementers and provisions fresh attempt worktrees while leaving old ones untouched in place.
 - Windows-safe node path segments, path-length/reserved-name/case checks, git-tree tracked-symlink rejection, and an ubuntu+windows offline eval matrix are part of Stage 4.
 
+## Stage 4 outcome (2026-12-17)
+
+- Implemented #103–#106; #107 is this conformance gate. The slices cover
+  baseline capture/fingerprint/private refs and worktree lifecycle primitives,
+  additive worktree records/result/reconstruction, engine-owned isolated
+  implementer execution with confined tools/shell/transcript/node checkpoint
+  and approval-rule cutoff, and resume re-validation with fresh-attempt
+  worktrees.
+- Conformance: IS-01..03 and CR-02 baseline/worktree/execution-root/preserve/
+  clean/approval/transcript/records/resume cases are covered by real-git core,
+  tools, and CLI suites that run on ubuntu and windows. Seeded properties cover
+  baseline fingerprint stability and worktree preserve/clean rules. The offline
+  `delegation-isolation` eval runs on ubuntu and windows in the CI matrix and
+  verifies dirty/untracked baseline capture, worktree-confined implementer
+  writes, unchanged parent state, preserved worktree and transcript evidence,
+  and reconstructed records. See [delegation-evaluation.md](./delegation-evaluation.md).
+- Boundary: worktree isolation is not an OS sandbox; `task` implementers and the
+  non-git `serial-unisolated` opt-in keep parent-workspace behavior. Stage 4
+  has no apply, conflict, drift, or rollback, and no graph events, stream-json,
+  or TUI panel.
+- Deferred with owners: apply/conflict/rollback and patch file-type checks
+  (Stage 5), events/stream-json/TUI (Stage 6), orphan retention/GC, live-graph
+  evidence, performance, and the full security review (Stage 7).
+- Decision: Stage 4 accepted; later stages may start. No other Stage 4
+  implementation issue remains open; parent #54 stays open for the v0.2.0
+  release.
+
 ## Gate decision
 
 Stage 0 is accepted. Stage 1 implemented the `task_plan` protocol, all-at-once
@@ -153,7 +180,8 @@ validation, sequential execution, the graph result, and first session records.
 Stage 2 added the shared gate lease, graph budgets, concurrent fair admission,
 and the cancellation drain, and is accepted under the Stage 2 outcome above.
 Stage 3 added durable records, reconstruction, explicit resume, and verified Run
-locks, and is accepted under the Stage 3 outcome above. Stage 4 design is
-confirmed under the Stage 4 design section above; implementation issues are
-created from its ticket map. The deferred items above are stage-specific and do
-not change the Stage 1, Stage 2, or Stage 3 contracts.
+locks, and is accepted under the Stage 3 outcome above. Stage 4 added worktree
+baseline capture, engine-owned isolated execution, additive worktree evidence,
+resume attempt worktrees, and cross-platform conformance, and is accepted under
+the Stage 4 outcome above. The deferred items above are stage-specific and do
+not change the Stage 1, Stage 2, Stage 3, or Stage 4 contracts.

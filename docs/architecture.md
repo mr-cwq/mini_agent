@@ -115,12 +115,13 @@ The orchestrator runs plans through `task_plan`.
 
 - `packages/core/src/delegation/` owns the protocol, engine-minted plan ids,
   all-at-once validation, graph state, the pure admission scheduler, the token
-  ledger, the concurrent engine, worktree baseline/lifecycle primitives, the
-  bounded Graph result, durable graph records and the fail-closed recorder,
-  tolerant reconstruction, the seeded resume engine, and implementer preflight.
-  Core never imports tools.
+  ledger, the concurrent engine, baseline capture and worktree isolation
+  services, the bounded Graph result, durable graph records and the fail-closed
+  recorder, tolerant reconstruction, the seeded resume engine, and implementer
+  preflight. Core never imports tools.
 - `packages/tools/src/task-plan.ts` adapts the tool: control checks, the Run's
-  single graph lease, preflight, and the executor that wraps subagent execution.
+  single graph lease, preflight/baseline capture, and the executor that wraps
+  subagent execution (forwarding the engine-resolved worktree execution root).
 - One graph per Run. Up to three read-only nodes run concurrently; an
   implementer runs alone, waits for in-flight read-only work, and blocks new
   read-only starts. Admission follows plan order without overtaking, and
@@ -160,14 +161,44 @@ The orchestrator runs plans through `task_plan`.
   approvals, and checkpoints; implementer approvals and checkpoint creation
   follow the current runtime's permission mode (headless `ask` denies state
   changes, `auto` creates one), and resume creates or restores no checkpoint of
-  its own.
-- Implementers require worktree isolation. Git workspaces reject the whole plan
-  until the Stage 4 execution tickets wire the worktree primitives into
-  execution; a non-git workspace may opt into serial, unisolated execution by
-  configuration. Worktree baseline/lifecycle primitives and additive worktree
-  evidence in records and Graph results are in place behind that gate.
-- Stage 4 limits so far: no isolated implementer execution, no apply, no graph
-  events, stream-json, or TUI panel, and no automatic resume on session load.
+  its own. For worktree-mode graphs with pending implementers, resume
+  re-validates repository, worktree capability, full baseline capture, and
+  baseline metadata compatibility before `graph_resumed`/starts; resumed
+  implementers run in fresh `attempt-<n+1>` worktrees from fresh node baselines,
+  leaving old `attempt-<n>` worktrees untouched (missing old worktrees add a
+  durable warning).
+- Implementers require worktree isolation. In a git-top-level workspace,
+  preflight captures a dirty/untracked graph baseline (excluding agent state,
+  secret-like, ignored, and oversized paths) and rejects the whole plan with
+  `isolation_unavailable` and a specific reason when capture is unsupported or
+  incomplete. Each implementer attempt gets an engine-provisioned worktree from
+  a fresh node baseline; file tools, repo map, shell cwd, child prompt, live
+  transcript, and a lazily created node checkpoint resolve against the
+  worktree while parent session records stay parent-scoped. Worktree children
+  inherit no parent approval rules: `ask` requires explicit plan/node-attributed
+  approval per state-changing call, and `auto` uses the node checkpoint.
+  Transcripts archive under `.mini-agent/delegation/<planId>/node-<nodeId>/attempt-<n>/`
+  before cleanup; only completed unchanged archived worktrees are removed, and
+  dirty/failed/cancelled/budget-exceeded/interrupted worktrees are preserved
+  with evidence. `graph resume` re-validates isolation and provisions fresh
+  `attempt-<n+1>` worktrees while leaving old ones untouched. A non-git
+  workspace rejects implementers unless configuration opts into serial,
+  unisolated execution; `task` implementers stay in the parent workspace.
+- Stage 4 limits: no apply/conflict/rollback, no graph events, stream-json, or
+  TUI panel, no automatic resume on session load, and no orphan GC/retention
+  for preserved worktrees yet.
+- Stage 4 evidence: `baseline.test.ts`, `worktree.test.ts`, and
+  `isolation.property.test.ts` cover IS-01/IS-02 baseline, path, lifecycle, and
+  fingerprint/preserve rules; `isolation.test.ts` and `graph-engine.test.ts`
+  cover provisioning failures and archive/cleanup warnings;
+  `worktree-records.test.ts` and `reconstruct.test.ts` cover IS-03 records,
+  no-start failures, and old sessions; `task-plan-isolation.test.ts`,
+  `task.test.ts`, and `task-plan.test.ts` cover IS-03 confinement and `task`/
+  non-git compatibility; `apps/cli/src/graph-resume.test.ts` and
+  `resume-isolation.test.ts` cover CR-02 resume; offline eval
+  `delegation-isolation` runs on ubuntu and windows. Remaining work: Stage 5
+  apply/conflict/rollback, Stage 6 graph events/stream-json/TUI, Stage 7
+  retention/GC, live-graph evidence, performance, and security review.
 
 ## Permissions, checkpoints, and the workspace
 
