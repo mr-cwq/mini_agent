@@ -27,11 +27,11 @@ import {
   type NodeEnvelopeInput,
   type NodeError,
   type NodeTimings,
+  type NodeWorktreeEvidence,
   projectGraphResult,
 } from "./graph-result.js";
 import {
   type AcceptedPlan,
-  type AcceptedPlanNode,
   type GraphSeedNodeState,
   GraphState,
   type GraphStateSeed,
@@ -40,7 +40,10 @@ import {
 } from "./graph-state.js";
 import type {
   DelegationExecutionFacts,
+  NodeExecutionInput,
   NodeExecutor,
+  NodeIsolation,
+  NodeIsolationFinish,
 } from "./node-executor.js";
 import {
   countGraphStatuses,
@@ -51,10 +54,12 @@ import {
 } from "./protocol.js";
 import { GraphRecorder, SessionNotDurableError } from "./recorder.js";
 import type {
+  GraphBaselineFacts,
   GraphRecordSink,
   GraphResumedFields,
   IsolationMode,
   LiveGraphStatus,
+  NodeWorktreeFacts,
   RecordedNodeStatus,
 } from "./records.js";
 import {
@@ -118,6 +123,10 @@ export interface RunGraphOptions {
   permissionMode: PermissionMode;
   isolationMode: IsolationMode;
   isolationSource?: string;
+  /** Baseline facts recorded for an accepted worktree plan. */
+  baseline?: GraphBaselineFacts;
+  /** Optional worktree isolation lifecycle hooks for node attempts. */
+  isolation?: NodeIsolation;
   clock?: GraphClock;
   sessionId?: string;
   recordSink?: GraphRecordSink;
@@ -146,6 +155,7 @@ interface NodeSettlement {
   readonly facts: DelegationExecutionFacts;
   readonly finishedAt: string;
   readonly finishedMono: number;
+  readonly isolationFinish?: NodeIsolationFinish;
 }
 
 /** One node the engine admitted and whose child is executing. */
@@ -158,6 +168,8 @@ interface RunningNode {
   readonly reservation: number;
   readonly startedAt: string;
   readonly startedMono: number;
+  readonly input: NodeExecutionInput;
+  readonly worktree?: NodeWorktreeFacts;
   /** Absent while the child runs; set exactly once at settlement. */
   settlement?: NodeSettlement;
   promise: Promise<void>;
@@ -170,6 +182,9 @@ interface NodeRunFacts {
   finishedAt: string | null;
   durationMs: number | null;
   transcriptPath: string | null;
+  worktree?: NodeWorktreeEvidence;
+  worktreePreserved?: boolean;
+  liveTranscriptPath?: string;
   envelope: NodeEnvelopeInput | null;
   error: NodeError | null;
 }
@@ -268,23 +283,10 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   };
 
   const executeNode = async (
-    node: AcceptedPlanNode,
-    lease: DelegationLease,
-    attempt: number,
+    input: NodeExecutionInput,
   ): Promise<DelegationExecutionFacts> => {
     try {
-      return await options.executor.execute({
-        planId: plan.planId,
-        nodeId: node.id,
-        type: node.type,
-        prompt: node.prompt,
-        attempt,
-        ...(options.sessionId !== undefined
-          ? { sessionId: options.sessionId }
-          : {}),
-        signal,
-        lease,
-      });
+      return await options.executor.execute(input);
     } catch (error) {
       // One broken adapter must not fail the graph; the node carries the code.
       return internalFailureFacts(error);
@@ -312,6 +314,12 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       finishedAt,
       durationMs: nodeFacts?.durationMs ?? 0,
       ...(transcriptPath ? { transcriptPath } : {}),
+      ...(nodeFacts?.worktreePreserved !== undefined
+        ? { worktreePreserved: nodeFacts.worktreePreserved }
+        : {}),
+      ...(nodeFacts?.liveTranscriptPath !== undefined
+        ? { liveTranscriptPath: nodeFacts.liveTranscriptPath }
+        : {}),
       ...(envelope ? { envelope } : {}),
       ...(nodeFacts?.error ? { error: nodeFacts.error } : {}),
       ...(detail.blockedBy !== undefined
@@ -367,12 +375,32 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         Math.round(settlement.finishedMono - entry.startedMono),
       );
       const projection = projectExecution(execution);
+      const worktree: NodeWorktreeEvidence | undefined = entry.worktree
+        ? {
+            path: entry.worktree.path,
+            baselineFingerprint: entry.worktree.baselineFingerprint,
+            status:
+              settlement.isolationFinish?.worktreePreserved === false
+                ? "removed"
+                : "preserved",
+          }
+        : undefined;
+      const worktreePreserved = entry.worktree
+        ? (settlement.isolationFinish?.worktreePreserved ?? true)
+        : undefined;
       const nodeFacts: NodeRunFacts = {
         usage: execution.usage,
         startedAt: entry.startedAt,
         finishedAt,
         durationMs,
         transcriptPath: execution.transcriptPath ?? null,
+        ...(worktree ? { worktree } : {}),
+        ...(worktreePreserved !== undefined ? { worktreePreserved } : {}),
+        ...(settlement.isolationFinish?.liveTranscriptPath !== undefined
+          ? {
+              liveTranscriptPath: settlement.isolationFinish.liveTranscriptPath,
+            }
+          : {}),
         envelope: projection.envelope,
         error: projection.error,
       };
@@ -478,10 +506,31 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         throw lockLostError();
       }
 
+      const attempt = state.attemptOf(node.id);
+      const input: NodeExecutionInput = {
+        planId: plan.planId,
+        nodeId: node.id,
+        type: node.type,
+        prompt: node.prompt,
+        attempt,
+        ...(options.sessionId !== undefined
+          ? { sessionId: options.sessionId }
+          : {}),
+        signal,
+        lease,
+      };
+      let worktree: NodeWorktreeFacts | undefined;
+      if (options.isolation) {
+        try {
+          worktree = (await options.isolation.prepare(input))?.worktree;
+        } catch (error) {
+          releaseAdmission(lease);
+          throw error;
+        }
+      }
       const nodeStartedAt = clock.nowIso();
       const nodeStartedMono = clock.monotonicMs();
       state.startNode(node.id);
-      const attempt = state.attemptOf(node.id);
       try {
         await recorder.record({
           type: "node_started",
@@ -491,6 +540,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
           kind: node.type === "implementer" ? "implementer" : "read-only",
           resumed: attempt > 1,
           startedAt: clock.nowIso(),
+          ...(worktree ? { worktree } : {}),
         });
       } catch (error) {
         // The append failed: no child starts and the lease/token come back
@@ -510,6 +560,16 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
           finishedAt: null,
           durationMs: 0,
           transcriptPath: null,
+          ...(worktree
+            ? {
+                worktree: {
+                  path: worktree.path,
+                  baselineFingerprint: worktree.baselineFingerprint,
+                  status: "preserved" as const,
+                },
+                worktreePreserved: true,
+              }
+            : {}),
           envelope: null,
           error: null,
         });
@@ -524,16 +584,33 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         reservation: nodeAllowance.maxTokens,
         startedAt: nodeStartedAt,
         startedMono: nodeStartedMono,
+        input,
+        ...(worktree ? { worktree } : {}),
         promise: Promise.resolve(),
       };
       inFlight.set(node.id, entry);
-      entry.promise = executeNode(node, lease, attempt).then((execution) => {
+      entry.promise = executeNode(input).then(async (execution) => {
+        let factsOut = execution;
+        let isolationFinish: NodeIsolationFinish | undefined;
+        if (worktree && options.isolation) {
+          try {
+            isolationFinish = await options.isolation.finalize({
+              input,
+              facts: execution,
+              worktree,
+            });
+          } catch (error) {
+            factsOut = internalFailureFacts(error);
+            isolationFinish = { worktreePreserved: true };
+          }
+        }
         // Settlement is the child's terminal instant: timings and capacity end
         // here, even while the batch application waits for its plan-order turn.
         entry.settlement = {
-          facts: execution,
+          facts: factsOut,
           finishedAt: clock.nowIso(),
           finishedMono: clock.monotonicMs(),
+          ...(isolationFinish ? { isolationFinish } : {}),
         };
         entry.lease.release();
       });
@@ -674,6 +751,9 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
           : {}),
         ...(options.warnings !== undefined && options.warnings.length > 0
           ? { warnings: [...options.warnings] }
+          : {}),
+        ...(options.baseline !== undefined
+          ? { baseline: { ...options.baseline } }
           : {}),
         budgets: { tokens: graphBudget.maxTokens, timeMs: graphBudget.timeMs },
         nodes: plan.nodes.map((node) => ({
@@ -858,6 +938,7 @@ function resultNodes(
         durationMs: nodeFacts?.durationMs ?? null,
       },
       transcriptPath: nodeFacts?.transcriptPath ?? null,
+      ...(nodeFacts?.worktree ? { worktree: { ...nodeFacts.worktree } } : {}),
       envelope: nodeFacts?.envelope ?? null,
       error: nodeFacts?.error ?? blockedNodeError(view),
       ...(view.blockedBy !== undefined ? { blockedBy: view.blockedBy } : {}),

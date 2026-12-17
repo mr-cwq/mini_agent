@@ -7,8 +7,21 @@ import type { GraphCounts, RejectionIssue } from "./protocol.js";
 /** Bounds the record schema only; independent of the protocol version. */
 export const RECORD_VERSION = 1;
 
-/** The isolation a graph ran under. Worktrees arrive in a later stage. */
-export type IsolationMode = "none" | "serial-unisolated";
+/** The isolation a graph ran under. */
+export type IsolationMode = "none" | "worktree" | "serial-unisolated";
+
+/** Baseline facts recorded for an accepted worktree plan. */
+export interface GraphBaselineFacts {
+  readonly tree: string;
+  readonly fingerprint: string;
+}
+
+/** Worktree facts recorded when an implementer attempt starts. */
+export interface NodeWorktreeFacts {
+  readonly path: string;
+  readonly nodeBaselineTree: string;
+  readonly baselineFingerprint: string;
+}
 
 /** Graph statuses a live finalizer may record. */
 export type LiveGraphStatus = "completed" | "partial" | "failed" | "cancelled";
@@ -51,8 +64,9 @@ export interface GraphResumedFields {
 }
 
 // Records stay additive across stages: Stage 1 carried the engine's live
-// facts, Stage 3 adds resume attempts and cancellation intent, and later
-// stages add worktree and apply facts without changing recordVersion 1.
+// facts, Stage 3 adds resume attempts and cancellation intent, Stage 4 adds
+// worktree facts, and later stages add apply facts without changing
+// recordVersion 1.
 export type GraphRecordBody =
   | {
       type: "plan_started";
@@ -63,6 +77,8 @@ export type GraphRecordBody =
       isolationSource?: string;
       /** Warnings the graph starts with, such as disabled implementer isolation. */
       warnings?: string[];
+      /** Required for accepted worktree plans; absent on older/non-worktree records. */
+      baseline?: GraphBaselineFacts;
       /** Graph token and admission-deadline limits resolved at acceptance. */
       budgets: { tokens: number; timeMs: number };
       nodes: PlanStartedNode[];
@@ -85,6 +101,8 @@ export type GraphRecordBody =
       /** True only when this attempt retries a previously started node. */
       resumed: boolean;
       startedAt: string;
+      /** Present on implementer starts in worktree mode. */
+      worktree?: NodeWorktreeFacts;
     }
   | {
       type: "node_finished";
@@ -96,6 +114,10 @@ export type GraphRecordBody =
       finishedAt: string;
       durationMs: number;
       transcriptPath?: string;
+      /** Live transcript pointer when the worktree is preserved. */
+      liveTranscriptPath?: string;
+      /** Required on finishes whose start recorded a worktree. */
+      worktreePreserved?: boolean;
       /** Bounded projection of the node's envelope; absent when none exists. */
       envelope?: NodeEnvelope;
       error?: {

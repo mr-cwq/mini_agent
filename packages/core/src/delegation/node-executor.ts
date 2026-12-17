@@ -5,6 +5,7 @@ import type {
   SubagentType,
 } from "../subagent.js";
 import type { Usage } from "../types.js";
+import type { NodeWorktreeFacts } from "./records.js";
 
 export type DelegationFailureCode =
   "missing_subagent_result" | "subagent_error" | "internal_error";
@@ -50,4 +51,28 @@ export interface NodeExecutionInput {
  */
 export interface NodeExecutor {
   execute(input: NodeExecutionInput): Promise<DelegationExecutionFacts>;
+}
+
+/** Worktree facts prepared before a worktree-isolated node starts. */
+export interface NodeIsolationStart {
+  readonly worktree: NodeWorktreeFacts;
+}
+
+/** Worktree outcome resolved after an isolated node settles. */
+export interface NodeIsolationFinish {
+  readonly worktreePreserved: boolean;
+  readonly liveTranscriptPath?: string;
+}
+
+/**
+ * Optional engine-facing isolation hooks. The engine owns the lifecycle:
+ * prepare runs before `node_started`; finalize runs before `node_finished`.
+ */
+export interface NodeIsolation {
+  prepare(input: NodeExecutionInput): Promise<NodeIsolationStart | undefined>;
+  finalize(input: {
+    input: NodeExecutionInput;
+    facts: DelegationExecutionFacts;
+    worktree: NodeWorktreeFacts;
+  }): Promise<NodeIsolationFinish>;
 }

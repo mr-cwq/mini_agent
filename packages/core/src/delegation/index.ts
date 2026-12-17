@@ -1,7 +1,9 @@
+export * from "./baseline.js";
 export * from "./budget.js";
 export * from "./graph-engine.js";
 export * from "./graph-result.js";
 export * from "./graph-state.js";
+export * from "./isolation-paths.js";
 export * from "./node-executor.js";
 export * from "./plan-id.js";
 export * from "./preflight.js";
@@ -14,3 +16,4 @@ export * from "./resume.js";
 export * from "./runtime.js";
 export * from "./scheduler.js";
 export * from "./validate.js";
+export * from "./worktree.js";
