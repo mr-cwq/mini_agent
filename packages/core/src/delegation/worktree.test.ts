@@ -300,6 +300,7 @@ describe.skipIf(!gitAvailable)("worktree lifecycle", () => {
       await writeFile(path.join(outside, "keep.txt"), "keep\n");
 
       await removeWorktree(worktree);
+      await mkdir(path.dirname(worktree.path), { recursive: true });
       await symlink(outside, worktree.path);
       await expect(removeWorktree(worktree)).rejects.toMatchObject({
         reason: "worktree_path_unsafe",

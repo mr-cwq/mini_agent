@@ -330,6 +330,7 @@ describe.skipIf(!gitAvailable)("captureBaseline fail-closed cases", () => {
     git(root, ["commit", "-qm", "symlink"]);
 
     if (process.platform !== "win32") {
+      await symlink("target.txt", path.join(root, "link"));
       const baseline = await captureBaseline({
         workspaceRoot: root,
         platform: "linux",
