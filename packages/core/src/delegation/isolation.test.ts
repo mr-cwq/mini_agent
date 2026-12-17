@@ -17,6 +17,8 @@ import {
   gitAvailable,
   writeFiles,
 } from "./git-test-support.js";
+import { runGraph } from "./graph-engine.js";
+import { createAcceptedPlan } from "./graph-state.js";
 import {
   graphBaselineManifestPath,
   IsolationProvisioningError,
@@ -29,7 +31,8 @@ import {
   worktreeRelativePath,
 } from "./isolation-paths.js";
 import type { NodeExecutionInput } from "./node-executor.js";
-import { TEST_PLAN_ID } from "./test-support.js";
+import type { GraphRecord } from "./records.js";
+import { openGate, TEST_PLAN_ID } from "./test-support.js";
 
 let root: string | undefined;
 
@@ -317,6 +320,27 @@ describe.skipIf(!gitAvailable)("WorktreeIsolation", () => {
     );
   });
 
+  it("preserves a clean unchanged worktree when no transcript exists to archive", async () => {
+    const { isolation } = await prepareIsolation();
+    const input = implementerInput("change");
+    const prepared = await isolation.prepare(input);
+    const rootPath = prepared?.executionRoot;
+    if (!prepared || !rootPath) {
+      throw new Error("expected worktree preparation");
+    }
+
+    const finish = await isolation.finalize({
+      input,
+      facts: completedFacts(),
+      worktree: prepared.worktree,
+    });
+
+    expect(finish.worktreePreserved).toBe(true);
+    expect(finish).not.toHaveProperty("transcriptPath");
+    expect(finish).not.toHaveProperty("liveTranscriptPath");
+    expect(await exists(rootPath)).toBe(true);
+  });
+
   it("preserves a dirty completed worktree with archived and live transcript pointers", async () => {
     const { root: repo, isolation } = await prepareIsolation();
     const input = implementerInput("change");
@@ -514,5 +538,74 @@ describe.skipIf(!gitAvailable)("WorktreeIsolation", () => {
       implementerInput("review", { type: "reviewer" }),
     );
     expect(prepared).toBeUndefined();
+  });
+
+  it("fails a node before start when execution-root preparation fails", async () => {
+    root = await createGitRepo();
+    const isolation = new WorktreeIsolation({
+      workspaceRoot: root,
+      prepareExecutionRoot: async () => {
+        throw new Error("root preparation failed");
+      },
+    });
+    const records: GraphRecord[] = [];
+    let executed = false;
+
+    const result = await runGraph({
+      plan: createAcceptedPlan({
+        planId: TEST_PLAN_ID,
+        nodes: [
+          {
+            id: "change",
+            type: "implementer",
+            prompt: "Do it.",
+            dependsOn: [],
+          },
+        ],
+      }),
+      executor: {
+        execute: async () => {
+          executed = true;
+          throw new Error("the child must not run");
+        },
+      },
+      signal: new AbortController().signal,
+      permissionMode: "auto",
+      isolationMode: "worktree",
+      baseline: {
+        tree: "b".repeat(40),
+        fingerprint: `bl1-${"c".repeat(64)}`,
+      },
+      isolation,
+      gate: openGate(),
+      recordSink: async (record) => {
+        records.push(record);
+      },
+    });
+
+    expect(executed).toBe(false);
+    expect(result.status).toBe("failed");
+    expect(result.nodes[0]).toMatchObject({
+      status: "failed",
+      error: {
+        code: "execution_root_failed",
+        details: { reason: "execution_root_unavailable" },
+      },
+    });
+    expect(result.nodes[0]).not.toHaveProperty("worktree");
+    expect(records.some((record) => record.type === "node_started")).toBe(
+      false,
+    );
+    expect(
+      await exists(
+        path.join(
+          root,
+          ...worktreeRelativePath(TEST_PLAN_ID, "change", 1).split("/"),
+        ),
+      ),
+    ).toBe(false);
+    expect(hasRef(root, nodeBaselineRefName(TEST_PLAN_ID, "change", 1))).toBe(
+      false,
+    );
   });
 });

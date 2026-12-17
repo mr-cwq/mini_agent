@@ -203,9 +203,6 @@ export function createGraphNodeExecution(
             nodeId: input.nodeId,
             attempt: input.attempt,
           },
-          ...(input.executionRoot !== undefined
-            ? { executionRoot: input.executionRoot }
-            : {}),
         },
         {
           execution,

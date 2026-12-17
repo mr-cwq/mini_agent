@@ -389,6 +389,34 @@ describe.skipIf(!gitAvailable)("task_plan isolated implementers", () => {
         status: "preserved",
       },
     });
+
+    const interruptedContent = `${records
+      .slice(0, 2)
+      .map((record) => JSON.stringify(record))
+      .join("\n")}\n`;
+    const interruptedScan = scanDelegationRecords(interruptedContent);
+    const interrupted = reconstructGraph(
+      interruptedScan.records,
+      graph.planId,
+      { warnings: interruptedScan.warnings },
+    );
+    expect(interrupted).toMatchObject({
+      status: "interrupted",
+      resumable: true,
+    });
+    const interruptedResult = interrupted.result;
+    if (!("nodes" in interruptedResult)) {
+      throw new Error("expected a Graph result");
+    }
+    expect(interruptedResult.nodes[0]).toMatchObject({
+      id: "change",
+      status: "interrupted",
+      transcriptPath: null,
+      worktree: {
+        path: `.mini-agent/worktrees/${graph.planId}/node-change/attempt-1`,
+        status: "preserved",
+      },
+    });
   }, 30_000);
 
   it("removes an unchanged completed implementer after archiving its transcript", async () => {
@@ -472,6 +500,75 @@ describe.skipIf(!gitAvailable)("task_plan isolated implementers", () => {
         ),
       ),
     ).toBe(true);
+  }, 30_000);
+
+  it("preserves a budget-exceeded implementer worktree with its transcript", async () => {
+    await initGitRepo(workspace);
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_plan",
+            name: "task_plan",
+            arguments: planArguments([CHANGE]),
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([{ text: "partial work" }]);
+    const test: Harness = {
+      provider: new RoutedProvider(parent, subagent),
+      records: [],
+    };
+
+    const result = await runAgent(
+      "delegate",
+      options(test, {
+        subagentBudget: { maxTokens: 1, timeoutMs: 600_000 },
+      }),
+    );
+    const graph = JSON.parse(
+      toolResultFor(result.messages, "call_plan")?.content ?? "{}",
+    ) as {
+      planId: string;
+      status: string;
+      nodes: Array<{
+        status: string;
+        error: { code: string; details?: { dimension?: string } } | null;
+        worktree?: { path: string; status: string };
+      }>;
+    };
+
+    expect(graph.status).toBe("failed");
+    expect(graph.nodes[0]).toMatchObject({
+      status: "budget_exceeded",
+      error: {
+        code: "node_budget_exceeded",
+        details: { dimension: "tokens" },
+      },
+      worktree: { status: "preserved" },
+    });
+    const worktreeRoot = path.join(
+      workspace,
+      ".mini-agent",
+      "worktrees",
+      graph.planId,
+      "node-change",
+      "attempt-1",
+    );
+    expect(await exists(worktreeRoot)).toBe(true);
+    const records = test.records as Array<Record<string, unknown>>;
+    expect(
+      records.find(
+        (record) =>
+          record.type === "node_finished" && record.nodeId === "change",
+      ),
+    ).toMatchObject({
+      status: "budget_exceeded",
+      worktreePreserved: true,
+      transcriptPath: `.mini-agent/delegation/${graph.planId}/node-change/attempt-1/transcript.jsonl`,
+    });
   }, 30_000);
 
   it("preserves a failed implementer worktree with its transcript", async () => {

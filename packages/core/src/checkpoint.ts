@@ -52,12 +52,6 @@ export class AttemptCheckpoint {
   }
 }
 
-export function createAttemptCheckpoint(
-  options: CheckpointOptions,
-): AttemptCheckpoint {
-  return new AttemptCheckpoint(options);
-}
-
 export interface CheckpointOptions {
   workspaceRoot: string;
   maxBytes?: number;

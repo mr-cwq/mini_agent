@@ -1,8 +1,8 @@
 import {
   type AgentEvent,
+  AttemptCheckpoint,
   addUsage,
   buildSubagentPrompt,
-  createAttemptCheckpoint,
   DEFAULT_SUBAGENT_MAX_TOKENS,
   DEFAULT_SUBAGENT_TIMEOUT_MS,
   type DelegationContext,
@@ -127,7 +127,7 @@ async function runDelegationUnderLease(
   const workspaceRoot = isolated ? executionRoot : execution.workspaceRoot;
   const nodeCheckpoint =
     isolated && execution.permissions.mode === "auto"
-      ? createAttemptCheckpoint({ workspaceRoot })
+      ? new AttemptCheckpoint({ workspaceRoot })
       : undefined;
   const submission: { result?: SubagentResult } = {};
   const transcript =

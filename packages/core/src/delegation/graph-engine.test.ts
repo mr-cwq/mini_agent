@@ -673,7 +673,11 @@ describe("runGraph", () => {
       baselineFingerprint: baseline.fingerprint,
     };
     const { records, sink } = recordSink();
-    const { executor } = executorOf({ impl: () => completed("impl") });
+    const liveRelative = `.mini-agent/subagents/session_1/${PLAN_ID}/impl/attempt-1.jsonl`;
+    const liveWorkspacePath = `${worktree.path}/${liveRelative}`;
+    const { executor } = executorOf({
+      impl: () => ({ ...completed("impl"), transcriptPath: liveRelative }),
+    });
     const isolation: NodeIsolation = {
       prepare: async () => ({ worktree }),
       finalize: async () => {
@@ -695,6 +699,7 @@ describe("runGraph", () => {
     expect(result.status).toBe("completed");
     expect(result.nodes[0]).toMatchObject({
       status: "completed",
+      transcriptPath: liveWorkspacePath,
       worktree: { path: worktree.path, status: "preserved" },
     });
     expect(result.warnings?.join(" ")).toMatch(/finalize|preserv/i);
@@ -702,6 +707,8 @@ describe("runGraph", () => {
       records.find((record) => record.type === "node_finished"),
     ).toMatchObject({
       status: "completed",
+      transcriptPath: liveWorkspacePath,
+      liveTranscriptPath: liveWorkspacePath,
       worktreePreserved: true,
     });
   });

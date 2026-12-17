@@ -39,6 +39,10 @@ import {
   type NodeView,
 } from "./graph-state.js";
 import { IsolationProvisioningError } from "./isolation.js";
+import {
+  isSafeRelativePosixPath,
+  MAX_TRANSCRIPT_PATH_LENGTH,
+} from "./isolation-paths.js";
 import type {
   DelegationExecutionFacts,
   NodeExecutionInput,
@@ -347,6 +351,20 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     });
   };
 
+  const recordBlockedNodes = async (
+    blocked: readonly string[],
+    finishedAt: string,
+  ): Promise<void> => {
+    for (const blockedId of blocked) {
+      await recordFinished(blockedId, "blocked", finishedAt, {
+        ...(state.node(blockedId).blockedBy !== undefined
+          ? { blockedBy: state.node(blockedId).blockedBy }
+          : {}),
+        reason: blockedReason(state, blockedId),
+      });
+    }
+  };
+
   const recordProvisioningFailure = async (
     nodeId: string,
     error: unknown,
@@ -371,14 +389,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       error: nodeError,
     });
     await recordFinished(nodeId, "failed", finishedAt);
-    for (const blockedId of blocked) {
-      await recordFinished(blockedId, "blocked", finishedAt, {
-        ...(state.node(blockedId).blockedBy !== undefined
-          ? { blockedBy: state.node(blockedId).blockedBy }
-          : {}),
-        reason: blockedReason(state, blockedId),
-      });
-    }
+    await recordBlockedNodes(blocked, finishedAt);
   };
 
   const exhaust = async (dimension: GraphBudgetDimension): Promise<void> => {
@@ -478,14 +489,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
 
       const blocked = state.finishNode(entry.id, outcome);
       await recordFinished(entry.id, outcome, finishedAt);
-      for (const blockedId of blocked) {
-        await recordFinished(blockedId, "blocked", finishedAt, {
-          ...(state.node(blockedId).blockedBy !== undefined
-            ? { blockedBy: state.node(blockedId).blockedBy }
-            : {}),
-          reason: blockedReason(state, blockedId),
-        });
-      }
+      await recordBlockedNodes(blocked, finishedAt);
     }
   };
 
@@ -678,8 +682,15 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
               worktree,
             });
           } catch (error) {
+            const fallback = worktreeLiveTranscriptPath(
+              worktree,
+              execution.transcriptPath,
+            );
             isolationFinish = {
               worktreePreserved: true,
+              ...(fallback !== undefined
+                ? { transcriptPath: fallback, liveTranscriptPath: fallback }
+                : {}),
               warnings: [
                 `Could not finalize worktree ${worktree.path}: ${errorMessage(error)}. The worktree was preserved.`,
               ],
@@ -1178,6 +1189,30 @@ interface ProvisioningFailure {
  * Normalizes any prepare failure into the stable node provisioning codes so
  * one broken isolation backend fails the node instead of the whole graph.
  */
+/**
+ * Resolves a child's worktree-relative transcript pointer into the
+ * workspace-relative live pointer used when finalization cannot archive it.
+ */
+function worktreeLiveTranscriptPath(
+  worktree: NodeWorktreeFacts,
+  transcriptPath: string | undefined,
+): string | undefined {
+  if (
+    transcriptPath === undefined ||
+    !isSafeRelativePosixPath(transcriptPath, {
+      maxLength: MAX_TRANSCRIPT_PATH_LENGTH,
+    })
+  ) {
+    return undefined;
+  }
+  const combined = `${worktree.path}/${transcriptPath}`;
+  return isSafeRelativePosixPath(combined, {
+    maxLength: MAX_TRANSCRIPT_PATH_LENGTH,
+  })
+    ? combined
+    : undefined;
+}
+
 function provisioningFailureOf(error: unknown): ProvisioningFailure {
   if (error instanceof IsolationProvisioningError) {
     return {

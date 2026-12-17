@@ -12,11 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  AttemptCheckpoint,
-  CheckpointManager,
-  createAttemptCheckpoint,
-} from "./checkpoint.js";
+import { AttemptCheckpoint, CheckpointManager } from "./checkpoint.js";
 
 let workspace: string;
 
@@ -38,7 +34,7 @@ describe("AttemptCheckpoint", () => {
   it("creates one checkpoint lazily and memoizes it across callers", async () => {
     await writeFile(path.join(workspace, "a.txt"), "a");
     await writeFile(path.join(workspace, "b.txt"), "b");
-    const checkpoint = createAttemptCheckpoint({
+    const checkpoint = new AttemptCheckpoint({
       workspaceRoot: workspace,
       maxFiles: 1,
     });

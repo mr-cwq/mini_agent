@@ -31,6 +31,7 @@ import type {
   NodeIsolationFinish,
   NodeIsolationStart,
 } from "./node-executor.js";
+import { ISOLATION_REASONS } from "./preflight.js";
 import type { GraphBaselineFacts, NodeWorktreeFacts } from "./records.js";
 import {
   captureWorktreeResult,
@@ -106,7 +107,7 @@ export async function prepareGraphBaseline(
   } catch (error) {
     return {
       ok: false,
-      reason: "worktree_unavailable",
+      reason: ISOLATION_REASONS.worktreeUnavailable,
       message: errorMessage(error),
       details: { cause: "unsafe_plan_id" },
     };
@@ -118,7 +119,7 @@ export async function prepareGraphBaseline(
   } catch (error) {
     return {
       ok: false,
-      reason: "worktree_unavailable",
+      reason: ISOLATION_REASONS.worktreeUnavailable,
       message: `Workspace cannot be resolved for worktree isolation: ${errorMessage(error)}`,
       details: { cause: "workspace_missing" },
     };
@@ -138,16 +139,16 @@ export async function prepareGraphBaseline(
         return {
           ok: false,
           reason:
-            error.reason === "worktree_path_too_long"
+            error.reason === ISOLATION_REASONS.worktreePathTooLong
               ? error.reason
-              : "worktree_unavailable",
+              : ISOLATION_REASONS.worktreeUnavailable,
           message: error.message,
           details: { ...error.details, nodeId },
         };
       }
       return {
         ok: false,
-        reason: "worktree_unavailable",
+        reason: ISOLATION_REASONS.worktreeUnavailable,
         message: errorMessage(error),
         details: { cause: "worktree_path_invalid", nodeId },
       };
@@ -165,20 +166,7 @@ export async function prepareGraphBaseline(
     if (isAbortError(error)) {
       throw error;
     }
-    const reason =
-      error instanceof BaselineError
-        ? mapBaselineReason(error.reason)
-        : "baseline_incomplete";
-    const details = error instanceof BaselineError ? { ...error.details } : {};
-    return {
-      ok: false,
-      reason,
-      message:
-        reason === "git_subdirectory"
-          ? "Implementer nodes require the workspace to be the root of its git repository."
-          : errorMessage(error),
-      details,
-    };
+    return { ok: false, ...baselineFailure(error) };
   }
 
   const manifestPath = path.join(
@@ -190,7 +178,7 @@ export async function prepareGraphBaseline(
   } catch (error) {
     return {
       ok: false,
-      reason: "baseline_incomplete",
+      reason: ISOLATION_REASONS.baselineIncomplete,
       message: `Could not write the graph baseline manifest: ${errorMessage(error)}`,
       details: { cause: "manifest_write_failed" },
     };
@@ -208,19 +196,9 @@ export async function prepareGraphBaseline(
     if (isAbortError(error)) {
       throw error;
     }
-    const reason =
-      error instanceof BaselineError
-        ? mapBaselineReason(error.reason)
-        : "baseline_incomplete";
-    const details =
-      error instanceof BaselineError
-        ? { ...error.details }
-        : { cause: "ref_update_failed" };
     return {
       ok: false,
-      reason,
-      message: errorMessage(error),
-      details,
+      ...baselineFailure(error, "ref_update_failed"),
     };
   }
 
@@ -245,10 +223,6 @@ export interface WorktreeIsolationOptions {
   readonly prepareExecutionRoot?: (root: string) => Promise<void>;
 }
 
-interface PreparedAttempt {
-  readonly managed: ManagedWorktree;
-}
-
 /**
  * Engine-facing isolation service for one graph run. It owns node baselines,
  * worktree provisioning, transcript archiving, result-tree comparison, and the
@@ -266,7 +240,7 @@ export class WorktreeIsolation implements NodeIsolation {
   private readonly preserveWorktreeFn: typeof preserveWorktree;
   private readonly archiveTranscriptFn: typeof archiveGraphNodeTranscript;
   private readonly prepareExecutionRootFn: (root: string) => Promise<void>;
-  private readonly attempts = new Map<string, PreparedAttempt>();
+  private readonly attempts = new Map<string, ManagedWorktree>();
 
   constructor(options: WorktreeIsolationOptions) {
     this.workspaceRoot = options.workspaceRoot;
@@ -295,13 +269,13 @@ export class WorktreeIsolation implements NodeIsolation {
     if (input.type !== "implementer") {
       return undefined;
     }
-    const safeInput = input.signal;
+    const abortSignal = input.signal;
     let baseline: WorkspaceBaseline;
     try {
       baseline = await this.captureBaselineFn({
         workspaceRoot: this.workspaceRoot,
         platform: this.platform,
-        ...(safeInput ? { signal: safeInput } : {}),
+        ...(abortSignal ? { signal: abortSignal } : {}),
       });
     } catch (error) {
       throw provisioningError("worktree_creation_failed", error, {
@@ -311,11 +285,7 @@ export class WorktreeIsolation implements NodeIsolation {
 
     let refName: string;
     try {
-      refName = nodeBaselineRefName(
-        input.planId,
-        input.nodeId,
-        input.attempt,
-      );
+      refName = nodeBaselineRefName(input.planId, input.nodeId, input.attempt);
     } catch (error) {
       throw provisioningError("worktree_creation_failed", error, {
         stage: "baseline",
@@ -326,7 +296,7 @@ export class WorktreeIsolation implements NodeIsolation {
         this.workspaceRoot,
         refName,
         baseline.tree,
-        safeInput ? { signal: safeInput } : {},
+        abortSignal ? { signal: abortSignal } : {},
       );
     } catch (error) {
       await this.removeNodeRefBestEffort(
@@ -351,13 +321,8 @@ export class WorktreeIsolation implements NodeIsolation {
           fingerprint: baseline.fingerprint,
         },
         platform: this.platform,
-        ...(safeInput ? { signal: safeInput } : {}),
-        ...(this.cleanupRetries !== undefined
-          ? { cleanupRetries: this.cleanupRetries }
-          : {}),
-        ...(this.cleanupRetryDelayMs !== undefined
-          ? { cleanupRetryDelayMs: this.cleanupRetryDelayMs }
-          : {}),
+        ...(abortSignal ? { signal: abortSignal } : {}),
+        ...this.createCleanupOptions(),
       });
     } catch (error) {
       await this.removeNodeRefBestEffort(
@@ -375,14 +340,7 @@ export class WorktreeIsolation implements NodeIsolation {
     } catch (error) {
       let cleanupWarning: string | undefined;
       try {
-        await this.removeWorktreeFn(managed, {
-          ...(this.cleanupRetries !== undefined
-            ? { retries: this.cleanupRetries }
-            : {}),
-          ...(this.cleanupRetryDelayMs !== undefined
-            ? { retryDelayMs: this.cleanupRetryDelayMs }
-            : {}),
-        });
+        await this.removeWorktreeFn(managed, this.removeCleanupOptions());
       } catch (cleanupError) {
         cleanupWarning = errorMessage(cleanupError);
       }
@@ -404,7 +362,7 @@ export class WorktreeIsolation implements NodeIsolation {
       nodeBaselineTree: managed.baselineTree,
       baselineFingerprint: managed.baselineFingerprint,
     };
-    this.attempts.set(attemptKey(input), { managed });
+    this.attempts.set(attemptKey(input), managed);
     return { worktree, executionRoot: managed.path };
   }
 
@@ -413,19 +371,12 @@ export class WorktreeIsolation implements NodeIsolation {
     _worktree: NodeWorktreeFacts,
   ): Promise<void> {
     const key = attemptKey(input);
-    const attempt = this.attempts.get(key);
+    const managed = this.attempts.get(key);
     this.attempts.delete(key);
-    if (!attempt) {
+    if (!managed) {
       return;
     }
-    await this.removeWorktreeFn(attempt.managed, {
-      ...(this.cleanupRetries !== undefined
-        ? { retries: this.cleanupRetries }
-        : {}),
-      ...(this.cleanupRetryDelayMs !== undefined
-        ? { retryDelayMs: this.cleanupRetryDelayMs }
-        : {}),
-    });
+    await this.removeWorktreeFn(managed, this.removeCleanupOptions());
   }
 
   async finalize(input: {
@@ -433,9 +384,9 @@ export class WorktreeIsolation implements NodeIsolation {
     facts: DelegationExecutionFacts;
     worktree: NodeWorktreeFacts;
   }): Promise<NodeIsolationFinish> {
-    const attempt = this.attempts.get(attemptKey(input.input));
+    const managed = this.attempts.get(attemptKey(input.input));
     this.attempts.delete(attemptKey(input.input));
-    if (!attempt) {
+    if (!managed) {
       return {
         worktreePreserved: true,
         warnings: [
@@ -443,7 +394,6 @@ export class WorktreeIsolation implements NodeIsolation {
         ],
       };
     }
-    const { managed } = attempt;
     const warnings: string[] = [];
 
     const transcriptPointer = input.facts.transcriptPath;
@@ -504,28 +454,21 @@ export class WorktreeIsolation implements NodeIsolation {
       }
     }
 
-    const archiveFailed =
-      transcriptPointer !== undefined && archivedPath === undefined;
     const completed =
       input.facts.envelope.status === "completed" &&
       input.facts.failure === undefined;
     let preserved = true;
 
-    if (completed && !archiveFailed) {
+    // Cleanup requires an archived transcript; without one the worktree stays
+    // as evidence (for example when the Run has no session to transcribe).
+    if (completed && archivedPath !== undefined) {
       try {
         const result = await this.captureWorktreeResultFn(managed, {
           platform: this.platform,
         });
         if (result.tree === managed.baselineTree) {
           try {
-            await this.removeWorktreeFn(managed, {
-              ...(this.cleanupRetries !== undefined
-                ? { retries: this.cleanupRetries }
-                : {}),
-              ...(this.cleanupRetryDelayMs !== undefined
-                ? { retryDelayMs: this.cleanupRetryDelayMs }
-                : {}),
-            });
+            await this.removeWorktreeFn(managed, this.removeCleanupOptions());
             preserved = false;
           } catch (error) {
             warnings.push(
@@ -563,6 +506,34 @@ export class WorktreeIsolation implements NodeIsolation {
         ? { liveTranscriptPath: safeLiveWorkspacePath }
         : {}),
       ...(warnings.length > 0 ? { warnings } : {}),
+    };
+  }
+
+  private createCleanupOptions(): {
+    cleanupRetries?: number;
+    cleanupRetryDelayMs?: number;
+  } {
+    return {
+      ...(this.cleanupRetries !== undefined
+        ? { cleanupRetries: this.cleanupRetries }
+        : {}),
+      ...(this.cleanupRetryDelayMs !== undefined
+        ? { cleanupRetryDelayMs: this.cleanupRetryDelayMs }
+        : {}),
+    };
+  }
+
+  private removeCleanupOptions(): {
+    retries?: number;
+    retryDelayMs?: number;
+  } {
+    return {
+      ...(this.cleanupRetries !== undefined
+        ? { retries: this.cleanupRetries }
+        : {}),
+      ...(this.cleanupRetryDelayMs !== undefined
+        ? { retryDelayMs: this.cleanupRetryDelayMs }
+        : {}),
     };
   }
 
@@ -626,7 +597,7 @@ function provisioningError(
     (isRecord(error) && typeof error.reason === "string")
       ? String((error as { reason: unknown }).reason)
       : code === "worktree_creation_failed"
-        ? "worktree_unavailable"
+        ? ISOLATION_REASONS.worktreeUnavailable
         : "execution_root_unavailable";
   const details =
     error instanceof Error && "details" in error && isRecord(error.details)
@@ -638,10 +609,50 @@ function provisioningError(
   });
 }
 
+function baselineFailure(
+  error: unknown,
+  fallbackCause?: string,
+): {
+  reason: string;
+  message: string;
+  details: Record<string, unknown>;
+} {
+  if (error instanceof BaselineError) {
+    const reason = mapBaselineReason(error.reason);
+    return {
+      reason,
+      message:
+        reason === ISOLATION_REASONS.gitSubdirectory
+          ? "Implementer nodes require the workspace to be the root of its git repository."
+          : error.message,
+      details: { ...error.details },
+    };
+  }
+  return {
+    reason: ISOLATION_REASONS.baselineIncomplete,
+    message: errorMessage(error),
+    details: fallbackCause !== undefined ? { cause: fallbackCause } : {},
+  };
+}
+
 function mapBaselineReason(reason: string): string {
   switch (reason) {
     case "workspace_not_repo_root":
-      return "git_subdirectory";
+      return ISOLATION_REASONS.gitSubdirectory;
+    case "non_git_workspace":
+      return ISOLATION_REASONS.nonGitWorkspace;
+    case "repository_probe_failed":
+      return ISOLATION_REASONS.probeFailed;
+    case "baseline_unborn":
+      return ISOLATION_REASONS.baselineUnborn;
+    case "baseline_incomplete":
+      return ISOLATION_REASONS.baselineIncomplete;
+    case "baseline_unsupported":
+      return ISOLATION_REASONS.baselineUnsupported;
+    case "worktree_unavailable":
+      return ISOLATION_REASONS.worktreeUnavailable;
+    case "worktree_path_too_long":
+      return ISOLATION_REASONS.worktreePathTooLong;
     default:
       return reason;
   }
