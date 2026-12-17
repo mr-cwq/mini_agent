@@ -19,6 +19,7 @@ export * from "./recorder.js";
 export * from "./records.js";
 export * from "./rejection.js";
 export * from "./resume.js";
+export * from "./rollback.js";
 export * from "./runtime.js";
 export * from "./scheduler.js";
 export * from "./validate.js";

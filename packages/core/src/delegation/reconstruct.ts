@@ -206,6 +206,23 @@ export interface ReconstructedApply {
   readonly conflictRef: string | null;
 }
 
+/** One validated post-terminal rollback audit fact. */
+export interface ReconstructedRollback {
+  readonly nodeId: string;
+  readonly applyId: string;
+  readonly rollbackId: string;
+  readonly status: "rolled_back" | "conflict";
+  readonly applySequenceRange: readonly [number, number];
+  readonly startedAt: string;
+  readonly finishedAt: string;
+  readonly reason: string;
+  readonly conflictRef?: string | null;
+  readonly preTree?: string;
+  readonly postTree?: string;
+  readonly preFingerprint?: string;
+  readonly postFingerprint?: string;
+}
+
 /**
  * Internal apply journal facts retained for resume recovery. Never projected
  * into the model-facing Graph result.
@@ -279,6 +296,8 @@ export interface ReconstructedGraph {
   readonly applySequence?: number;
   /** Latest recorded complete safety checkpoint id, if any. */
   readonly safetyCheckpointId?: string;
+  /** Post-terminal rollback audit facts in record order. */
+  readonly rollbacks?: readonly ReconstructedRollback[];
 }
 
 export interface ReconstructOptions {
@@ -717,6 +736,9 @@ export function reconstructGraph(
       ...(derivation.safetyCheckpointId !== undefined
         ? { safetyCheckpointId: derivation.safetyCheckpointId }
         : {}),
+      ...(state.rollbackRecords.length > 0
+        ? { rollbacks: state.rollbackRecords }
+        : {}),
     };
   }
 
@@ -782,6 +804,7 @@ interface WalkState {
   applyIds: Set<string>;
   applySequence: number;
   safetyCheckpointId?: string;
+  rollbackRecords: ReconstructedRollback[];
 }
 
 interface ApplyAttemptState {
@@ -856,6 +879,7 @@ function walkActiveRecords(
     applyTrackers: new Map(),
     applyIds: new Set(),
     applySequence: 0,
+    rollbackRecords: [],
   };
   const completed = new Set<string>();
   const fail = (warning: string): WalkFailure => ({
@@ -996,6 +1020,29 @@ function walkActiveRecords(
         if (failure !== undefined) {
           return fail(failure);
         }
+        state.rollbackRecords.push({
+          nodeId: record.nodeId,
+          applyId: record.applyId,
+          rollbackId: record.rollbackId,
+          status: record.status,
+          applySequenceRange: record.applySequenceRange,
+          startedAt: record.startedAt,
+          finishedAt: record.finishedAt,
+          reason: record.reason,
+          ...(record.conflictRef !== undefined
+            ? { conflictRef: record.conflictRef }
+            : {}),
+          ...(record.preTree !== undefined ? { preTree: record.preTree } : {}),
+          ...(record.postTree !== undefined
+            ? { postTree: record.postTree }
+            : {}),
+          ...(record.preFingerprint !== undefined
+            ? { preFingerprint: record.preFingerprint }
+            : {}),
+          ...(record.postFingerprint !== undefined
+            ? { postFingerprint: record.postFingerprint }
+            : {}),
+        });
         break;
       }
     }

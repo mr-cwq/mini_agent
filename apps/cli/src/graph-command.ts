@@ -16,8 +16,13 @@ import {
   planIdsInRecords,
   RECORD_SCHEMA_UNSUPPORTED,
   type ReconstructedGraph,
+  type ReconstructedRollback,
   type ReconstructionStatus,
   type ResumeAction,
+  RollbackError,
+  type RollbackFailureCode,
+  type RollbackResult,
+  RollbackService,
   type RunLock,
   RunLockError,
   RunLockLostError,
@@ -26,6 +31,7 @@ import {
   resumeGraph,
   SessionMismatchError,
   SessionNotDurableError,
+  SessionStore,
   scanDelegationRecords,
   validatePlan,
   validateResumeIsolation,
@@ -64,6 +70,7 @@ export interface GraphShowOutput {
   graphAttempt: number;
   resumable: boolean;
   resumeAction: ResumeAction;
+  rollbacks?: readonly ReconstructedRollback[];
   liveRun?: true;
 }
 
@@ -91,6 +98,53 @@ export type GraphResumeFailureCode =
   | "session_not_durable"
   | "run_lock_lost"
   | "session_mismatch";
+
+export type GraphRollbackFailureCode =
+  RollbackFailureCode | "graph_lock_held" | "session_mismatch";
+
+/** A stable, non-zero refusal or conflict from `graph rollback`. */
+export class GraphRollbackCommandError extends Error {
+  readonly code: GraphRollbackFailureCode;
+  readonly planId: string;
+  readonly reason?: string;
+  readonly details?: Record<string, unknown>;
+  readonly result?: RollbackResult;
+
+  constructor(
+    code: GraphRollbackFailureCode,
+    planId: string,
+    message: string,
+    options: {
+      reason?: string;
+      details?: Record<string, unknown>;
+      result?: RollbackResult;
+    } = {},
+  ) {
+    super(message);
+    this.name = "GraphRollbackCommandError";
+    this.code = code;
+    this.planId = planId;
+    if (options.reason !== undefined) {
+      this.reason = options.reason;
+    }
+    if (options.details !== undefined) {
+      this.details = options.details;
+    }
+    if (options.result !== undefined) {
+      this.result = options.result;
+    }
+  }
+}
+
+export interface GraphRollbackCommandOptions extends GraphCommandIO {
+  session: string;
+  from?: string;
+  signal?: AbortSignal;
+  /** Test seam for acquiring the workspace Run lock. */
+  acquireLock?: (workspaceRoot: string) => Promise<RunLock>;
+  createRollbackId?: () => string;
+  clock?: { nowIso(): string };
+}
 
 /** A stable, non-zero refusal from `graph resume`. */
 export class GraphResumeCommandError extends Error {
@@ -166,6 +220,9 @@ export async function graphShowCommand(
       graphAttempt: reconstructed.graphAttempt,
       resumable: reconstructed.resumable,
       resumeAction: reconstructed.resumeAction,
+      ...(reconstructed.rollbacks !== undefined
+        ? { rollbacks: reconstructed.rollbacks }
+        : {}),
       ...(liveRun.live ? { liveRun: true } : {}),
     };
     options.stdout(`${JSON.stringify(output, null, 2)}\n`);
@@ -463,6 +520,141 @@ export async function graphResumeCommand(
   }
 }
 
+/**
+ * Rolls back applied nodes of a terminal graph against the workspace. Offline:
+ * no provider, credentials, or config are loaded; the workspace Run lock is
+ * held for the whole attempt. Conflicts emit the outcome and then reject with
+ * code `rollback_conflict`.
+ */
+export async function graphRollbackCommand(
+  planId: string,
+  options: GraphRollbackCommandOptions,
+): Promise<RollbackResult> {
+  if (!options.session) {
+    throw new ConfigError("graph rollback requires --session <ref>.");
+  }
+  const sessionDirectory = resolveSessionDirectory(options);
+  let loaded: Awaited<ReturnType<typeof SessionStore.load>>;
+  try {
+    loaded = await SessionStore.load(sessionDirectory, options.session, {
+      cwd: options.cwd,
+      workspaceRoot: options.cwd,
+    });
+  } catch (error) {
+    if (error instanceof SessionMismatchError) {
+      throw new GraphRollbackCommandError(
+        "session_mismatch",
+        planId,
+        error.message,
+      );
+    }
+    throw error;
+  }
+  for (const warning of loaded.warnings) {
+    options.stderr?.(`[warning] ${warning}\n`);
+  }
+
+  let lock: RunLock | undefined;
+  try {
+    const acquire = options.acquireLock ?? acquireRunLock;
+    try {
+      lock = await acquire(options.cwd);
+    } catch (error) {
+      if (error instanceof RunLockError) {
+        throw new GraphRollbackCommandError(
+          "graph_lock_held",
+          planId,
+          error.message,
+        );
+      }
+      throw error;
+    }
+    if (lock.warning) {
+      options.stderr?.(`[warning] ${lock.warning}\n`);
+    }
+
+    const content = await readFile(loaded.store.path, "utf8");
+    const scan = scanDelegationRecords(content);
+    const reconstructed = reconstructGraph(scan.records, planId, {
+      warnings: scan.warnings,
+    });
+    for (const warning of reconstructed.warnings) {
+      options.stderr?.(`[warning] ${warning}\n`);
+    }
+
+    let result: RollbackResult;
+    try {
+      const rollbackService = new RollbackService({
+        workspaceRoot: options.cwd,
+        recordSink: async (record) => {
+          await loaded.store.recordDelegation(record);
+        },
+        lock,
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
+        ...(options.createRollbackId !== undefined
+          ? { createRollbackId: options.createRollbackId }
+          : {}),
+        ...(options.clock !== undefined ? { clock: options.clock } : {}),
+      });
+      result = await rollbackService.rollback(reconstructed, {
+        ...(options.from !== undefined ? { fromNodeId: options.from } : {}),
+      });
+    } catch (error) {
+      throw mapRollbackFailure(error, planId);
+    }
+    for (const warning of result.warnings ?? []) {
+      options.stderr?.(`[warning] ${warning}\n`);
+    }
+
+    if (options.outputFormat === "json") {
+      options.stdout(`${JSON.stringify(result, null, 2)}\n`);
+    } else {
+      options.stdout(renderRollbackText(result));
+    }
+
+    if (result.status === "conflict") {
+      const blocking = result.steps.find((step) => step.status === "conflict");
+      throw new GraphRollbackCommandError(
+        "rollback_conflict",
+        planId,
+        `Rollback ${result.rollbackId} stopped at a conflict; evidence is preserved.`,
+        {
+          ...(blocking?.cause !== undefined ? { reason: blocking.cause } : {}),
+          details: {
+            rollbackId: result.rollbackId,
+            manifestRef: result.manifestRef,
+            conflictRef: result.conflictRef,
+            ...(result.restoration !== undefined
+              ? { restoration: result.restoration }
+              : {}),
+          },
+          result,
+        },
+      );
+    }
+    return result;
+  } finally {
+    await lock?.release();
+  }
+}
+
+function mapRollbackFailure(error: unknown, planId: string): unknown {
+  if (error instanceof RollbackError) {
+    return new GraphRollbackCommandError(error.code, planId, error.message, {
+      ...(error.reason !== undefined ? { reason: error.reason } : {}),
+      ...(error.details !== undefined ? { details: error.details } : {}),
+    });
+  }
+  if (error instanceof RunLockLostError) {
+    return new GraphRollbackCommandError(
+      "run_lock_lost",
+      planId,
+      error.message,
+    );
+  }
+  return error;
+}
+
 /** Graph commands support only the offline text and json formats. */
 export function parseGraphOutputFormat(value: string): GraphOutputFormat {
   if (value === "text" || value === "json") {
@@ -473,7 +665,7 @@ export function parseGraphOutputFormat(value: string): GraphOutputFormat {
   );
 }
 
-/** Registers `mini-agent graph list`, `show`, and `resume`. */
+/** Registers `mini-agent graph list`, `show`, `resume`, and `rollback`. */
 export function registerGraphCommands(program: Command): void {
   const graph = program
     .command("graph")
@@ -548,6 +740,33 @@ export function registerGraphCommands(program: Command): void {
         });
       },
     );
+
+  graph
+    .command("rollback <planId>")
+    .description("Roll back applied nodes of a terminal delegation graph")
+    .requiredOption(
+      "--session <ref>",
+      "session id, unique id prefix, or .jsonl path",
+    )
+    .option(
+      "--from <nodeId>",
+      "roll back this applied node and every later applied node",
+    )
+    .action(
+      async (
+        planId: string,
+        commandOptions: { session: string; from?: string },
+        command: Command,
+      ): Promise<void> => {
+        await graphRollbackCommand(planId, {
+          ...cliGraphIO(command),
+          session: commandOptions.session,
+          ...(commandOptions.from !== undefined
+            ? { from: commandOptions.from }
+            : {}),
+        });
+      },
+    );
 }
 
 function cliResumeGlobals(command: Command): {
@@ -589,6 +808,49 @@ function mapResumeFailure(error: unknown, planId: string): unknown {
     return new GraphResumeCommandError("run_lock_lost", planId, error.message);
   }
   return error;
+}
+
+function renderRollbackText(result: RollbackResult): string {
+  const lines = [
+    `Rollback ${result.rollbackId} for ${result.planId}: ${result.status}${result.aligned === true ? " (aligned)" : ""}`,
+    `Range: ${result.applySequenceRange[0]}-${result.applySequenceRange[1]}`,
+    `Manifest: ${result.manifestRef}`,
+  ];
+  if (result.fromNodeId !== undefined) {
+    lines.push(`From: ${result.fromNodeId}`);
+  }
+  if (result.conflictRef !== null) {
+    lines.push(`Conflict: ${result.conflictRef}`);
+  }
+  if (result.restoration !== undefined) {
+    const restored =
+      result.restoration.restoredNodeIds.length > 0
+        ? ` restored=${result.restoration.restoredNodeIds.join(",")}`
+        : "";
+    const failed =
+      result.restoration.failedNodeId !== undefined
+        ? ` failed=${result.restoration.failedNodeId}`
+        : "";
+    lines.push(`Restoration: ${result.restoration.status}${restored}${failed}`);
+  }
+  lines.push("Steps:");
+  for (const step of result.steps) {
+    let line = `  - ${step.nodeId} apply=${step.applyId} sequence=${step.applySequence} status=${step.status} reason=${step.reason}`;
+    if (step.cause !== undefined) {
+      line += ` cause=${step.cause}`;
+    }
+    if (step.conflictRef !== undefined) {
+      line += ` conflict=${step.conflictRef}`;
+    }
+    lines.push(line);
+  }
+  if (result.warnings !== undefined && result.warnings.length > 0) {
+    lines.push("Warnings:");
+    for (const warning of result.warnings) {
+      lines.push(`- ${warning}`);
+    }
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 function renderResumeResultText(result: GraphResult): string {
@@ -667,6 +929,19 @@ function renderShowText(
     );
   } else if (result.status === "none") {
     lines.push("No records found for this plan.");
+  }
+  if (
+    reconstructed.rollbacks !== undefined &&
+    reconstructed.rollbacks.length > 0
+  ) {
+    lines.push("Rollbacks:");
+    for (const rollback of reconstructed.rollbacks) {
+      let line = `  - ${rollback.nodeId} apply=${rollback.applyId} rollback=${rollback.rollbackId} status=${rollback.status} range=${rollback.applySequenceRange[0]}-${rollback.applySequenceRange[1]} reason=${rollback.reason}`;
+      if (rollback.conflictRef !== undefined && rollback.conflictRef !== null) {
+        line += ` conflict=${rollback.conflictRef}`;
+      }
+      lines.push(line);
+    }
   }
   if (liveRun.live) {
     lines.push(liveRunLine(liveRun).trimEnd());

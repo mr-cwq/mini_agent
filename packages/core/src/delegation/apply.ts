@@ -743,9 +743,9 @@ export async function replayStoredApplyPatch(
     options.workspaceRoot,
     ...stored.patchRef.split("/"),
   );
-  let merged: CachedMergeResult;
+  let merged: TempIndexMergeResult;
   try {
-    merged = await runCachedMerge({
+    merged = await mergeChangePatchInTempIndex({
       workspaceRoot: options.workspaceRoot,
       current,
       patchPath,
@@ -982,7 +982,7 @@ export interface ApplyFailedOutcome extends ApplyExecutionBase {
 export type ApplyExecutionOutcome =
   ApplyAppliedOutcome | ApplyConflictOutcome | ApplyFailedOutcome;
 
-type CachedMergeResult =
+export type TempIndexMergeResult =
   | { readonly kind: "merged"; readonly mergedTree: string }
   | {
       readonly kind: "conflict";
@@ -997,6 +997,15 @@ type CachedMergeResult =
       readonly message: string;
       readonly details?: Record<string, unknown>;
     };
+
+export interface TempIndexMergeInput {
+  readonly workspaceRoot: string;
+  readonly current: WorkspaceBaseline;
+  readonly patchPath: string;
+  readonly patch: ChangePatch;
+  readonly signal?: AbortSignal;
+  readonly writeLog: (line: string) => void;
+}
 
 type CaptureFailureClassification =
   | {
@@ -1241,9 +1250,9 @@ export async function stageThenLandApply(
     });
   }
 
-  let merged: CachedMergeResult;
+  let merged: TempIndexMergeResult;
   try {
-    merged = await runCachedMerge({
+    merged = await mergeChangePatchInTempIndex({
       workspaceRoot: options.workspaceRoot,
       current,
       patchPath: path.join(options.workspaceRoot, ...paths.patch.split("/")),
@@ -1540,14 +1549,14 @@ export async function stageThenLandApply(
   };
 }
 
-async function runCachedMerge(input: {
-  workspaceRoot: string;
-  current: WorkspaceBaseline;
-  patchPath: string;
-  patch: ChangePatch;
-  signal?: AbortSignal;
-  writeLog: (line: string) => void;
-}): Promise<CachedMergeResult> {
+/**
+ * Applies a validated change patch to a private temp index seeded from the
+ * current parent tree, then returns the resulting merged tree. The real index
+ * and working tree are never touched.
+ */
+export async function mergeChangePatchInTempIndex(
+  input: TempIndexMergeInput,
+): Promise<TempIndexMergeResult> {
   const env: Record<string, string> = {
     GIT_OPTIONAL_LOCKS: "0",
   };
