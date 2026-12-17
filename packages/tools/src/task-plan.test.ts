@@ -652,6 +652,8 @@ describe("task_plan tool", () => {
           nonGitImplementers: "reject",
           graphMaxTokens: 50,
           graphTimeoutMs: 1_800_000,
+          applyMaxPatchBytes: 10 * 1024 * 1024,
+          applyMaxPatchFiles: 5_000,
         },
       }),
     );
@@ -733,6 +735,8 @@ describe("task_plan tool", () => {
           nonGitImplementers: "serial-unisolated",
           graphMaxTokens: 500_000,
           graphTimeoutMs: 1_800_000,
+          applyMaxPatchBytes: 10 * 1024 * 1024,
+          applyMaxPatchFiles: 5_000,
         },
       }),
     );

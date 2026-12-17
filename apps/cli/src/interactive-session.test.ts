@@ -63,6 +63,8 @@ function makeConfig(overrides: Partial<MiniAgentConfig> = {}): MiniAgentConfig {
       nonGitImplementers: "reject",
       graphMaxTokens: 500_000,
       graphTimeoutMs: 1_800_000,
+      applyMaxPatchBytes: 10 * 1024 * 1024,
+      applyMaxPatchFiles: 5_000,
     },
     ...overrides,
   };

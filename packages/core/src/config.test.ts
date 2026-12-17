@@ -192,6 +192,8 @@ describe("loadConfig", () => {
       nonGitImplementers: "reject",
       graphMaxTokens: 500_000,
       graphTimeoutMs: 1_800_000,
+      applyMaxPatchBytes: 10 * 1024 * 1024,
+      applyMaxPatchFiles: 5_000,
     });
 
     await writeFile(
@@ -210,6 +212,8 @@ describe("loadConfig", () => {
       nonGitImplementers: "reject",
       graphMaxTokens: 500_000,
       graphTimeoutMs: 1_800_000,
+      applyMaxPatchBytes: 10 * 1024 * 1024,
+      applyMaxPatchFiles: 5_000,
     });
 
     const fromEnvironment = await loadConfig({
@@ -224,6 +228,8 @@ describe("loadConfig", () => {
       nonGitImplementers: "serial-unisolated",
       graphMaxTokens: 500_000,
       graphTimeoutMs: 1_800_000,
+      applyMaxPatchBytes: 10 * 1024 * 1024,
+      applyMaxPatchFiles: 5_000,
     });
   });
 
@@ -305,6 +311,86 @@ describe("loadConfig", () => {
           projectConfigPath: missing,
         }),
       ).rejects.toThrow(ConfigError);
+    }
+  });
+
+  it("defaults and layers apply patch caps", async () => {
+    const missing = path.join(root, "missing.json");
+    const defaults = await loadConfig({
+      cwd: root,
+      env: {},
+      globalConfigPath: missing,
+      projectConfigPath: missing,
+    });
+    expect(defaults.config.delegation).toMatchObject({
+      applyMaxPatchBytes: 10 * 1024 * 1024,
+      applyMaxPatchFiles: 5_000,
+    });
+
+    const projectPath = path.join(root, "project.json");
+    await writeFile(
+      projectPath,
+      JSON.stringify({
+        delegation: { applyMaxPatchBytes: 4096, applyMaxPatchFiles: 25 },
+      }),
+    );
+    const fromFile = await loadConfig({
+      cwd: root,
+      env: {},
+      globalConfigPath: missing,
+      projectConfigPath: projectPath,
+    });
+    expect(fromFile.config.delegation).toMatchObject({
+      applyMaxPatchBytes: 4096,
+      applyMaxPatchFiles: 25,
+    });
+
+    const fromEnvironment = await loadConfig({
+      cwd: root,
+      env: {
+        MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_BYTES: "2048",
+        MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_FILES: "10",
+      },
+      globalConfigPath: missing,
+      projectConfigPath: projectPath,
+    });
+    expect(fromEnvironment.config.delegation).toMatchObject({
+      applyMaxPatchBytes: 2048,
+      applyMaxPatchFiles: 10,
+    });
+  });
+
+  it("rejects invalid apply patch caps", async () => {
+    const missing = path.join(root, "missing.json");
+    for (const value of [0, -1, 1.5, "not-a-number"]) {
+      const projectPath = path.join(root, `apply-caps-${String(value)}.json`);
+      await writeFile(
+        projectPath,
+        JSON.stringify({ delegation: { applyMaxPatchBytes: value } }),
+      );
+      await expect(
+        loadConfig({
+          cwd: root,
+          env: {},
+          globalConfigPath: missing,
+          projectConfigPath: projectPath,
+        }),
+      ).rejects.toThrow(ConfigError);
+    }
+    for (const variable of [
+      "MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_BYTES",
+      "MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_FILES",
+    ]) {
+      for (const value of ["0", "-1", "1.5", "abc", "Infinity"]) {
+        await expect(
+          loadConfig({
+            cwd: root,
+            env: { [variable]: value },
+            globalConfigPath: missing,
+            projectConfigPath: missing,
+          }),
+        ).rejects.toThrow(ConfigError);
+      }
     }
   });
 
@@ -431,6 +517,8 @@ describe("resolveCompactionProfile", () => {
         nonGitImplementers: "reject" as const,
         graphMaxTokens: 500_000,
         graphTimeoutMs: 1_800_000,
+        applyMaxPatchBytes: 10 * 1024 * 1024,
+        applyMaxPatchFiles: 5_000,
       },
     };
   }
@@ -487,6 +575,8 @@ describe("resolveSubagentProfile", () => {
         nonGitImplementers: "reject" as const,
         graphMaxTokens: 500_000,
         graphTimeoutMs: 1_800_000,
+        applyMaxPatchBytes: 10 * 1024 * 1024,
+        applyMaxPatchFiles: 5_000,
       },
     };
   }

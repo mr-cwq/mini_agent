@@ -404,6 +404,8 @@ async function makeRuntime(
       nonGitImplementers: overrides.nonGitImplementers ?? "reject",
       graphMaxTokens: overrides.graphMaxTokens ?? 500_000,
       graphTimeoutMs: overrides.graphTimeoutMs ?? 1_800_000,
+      applyMaxPatchBytes: 10 * 1024 * 1024,
+      applyMaxPatchFiles: 5_000,
     },
   };
   return {

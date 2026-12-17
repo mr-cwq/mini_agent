@@ -1,3 +1,5 @@
+export * from "./apply.js";
+export * from "./apply-paths.js";
 export * from "./baseline.js";
 export * from "./budget.js";
 export * from "./graph-engine.js";
@@ -6,6 +8,7 @@ export * from "./graph-state.js";
 export * from "./isolation.js";
 export * from "./isolation-paths.js";
 export * from "./node-executor.js";
+export * from "./patch.js";
 export * from "./plan-id.js";
 export * from "./preflight.js";
 export * from "./protocol.js";

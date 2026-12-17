@@ -398,6 +398,39 @@ describe.skipIf(!gitAvailable)("captureBaseline fail-closed cases", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")(
+    "captures a modified tracked symlink on POSIX and rejects it on Windows",
+    async () => {
+      root = await createGitRepo("mini-agent-symlink-modified-", [
+        { path: "target.txt", content: "target\n" },
+        { path: "other.txt", content: "other\n" },
+      ]);
+      const oid = git(root, ["hash-object", "-w", "--stdin"], {
+        input: "target.txt",
+      });
+      git(root, ["update-index", "--add", "--cacheinfo", `120000,${oid},link`]);
+      git(root, ["commit", "-qm", "symlink"]);
+      await symlink("other.txt", path.join(root, "link"));
+
+      const baseline = await captureBaseline({
+        workspaceRoot: root,
+        platform: "linux",
+      });
+      expect(
+        baseline.manifest.included.find((file) => file.path === "link"),
+      ).toMatchObject({ mode: "120000" });
+      expect(git(root, ["cat-file", "blob", `${baseline.tree}:link`])).toBe(
+        "other.txt",
+      );
+      await expect(
+        captureBaseline({ workspaceRoot: root, platform: "win32" }),
+      ).rejects.toMatchObject({
+        reason: "baseline_unsupported",
+        details: { cause: "tracked_path_is_symlink" },
+      });
+    },
+  );
+
   it("rejects gitlinks, submodules, and case-colliding tracked paths", async () => {
     root = await createGitRepo("mini-agent-gitlink-", [
       { path: "README.md", content: "root\n" },

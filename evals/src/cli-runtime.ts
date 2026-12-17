@@ -73,6 +73,8 @@ export async function createEvalRuntime(
       nonGitImplementers: "reject",
       graphMaxTokens: DEFAULT_GRAPH_MAX_TOKENS,
       graphTimeoutMs: DEFAULT_GRAPH_TIMEOUT_MS,
+      applyMaxPatchBytes: 10 * 1024 * 1024,
+      applyMaxPatchFiles: 5_000,
     },
   };
 
