@@ -1,6 +1,6 @@
 # Delegation Engine design review
 
-- Status: accepted. Stage 0 design gate (#62); Stage 1 outcome (#76), Stage 2 outcome (#88), and Stage 3 outcome (#97) recorded below.
+- Status: accepted. Stage 0 design gate (#62); Stage 1 outcome (#76), Stage 2 outcome (#88), Stage 3 outcome (#97), and Stage 4 design recorded below.
 - Date: 2026-12-16. Parent spec: #54.
 - Scope: the v0.2.0 Delegation Engine design set.
 - Decision: Stage 1 may start. No open finding blocks protocol/sequential
@@ -131,9 +131,20 @@ Implementation seams and the ticket map are in [delegation-stage-1.md](./delegat
   state-changing call), while the original Run's checkpoint stays untouched for
   Stage 5 apply recovery.
 - Decision: Stage 3 accepted; later stages may start. Worktree preservation
-  (CR-02) and apply recovery (CR-03) stay deferred to Stages 4–5. No other Stage
+  (CR-02) stays deferred to Stage 4 and apply recovery (CR-03) to Stage 5. No other Stage
   3 implementation issue remains open; parent #54 stays open for the v0.2.0
   release.
+
+## Stage 4 design (confirmed 2026-12-17)
+
+Implementation design and ticket map are in [delegation-stage-4.md](./delegation-stage-4.md);
+irreversible boundary decisions are in [ADR-0019](../adr/0019-worktree-isolation-boundary.md).
+
+- Git-top-level workspaces accept implementer plans after full baseline capture; each implementer attempt gets an engine-provisioned node worktree from a fresh node baseline, and its tools, repo map, shell cwd, prompt, transcript, and node checkpoint resolve there. `task` implementers and the non-git `serial-unisolated` opt-in remain unchanged.
+- Worktree children do not inherit parent approval rules: `ask` requires explicit plan/node-attributed approval per state-changing call and never persists rules to the parent workspace; `auto` uses one worktree-local node checkpoint per attempt, never the parent Run checkpoint.
+- Stage 4 has no apply: dirty completed, failed, cancelled, budget-exceeded, and interrupted worktrees are preserved with archived transcripts; only partial provisioning directories and completed unchanged worktrees with archived transcripts are removed. Stage 5 owns post-apply cleanup and conflict handling.
+- Additive `isolationMode: "worktree"`, baseline/worktree/preserved/live transcript record fields, and bounded node worktree evidence in the Graph result stay within `recordVersion: 1`; old sessions reconstruct unchanged. `graph resume` re-validates isolation before starting pending implementers and provisions fresh attempt worktrees while leaving old ones untouched in place.
+- Windows-safe node path segments, path-length/reserved-name/case checks, git-tree tracked-symlink rejection, and an ubuntu+windows offline eval matrix are part of Stage 4.
 
 ## Gate decision
 
@@ -142,5 +153,7 @@ validation, sequential execution, the graph result, and first session records.
 Stage 2 added the shared gate lease, graph budgets, concurrent fair admission,
 and the cancellation drain, and is accepted under the Stage 2 outcome above.
 Stage 3 added durable records, reconstruction, explicit resume, and verified Run
-locks, and is accepted under the Stage 3 outcome above. The deferred items above
-are stage-specific and do not change the Stage 1, Stage 2, or Stage 3 contracts.
+locks, and is accepted under the Stage 3 outcome above. Stage 4 design is
+confirmed under the Stage 4 design section above; implementation issues are
+created from its ticket map. The deferred items above are stage-specific and do
+not change the Stage 1, Stage 2, or Stage 3 contracts.

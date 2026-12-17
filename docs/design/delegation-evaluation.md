@@ -14,12 +14,12 @@
 
 ## CI topology
 
-| Job          | Scope                                                                             | Platform         |
-| ------------ | --------------------------------------------------------------------------------- | ---------------- |
-| verify       | existing unit/integration suites, including new scheduler and protocol unit seams | ubuntu + windows |
-| offline eval | conformance scenarios in `pnpm eval`, `EVAL-01`                                   | ubuntu           |
-| packed smoke | installed artifact, tool-call round trip                                          | ubuntu + windows |
-| live eval    | `EVAL-02`, manual only                                                            | local            |
+| Job          | Scope                                                                             | Platform                         |
+| ------------ | --------------------------------------------------------------------------------- | -------------------------------- |
+| verify       | existing unit/integration suites, including new scheduler and protocol unit seams | ubuntu + windows                 |
+| offline eval | conformance scenarios in `pnpm eval`, `EVAL-01`                                   | ubuntu (Stage 4 plans + windows) |
+| packed smoke | installed artifact, tool-call round trip                                          | ubuntu + windows                 |
+| live eval    | `EVAL-02`, manual only                                                            | local                            |
 
 The offline suite must stay under 2 minutes; the live graph under 15 minutes.
 
@@ -64,10 +64,11 @@ The offline suite must stay under 2 minutes; the live graph under 15 minutes.
 | End-to-end graph                                    | offline eval `delegation-graph`: order, statuses, summary, transcripts, records       |
 
 The verify jobs run the unit suites on ubuntu and windows; the end-to-end eval
-runs in the ubuntu offline job. Stage 1 and Stage 2 rows (VC, SP, BG, CN, TR,
-PROTO, records) and Stage 3's read-only CR/F-17/F-18/COMPAT subset are
-delivered; apply/worktree and later-stage rows (IS, AP, CR-02/CR-03, EV, PERF)
-stay deferred to their stages.
+runs in the ubuntu offline job until Stage 4 extends the matrix. Stage 1 and
+Stage 2 rows (VC, SP, BG, CN, TR, PROTO, records) and Stage 3's read-only
+CR/F-17/F-18/COMPAT subset are delivered; IS and CR-02 are planned for Stage 4,
+while apply and later-stage rows (AP, CR-03, EV, PERF) stay deferred to their
+stages.
 
 ## Stage 2 conformance evidence (2026-12-16)
 
@@ -112,10 +113,10 @@ runs in the ubuntu job. Both passed on the Stage 2 gate run.
 | Cross-platform                                 | `verify (ubuntu-latest)` and `verify (windows-latest)` run the core and CLI suites; the offline eval runs on ubuntu; the resume eval is deterministic with no retries                                                                                                                                                                                                                                                             |
 
 Stage 3's read-only scope covers CR-01, CR-04, CR-05, CR-06, CR-07, F-17, and
-F-18. Worktree preservation (CR-02) and apply recovery (CR-03) remain Stage 4/5
-as no worktree/apply records exist yet. The Stage 3 unit and property suites run
+F-18. Worktree preservation (CR-02) is delivered in Stage 4; apply recovery
+(CR-03) remains Stage 5. The Stage 3 unit and property suites run
 in both verify jobs; the offline `delegation-resume` scenario runs in the ubuntu
-job.
+job until the Stage 4 CI matrix change.
 
 Lock and checkpoint boundary: `graph show`/`list` take no Run lock and need no
 provider or credentials, reporting a live lock only as a hint. `graph resume`
@@ -124,10 +125,24 @@ before opening the attempt, before every node admission, while children run,
 and before finalization, releases only its own token, and on loss cancels
 in-flight children without writing `graph_finished` (`run_lock_lost`). Resume
 creates and restores no checkpoint: resumed implementers follow the current
-runtime's permission mode, approval rules, and checkpoint manager, so headless
-`ask` denies state-changing calls before any checkpoint and `auto` creates the
-runtime checkpoint on a state-changing tool call; the original Run's checkpoint
-stays untouched for Stage 5 apply recovery.
+runtime's permission mode and approval handling, so headless `ask` denies
+state-changing calls before any checkpoint and `auto` creates the runtime
+checkpoint on a state-changing tool call; the original Run's checkpoint stays
+untouched for Stage 5 apply recovery. Isolated implementer nodes use a
+worktree-local node checkpoint and never inherit parent approval rules.
+
+## Stage 4 planned evidence (worktree isolation)
+
+| Area                                      | Evidence target                                                                                                                                                                                                                                                                                                                                           |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| IS-01, F-03 baseline rejection            | real git baseline tests: dirty tracked + allowed untracked capture, fixed excludes/secret-like/untracked symlink/oversized/caps, tracked excluded change, unborn HEAD, subdirectory, gitlink/submodule, escaping tracked symlink; whole-plan `isolation_unavailable` before any node/worktree, no private ref/worktree debris                             |
+| IS-02, FL-04 worktree lifecycle           | real worktree tests: create/materialize dirty baseline, provisioning failure before `node_started` (`worktree_creation_failed`/`execution_root_failed`), clean unchanged removal, preserved dirty/failed/cancelled/budget/interrupted worktrees, cleanup retry/failure warning, best-effort prune, never delete unknown dirs                              |
+| IS-03, F-04 confinement                   | `runAgent` + `task_plan` in a real git workspace: file tools, repo map, prompt, shell cwd confined to worktree; parent workspace unchanged; worktree path traversal/symlink escape rejected; `task` and non-git opt-in unchanged                                                                                                                          |
+| Approval, checkpoint, transcript boundary | worktree child has no inherited approval rules; `ask` explicit approval with planId/nodeId attribution and session/workspace downgrade to once; parent rules file untouched; `auto` creates one worktree-local node checkpoint per attempt and never parent checkpoint; transcript archived to canonical path or live fallback warning on archive failure |
+| Records/result/reconstruction             | additive `"worktree"` mode/baseline/worktree/worktreePreserved/liveTranscriptPath and result `worktree` evidence; old sessions reconstruct unchanged; corrupt/missing worktree facts fail closed; interrupted implementers derive preserved; provisioning failure no-start records                                                                        |
+| CR-02 resume worktrees                    | CLI `graph resume`: re-validation before `graph_resumed`/starts (repo + full baseline), old worktree untouched at `attempt-<n>`, fresh node baseline/worktree at `attempt-<n+1>`, never reuse old changes, missing old warning, cancel/read-only skip                                                                                                     |
+| Windows/Linux coverage                    | verify suites run on ubuntu + windows; Windows path spaces/length/reserved names/case-insensitive excludes/tracked symlink via git tree mode/cleanup retries; Linux-only mode/symlink behavior explicit; offline eval matrix runs on ubuntu + windows                                                                                                     |
+| EVAL-01 isolation scenario                | offline `delegation-isolation`: real git fixture workspace, dirty/untracked baseline, isolated implementer writes in worktree, parent unchanged, worktree evidence and archived transcript, completed dirty worktree preserved, records reconstruct                                                                                                       |
 
 ## Property-based tests
 

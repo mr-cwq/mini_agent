@@ -89,6 +89,11 @@ isolation/apply mechanics, a threat model, and an evaluation matrix.
   audit fact; the apply status remains `applied`.
 - Non-git workspaces reject implementer graphs by default; an explicit opt-in
   allows serialised unisolated implementers with a recorded warning.
+- Stage 4 implementation refinements — engine-owned worktree lifecycle before
+  `node_started`, worktree-local node checkpoints, no inheritance of parent
+  approval rules, pre-apply cleanup boundary, and Windows-safe node segments —
+  are recorded in [ADR-0019](0019-worktree-isolation-boundary.md) and
+  [delegation-stage-4.md](../design/delegation-stage-4.md).
 
 ### Observability and delivery
 
