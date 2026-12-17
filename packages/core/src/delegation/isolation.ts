@@ -14,7 +14,11 @@ import {
   type WorkspaceBaseline,
   writeBaselineManifest,
 } from "./baseline.js";
-import { errorMessage, lstatOrUndefined } from "./isolation-fs.js";
+import {
+  errorMessage,
+  isAbortError,
+  lstatOrUndefined,
+} from "./isolation-fs.js";
 import {
   assertSafePlanId,
   graphBaselineRefName,
@@ -166,7 +170,7 @@ export async function prepareGraphBaseline(
     if (isAbortError(error)) {
       throw error;
     }
-    return { ok: false, ...baselineFailure(error) };
+    return { ok: false, ...describeBaselineCaptureFailure(error) };
   }
 
   const manifestPath = path.join(
@@ -198,7 +202,7 @@ export async function prepareGraphBaseline(
     }
     return {
       ok: false,
-      ...baselineFailure(error, "ref_update_failed"),
+      ...describeBaselineCaptureFailure(error, "ref_update_failed"),
     };
   }
 
@@ -609,7 +613,11 @@ function provisioningError(
   });
 }
 
-function baselineFailure(
+/**
+ * Maps a graph-baseline capture failure to the stable rejection reason and
+ * safe details shared by plan preflight and resume validation.
+ */
+export function describeBaselineCaptureFailure(
   error: unknown,
   fallbackCause?: string,
 ): {
@@ -656,10 +664,6 @@ function mapBaselineReason(reason: string): string {
     default:
       return reason;
   }
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

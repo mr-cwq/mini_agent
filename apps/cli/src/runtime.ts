@@ -34,6 +34,7 @@ import {
   resolveSubagentProfile,
   runAgent,
   SessionStore,
+  WorktreeIsolation,
 } from "@mini-agent/core";
 import { OpenAICompatibleProvider } from "@mini-agent/providers";
 import {
@@ -176,6 +177,14 @@ export interface GraphNodeExecution {
 }
 
 /**
+ * Builds the worktree isolation service for resumed worktree-mode graph
+ * attempts against the current runtime workspace.
+ */
+export function createResumeIsolation(runtime: Runtime): WorktreeIsolation {
+  return new WorktreeIsolation({ workspaceRoot: runtime.cwd });
+}
+
+/**
  * Builds the node executor and capacity gate for a resumed graph from the
  * current runtime. Each node runs the normal subagent execution path, so its
  * permission mode, approvals, and checkpoints follow the current runtime.
@@ -203,6 +212,9 @@ export function createGraphNodeExecution(
             nodeId: input.nodeId,
             attempt: input.attempt,
           },
+          ...(input.executionRoot !== undefined
+            ? { executionRoot: input.executionRoot }
+            : {}),
         },
         {
           execution,

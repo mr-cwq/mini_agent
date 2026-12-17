@@ -12,7 +12,6 @@ import {
   listSessionPaths,
   type PermissionMode,
   planIdsInRecords,
-  preflightPlan,
   RECORD_SCHEMA_UNSUPPORTED,
   type ReconstructedGraph,
   type ReconstructionStatus,
@@ -27,11 +26,13 @@ import {
   SessionNotDurableError,
   scanDelegationRecords,
   validatePlan,
+  validateResumeIsolation,
 } from "@mini-agent/core";
 import type { Command } from "commander";
 import { parsePermissionMode } from "./options.js";
 import {
   createGraphNodeExecution,
+  createResumeIsolation,
   loadRuntime,
   type Runtime,
   type RuntimeOptions,
@@ -92,12 +93,25 @@ export type GraphResumeFailureCode =
 export class GraphResumeCommandError extends Error {
   readonly code: GraphResumeFailureCode;
   readonly planId: string;
+  readonly reason?: string;
+  readonly details?: Record<string, unknown>;
 
-  constructor(code: GraphResumeFailureCode, planId: string, message: string) {
+  constructor(
+    code: GraphResumeFailureCode,
+    planId: string,
+    message: string,
+    options: { reason?: string; details?: Record<string, unknown> } = {},
+  ) {
     super(message);
     this.name = "GraphResumeCommandError";
     this.code = code;
     this.planId = planId;
+    if (options.reason !== undefined) {
+      this.reason = options.reason;
+    }
+    if (options.details !== undefined) {
+      this.details = options.details;
+    }
   }
 }
 
@@ -317,6 +331,8 @@ export async function graphResumeCommand(
     const plan = reconstructed.plan;
     const cancel =
       options.cancel === true || reconstructed.resumeAction === "cancel";
+    let resumeWarnings: readonly string[] = [];
+    let isolation: ReturnType<typeof createResumeIsolation> | undefined;
     if (!cancel) {
       const validation = validatePlan(
         {
@@ -347,25 +363,31 @@ export async function graphResumeCommand(
           `Delegation graph ${planId} cannot be resumed: implementer nodes are not allowed in plan mode.`,
         );
       }
-      const preflight = await preflightPlan({
-        nodes: plan.nodes,
+      const isolationValidation = await validateResumeIsolation({
+        reconstruction: reconstructed,
         workspaceRoot: runtime.cwd,
         policy: runtime.config.delegation.nonGitImplementers,
+        ...(options.signal ? { signal: options.signal } : {}),
       });
-      if (!preflight.ok) {
+      if (!isolationValidation.ok) {
         throw new GraphResumeCommandError(
           "isolation_unavailable",
           planId,
-          preflight.issues[0]?.message ??
-            `Delegation graph ${planId} cannot be resumed: its recorded isolation mode is not permitted.`,
+          isolationValidation.message,
+          {
+            reason: isolationValidation.reason,
+            ...(isolationValidation.details !== undefined
+              ? { details: isolationValidation.details }
+              : {}),
+          },
         );
       }
-      if (preflight.isolationMode !== plan.isolationMode) {
-        throw new GraphResumeCommandError(
-          "isolation_unavailable",
-          planId,
-          `Delegation graph ${planId} cannot be resumed: recorded isolation mode "${plan.isolationMode}" is not permitted (current isolation mode is "${preflight.isolationMode}").`,
-        );
+      resumeWarnings = isolationValidation.warnings;
+      for (const warning of resumeWarnings) {
+        options.stderr?.(`[warning] ${warning}\n`);
+      }
+      if (plan.isolationMode === "worktree" && isolationValidation.required) {
+        isolation = createResumeIsolation(runtime);
       }
     }
     for (const warning of reconstructed.warnings) {
@@ -391,6 +413,8 @@ export async function graphResumeCommand(
           await store.recordDelegation(record);
         },
         lock,
+        ...(isolation !== undefined ? { isolation } : {}),
+        ...(resumeWarnings.length > 0 ? { resumeWarnings } : {}),
         ...(cancel ? { cancel: true } : {}),
       });
     } catch (error) {

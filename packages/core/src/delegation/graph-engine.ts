@@ -104,6 +104,7 @@ export interface GraphResumeSeedNode extends GraphSeedNodeState {
   readonly usage: Usage;
   readonly timings: NodeTimings;
   readonly transcriptPath: string | null;
+  readonly worktree?: NodeWorktreeEvidence;
   readonly envelope: NodeEnvelope | null;
   readonly error: NodeError | null;
 }
@@ -822,6 +823,9 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         type: "graph_resumed",
         priorGraphAttempt: resume.priorGraphAttempt,
         resumeAction: resume.resumeAction,
+        ...(resume.warnings !== undefined && resume.warnings.length > 0
+          ? { warnings: [...resume.warnings] }
+          : {}),
       });
       if (cancelResume) {
         // Cancellation is already effective: never-started nodes are swept
@@ -1013,6 +1017,7 @@ function seedFacts(node: GraphResumeSeedNode): NodeRunFacts {
     finishedAt: node.timings.finishedAt,
     durationMs: node.timings.durationMs,
     transcriptPath: node.transcriptPath,
+    ...(node.worktree !== undefined ? { worktree: { ...node.worktree } } : {}),
     envelope: node.envelope,
     error: node.error,
   };

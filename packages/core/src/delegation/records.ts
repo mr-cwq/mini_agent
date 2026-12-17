@@ -61,6 +61,8 @@ export type ResumeAction = "continue" | "cancel";
 export interface GraphResumedFields {
   priorGraphAttempt: number;
   resumeAction: ResumeAction;
+  /** Bounded audit warnings discovered while validating the resume. */
+  warnings?: string[];
 }
 
 // Records stay additive across stages: Stage 1 carried the engine's live
