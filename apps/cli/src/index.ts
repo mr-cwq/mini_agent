@@ -17,6 +17,7 @@ import {
 import { Command } from "commander";
 import {
   GraphResumeCommandError,
+  GraphRollbackCommandError,
   registerGraphCommands,
 } from "./graph-command.js";
 import { parsePermissionMode } from "./options.js";
@@ -442,7 +443,10 @@ function firstLine(value: string): string {
 
 program.parseAsync().catch((error) => {
   const code =
-    error instanceof GraphResumeCommandError ? `[${error.code}] ` : "";
+    error instanceof GraphResumeCommandError ||
+    error instanceof GraphRollbackCommandError
+      ? `[${error.code}] `
+      : "";
   process.stderr.write(`mini-agent: ${code}${errorMessage(error)}\n`);
   process.exitCode = 1;
 });

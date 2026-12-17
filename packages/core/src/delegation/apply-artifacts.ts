@@ -197,7 +197,7 @@ export async function writeApplyChangePatch(
   options: WriteApplyChangePatchOptions,
 ): Promise<{ paths: ApplyArtifactPaths; patchRef: string }> {
   const paths = applyArtifactPaths(options.identity);
-  await writePrivateFile(
+  await writePrivateArtifactFile(
     options.workspaceRoot,
     paths.patch,
     options.patch.patch,
@@ -211,7 +211,7 @@ export async function writeApplyManifest(options: {
   readonly manifest: ApplyManifest;
 }): Promise<string> {
   const paths = applyArtifactPaths(options.identity);
-  await writePrivateFile(
+  await writePrivateArtifactFile(
     options.workspaceRoot,
     paths.manifest,
     `${JSON.stringify(options.manifest, null, 2)}\n`,
@@ -225,7 +225,7 @@ export async function writeApplyLog(options: {
   readonly log: string;
 }): Promise<string> {
   const paths = applyArtifactPaths(options.identity);
-  await writePrivateFile(options.workspaceRoot, paths.log, options.log);
+  await writePrivateArtifactFile(options.workspaceRoot, paths.log, options.log);
   return paths.log;
 }
 
@@ -235,7 +235,7 @@ export async function writeApplyConflictJson(options: {
   readonly conflict: ApplyConflictArtifact;
 }): Promise<string> {
   const paths = applyArtifactPaths(options.identity);
-  await writePrivateFile(
+  await writePrivateArtifactFile(
     options.workspaceRoot,
     paths.conflict,
     `${JSON.stringify(options.conflict, null, 2)}\n`,
@@ -520,7 +520,7 @@ async function writeRecordedOutcome<
   };
 }
 
-async function writePrivateFile(
+export async function writePrivateArtifactFile(
   workspaceRoot: string,
   relativePosix: string,
   content: string,
