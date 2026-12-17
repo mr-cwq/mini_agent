@@ -414,7 +414,26 @@ describe.skipIf(!gitAvailable)("captureBaseline fail-closed cases", () => {
         captureBaseline({ workspaceRoot: root, platform: "win32" }),
       ).rejects.toMatchObject({
         reason: "baseline_unsupported",
-        details: { cause: "tracked_path_is_symlink" },
+        details: { cause: "tracked_symlink_unsupported" },
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "rejects a tracked regular file replaced by a symlink on Windows",
+    async () => {
+      root = await createGitRepo("mini-agent-symlink-replaced-", [
+        { path: "target.txt", content: "target\n" },
+        { path: "other.txt", content: "other\n" },
+      ]);
+      await rm(path.join(root, "target.txt"));
+      await symlink("other.txt", path.join(root, "target.txt"));
+
+      await expect(
+        captureBaseline({ workspaceRoot: root, platform: "win32" }),
+      ).rejects.toMatchObject({
+        reason: "baseline_unsupported",
+        details: { cause: "tracked_path_is_symlink", paths: ["target.txt"] },
       });
     },
   );
