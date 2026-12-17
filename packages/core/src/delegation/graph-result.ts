@@ -1,6 +1,11 @@
 import type { SubagentType } from "../subagent.js";
 import type { Usage } from "../types.js";
 import {
+  isBaselineFingerprint,
+  isSafeRelativePosixPath,
+  MAX_WORKTREE_RELATIVE_PATH,
+} from "./isolation-paths.js";
+import {
   type ApplyStatus,
   countGraphStatuses,
   type GraphCounts,
@@ -85,6 +90,16 @@ export interface ApplyResult {
   conflictRef: string | null;
 }
 
+export type WorktreeEvidenceStatus = "preserved" | "removed";
+
+export interface NodeWorktreeEvidence {
+  path: string;
+  baselineFingerprint: string;
+  status: WorktreeEvidenceStatus;
+}
+
+export type NodeWorktreeEvidenceInput = NodeWorktreeEvidence;
+
 export interface GraphNodeResultInput {
   id: string;
   type: SubagentType;
@@ -93,6 +108,7 @@ export interface GraphNodeResultInput {
   usage: Usage;
   timings: NodeTimings;
   transcriptPath: string | null;
+  worktree?: NodeWorktreeEvidenceInput | null;
   envelope: NodeEnvelopeInput | null;
   error: NodeError | null;
   blockedBy?: readonly string[];
@@ -113,6 +129,7 @@ export interface GraphNodeResultEntry {
   usage: Usage;
   timings: NodeTimings;
   transcriptPath: string | null;
+  worktree?: NodeWorktreeEvidence;
   envelope: NodeEnvelope | null;
   error: NodeError | null;
   blockedBy?: string[];
@@ -377,6 +394,31 @@ function ensureOmitted(entry: GraphNodeResultEntry): NodeOmitted {
   return entry.omitted;
 }
 
+function normalizeWorktreeEvidence(
+  worktree: NodeWorktreeEvidenceInput | null,
+  nodeId: string,
+): NodeWorktreeEvidence | undefined {
+  if (worktree === null) {
+    return undefined;
+  }
+  if (
+    !isSafeRelativePosixPath(worktree.path, {
+      maxLength: MAX_WORKTREE_RELATIVE_PATH,
+    }) ||
+    !isBaselineFingerprint(worktree.baselineFingerprint) ||
+    (worktree.status !== "preserved" && worktree.status !== "removed")
+  ) {
+    throw new GraphResultError(
+      `Node "${nodeId}" has invalid worktree evidence.`,
+    );
+  }
+  return {
+    path: worktree.path,
+    baselineFingerprint: worktree.baselineFingerprint,
+    status: worktree.status,
+  };
+}
+
 function projectNode(node: GraphNodeResultInput): GraphNodeResultEntry {
   const omitted: NodeOmitted = {
     findings: 0,
@@ -384,6 +426,7 @@ function projectNode(node: GraphNodeResultInput): GraphNodeResultEntry {
     nextSteps: 0,
     summaryShortened: false,
   };
+  const worktree = normalizeWorktreeEvidence(node.worktree ?? null, node.id);
   const cappedEnvelope = capEnvelope(node.envelope, omitted);
   const nodeError = capError(node.error, NODE_ERROR_CODE_POINTS);
   const applyError = capError(
@@ -404,6 +447,7 @@ function projectNode(node: GraphNodeResultInput): GraphNodeResultEntry {
     usage: node.usage,
     timings: node.timings,
     transcriptPath: node.transcriptPath,
+    ...(worktree ? { worktree } : {}),
     envelope: envelope ? cloneEnvelope(envelope) : null,
     error: nodeError.error,
     ...(node.blockedBy !== undefined && node.status === "blocked"

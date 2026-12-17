@@ -292,6 +292,85 @@ describe("graph show", () => {
     ).toBe(false);
   });
 
+  it("shows worktree evidence for reconstructed implementer nodes", async () => {
+    const baseline = {
+      tree: "b".repeat(40),
+      fingerprint: `bl1-${"c".repeat(64)}`,
+    };
+    const worktree = {
+      path: `.mini-agent/worktrees/${PLAN_A}/node-impl/attempt-1`,
+      nodeBaselineTree: baseline.tree,
+      baselineFingerprint: baseline.fingerprint,
+    };
+    await writeSession("worktree.jsonl", "session-worktree", [
+      {
+        ...base(PLAN_A, 1),
+        type: "plan_started",
+        protocolVersion: 1,
+        permissionMode: "ask",
+        isolationMode: "worktree",
+        baseline,
+        budgets: { tokens: 500_000, timeMs: 1_800_000 },
+        nodes: [
+          {
+            id: "impl",
+            type: "implementer",
+            dependsOn: [],
+            prompt: "Implement.",
+          },
+        ],
+      },
+      {
+        ...base(PLAN_A, 2),
+        type: "node_started",
+        nodeId: "impl",
+        attempt: 1,
+        subagentType: "implementer",
+        kind: "implementer",
+        resumed: false,
+        startedAt: at(2),
+        worktree,
+      },
+    ]);
+    const output = capture();
+
+    await graphShowCommand(PLAN_A, {
+      ...output.io,
+      session: "session-worktree",
+    });
+
+    const shown = JSON.parse(output.stdout()) as GraphShowOutput;
+    expect(shown.result).toMatchObject({
+      planId: PLAN_A,
+      status: "interrupted",
+      nodes: [
+        {
+          id: "impl",
+          status: "interrupted",
+          transcriptPath: null,
+          worktree: {
+            path: worktree.path,
+            baselineFingerprint: baseline.fingerprint,
+            status: "preserved",
+          },
+        },
+      ],
+    });
+
+    const listed = capture();
+    await graphListCommand({
+      ...listed.io,
+      session: "session-worktree",
+    });
+    expect(
+      (JSON.parse(listed.stdout()) as GraphListOutput).plans[0],
+    ).toMatchObject({
+      planId: PLAN_A,
+      status: "interrupted",
+      resumable: true,
+    });
+  });
+
   it("renders text and resolves a session by prefix or path", async () => {
     const filePath = await writeSession(
       "one.jsonl",

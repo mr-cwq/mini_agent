@@ -74,7 +74,9 @@
 - **MUST** mint plan ids in the engine; **MUST NOT** accept a model-supplied `planId`, unknown field, or model-supplied budget or concurrency.
 - **MUST** enforce the parent Run's permission mode on every node; **MUST NOT** widen it for a node.
 - **MUST** reject an implementer node in `plan` mode before admission and before any transcript or worktree exists.
+- **MUST NOT** inherit parent workspace or session approval rules into an isolated implementer worktree; worktree approvals are explicit per state-changing call in `ask` and never write parent approval rules. **MUST** scope node checkpoints to the worktree and keep the parent Run checkpoint untouched.
 - **MUST** attribute approvals and apply decisions to `planId`, `nodeId`, and tool-call id; **MUST NOT** substitute a graph-wide approval.
+- **MUST** archive implementer evidence before removing a worktree; **MUST NOT** delete dirty, failed, cancelled, budget-exceeded, or interrupted worktrees before Stage 5 apply.
 - **MUST** require per-node apply approval in `ask` mode and a complete safety checkpoint in `auto` mode.
 - **MUST** keep `task_plan` and `task` out of every subagent tool set; **MUST** reject nested calls defensively.
 - **MUST** hold one graph lease per Run and one implementer exclusive phase through apply.
@@ -119,8 +121,11 @@
 ## Planned security test additions
 
 - `graph-security.injection`: prompts, ids, and dependencies remain data; forged `planId` and unknown fields are rejected before admission.
-- `graph-security.path-escape`: absolute, drive/UNC, NUL, `..`, `.git/`, `.mini-agent/`, case-collision, and symlink-swap cases for tools and patches.
+- `graph-security.path-escape`: absolute, drive/UNC, NUL, `..`, `.git/`, `.mini-agent/`, case-collision, and symlink-swap cases for tools and patches; Stage 4 adds worktree root canonicalisation, node-segment encoding, preflight path-length checks, and tracked-symlink rejection from git tree metadata.
+- `graph-security.approval-boundary`: worktree child without inherited approval rules, explicit node/plan attribution, session/workspace scope downgrade to once, parent rules file untouched.
+- `graph-security.evidence`: transcript archived before cleanup, preserved worktree on archive/cleanup failure, no unknown-directory deletion, referenced baseline trees retained by private refs.
 - `graph-security.apply-filetype`: escaping symlink, gitlink/submodule, binary, and mode-change cases on Windows and Linux.
 - `graph-security.secret-redaction`: secrets in transcripts, summaries, errors, shell output, and patches under the existing redaction model.
 - `graph-security.audit-integrity`: event order, node-attributed approval, half-written record, contradictory final record, and transcript pointer stability.
+- Stage 4 evidence: [delegation-stage-4.md](./delegation-stage-4.md) and [ADR-0019](../adr/0019-worktree-isolation-boundary.md) record the implemented worktree baseline, execution-root, approval-rule, checkpoint, transcript, and cleanup boundaries; Stage 7 reuses them in the security review.
 - Stage 7 security review: walk every threat to its control and test, including cross-platform worktree and apply behaviour.

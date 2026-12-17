@@ -55,8 +55,30 @@ _Avoid_: envelope (that is one node), report
 
 **Worktree baseline**:
 The commit and allowed working-tree state an implementer node's worktree starts
-from; later nodes include prior applies.
+from; later nodes include prior applies. Its graph and node forms are the graph
+baseline and node baseline.
 _Avoid_: snapshot (that is a checkpoint), branch
+
+**Graph baseline**:
+The workspace state captured when a plan with implementer nodes is admitted; it
+anchors the baseline chain and audit.
+_Avoid_: snapshot (that is a checkpoint), node baseline
+
+**Node baseline**:
+The workspace state captured immediately before an implementer attempt
+provisions its worktree; it includes earlier applied changes.
+_Avoid_: graph baseline, checkpoint
+
+**Node worktree**:
+The isolated linked git worktree that is the workspace for one implementer
+attempt, including its tools, shell working directory, transcript, and node
+checkpoint.
+_Avoid_: sandbox, branch, copy
+
+**Preserved worktree**:
+A node worktree kept after its attempt ends because it may contain unapplied
+changes or audit evidence.
+_Avoid_: leftover, artifact
 
 **Apply conflict**:
 A failure to land an implementer node's change cleanly, preserved for review.
@@ -259,13 +281,20 @@ _Avoid_: consent, confirmation
 **Approval rule**:
 A remembered decision that lets a matching state-changing tool call run without
 prompting again. A rule matches an exact workspace path, an exact command, or
-one tool.
+one tool, and belongs to the workspace where it was granted; a node worktree
+does not inherit it.
 _Avoid_: permission rule, allowlist
 
 **Checkpoint**:
 A file snapshot of the workspace taken before a run's first state-changing
-operation, so the run can be undone.
+operation, so the run can be undone. An implementer attempt takes a separate
+node checkpoint of its node worktree.
 _Avoid_: snapshot, backup, patch
+
+**Node checkpoint**:
+A file snapshot of one implementer attempt's node worktree taken before its
+first state-changing operation, distinct from the Run checkpoint.
+_Avoid_: run checkpoint, backup
 
 **Deny list**:
 A list of catastrophic commands rejected regardless of permission mode; defense in
@@ -291,7 +320,9 @@ A read-only subagent type that produces an implementation plan.
 _Avoid_: architect, designer
 
 **Implementer**:
-A writable subagent type that carries out a delegated task in the workspace.
+A writable subagent type that carries out a delegated task. An isolated graph
+implementer runs in its node worktree; a `task` implementer or non-git opt-in
+implementer runs in the current workspace.
 _Avoid_: coder, worker
 
 **Read-only delegation**:
@@ -305,9 +336,9 @@ delegations and blocks new ones until it finishes.
 _Avoid_: writer lock, mutex
 
 **Isolation mode**:
-The execution arrangement for implementer nodes: no isolation for read-only
-plans, serial unisolated execution in a non-git workspace that explicitly opts
-in, and worktree isolation in later stages.
+The execution arrangement for implementer nodes: none for read-only plans,
+worktree isolation for graph implementers in a git workspace, and serial
+unisolated execution in a non-git workspace that explicitly opts in.
 _Avoid_: sandbox (isolation is not containment)
 
 **Admission**:

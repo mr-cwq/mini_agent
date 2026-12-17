@@ -15,6 +15,7 @@ import type {
   DelegationFailureCode,
   NodeExecutionInput,
   NodeExecutor,
+  NodeIsolation,
 } from "./node-executor.js";
 import type { GraphRecord } from "./records.js";
 import { countingGate, openGate, settleTasks } from "./test-support.js";
@@ -399,6 +400,84 @@ describe("runGraph", () => {
     expect(
       finished?.type === "graph_finished" ? finished.summary : "",
     ).toContain(PLAN_ID);
+  });
+
+  it("records baseline facts on plan_started for worktree mode", async () => {
+    const baseline = {
+      tree: "b".repeat(40),
+      fingerprint: `bl1-${"c".repeat(64)}`,
+    };
+    const { records, sink } = recordSink();
+    const { executor } = executorOf({ read: () => completed("read") });
+
+    await run(planOf([{ id: "read" }]), executor, {
+      isolationMode: "worktree",
+      baseline,
+      recordSink: sink,
+    });
+
+    expect(records[0]).toMatchObject({
+      type: "plan_started",
+      isolationMode: "worktree",
+      baseline,
+    });
+  });
+
+  it("records worktree facts around an isolated implementer execution", async () => {
+    const baseline = {
+      tree: "b".repeat(40),
+      fingerprint: `bl1-${"c".repeat(64)}`,
+    };
+    const worktree = {
+      path: `.mini-agent/worktrees/${PLAN_ID}/node-impl/attempt-1`,
+      nodeBaselineTree: baseline.tree,
+      baselineFingerprint: baseline.fingerprint,
+    };
+    const liveTranscriptPath = `${worktree.path}/.mini-agent/subagents/session_1/${PLAN_ID}/impl/attempt-1.jsonl`;
+    const { records, sink } = recordSink();
+    const { executor } = executorOf({
+      impl: () => ({
+        ...completed("impl"),
+        transcriptPath: `.mini-agent/delegation/${PLAN_ID}/node-impl/attempt-1/transcript.jsonl`,
+      }),
+    });
+    const isolation: NodeIsolation = {
+      prepare: async () => ({ worktree }),
+      finalize: async () => ({ worktreePreserved: true, liveTranscriptPath }),
+    };
+
+    const result = await run(
+      planOf([{ id: "impl", type: "implementer" }]),
+      executor,
+      {
+        isolationMode: "worktree",
+        baseline,
+        isolation,
+        recordSink: sink,
+        sessionId: "session_1",
+      },
+    );
+
+    expect(
+      records.find((record) => record.type === "node_started"),
+    ).toMatchObject({ nodeId: "impl", worktree });
+    expect(
+      records.find((record) => record.type === "node_finished"),
+    ).toMatchObject({
+      nodeId: "impl",
+      transcriptPath: `.mini-agent/delegation/${PLAN_ID}/node-impl/attempt-1/transcript.jsonl`,
+      worktreePreserved: true,
+      liveTranscriptPath,
+    });
+    expect(result.nodes[0]).toMatchObject({
+      id: "impl",
+      transcriptPath: `.mini-agent/delegation/${PLAN_ID}/node-impl/attempt-1/transcript.jsonl`,
+      worktree: {
+        path: worktree.path,
+        baselineFingerprint: baseline.fingerprint,
+        status: "preserved",
+      },
+    });
   });
 
   it("blocks dependents of a failed node while independent work continues", async () => {

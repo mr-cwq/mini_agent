@@ -530,6 +530,74 @@ describe("projectGraphResult", () => {
     }
   });
 
+  it("projects optional bounded worktree evidence and keeps it through reduction", () => {
+    const worktree = {
+      path: ".mini-agent/worktrees/plan_x/node-impl/attempt-1",
+      baselineFingerprint: `bl1-${"c".repeat(64)}`,
+      status: "preserved" as const,
+    };
+    const result = projectGraphResult(
+      input({
+        nodes: [
+          node({
+            id: "impl",
+            type: "implementer",
+            worktree,
+            envelope: {
+              status: "completed",
+              summary: "s".repeat(2_000),
+              findings: Array.from({ length: 20 }, () => "x".repeat(500)),
+            },
+            error: { code: "subagent_error", message: "m".repeat(1_000) },
+          }),
+          node({ id: "read", type: "explore" }),
+        ],
+      }),
+    );
+
+    expect(result.nodes[0]?.worktree).toEqual(worktree);
+    expect(result.nodes[1]).not.toHaveProperty("worktree");
+    expect(result.summary).not.toContain(worktree.baselineFingerprint);
+  });
+
+  it("rejects invalid worktree evidence instead of emitting misleading pointers", () => {
+    expect(() =>
+      projectGraphResult(
+        input({
+          nodes: [
+            node({
+              id: "impl",
+              type: "implementer",
+              worktree: {
+                path: "../escape",
+                baselineFingerprint: `bl1-${"c".repeat(64)}`,
+                status: "preserved",
+              },
+            }),
+          ],
+        }),
+      ),
+    ).toThrow(GraphResultError);
+
+    expect(() =>
+      projectGraphResult(
+        input({
+          nodes: [
+            node({
+              id: "impl",
+              type: "implementer",
+              worktree: {
+                path: `.mini-agent/${"p".repeat(300)}`,
+                baselineFingerprint: `bl1-${"c".repeat(64)}`,
+                status: "preserved",
+              },
+            }),
+          ],
+        }),
+      ),
+    ).toThrow(GraphResultError);
+  });
+
   it("rejects a running status", () => {
     expect(() => projectGraphResult(input({ status: "running" }))).toThrow(
       GraphResultError,

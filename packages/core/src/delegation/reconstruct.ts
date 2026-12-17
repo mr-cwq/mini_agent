@@ -9,8 +9,17 @@ import {
   type NodeEnvelope,
   type NodeError,
   type NodeTimings,
+  type NodeWorktreeEvidence,
   projectGraphResult,
 } from "./graph-result.js";
+import {
+  isBaselineFingerprint,
+  isGitObjectId,
+  isSafeRelativePosixPath,
+  MAX_TRANSCRIPT_PATH_LENGTH,
+  MAX_WORKTREE_RELATIVE_PATH,
+  worktreeRelativePath,
+} from "./isolation-paths.js";
 import {
   APPLY_STATUSES,
   type ApplyStatus,
@@ -22,9 +31,11 @@ import {
   type RejectionIssue,
 } from "./protocol.js";
 import {
+  type GraphBaselineFacts,
   type GraphRecord,
   type IsolationMode,
   type LiveGraphStatus,
+  type NodeWorktreeFacts,
   type PlanRejectionStage,
   type PlanStartedNode,
   RECORD_VERSION,
@@ -70,7 +81,11 @@ type KnownDelegationRecordType =
   StateDelegationRecordType | IgnoredDelegationRecordType;
 
 const PERMISSION_MODES: readonly PermissionMode[] = ["plan", "ask", "auto"];
-const ISOLATION_MODES: readonly IsolationMode[] = ["none", "serial-unisolated"];
+const ISOLATION_MODES: readonly IsolationMode[] = [
+  "none",
+  "worktree",
+  "serial-unisolated",
+];
 const RECORDED_NODE_STATUSES: readonly RecordedNodeStatus[] = [
   "completed",
   "failed",
@@ -151,6 +166,7 @@ export interface ReconstructedPlan {
   readonly permissionMode: PermissionMode;
   readonly isolationMode: IsolationMode;
   readonly isolationSource?: string;
+  readonly baseline?: GraphBaselineFacts;
   readonly warnings: readonly string[];
 }
 
@@ -164,6 +180,7 @@ export interface ReconstructedNode {
   readonly usage: Usage;
   readonly timings: NodeTimings;
   readonly transcriptPath: string | null;
+  readonly worktree?: NodeWorktreeEvidence;
   readonly envelope: NodeEnvelope | null;
   readonly error: NodeError | null;
   readonly blockedBy?: readonly string[];
@@ -453,7 +470,7 @@ export function reconstructGraph(
       ],
     });
   }
-  const planError = validatePlanNodes(first.nodes);
+  const planError = validatePlanRecord(first);
   if (planError !== undefined) {
     return buildCorruptGraph({
       planId,
@@ -592,6 +609,8 @@ interface WalkFailure {
 
 interface WalkState {
   graphAttempt: number;
+  planId: string;
+  isolationMode: IsolationMode;
   attemptStartedAt: string;
   attemptLastAt: string;
   /** Sticky across attempts: cancellation was requested or a resume cancelled. */
@@ -614,6 +633,7 @@ interface StartInfo {
   readonly graphAttempt: number;
   readonly graphSeq: number;
   readonly startedAt: string;
+  readonly worktree?: NodeWorktreeFacts;
 }
 
 function walkActiveRecords(
@@ -626,6 +646,8 @@ function walkActiveRecords(
   );
   const state: WalkState = {
     graphAttempt: 1,
+    planId: planStarted.planId,
+    isolationMode: plan.isolationMode,
     attemptStartedAt: planStarted.at,
     attemptLastAt: planStarted.at,
     cancelIntent: false,
@@ -742,6 +764,32 @@ function applyStart(
   ) {
     return `Node "${record.nodeId}" does not match its accepted plan type.`;
   }
+  const isImplementer = tracker.planNode.type === "implementer";
+  if (state.isolationMode === "worktree") {
+    if (isImplementer && record.worktree === undefined) {
+      return `Node "${record.nodeId}" is missing worktree facts.`;
+    }
+    if (!isImplementer && record.worktree !== undefined) {
+      return `Node "${record.nodeId}" is read-only but carries worktree facts.`;
+    }
+  } else if (record.worktree !== undefined) {
+    return `Node "${record.nodeId}" carries worktree facts outside worktree mode.`;
+  }
+  if (record.worktree !== undefined) {
+    let expectedPath: string | undefined;
+    try {
+      expectedPath = worktreeRelativePath(
+        state.planId,
+        record.nodeId,
+        record.attempt,
+      );
+    } catch {
+      expectedPath = undefined;
+    }
+    if (expectedPath === undefined || record.worktree.path !== expectedPath) {
+      return `Node "${record.nodeId}" has worktree facts for a different worktree identity.`;
+    }
+  }
   const maxStart =
     tracker.starts.size === 0 ? 0 : Math.max(...tracker.starts.keys());
   const expectedAttempt = maxStart + 1;
@@ -768,6 +816,7 @@ function applyStart(
     graphAttempt: record.graphAttempt,
     graphSeq: record.graphSeq,
     startedAt: record.startedAt,
+    ...(record.worktree !== undefined ? { worktree: record.worktree } : {}),
   });
   return undefined;
 }
@@ -799,6 +848,25 @@ function applyFinish(
       }
       if (record.status === "blocked") {
         return `Node "${record.nodeId}" was blocked after it started.`;
+      }
+      if (start.worktree !== undefined) {
+        if (typeof record.worktreePreserved !== "boolean") {
+          return `Node "${record.nodeId}" is missing worktreePreserved.`;
+        }
+      } else if (record.worktreePreserved !== undefined) {
+        return `Node "${record.nodeId}" has worktreePreserved without a worktree start.`;
+      }
+      if (record.liveTranscriptPath !== undefined) {
+        if (start.worktree === undefined || record.worktreePreserved !== true) {
+          return `Node "${record.nodeId}" has a live transcript without a preserved worktree.`;
+        }
+        if (
+          !isSafeRelativePosixPath(record.liveTranscriptPath, {
+            maxLength: MAX_TRANSCRIPT_PATH_LENGTH,
+          })
+        ) {
+          return `Node "${record.nodeId}" has an invalid live transcript pointer.`;
+        }
       }
     } else {
       // A resumed attempt may finish without a start for the same statuses
@@ -837,6 +905,12 @@ function noStartFinishViolation(
   nodeId: string,
   record: Extract<GraphRecord, { type: "node_finished" }>,
 ): string | undefined {
+  if (
+    record.worktreePreserved !== undefined ||
+    record.liveTranscriptPath !== undefined
+  ) {
+    return `Node "${nodeId}" has worktree finish facts without a start record.`;
+  }
   if (record.status === "completed") {
     return `Node "${nodeId}" completed without a start record.`;
   }
@@ -950,13 +1024,17 @@ function blockersOf(
 function finishedNode(
   planNode: PlanStartedNode,
   finish: Extract<GraphRecord, { type: "node_finished" }>,
-  start: { startedAt: string } | undefined,
+  start: { startedAt: string; worktree?: NodeWorktreeFacts } | undefined,
 ): ReconstructedNode {
   const isBlocked = finish.status === "blocked";
   const blockedBy =
     isBlocked && finish.blockedBy !== undefined
       ? [...finish.blockedBy]
       : undefined;
+  const worktree: NodeWorktreeEvidence | undefined = toWorktreeEvidence(
+    start?.worktree,
+    finish.worktreePreserved === false ? "removed" : "preserved",
+  );
   return {
     id: planNode.id,
     type: planNode.type,
@@ -974,6 +1052,7 @@ function finishedNode(
         }
       : { startedAt: null, finishedAt: null, durationMs: null },
     transcriptPath: finish.transcriptPath ?? null,
+    ...(worktree ? { worktree } : {}),
     envelope: finish.envelope ?? null,
     error: finish.error ?? (isBlocked ? blockedError(blockedBy ?? []) : null),
     ...(isBlocked && blockedBy !== undefined ? { blockedBy } : {}),
@@ -983,8 +1062,9 @@ function finishedNode(
 function interruptedNode(
   planNode: PlanStartedNode,
   attempt: number | null,
-  start: { startedAt: string } | undefined,
+  start: { startedAt: string; worktree?: NodeWorktreeFacts } | undefined,
 ): ReconstructedNode {
+  const worktree = toWorktreeEvidence(start?.worktree, "preserved");
   return {
     id: planNode.id,
     type: planNode.type,
@@ -998,8 +1078,29 @@ function interruptedNode(
       durationMs: null,
     },
     transcriptPath: null,
+    ...(worktree ? { worktree } : {}),
     envelope: null,
     error: INTERRUPTED_ERROR,
+  };
+}
+
+function toWorktreeEvidence(
+  facts: NodeWorktreeFacts | undefined,
+  status: NodeWorktreeEvidence["status"],
+): NodeWorktreeEvidence | undefined {
+  if (
+    facts === undefined ||
+    !isSafeRelativePosixPath(facts.path, {
+      maxLength: MAX_WORKTREE_RELATIVE_PATH,
+    }) ||
+    !isBaselineFingerprint(facts.baselineFingerprint)
+  ) {
+    return undefined;
+  }
+  return {
+    path: facts.path,
+    baselineFingerprint: facts.baselineFingerprint,
+    status,
   };
 }
 
@@ -1054,6 +1155,7 @@ function toNodeInputs(
       usage: node.usage,
       timings: node.timings,
       transcriptPath: node.transcriptPath,
+      ...(node.worktree ? { worktree: { ...node.worktree } } : {}),
       envelope: node.envelope,
       error: node.error,
       ...(node.blockedBy !== undefined
@@ -1199,7 +1301,7 @@ function buildCorruptGraph(input: CorruptInput): ReconstructedGraph {
   const validPlan =
     planStarted !== undefined &&
     planStarted.type === "plan_started" &&
-    validatePlanNodes(planStarted.nodes) === undefined
+    validatePlanRecord(planStarted) === undefined
       ? toReconstructedPlan(planStarted)
       : undefined;
   const active = graphRecords;
@@ -1321,8 +1423,24 @@ function toReconstructedPlan(
     ...(record.isolationSource !== undefined
       ? { isolationSource: record.isolationSource }
       : {}),
+    ...(record.baseline !== undefined
+      ? { baseline: { ...record.baseline } }
+      : {}),
     warnings: record.warnings ?? [],
   };
+}
+
+function validatePlanRecord(
+  record: Extract<GraphRecord, { type: "plan_started" }>,
+): string | undefined {
+  const nodeError = validatePlanNodes(record.nodes);
+  if (nodeError !== undefined) {
+    return nodeError;
+  }
+  if (record.isolationMode === "worktree" && record.baseline === undefined) {
+    return "worktree plan is missing baseline facts";
+  }
+  return undefined;
 }
 
 function validatePlanNodes(
@@ -1535,6 +1653,7 @@ function parsePlanStarted(
   if (raw.warnings !== undefined && !isStringArray(raw.warnings)) {
     return undefined;
   }
+  const baseline = parseBaselineFacts(raw.baseline);
   return {
     type: "plan_started",
     protocolVersion: 1,
@@ -1546,6 +1665,7 @@ function parsePlanStarted(
     ...(Array.isArray(raw.warnings)
       ? { warnings: [...(raw.warnings as string[])] }
       : {}),
+    ...(baseline ? { baseline } : {}),
     budgets: {
       tokens: raw.budgets.tokens,
       timeMs: raw.budgets.timeMs,
@@ -1600,6 +1720,14 @@ function parseNodeStarted(
   ) {
     return undefined;
   }
+  const worktree =
+    raw.worktree === undefined
+      ? undefined
+      : (parseNodeWorktreeFacts(raw.worktree) ?? {
+          path: "",
+          nodeBaselineTree: "",
+          baselineFingerprint: "",
+        });
   return {
     type: "node_started",
     nodeId: raw.nodeId,
@@ -1608,6 +1736,37 @@ function parseNodeStarted(
     kind: raw.kind,
     resumed: raw.resumed === true,
     startedAt: raw.startedAt,
+    ...(worktree ? { worktree } : {}),
+  };
+}
+
+function parseBaselineFacts(value: unknown): GraphBaselineFacts | undefined {
+  if (
+    !isRecord(value) ||
+    !isGitObjectId(value.tree) ||
+    !isBaselineFingerprint(value.fingerprint)
+  ) {
+    return undefined;
+  }
+  return { tree: value.tree, fingerprint: value.fingerprint };
+}
+
+function parseNodeWorktreeFacts(value: unknown): NodeWorktreeFacts | undefined {
+  if (
+    !isRecord(value) ||
+    typeof value.path !== "string" ||
+    !isSafeRelativePosixPath(value.path, {
+      maxLength: MAX_WORKTREE_RELATIVE_PATH,
+    }) ||
+    !isGitObjectId(value.nodeBaselineTree) ||
+    !isBaselineFingerprint(value.baselineFingerprint)
+  ) {
+    return undefined;
+  }
+  return {
+    path: value.path,
+    nodeBaselineTree: value.nodeBaselineTree,
+    baselineFingerprint: value.baselineFingerprint,
   };
 }
 
@@ -1667,6 +1826,17 @@ function parseNodeFinished(
     durationMs: raw.durationMs,
     ...(typeof raw.transcriptPath === "string"
       ? { transcriptPath: raw.transcriptPath }
+      : {}),
+    ...(raw.liveTranscriptPath !== undefined
+      ? {
+          liveTranscriptPath:
+            typeof raw.liveTranscriptPath === "string"
+              ? raw.liveTranscriptPath
+              : "",
+        }
+      : {}),
+    ...(raw.worktreePreserved !== undefined
+      ? { worktreePreserved: raw.worktreePreserved as boolean }
       : {}),
     ...(envelope ? { envelope } : {}),
     ...(error ? { error } : {}),

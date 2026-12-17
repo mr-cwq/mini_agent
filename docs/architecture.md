@@ -115,9 +115,10 @@ The orchestrator runs plans through `task_plan`.
 
 - `packages/core/src/delegation/` owns the protocol, engine-minted plan ids,
   all-at-once validation, graph state, the pure admission scheduler, the token
-  ledger, the concurrent engine, the bounded Graph result, durable graph
-  records and the fail-closed recorder, tolerant reconstruction, the seeded
-  resume engine, and implementer preflight. Core never imports tools.
+  ledger, the concurrent engine, worktree baseline/lifecycle primitives, the
+  bounded Graph result, durable graph records and the fail-closed recorder,
+  tolerant reconstruction, the seeded resume engine, and implementer preflight.
+  Core never imports tools.
 - `packages/tools/src/task-plan.ts` adapts the tool: control checks, the Run's
   single graph lease, preflight, and the executor that wraps subagent execution.
 - One graph per Run. Up to three read-only nodes run concurrently; an
@@ -160,10 +161,13 @@ The orchestrator runs plans through `task_plan`.
   follow the current runtime's permission mode (headless `ask` denies state
   changes, `auto` creates one), and resume creates or restores no checkpoint of
   its own.
-- Implementers require worktree isolation. Git workspaces reject the whole plan;
-  a non-git workspace may opt into serial, unisolated execution by configuration.
-- Stage 3 limits: no worktree creation or apply, no graph events, stream-json,
-  or TUI panel, and no automatic resume on session load.
+- Implementers require worktree isolation. Git workspaces reject the whole plan
+  until the Stage 4 execution tickets wire the worktree primitives into
+  execution; a non-git workspace may opt into serial, unisolated execution by
+  configuration. Worktree baseline/lifecycle primitives and additive worktree
+  evidence in records and Graph results are in place behind that gate.
+- Stage 4 limits so far: no isolated implementer execution, no apply, no graph
+  events, stream-json, or TUI panel, and no automatic resume on session load.
 
 ## Permissions, checkpoints, and the workspace
 
@@ -290,3 +294,4 @@ with `--live`, are manual, and are not a CI gate. See
 | [0016](adr/0016-delegation-protocol-bounds.md)             | Bounded delegation rejections, v1 field names |
 | [0017](adr/0017-concurrent-admission-and-graph-budgets.md) | Concurrent admission and graph budgets        |
 | [0018](adr/0018-durable-graph-records-and-resume.md)       | Durable graph records, reconstruction, resume |
+| [0019](adr/0019-worktree-isolation-boundary.md)            | Worktree isolation execution boundary         |
