@@ -3,6 +3,7 @@ import { decodeSessionJsonl } from "../session-reader.js";
 import { SUBAGENT_TYPES, type SubagentType } from "../subagent.js";
 import type { Usage } from "../types.js";
 import { addUsage, emptyUsage } from "../usage.js";
+import { MAX_APPLY_RELATIVE_PATH } from "./apply-paths.js";
 import {
   type GraphResult,
   type GraphTimings,
@@ -20,9 +21,11 @@ import {
   MAX_WORKTREE_RELATIVE_PATH,
   worktreeRelativePath,
 } from "./isolation-paths.js";
+import { PATCH_HASH_PATTERN } from "./patch.js";
 import {
   APPLY_STATUSES,
   type ApplyStatus,
+  applyStatusBlocksDependents,
   applyStatusSucceeded,
   countGraphStatuses,
   type GraphCounts,
@@ -32,6 +35,7 @@ import {
   type RejectionIssue,
 } from "./protocol.js";
 import {
+  type ApplyApprovalFacts,
   type ApplyMode,
   type GraphBaselineFacts,
   type GraphRecord,
@@ -63,13 +67,6 @@ const STATE_DELEGATION_TYPES = [
   "graph_finished",
   "graph_resumed",
   "cancel_requested",
-] as const;
-
-// Future-stage record types are known delegation kinds in the persistence
-// contract. Stage 3 ignores their state but keeps their sequence placeholders
-// so a session written by a later stage still reconstructs.
-const IGNORED_DELEGATION_TYPES = [
-  "graph_interrupted",
   "apply_started",
   "apply_prepared",
   "apply_finished",
@@ -77,7 +74,20 @@ const IGNORED_DELEGATION_TYPES = [
   "apply_rollback_finished",
 ] as const;
 
+const APPLY_RECORD_TYPES = [
+  "apply_started",
+  "apply_prepared",
+  "apply_finished",
+  "apply_recovered",
+  "apply_rollback_finished",
+] as const;
+
+// `graph_interrupted` is advisory recovery metadata; it keeps its sequence
+// placeholder but is never authoritative for state.
+const IGNORED_DELEGATION_TYPES = ["graph_interrupted"] as const;
+
 type StateDelegationRecordType = (typeof STATE_DELEGATION_TYPES)[number];
+type ApplyDelegationRecordType = (typeof APPLY_RECORD_TYPES)[number];
 type IgnoredDelegationRecordType = (typeof IGNORED_DELEGATION_TYPES)[number];
 type KnownDelegationRecordType =
   StateDelegationRecordType | IgnoredDelegationRecordType;
@@ -138,8 +148,23 @@ export interface IgnoredGraphRecord {
   payload: Record<string, unknown>;
 }
 
+/**
+ * A known Stage 5 apply record whose envelope or body failed strict parsing.
+ * Its plan fails closed because a partial apply journal is never guessed at.
+ */
+export interface MalformedGraphRecord {
+  malformed: true;
+  type: KnownDelegationRecordType;
+  planId: string;
+  graphAttempt?: number;
+  graphSeq?: number;
+}
+
 export type ScannedDelegationRecord =
-  GraphRecord | UnsupportedGraphRecord | IgnoredGraphRecord;
+  | GraphRecord
+  | UnsupportedGraphRecord
+  | IgnoredGraphRecord
+  | MalformedGraphRecord;
 
 export interface DelegationScan {
   records: ScannedDelegationRecord[];
@@ -181,6 +206,38 @@ export interface ReconstructedApply {
   readonly conflictRef: string | null;
 }
 
+/**
+ * Internal apply journal facts retained for resume recovery. Never projected
+ * into the model-facing Graph result.
+ */
+export interface ReconstructedApplyEvidence {
+  readonly applyAttempt: number;
+  readonly applyId?: string;
+  readonly applySequence?: number;
+  readonly status: ApplyStatus;
+  readonly state:
+    | "pending"
+    | "running"
+    | "prepared"
+    | "pending_retry"
+    | "terminal";
+  readonly reason?: string;
+  readonly error: NodeError | null;
+  readonly conflictRef: string | null;
+  readonly worktreePreserved?: boolean;
+  readonly preTree?: string;
+  readonly postTree?: string;
+  readonly preFingerprint?: string;
+  readonly postFingerprint?: string;
+  readonly patchHash?: string;
+  readonly patchRef?: string;
+  readonly filesChanged?: number;
+  readonly safetyCheckpointId?: string;
+  readonly checkpointId?: string;
+  readonly approval?: ApplyApprovalFacts;
+  readonly pendingRecoveryReason?: string;
+}
+
 export interface ReconstructedNode {
   readonly id: string;
   readonly type: SubagentType;
@@ -196,6 +253,14 @@ export interface ReconstructedNode {
   readonly envelope: NodeEnvelope | null;
   readonly error: NodeError | null;
   readonly blockedBy?: readonly string[];
+  /** Internal: full worktree start facts required to resume an apply. */
+  readonly worktreeFacts?: NodeWorktreeFacts;
+  /** Internal: apply journal evidence for recovery and replay. */
+  readonly applyEvidence?: ReconstructedApplyEvidence;
+  /** Internal: true when a `node_finished` record produced this node. */
+  readonly recordedFinish?: boolean;
+  /** Internal: node completion order by `graphSeq`. */
+  readonly finishedSeq?: number;
 }
 
 export interface ReconstructedGraph {
@@ -210,6 +275,10 @@ export interface ReconstructedGraph {
   readonly nodes?: readonly ReconstructedNode[];
   readonly plan?: ReconstructedPlan;
   readonly nextGraphSeq?: number;
+  /** Highest assigned apply sequence, or 0 when none was started. */
+  readonly applySequence?: number;
+  /** Latest recorded complete safety checkpoint id, if any. */
+  readonly safetyCheckpointId?: string;
 }
 
 export interface ReconstructOptions {
@@ -241,6 +310,7 @@ export function scanDelegationRecords(content: string): DelegationScan {
     const type = raw.type;
     const isState = isStateDelegationType(type);
     const isKnownFuture = isIgnoredDelegationType(type);
+    const isApply = isApplyDelegationType(type);
     if (
       typeof raw.recordVersion !== "number" ||
       !Number.isInteger(raw.recordVersion) ||
@@ -250,6 +320,9 @@ export function scanDelegationRecords(content: string): DelegationScan {
         warnings.push(
           `Skipped malformed session record at line ${lineNumber}.`,
         );
+        if (isApply) {
+          pushMalformedApply(records, type, raw);
+        }
       }
       continue;
     }
@@ -310,17 +383,42 @@ export function scanDelegationRecords(content: string): DelegationScan {
     }
     if (!envelope) {
       warnings.push(`Skipped malformed session record at line ${lineNumber}.`);
+      if (isApply) {
+        pushMalformedApply(records, type, raw);
+      }
       continue;
     }
     const body = parseRecordBody(type as StateDelegationRecordType, raw);
     if (!body) {
       warnings.push(`Skipped malformed session record at line ${lineNumber}.`);
+      if (isApply) {
+        pushMalformedApply(records, type, raw);
+      }
       continue;
     }
     records.push({ ...envelope, ...body } as GraphRecord);
   }
 
   return { records, warnings };
+}
+
+function pushMalformedApply(
+  records: ScannedDelegationRecord[],
+  type: ApplyDelegationRecordType,
+  raw: Record<string, unknown>,
+): void {
+  if (typeof raw.planId !== "string" || raw.planId === "") {
+    return;
+  }
+  records.push({
+    malformed: true,
+    type,
+    planId: raw.planId,
+    ...(isPositiveInteger(raw.graphAttempt)
+      ? { graphAttempt: raw.graphAttempt }
+      : {}),
+    ...(isPositiveInteger(raw.graphSeq) ? { graphSeq: raw.graphSeq } : {}),
+  });
 }
 
 /** Unique plan ids in scan order, ignoring records Stage 3 does not read. */
@@ -361,6 +459,19 @@ export function reconstructGraph(
   const unsupported = meaningful.filter(isUnsupportedRecord);
   if (unsupported.length > 0) {
     return unsupportedResult(planId, meaningful, unsupported, scanWarnings);
+  }
+
+  const malformed = planRecords.filter(isMalformedRecord);
+  if (malformed.length > 0) {
+    return buildCorruptGraph({
+      planId,
+      records: meaningful,
+      reason: "record_corrupt",
+      scanWarnings: [
+        ...scanWarnings,
+        `Delegation graph ${planId} has a malformed apply record; it cannot be resumed.`,
+      ],
+    });
   }
 
   const activeAll = meaningful.filter(isGraphRecord);
@@ -511,21 +622,8 @@ export function reconstructGraph(
 
   const { state } = walk;
   const baseWarnings = [...preWalkWarnings, ...state.resumeWarnings];
-  const effectiveBase = deriveEffectiveNodes(plan.nodes, state.trackers);
-  const applyDerivation =
-    plan.applyMode === "pending"
-      ? deriveApplyFacts(plan, effectiveBase, ignored)
-      : { ok: true as const, nodes: effectiveBase };
-  if (!applyDerivation.ok) {
-    return buildCorruptGraph({
-      planId,
-      records: meaningful,
-      reason: "record_corrupt",
-      scanWarnings: [...baseWarnings, applyDerivation.warning],
-      nodes: effectiveBase,
-    });
-  }
-  const effective = applyDerivation.nodes;
+  const derivation = deriveEffectiveState(plan, state);
+  const effective = derivation.nodes;
   const usage = sumUsage(state.finishRecords);
   const nodesInput = toNodeInputs(plan.nodes, effective);
 
@@ -539,6 +637,26 @@ export function reconstructGraph(
         scanWarnings: [
           ...baseWarnings,
           `Delegation graph ${planId} has a graph_finished with a non-terminal status.`,
+        ],
+        nodes: effective,
+      });
+    }
+    if (
+      plan.applyMode === "pending" &&
+      effective.some(
+        (node) =>
+          node.type === "implementer" &&
+          node.status === "completed" &&
+          node.apply?.status === "pending",
+      )
+    ) {
+      return buildCorruptGraph({
+        planId,
+        records: meaningful,
+        reason: "record_corrupt",
+        scanWarnings: [
+          ...baseWarnings,
+          `Delegation graph ${planId} finalized with a completed implementer whose apply has no terminal outcome.`,
         ],
         nodes: effective,
       });
@@ -593,6 +711,12 @@ export function reconstructGraph(
       nodes: effective,
       plan,
       nextGraphSeq: maxSeq + 1,
+      ...(derivation.applySequence !== undefined
+        ? { applySequence: derivation.applySequence }
+        : {}),
+      ...(derivation.safetyCheckpointId !== undefined
+        ? { safetyCheckpointId: derivation.safetyCheckpointId }
+        : {}),
     };
   }
 
@@ -619,6 +743,12 @@ export function reconstructGraph(
     nodes: effective,
     plan,
     nextGraphSeq: maxSeq + 1,
+    ...(derivation.applySequence !== undefined
+      ? { applySequence: derivation.applySequence }
+      : {}),
+    ...(derivation.safetyCheckpointId !== undefined
+      ? { safetyCheckpointId: derivation.safetyCheckpointId }
+      : {}),
   };
 }
 
@@ -648,6 +778,46 @@ interface WalkState {
   trackers: Map<string, NodeTracker>;
   finishRecords: Extract<GraphRecord, { type: "node_finished" }>[];
   resumeWarnings: string[];
+  applyTrackers: Map<string, NodeApplyTracker>;
+  applyIds: Set<string>;
+  applySequence: number;
+  safetyCheckpointId?: string;
+}
+
+interface ApplyAttemptState {
+  readonly applyAttempt: number;
+  readonly applyId: string;
+  readonly graphAttempt: number;
+  readonly started?: Extract<GraphRecord, { type: "apply_started" }>;
+  prepared?: Extract<GraphRecord, { type: "apply_prepared" }>;
+  state: "running" | "prepared" | "terminal" | "pending_retry";
+  terminal?: ApplyTerminalEvidence;
+  pendingRecovery?: Extract<GraphRecord, { type: "apply_recovered" }>;
+}
+
+interface ApplyTerminalEvidence {
+  readonly status: "applied" | "conflict" | "failed" | "skipped";
+  readonly reason?: string;
+  readonly error: NodeError | null;
+  readonly conflictRef: string | null;
+  readonly worktreePreserved: boolean;
+  readonly applySequence?: number;
+  readonly preTree?: string;
+  readonly postTree?: string;
+  readonly preFingerprint?: string;
+  readonly postFingerprint?: string;
+  readonly filesChanged?: number;
+  readonly patchRef?: string;
+  readonly patchHash?: string;
+  readonly safetyCheckpointId?: string;
+  readonly checkpointId?: string;
+  readonly approval?: ApplyApprovalFacts;
+}
+
+interface NodeApplyTracker {
+  readonly nodeId: string;
+  readonly attempt: number;
+  readonly attempts: Map<number, ApplyAttemptState>;
 }
 
 interface NodeTracker {
@@ -683,6 +853,9 @@ function walkActiveRecords(
     trackers,
     finishRecords: [],
     resumeWarnings: [],
+    applyTrackers: new Map(),
+    applyIds: new Set(),
+    applySequence: 0,
   };
   const completed = new Set<string>();
   const fail = (warning: string): WalkFailure => ({
@@ -724,6 +897,14 @@ function walkActiveRecords(
         `Delegation graph ${planStarted.planId} has a record for graphAttempt ${record.graphAttempt} outside its attempt.`,
       );
     }
+    if (
+      state.finalRecord !== undefined &&
+      record.type !== "apply_rollback_finished"
+    ) {
+      return fail(
+        `Delegation graph ${planStarted.planId} has records after graph_finished.`,
+      );
+    }
     state.attemptLastAt = record.at;
 
     switch (record.type) {
@@ -759,12 +940,62 @@ function walkActiveRecords(
         break;
       }
       case "graph_finished": {
-        if (index !== active.length - 1) {
+        if (state.finalRecord !== undefined) {
           return fail(
-            `Delegation graph ${planStarted.planId} has records after graph_finished.`,
+            `Delegation graph ${planStarted.planId} repeats graph_finished.`,
           );
         }
         state.finalRecord = record;
+        break;
+      }
+      case "apply_started": {
+        if (plan.applyMode !== "pending") {
+          break;
+        }
+        const failure = walkApplyStarted(record, state, plan);
+        if (failure !== undefined) {
+          return fail(failure);
+        }
+        break;
+      }
+      case "apply_prepared": {
+        if (plan.applyMode !== "pending") {
+          break;
+        }
+        const failure = walkApplyPrepared(record, state, plan);
+        if (failure !== undefined) {
+          return fail(failure);
+        }
+        break;
+      }
+      case "apply_finished": {
+        if (plan.applyMode !== "pending") {
+          break;
+        }
+        const failure = walkApplyFinished(record, state, plan);
+        if (failure !== undefined) {
+          return fail(failure);
+        }
+        break;
+      }
+      case "apply_recovered": {
+        if (plan.applyMode !== "pending") {
+          break;
+        }
+        const failure = walkApplyRecovered(record, state, plan);
+        if (failure !== undefined) {
+          return fail(failure);
+        }
+        break;
+      }
+      case "apply_rollback_finished": {
+        if (plan.applyMode !== "pending") {
+          break;
+        }
+        const failure = walkApplyRollback(record, state, plan);
+        if (failure !== undefined) {
+          return fail(failure);
+        }
         break;
       }
     }
@@ -933,6 +1164,776 @@ function applyFinish(
   return undefined;
 }
 
+function completedImplementerViolation(
+  record: { nodeId: string; attempt: number },
+  state: WalkState,
+  plan: ReconstructedPlan,
+): string | undefined {
+  const planNode = plan.nodes.find((node) => node.id === record.nodeId);
+  if (!planNode) {
+    return `Apply record references unknown node "${record.nodeId}".`;
+  }
+  if (planNode.type !== "implementer") {
+    return `Node "${record.nodeId}" is read-only and cannot carry apply records.`;
+  }
+  const tracker = state.trackers.get(record.nodeId);
+  if (!tracker?.finish) {
+    return `Node "${record.nodeId}" has an apply record before a terminal finish.`;
+  }
+  if (tracker.finish.status !== "completed") {
+    return `Node "${record.nodeId}" has an apply record without a completed finish.`;
+  }
+  if (tracker.finish.attempt !== record.attempt) {
+    return `Node "${record.nodeId}" has an apply record for a different attempt.`;
+  }
+  return undefined;
+}
+
+function nodeApplyTracker(
+  state: WalkState,
+  nodeId: string,
+  attempt: number,
+): NodeApplyTracker {
+  const key = `${nodeId}\0${attempt}`;
+  let tracker = state.applyTrackers.get(key);
+  if (!tracker) {
+    tracker = { nodeId, attempt, attempts: new Map() };
+    state.applyTrackers.set(key, tracker);
+  }
+  return tracker;
+}
+
+function latestAttempt(
+  tracker: NodeApplyTracker | undefined,
+): ApplyAttemptState | undefined {
+  let latest: ApplyAttemptState | undefined;
+  for (const entry of tracker?.attempts.values() ?? []) {
+    if (!latest || entry.applyAttempt > latest.applyAttempt) {
+      latest = entry;
+    }
+  }
+  return latest;
+}
+
+function applyAttemptFor(
+  state: WalkState,
+  nodeId: string,
+  attempt: number,
+): ApplyAttemptState | undefined {
+  return latestAttempt(state.applyTrackers.get(`${nodeId}\0${attempt}`));
+}
+
+function recordSafetyCheckpoint(
+  state: WalkState,
+  checkpointId: string | undefined,
+): void {
+  if (checkpointId !== undefined && checkpointId !== "") {
+    state.safetyCheckpointId = checkpointId;
+  }
+}
+
+function nextApplyAttemptViolation(
+  state: WalkState,
+  nodeId: string,
+  attempt: number,
+  applyAttempt: number,
+):
+  | {
+      readonly tracker: NodeApplyTracker;
+      readonly previous?: ApplyAttemptState;
+    }
+  | string {
+  const tracker = nodeApplyTracker(state, nodeId, attempt);
+  const maxAttempt =
+    tracker.attempts.size === 0 ? 0 : Math.max(...tracker.attempts.keys());
+  const expected = maxAttempt + 1;
+  if (applyAttempt !== expected) {
+    return `Node "${nodeId}" has an illegal applyAttempt ${applyAttempt}; expected ${expected}.`;
+  }
+  const previous = tracker.attempts.get(maxAttempt);
+  if (maxAttempt > 0 && previous?.state !== "pending_retry") {
+    return `Node "${nodeId}" started apply attempt ${applyAttempt} without a pending recovery.`;
+  }
+  return { tracker, ...(previous ? { previous } : {}) };
+}
+
+function walkApplyStarted(
+  record: Extract<GraphRecord, { type: "apply_started" }>,
+  state: WalkState,
+  plan: ReconstructedPlan,
+): string | undefined {
+  const violation = completedImplementerViolation(record, state, plan);
+  if (violation !== undefined) {
+    return violation;
+  }
+  const next = nextApplyAttemptViolation(
+    state,
+    record.nodeId,
+    record.attempt,
+    record.applyAttempt,
+  );
+  if (typeof next === "string") {
+    return next;
+  }
+  if (state.applyIds.has(record.applyId)) {
+    return `Apply id "${record.applyId}" is reused within the graph.`;
+  }
+  state.applyIds.add(record.applyId);
+  if (record.applySequence !== state.applySequence + 1) {
+    return `Node "${record.nodeId}" has an illegal applySequence ${record.applySequence}.`;
+  }
+  state.applySequence = record.applySequence;
+  next.tracker.attempts.set(record.applyAttempt, {
+    applyAttempt: record.applyAttempt,
+    applyId: record.applyId,
+    graphAttempt: record.graphAttempt,
+    started: record,
+    state: "running",
+  });
+  recordSafetyCheckpoint(state, record.safetyCheckpointId);
+  return undefined;
+}
+
+function walkApplyPrepared(
+  record: Extract<GraphRecord, { type: "apply_prepared" }>,
+  state: WalkState,
+  plan: ReconstructedPlan,
+): string | undefined {
+  const violation = completedImplementerViolation(record, state, plan);
+  if (violation !== undefined) {
+    return violation;
+  }
+  const tracker = state.applyTrackers.get(
+    `${record.nodeId}\0${record.attempt}`,
+  );
+  const attempt = tracker?.attempts.get(record.applyAttempt);
+  if (!attempt?.started) {
+    return `Node "${record.nodeId}" has apply_prepared without apply_started.`;
+  }
+  if (attempt.applyId !== record.applyId) {
+    return `Node "${record.nodeId}" has apply_prepared for a different apply id.`;
+  }
+  if (attempt.state !== "running") {
+    return `Node "${record.nodeId}" has apply_prepared out of order.`;
+  }
+  if (attempt.started.applySequence !== record.applySequence) {
+    return `Node "${record.nodeId}" has apply_prepared for a different sequence.`;
+  }
+  if (attempt.started.preFingerprint !== record.preFingerprint) {
+    return `Node "${record.nodeId}" has apply_prepared for a different baseline.`;
+  }
+  attempt.prepared = record;
+  attempt.state = "prepared";
+  return undefined;
+}
+
+function walkApplyFinished(
+  record: Extract<GraphRecord, { type: "apply_finished" }>,
+  state: WalkState,
+  plan: ReconstructedPlan,
+): string | undefined {
+  const violation = completedImplementerViolation(record, state, plan);
+  if (violation !== undefined) {
+    return violation;
+  }
+  const semantic = applyFinishedSemanticsViolation(record);
+  if (semantic !== undefined) {
+    return semantic;
+  }
+  const tracker = state.applyTrackers.get(
+    `${record.nodeId}\0${record.attempt}`,
+  );
+  const existing = tracker?.attempts.get(record.applyAttempt);
+  if (existing) {
+    if (existing.applyId !== record.applyId) {
+      return `Node "${record.nodeId}" has apply_finished for a different apply id.`;
+    }
+    if (existing.state === "terminal" || existing.state === "pending_retry") {
+      return `Node "${record.nodeId}" has more than one terminal apply outcome.`;
+    }
+    if (record.applySequence === undefined) {
+      return `Node "${record.nodeId}" has a started apply finished without a sequence.`;
+    }
+    if (existing.started?.applySequence !== record.applySequence) {
+      return `Node "${record.nodeId}" has apply_finished for a different sequence.`;
+    }
+    if (
+      existing.started?.patchRef !== undefined &&
+      record.patchRef !== undefined
+    ) {
+      if (record.patchRef !== existing.started.patchRef) {
+        return `Node "${record.nodeId}" has apply_finished for a different patch.`;
+      }
+    }
+    if (record.status === "skipped") {
+      return `Node "${record.nodeId}" has a started apply skip.`;
+    }
+    if (record.status === "applied" && existing.state !== "prepared") {
+      return `Node "${record.nodeId}" applied without a prepared apply.`;
+    }
+    const prepared = existing.prepared;
+    if (prepared) {
+      if (
+        record.preFingerprint !== undefined &&
+        record.preFingerprint !== prepared.preFingerprint
+      ) {
+        return `Node "${record.nodeId}" has apply_finished for a different pre-fingerprint.`;
+      }
+      if (
+        record.postFingerprint !== undefined &&
+        record.postFingerprint !== prepared.postFingerprint
+      ) {
+        return `Node "${record.nodeId}" has apply_finished for a different post-fingerprint.`;
+      }
+      if (record.preTree !== undefined && record.preTree !== prepared.preTree) {
+        return `Node "${record.nodeId}" has apply_finished for a different pre-tree.`;
+      }
+      if (
+        record.postTree !== undefined &&
+        record.postTree !== prepared.mergedTree
+      ) {
+        return `Node "${record.nodeId}" has apply_finished for a different post-tree.`;
+      }
+      if (
+        record.filesChanged !== undefined &&
+        record.filesChanged !== prepared.filesChanged
+      ) {
+        return `Node "${record.nodeId}" has apply_finished for different filesChanged.`;
+      }
+    } else if (
+      record.preFingerprint !== undefined &&
+      record.preFingerprint !== existing.started?.preFingerprint
+    ) {
+      return `Node "${record.nodeId}" has apply_finished for a different pre-fingerprint.`;
+    }
+    if (record.status === "applied") {
+      if (
+        existing.started === undefined ||
+        prepared === undefined ||
+        record.preTree !== prepared.preTree ||
+        record.postTree !== prepared.mergedTree ||
+        record.preFingerprint !== prepared.preFingerprint ||
+        record.postFingerprint !== prepared.postFingerprint ||
+        record.filesChanged !== prepared.filesChanged ||
+        record.patchRef !== existing.started.patchRef
+      ) {
+        return `Node "${record.nodeId}" has an incomplete applied outcome.`;
+      }
+    }
+    const terminal: ApplyTerminalEvidence = {
+      status: record.status,
+      ...(record.reason !== undefined ? { reason: record.reason } : {}),
+      error: record.error,
+      conflictRef: record.conflictRef,
+      worktreePreserved: record.worktreePreserved,
+      ...(record.applySequence !== undefined
+        ? { applySequence: record.applySequence }
+        : {}),
+      ...(record.preTree !== undefined ? { preTree: record.preTree } : {}),
+      ...(record.postTree !== undefined ? { postTree: record.postTree } : {}),
+      ...(record.preFingerprint !== undefined
+        ? { preFingerprint: record.preFingerprint }
+        : {}),
+      ...(record.postFingerprint !== undefined
+        ? { postFingerprint: record.postFingerprint }
+        : {}),
+      ...(record.filesChanged !== undefined
+        ? { filesChanged: record.filesChanged }
+        : {}),
+      ...(record.patchRef !== undefined ? { patchRef: record.patchRef } : {}),
+      ...(prepared !== undefined ? { patchHash: prepared.patchHash } : {}),
+      ...(existing.started?.safetyCheckpointId !== undefined
+        ? { safetyCheckpointId: existing.started.safetyCheckpointId }
+        : {}),
+      ...(record.checkpointId !== undefined
+        ? { checkpointId: record.checkpointId }
+        : {}),
+      approval: record.approval,
+    };
+    existing.state = "terminal";
+    existing.terminal = terminal;
+    recordSafetyCheckpoint(
+      state,
+      record.checkpointId ?? existing.started?.safetyCheckpointId,
+    );
+    return undefined;
+  }
+
+  // Pre-start terminal outcome: no apply_started, sequence, or tree evidence.
+  if (record.applySequence !== undefined) {
+    return `Node "${record.nodeId}" has apply_finished without apply_started.`;
+  }
+  if (record.status === "applied") {
+    return `Node "${record.nodeId}" applied without apply_started.`;
+  }
+  const next = nextApplyAttemptViolation(
+    state,
+    record.nodeId,
+    record.attempt,
+    record.applyAttempt,
+  );
+  if (typeof next === "string") {
+    return next;
+  }
+  if (state.applyIds.has(record.applyId)) {
+    return `Apply id "${record.applyId}" is reused within the graph.`;
+  }
+  state.applyIds.add(record.applyId);
+  next.tracker.attempts.set(record.applyAttempt, {
+    applyAttempt: record.applyAttempt,
+    applyId: record.applyId,
+    graphAttempt: record.graphAttempt,
+    state: "terminal",
+    terminal: {
+      status: record.status,
+      ...(record.reason !== undefined ? { reason: record.reason } : {}),
+      error: record.error,
+      conflictRef: record.conflictRef,
+      worktreePreserved: record.worktreePreserved,
+      approval: record.approval,
+      ...(record.checkpointId !== undefined
+        ? { checkpointId: record.checkpointId }
+        : {}),
+    },
+  });
+  recordSafetyCheckpoint(state, record.checkpointId);
+  return undefined;
+}
+
+function applyFinishedSemanticsViolation(
+  record: Extract<GraphRecord, { type: "apply_finished" }>,
+): string | undefined {
+  const hasSequence = record.applySequence !== undefined;
+  if (hasSequence) {
+    if (
+      record.startedAt === undefined ||
+      record.finishedAt === undefined ||
+      record.durationMs === undefined
+    ) {
+      return `Node "${record.nodeId}" has a started apply_finished without timing facts.`;
+    }
+  } else if (
+    record.preTree !== undefined ||
+    record.postTree !== undefined ||
+    record.preFingerprint !== undefined ||
+    record.postFingerprint !== undefined ||
+    record.filesChanged !== undefined ||
+    record.patchRef !== undefined
+  ) {
+    return `Node "${record.nodeId}" has pre-start apply_finished with prepared evidence.`;
+  }
+
+  switch (record.status) {
+    case "applied":
+      if (!hasSequence) {
+        return `Node "${record.nodeId}" applied without apply_started.`;
+      }
+      if (
+        record.preTree === undefined ||
+        record.postTree === undefined ||
+        record.preFingerprint === undefined ||
+        record.postFingerprint === undefined ||
+        record.filesChanged === undefined ||
+        record.patchRef === undefined
+      ) {
+        return `Node "${record.nodeId}" applied without complete evidence.`;
+      }
+      if (record.error !== null || record.conflictRef !== null) {
+        return `Node "${record.nodeId}" applied with an error or conflict pointer.`;
+      }
+      return undefined;
+    case "conflict":
+      if (typeof record.reason !== "string" || record.reason === "") {
+        return `Node "${record.nodeId}" conflict is missing a reason.`;
+      }
+      if (record.error === null) {
+        return `Node "${record.nodeId}" conflict is missing an error.`;
+      }
+      return undefined;
+    case "failed":
+      if (typeof record.reason !== "string" || record.reason === "") {
+        return `Node "${record.nodeId}" failure is missing a reason.`;
+      }
+      if (record.error === null) {
+        return `Node "${record.nodeId}" failure is missing an error.`;
+      }
+      if (record.conflictRef !== null) {
+        return `Node "${record.nodeId}" failure carries a conflict pointer.`;
+      }
+      return undefined;
+    case "skipped": {
+      const allowed =
+        record.reason === "empty_patch" ||
+        record.reason === "approval_denied" ||
+        record.reason === "graph_cancelled";
+      if (!allowed) {
+        return `Node "${record.nodeId}" has an invalid apply skip reason.`;
+      }
+      if (record.conflictRef !== null) {
+        return `Node "${record.nodeId}" skipped apply carries a conflict pointer.`;
+      }
+      if (record.reason === "approval_denied") {
+        if (
+          record.error === null ||
+          record.error.code !== "apply_approval_denied"
+        ) {
+          return `Node "${record.nodeId}" denied apply is missing its error.`;
+        }
+      } else if (record.error !== null) {
+        return `Node "${record.nodeId}" skipped apply carries an error.`;
+      }
+      return undefined;
+    }
+  }
+}
+
+function walkApplyRecovered(
+  record: Extract<GraphRecord, { type: "apply_recovered" }>,
+  state: WalkState,
+  plan: ReconstructedPlan,
+): string | undefined {
+  const violation = completedImplementerViolation(record, state, plan);
+  if (violation !== undefined) {
+    return violation;
+  }
+  const trackerKey = `${record.nodeId}\0${record.attempt}`;
+  const tracker = state.applyTrackers.get(trackerKey);
+  const attempt = tracker?.attempts.get(record.applyAttempt);
+  if (attempt === undefined) {
+    const previous = tracker === undefined ? undefined : latestAttempt(tracker);
+    if (
+      tracker === undefined ||
+      previous?.state !== "pending_retry" ||
+      record.applyAttempt !== previous.applyAttempt + 1
+    ) {
+      return `Node "${record.nodeId}" recovered an apply that never started.`;
+    }
+    if (record.status === "pending" || record.status === "applied") {
+      return `Node "${record.nodeId}" recovered an unstarted retry as "${record.status}".`;
+    }
+    if (record.applySequence !== undefined) {
+      return `Node "${record.nodeId}" recovered an unstarted retry with a sequence.`;
+    }
+    if (state.applyIds.has(record.applyId)) {
+      return `Apply id "${record.applyId}" is reused within the graph.`;
+    }
+    state.applyIds.add(record.applyId);
+    tracker.attempts.set(record.applyAttempt, {
+      applyAttempt: record.applyAttempt,
+      applyId: record.applyId,
+      graphAttempt: record.graphAttempt,
+      state: "terminal",
+      terminal: {
+        status: record.status,
+        reason: record.reason,
+        error: record.error ?? {
+          code:
+            record.status === "conflict" ? "apply_conflict" : "apply_failed",
+          message: "The interrupted apply retry did not start.",
+          details: { cause: "apply_interrupted" },
+        },
+        conflictRef: record.conflictRef ?? null,
+        worktreePreserved: record.worktreePreserved ?? true,
+        ...(record.preTree !== undefined ? { preTree: record.preTree } : {}),
+        ...(record.postTree !== undefined ? { postTree: record.postTree } : {}),
+        ...(record.preFingerprint !== undefined
+          ? { preFingerprint: record.preFingerprint }
+          : {}),
+        ...(record.postFingerprint !== undefined
+          ? { postFingerprint: record.postFingerprint }
+          : {}),
+        ...(record.filesChanged !== undefined
+          ? { filesChanged: record.filesChanged }
+          : {}),
+        ...(previous.started?.patchRef !== undefined
+          ? { patchRef: previous.started.patchRef }
+          : {}),
+        ...(previous.prepared?.patchHash !== undefined
+          ? { patchHash: previous.prepared.patchHash }
+          : {}),
+        ...(previous.started?.safetyCheckpointId !== undefined
+          ? { safetyCheckpointId: previous.started.safetyCheckpointId }
+          : {}),
+        ...(previous.started?.approval !== undefined
+          ? { approval: previous.started.approval }
+          : {}),
+      },
+    });
+    recordSafetyCheckpoint(state, record.checkpointId);
+    return undefined;
+  }
+  if (!attempt.started) {
+    return `Node "${record.nodeId}" recovered an apply that never started.`;
+  }
+  if (attempt.applyId !== record.applyId) {
+    return `Node "${record.nodeId}" recovered an apply with a different apply id.`;
+  }
+  if (attempt.state === "terminal") {
+    return `Node "${record.nodeId}" recovered an apply that is already terminal.`;
+  }
+  if (attempt.state === "pending_retry") {
+    return `Node "${record.nodeId}" has apply_recovered after a pending recovery.`;
+  }
+  if (
+    record.applySequence !== undefined &&
+    record.applySequence !== attempt.started.applySequence
+  ) {
+    return `Node "${record.nodeId}" recovered an apply with a different sequence.`;
+  }
+  const evidenceViolation = recoveredEvidenceViolation(record, attempt);
+  if (evidenceViolation !== undefined) {
+    return evidenceViolation;
+  }
+
+  if (record.status === "pending") {
+    if (record.error !== undefined && record.error !== null) {
+      return `Node "${record.nodeId}" pending apply recovery carries an error.`;
+    }
+    if (record.conflictRef !== undefined && record.conflictRef !== null) {
+      return `Node "${record.nodeId}" pending apply recovery carries a conflict pointer.`;
+    }
+    if (
+      record.worktreePreserved !== undefined &&
+      record.worktreePreserved !== true
+    ) {
+      return `Node "${record.nodeId}" pending apply recovery removed its worktree.`;
+    }
+    attempt.state = "pending_retry";
+    attempt.pendingRecovery = record;
+    recordSafetyCheckpoint(state, record.checkpointId);
+    return undefined;
+  }
+
+  const terminal = recoveredTerminalEvidence(record, attempt, record.status);
+  if (typeof terminal === "string") {
+    return terminal;
+  }
+  attempt.state = "terminal";
+  attempt.terminal = terminal;
+  recordSafetyCheckpoint(state, record.checkpointId);
+  return undefined;
+}
+
+function recoveredEvidenceViolation(
+  record: Extract<GraphRecord, { type: "apply_recovered" }>,
+  attempt: ApplyAttemptState,
+): string | undefined {
+  const started = attempt.started;
+  const prepared = attempt.prepared;
+  if (record.preFingerprint !== undefined) {
+    const expected = prepared?.preFingerprint ?? started?.preFingerprint;
+    if (expected === undefined || record.preFingerprint !== expected) {
+      return `Node "${record.nodeId}" recovered apply with a different pre-fingerprint.`;
+    }
+  }
+  if (record.postFingerprint !== undefined) {
+    if (
+      prepared === undefined ||
+      record.postFingerprint !== prepared.postFingerprint
+    ) {
+      return `Node "${record.nodeId}" recovered apply with a different post-fingerprint.`;
+    }
+  }
+  if (record.preTree !== undefined) {
+    if (prepared === undefined || record.preTree !== prepared.preTree) {
+      return `Node "${record.nodeId}" recovered apply with a different pre-tree.`;
+    }
+  }
+  if (record.postTree !== undefined) {
+    if (prepared === undefined || record.postTree !== prepared.mergedTree) {
+      return `Node "${record.nodeId}" recovered apply with a different post-tree.`;
+    }
+  }
+  if (record.filesChanged !== undefined) {
+    if (
+      prepared === undefined ||
+      record.filesChanged !== prepared.filesChanged
+    ) {
+      return `Node "${record.nodeId}" recovered apply with different filesChanged.`;
+    }
+  }
+  if (
+    record.patchRef !== undefined &&
+    started?.patchRef !== undefined &&
+    record.patchRef !== started.patchRef
+  ) {
+    return `Node "${record.nodeId}" recovered apply with a different patch.`;
+  }
+  return undefined;
+}
+
+function recoveredTerminalEvidence(
+  record: Extract<GraphRecord, { type: "apply_recovered" }>,
+  attempt: ApplyAttemptState,
+  status: "applied" | "conflict" | "failed",
+): ApplyTerminalEvidence | string {
+  const prepared = attempt.prepared;
+  const started = attempt.started;
+  const base = {
+    applySequence: started?.applySequence,
+    preTree: prepared?.preTree,
+    postTree: prepared?.mergedTree,
+    preFingerprint: prepared?.preFingerprint ?? started?.preFingerprint,
+    postFingerprint: prepared?.postFingerprint,
+    filesChanged: prepared?.filesChanged,
+    patchRef: started?.patchRef,
+    patchHash: prepared?.patchHash,
+    safetyCheckpointId: started?.safetyCheckpointId,
+    ...(record.checkpointId !== undefined
+      ? { checkpointId: record.checkpointId }
+      : {}),
+    ...(started?.approval !== undefined ? { approval: started.approval } : {}),
+  };
+  if (status === "applied") {
+    if (prepared === undefined) {
+      return `Node "${record.nodeId}" recovered applied without prepared evidence.`;
+    }
+    if (
+      (record.error !== undefined && record.error !== null) ||
+      (record.conflictRef !== undefined && record.conflictRef !== null)
+    ) {
+      return `Node "${record.nodeId}" recovered applied carries an error or conflict pointer.`;
+    }
+    return {
+      status: "applied",
+      reason: record.reason,
+      error: null,
+      conflictRef: null,
+      worktreePreserved: record.worktreePreserved ?? true,
+      applySequence: base.applySequence,
+      preTree: base.preTree,
+      postTree: base.postTree,
+      preFingerprint: base.preFingerprint,
+      postFingerprint: base.postFingerprint,
+      filesChanged: base.filesChanged,
+      patchRef: base.patchRef,
+      patchHash: base.patchHash,
+      ...(base.safetyCheckpointId !== undefined
+        ? { safetyCheckpointId: base.safetyCheckpointId }
+        : {}),
+      ...(base.checkpointId !== undefined
+        ? { checkpointId: base.checkpointId }
+        : {}),
+      ...(base.approval !== undefined ? { approval: base.approval } : {}),
+    };
+  }
+  if (status === "conflict") {
+    return {
+      status: "conflict",
+      reason: record.reason,
+      error: record.error ?? {
+        code: "apply_conflict",
+        message: "The interrupted apply could not be recovered safely.",
+        details: { cause: "apply_interrupted" },
+      },
+      conflictRef: record.conflictRef ?? null,
+      worktreePreserved: record.worktreePreserved ?? true,
+      ...(base.applySequence !== undefined
+        ? { applySequence: base.applySequence }
+        : {}),
+      ...(record.preTree !== undefined || base.preTree !== undefined
+        ? { preTree: record.preTree ?? base.preTree }
+        : {}),
+      ...(record.postTree !== undefined || base.postTree !== undefined
+        ? { postTree: record.postTree ?? base.postTree }
+        : {}),
+      ...(record.preFingerprint !== undefined ||
+      base.preFingerprint !== undefined
+        ? { preFingerprint: record.preFingerprint ?? base.preFingerprint }
+        : {}),
+      ...(record.postFingerprint !== undefined ||
+      base.postFingerprint !== undefined
+        ? {
+            postFingerprint: record.postFingerprint ?? base.postFingerprint,
+          }
+        : {}),
+      ...(record.filesChanged !== undefined || base.filesChanged !== undefined
+        ? { filesChanged: record.filesChanged ?? base.filesChanged }
+        : {}),
+      ...(base.patchRef !== undefined ? { patchRef: base.patchRef } : {}),
+      ...(base.patchHash !== undefined ? { patchHash: base.patchHash } : {}),
+      ...(base.safetyCheckpointId !== undefined
+        ? { safetyCheckpointId: base.safetyCheckpointId }
+        : {}),
+      ...(base.checkpointId !== undefined
+        ? { checkpointId: base.checkpointId }
+        : {}),
+      ...(base.approval !== undefined ? { approval: base.approval } : {}),
+    };
+  }
+  return {
+    status: "failed",
+    reason: record.reason,
+    error: record.error ?? {
+      code: "apply_failed",
+      message: "The interrupted apply failed during recovery.",
+      details: { cause: "recovery_failed" },
+    },
+    conflictRef: null,
+    worktreePreserved: record.worktreePreserved ?? true,
+    ...(base.applySequence !== undefined
+      ? { applySequence: base.applySequence }
+      : {}),
+    ...(record.preTree !== undefined || base.preTree !== undefined
+      ? { preTree: record.preTree ?? base.preTree }
+      : {}),
+    ...(record.postTree !== undefined || base.postTree !== undefined
+      ? { postTree: record.postTree ?? base.postTree }
+      : {}),
+    ...(record.preFingerprint !== undefined || base.preFingerprint !== undefined
+      ? { preFingerprint: record.preFingerprint ?? base.preFingerprint }
+      : {}),
+    ...(record.postFingerprint !== undefined ||
+    base.postFingerprint !== undefined
+      ? { postFingerprint: record.postFingerprint ?? base.postFingerprint }
+      : {}),
+    ...(record.filesChanged !== undefined || base.filesChanged !== undefined
+      ? { filesChanged: record.filesChanged ?? base.filesChanged }
+      : {}),
+    ...(base.patchRef !== undefined ? { patchRef: base.patchRef } : {}),
+    ...(base.patchHash !== undefined ? { patchHash: base.patchHash } : {}),
+    ...(base.safetyCheckpointId !== undefined
+      ? { safetyCheckpointId: base.safetyCheckpointId }
+      : {}),
+    ...(base.checkpointId !== undefined
+      ? { checkpointId: base.checkpointId }
+      : {}),
+    ...(base.approval !== undefined ? { approval: base.approval } : {}),
+  };
+}
+
+function walkApplyRollback(
+  record: Extract<GraphRecord, { type: "apply_rollback_finished" }>,
+  state: WalkState,
+  plan: ReconstructedPlan,
+): string | undefined {
+  if (state.finalRecord === undefined) {
+    return `Node "${record.nodeId}" has a rollback audit record before graph_finished.`;
+  }
+  const planNode = plan.nodes.find((node) => node.id === record.nodeId);
+  if (planNode?.type !== "implementer") {
+    return `Rollback audit references unknown node "${record.nodeId}".`;
+  }
+  const tracker = state.trackers.get(record.nodeId);
+  const finish = tracker?.finish;
+  if (finish?.status !== "completed") {
+    return `Rollback audit references node "${record.nodeId}" without a completed finish.`;
+  }
+  const attempt = applyAttemptFor(state, record.nodeId, finish.attempt);
+  if (attempt?.state !== "terminal" || attempt.terminal?.status !== "applied") {
+    return `Rollback audit references node "${record.nodeId}" without an applied outcome.`;
+  }
+  if (attempt.applyId !== record.applyId) {
+    return `Rollback audit references a different apply for node "${record.nodeId}".`;
+  }
+  const sequence = attempt.terminal.applySequence;
+  const [from, to] = record.applySequenceRange;
+  if (sequence === undefined || from > sequence || to < sequence || from > to) {
+    return `Rollback audit for node "${record.nodeId}" has a sequence range outside its apply.`;
+  }
+  return undefined;
+}
+
 function noStartFinishViolation(
   nodeId: string,
   record: Extract<GraphRecord, { type: "node_finished" }>,
@@ -975,210 +1976,55 @@ function isGraphBudgetExceeded(
   );
 }
 
-interface ParsedApplyFinish {
-  readonly nodeId: string;
-  readonly attempt: number;
-  readonly applyId: string;
-  readonly status: "applied" | "conflict" | "failed" | "skipped";
-  readonly reason?: string;
-  readonly error: NodeError | null;
-  readonly conflictRef: string | null;
-  readonly worktreePreserved: boolean;
+interface EffectiveDerivation {
+  readonly nodes: ReconstructedNode[];
+  readonly applySequence?: number;
+  readonly safetyCheckpointId?: string;
 }
 
-type ApplyDerivation =
-  | { readonly ok: true; readonly nodes: ReconstructedNode[] }
-  | { readonly ok: false; readonly warning: string };
-
-function deriveApplyFacts(
+function deriveEffectiveState(
   plan: ReconstructedPlan,
-  nodes: readonly ReconstructedNode[],
-  ignored: readonly IgnoredGraphRecord[],
-): ApplyDerivation {
-  const planNodeIds = new Set(plan.nodes.map((node) => node.id));
-  const finished = new Map<string, ParsedApplyFinish>();
-  for (const record of ignored) {
-    if (record.type !== "apply_finished") {
-      continue;
-    }
-    const parsed = parseApplyFinished(record.payload);
-    if (!parsed || !planNodeIds.has(parsed.nodeId)) {
-      return {
-        ok: false,
-        warning: `Delegation graph ${record.planId} has a malformed or unknown apply_finished record.`,
-      };
-    }
-    const key = applyFactKey(parsed.nodeId, parsed.attempt);
-    if (finished.has(key)) {
-      return {
-        ok: false,
-        warning: `Delegation graph ${record.planId} has duplicate apply_finished records for node "${parsed.nodeId}".`,
-      };
-    }
-    finished.set(key, parsed);
-  }
-
-  const result = nodes.map((node): ReconstructedNode => {
-    if (node.type !== "implementer") {
-      return {
-        ...node,
-        apply: { status: "not_applicable", error: null, conflictRef: null },
-      };
-    }
-    if (node.status === "completed") {
-      const finish =
-        node.attempt === null
-          ? undefined
-          : finished.get(applyFactKey(node.id, node.attempt));
-      if (finish === undefined) {
-        return {
-          ...node,
-          apply: { status: "pending", error: null, conflictRef: null },
-        };
-      }
-      return {
-        ...node,
-        ...(node.worktree
-          ? {
-              worktree: {
-                ...node.worktree,
-                status: finish.worktreePreserved ? "preserved" : "removed",
-              },
-            }
-          : {}),
-        apply: {
-          status: finish.status,
-          ...(finish.reason !== undefined ? { reason: finish.reason } : {}),
-          error: finish.error,
-          conflictRef: finish.conflictRef,
-        },
-      };
-    }
-    if (node.status === "interrupted") {
-      return {
-        ...node,
-        apply: { status: "pending", error: null, conflictRef: null },
-      };
-    }
-    const reason = skippedApplyReasonFor(node);
-    return {
-      ...node,
-      apply: {
-        status: "skipped",
-        ...(reason !== undefined ? { reason } : {}),
-        error: null,
-        conflictRef: null,
-      },
-    };
-  });
-  return { ok: true, nodes: result };
-}
-
-function applyFactKey(nodeId: string, attempt: number): string {
-  return `${nodeId}\0${attempt}`;
-}
-
-function skippedApplyReasonFor(node: ReconstructedNode): string | undefined {
-  switch (node.status) {
-    case "failed":
-      return "node_failed";
-    case "budget_exceeded":
-      return "node_budget_exceeded";
-    case "blocked":
-      return "node_blocked";
-    case "cancelled":
-      return node.started ? "node_not_completed" : "node_cancelled";
-    default:
-      return undefined;
-  }
-}
-
-function parseApplyFinished(
-  payload: Record<string, unknown>,
-): ParsedApplyFinish | undefined {
-  if (
-    typeof payload.nodeId !== "string" ||
-    !isPositiveInteger(payload.attempt) ||
-    typeof payload.applyId !== "string" ||
-    (payload.status !== "applied" &&
-      payload.status !== "conflict" &&
-      payload.status !== "failed" &&
-      payload.status !== "skipped") ||
-    (payload.reason !== undefined && typeof payload.reason !== "string") ||
-    (payload.conflictRef !== null && typeof payload.conflictRef !== "string") ||
-    typeof payload.worktreePreserved !== "boolean"
-  ) {
-    return undefined;
-  }
-  const error = parseApplyError(payload.error);
-  if (error === undefined) {
-    return undefined;
-  }
-  return {
-    nodeId: payload.nodeId,
-    attempt: payload.attempt,
-    applyId: payload.applyId,
-    status: payload.status,
-    ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}),
-    error,
-    conflictRef: payload.conflictRef,
-    worktreePreserved: payload.worktreePreserved,
-  };
-}
-
-function parseApplyError(value: unknown): NodeError | null | undefined {
-  if (value === null) {
-    return null;
-  }
-  if (
-    !isRecord(value) ||
-    typeof value.code !== "string" ||
-    typeof value.message !== "string"
-  ) {
-    return undefined;
-  }
-  if (value.details !== undefined && !isRecord(value.details)) {
-    return undefined;
-  }
-  return {
-    code: value.code,
-    message: value.message,
-    ...(value.details !== undefined ? { details: { ...value.details } } : {}),
-  };
-}
-
-function deriveEffectiveNodes(
-  planNodes: readonly PlanStartedNode[],
-  trackers: ReadonlyMap<string, NodeTracker>,
-): ReconstructedNode[] {
+  state: WalkState,
+): EffectiveDerivation {
+  const pendingMode = plan.applyMode === "pending";
   const nodes = new Map<string, ReconstructedNode>();
 
-  for (const planNode of planNodes) {
-    const tracker = trackers.get(planNode.id);
+  for (const planNode of plan.nodes) {
+    const tracker = state.trackers.get(planNode.id);
     if (!tracker) {
       continue;
     }
     if (tracker.finish) {
       const finish = tracker.finish;
+      const node = finishedNode(
+        planNode,
+        finish,
+        tracker.starts.get(finish.attempt),
+      );
       nodes.set(
         planNode.id,
-        finishedNode(planNode, finish, tracker.starts.get(finish.attempt)),
+        pendingMode ? applyPendingModeNode(planNode, node, state) : node,
       );
     } else if (tracker.starts.size > 0) {
       const attempt = Math.max(...tracker.starts.keys());
+      const node = interruptedNode(
+        planNode,
+        attempt,
+        tracker.starts.get(attempt),
+      );
       nodes.set(
         planNode.id,
-        interruptedNode(planNode, attempt, tracker.starts.get(attempt)),
+        pendingMode ? applyPendingModeNode(planNode, node, state) : node,
       );
     }
   }
 
-  // Unresolved never-started nodes whose dependency failed are blocked; the
-  // rest are interrupted. Iterate because blockedness propagates downstream.
+  // Unresolved never-started nodes whose dependency failed or whose apply
+  // outcome blocks dependents become blocked; blockedness propagates.
   let changed = true;
   while (changed) {
     changed = false;
-    for (const planNode of planNodes) {
+    for (const planNode of plan.nodes) {
       if (nodes.has(planNode.id)) {
         continue;
       }
@@ -1186,18 +2032,30 @@ function deriveEffectiveNodes(
       if (blockers.length === 0) {
         continue;
       }
-      nodes.set(planNode.id, blockedNode(planNode, blockers));
+      const blocked = blockedNode(planNode, blockers);
+      nodes.set(
+        planNode.id,
+        pendingMode
+          ? withSkippedApply(planNode, blocked, "node_blocked")
+          : blocked,
+      );
       changed = true;
     }
   }
 
-  for (const planNode of planNodes) {
+  for (const planNode of plan.nodes) {
     if (!nodes.has(planNode.id)) {
-      nodes.set(planNode.id, interruptedNode(planNode, null, undefined));
+      const node = interruptedNode(planNode, null, undefined);
+      nodes.set(
+        planNode.id,
+        pendingMode
+          ? withSkippedApply(planNode, node, "node_interrupted")
+          : node,
+      );
     }
   }
 
-  return planNodes.map((planNode) => {
+  const result = plan.nodes.map((planNode) => {
     const node = nodes.get(planNode.id);
     if (!node) {
       throw new Error(`Reconstruction lost node "${planNode.id}".`);
@@ -1211,6 +2069,233 @@ function deriveEffectiveNodes(
     }
     return { ...node, blockedBy: blockers, error: blockedError(blockers) };
   });
+
+  return {
+    nodes: result,
+    ...(state.applySequence > 0 ? { applySequence: state.applySequence } : {}),
+    ...(state.safetyCheckpointId !== undefined
+      ? { safetyCheckpointId: state.safetyCheckpointId }
+      : {}),
+  };
+}
+
+/**
+ * Assigns the effective Stage 5 apply facts to one reconstructed node. Nodes
+ * that never reached completion do not owe a terminal apply outcome.
+ */
+function applyPendingModeNode(
+  planNode: PlanStartedNode,
+  node: ReconstructedNode,
+  state: WalkState,
+): ReconstructedNode {
+  if (planNode.type !== "implementer") {
+    return withApply(node, {
+      status: "not_applicable",
+      error: null,
+      conflictRef: null,
+    });
+  }
+  if (node.status !== "completed") {
+    const reason = skippedApplyReasonFor(node);
+    return withApply(node, {
+      status: "skipped",
+      ...(reason !== undefined ? { reason } : {}),
+      error: null,
+      conflictRef: null,
+    });
+  }
+  const tracker =
+    node.attempt === null
+      ? undefined
+      : state.applyTrackers.get(`${node.id}\0${node.attempt}`);
+  const latest = latestAttempt(tracker);
+  if (latest === undefined) {
+    return {
+      ...node,
+      apply: { status: "pending", error: null, conflictRef: null },
+      applyEvidence: {
+        applyAttempt: 1,
+        status: "pending",
+        state: "pending",
+        error: null,
+        conflictRef: null,
+        worktreePreserved: true,
+      },
+    };
+  }
+  if (latest.state === "terminal" && latest.terminal !== undefined) {
+    const terminal = latest.terminal;
+    const apply: ReconstructedApply = {
+      status: terminal.status,
+      ...(terminal.reason !== undefined ? { reason: terminal.reason } : {}),
+      error: terminal.error,
+      conflictRef: terminal.conflictRef,
+    };
+    const evidence: ReconstructedApplyEvidence = {
+      applyAttempt: latest.applyAttempt,
+      applyId: latest.applyId,
+      ...(terminal.applySequence !== undefined
+        ? { applySequence: terminal.applySequence }
+        : {}),
+      status: terminal.status,
+      state: "terminal",
+      ...(terminal.reason !== undefined ? { reason: terminal.reason } : {}),
+      error: terminal.error,
+      conflictRef: terminal.conflictRef,
+      worktreePreserved: terminal.worktreePreserved,
+      ...(terminal.preTree !== undefined ? { preTree: terminal.preTree } : {}),
+      ...(terminal.postTree !== undefined
+        ? { postTree: terminal.postTree }
+        : {}),
+      ...(terminal.preFingerprint !== undefined
+        ? { preFingerprint: terminal.preFingerprint }
+        : {}),
+      ...(terminal.postFingerprint !== undefined
+        ? { postFingerprint: terminal.postFingerprint }
+        : {}),
+      ...(terminal.patchHash !== undefined
+        ? { patchHash: terminal.patchHash }
+        : {}),
+      ...(terminal.patchRef !== undefined
+        ? { patchRef: terminal.patchRef }
+        : {}),
+      ...(terminal.filesChanged !== undefined
+        ? { filesChanged: terminal.filesChanged }
+        : {}),
+      ...(terminal.safetyCheckpointId !== undefined
+        ? { safetyCheckpointId: terminal.safetyCheckpointId }
+        : {}),
+      ...(terminal.checkpointId !== undefined
+        ? { checkpointId: terminal.checkpointId }
+        : {}),
+      ...(terminal.approval !== undefined
+        ? { approval: terminal.approval }
+        : {}),
+    };
+    return {
+      ...node,
+      ...(node.worktree
+        ? {
+            worktree: {
+              ...node.worktree,
+              status: terminal.worktreePreserved ? "preserved" : "removed",
+            },
+          }
+        : {}),
+      apply,
+      applyEvidence: evidence,
+    };
+  }
+  const pendingState =
+    latest.state === "pending_retry"
+      ? "pending_retry"
+      : latest.state === "prepared"
+        ? "prepared"
+        : "running";
+  const evidence: ReconstructedApplyEvidence = {
+    applyAttempt: latest.applyAttempt,
+    applyId: latest.applyId,
+    ...(latest.started?.applySequence !== undefined
+      ? { applySequence: latest.started.applySequence }
+      : {}),
+    status: "pending",
+    state: pendingState,
+    error: null,
+    conflictRef: null,
+    worktreePreserved: latest.pendingRecovery?.worktreePreserved ?? true,
+    ...(latest.prepared?.preTree !== undefined
+      ? { preTree: latest.prepared.preTree }
+      : {}),
+    ...(latest.prepared?.mergedTree !== undefined
+      ? { postTree: latest.prepared.mergedTree }
+      : {}),
+    ...(latest.prepared?.preFingerprint !== undefined
+      ? { preFingerprint: latest.prepared.preFingerprint }
+      : latest.started?.preFingerprint !== undefined
+        ? { preFingerprint: latest.started.preFingerprint }
+        : {}),
+    ...(latest.prepared?.postFingerprint !== undefined
+      ? { postFingerprint: latest.prepared.postFingerprint }
+      : {}),
+    ...(latest.prepared?.patchHash !== undefined
+      ? { patchHash: latest.prepared.patchHash }
+      : {}),
+    ...(latest.started?.patchRef !== undefined
+      ? { patchRef: latest.started.patchRef }
+      : {}),
+    ...(latest.prepared?.filesChanged !== undefined
+      ? { filesChanged: latest.prepared.filesChanged }
+      : {}),
+    ...(latest.started?.safetyCheckpointId !== undefined
+      ? { safetyCheckpointId: latest.started.safetyCheckpointId }
+      : {}),
+    ...(latest.started?.approval !== undefined
+      ? { approval: latest.started.approval }
+      : {}),
+    ...(latest.pendingRecovery !== undefined
+      ? { pendingRecoveryReason: latest.pendingRecovery.reason }
+      : {}),
+  };
+  return {
+    ...node,
+    apply: { status: "pending", error: null, conflictRef: null },
+    applyEvidence: evidence,
+  };
+}
+
+function withApply(
+  node: ReconstructedNode,
+  apply: ReconstructedApply,
+): ReconstructedNode {
+  return { ...node, apply };
+}
+
+function withSkippedApply(
+  planNode: PlanStartedNode,
+  node: ReconstructedNode,
+  reason: string,
+): ReconstructedNode {
+  if (planNode.type !== "implementer") {
+    return withApply(node, {
+      status: "not_applicable",
+      error: null,
+      conflictRef: null,
+    });
+  }
+  return withApply(node, {
+    status: "skipped",
+    reason,
+    error: null,
+    conflictRef: null,
+  });
+}
+
+function skippedApplyReasonFor(node: ReconstructedNode): string | undefined {
+  switch (node.status) {
+    case "failed":
+      return "node_failed";
+    case "budget_exceeded":
+      return "node_budget_exceeded";
+    case "blocked":
+      return "node_blocked";
+    case "cancelled":
+      return node.started ? "node_not_completed" : "node_cancelled";
+    case "interrupted":
+      return "node_interrupted";
+    default:
+      return undefined;
+  }
+}
+
+function dependencyBlocks(dependency: ReconstructedNode): boolean {
+  if (nodeStatusBlocksDependents(dependency.status)) {
+    return true;
+  }
+  if (dependency.status !== "completed" || dependency.apply === undefined) {
+    return false;
+  }
+  const status = dependency.apply.status;
+  return applyStatusBlocksDependents(status, dependency.apply.reason);
 }
 
 function blockersOf(
@@ -1219,9 +2304,7 @@ function blockersOf(
 ): string[] {
   return planNode.dependsOn.filter((dependencyId) => {
     const dependency = nodes.get(dependencyId);
-    return (
-      dependency !== undefined && nodeStatusBlocksDependents(dependency.status)
-    );
+    return dependency !== undefined && dependencyBlocks(dependency);
   });
 }
 
@@ -1257,9 +2340,12 @@ function finishedNode(
       : { startedAt: null, finishedAt: null, durationMs: null },
     transcriptPath: finish.transcriptPath ?? null,
     ...(worktree ? { worktree } : {}),
+    ...(start?.worktree ? { worktreeFacts: { ...start.worktree } } : {}),
     envelope: finish.envelope ?? null,
     error: finish.error ?? (isBlocked ? blockedError(blockedBy ?? []) : null),
     ...(isBlocked && blockedBy !== undefined ? { blockedBy } : {}),
+    recordedFinish: true,
+    finishedSeq: finish.graphSeq,
   };
 }
 
@@ -1283,8 +2369,10 @@ function interruptedNode(
     },
     transcriptPath: null,
     ...(worktree ? { worktree } : {}),
+    ...(start?.worktree ? { worktreeFacts: { ...start.worktree } } : {}),
     envelope: null,
     error: INTERRUPTED_ERROR,
+    recordedFinish: false,
   };
 }
 
@@ -1324,6 +2412,7 @@ function blockedNode(
     envelope: null,
     error: blockedError(blockers),
     blockedBy: blockers,
+    recordedFinish: false,
   };
 }
 
@@ -1667,6 +2756,14 @@ function validatePlanRecord(
   if (record.isolationMode === "worktree" && record.baseline === undefined) {
     return "worktree plan is missing baseline facts";
   }
+  if (
+    record.applyMode === "pending" &&
+    (record.isolationMode !== "worktree" ||
+      record.baseline === undefined ||
+      !record.nodes.some((node) => node.type === "implementer"))
+  ) {
+    return "pending apply mode requires a worktree plan with an implementer";
+  }
   return undefined;
 }
 
@@ -1748,6 +2845,12 @@ function envelopePosition(record: ScannedDelegationRecord): {
   if (isIgnoredRecord(record)) {
     return { graphAttempt: record.graphAttempt, graphSeq: record.graphSeq };
   }
+  if (isMalformedRecord(record)) {
+    return {
+      graphAttempt: record.graphAttempt ?? 0,
+      graphSeq: record.graphSeq ?? 0,
+    };
+  }
   if (record.recordVersion !== RECORD_VERSION) {
     return {
       graphAttempt: record.graphAttempt ?? 0,
@@ -1762,13 +2865,21 @@ function envelopePosition(record: ScannedDelegationRecord): {
 }
 
 function isGraphRecord(record: ScannedDelegationRecord): record is GraphRecord {
-  return !isIgnoredRecord(record) && record.recordVersion === RECORD_VERSION;
+  return (
+    !isIgnoredRecord(record) &&
+    !isMalformedRecord(record) &&
+    record.recordVersion === RECORD_VERSION
+  );
 }
 
 function isUnsupportedRecord(
   record: ScannedDelegationRecord,
 ): record is UnsupportedGraphRecord {
-  return !isIgnoredRecord(record) && record.recordVersion !== RECORD_VERSION;
+  return (
+    !isIgnoredRecord(record) &&
+    !isMalformedRecord(record) &&
+    record.recordVersion !== RECORD_VERSION
+  );
 }
 
 function isIgnoredRecord(
@@ -1777,16 +2888,35 @@ function isIgnoredRecord(
   return "ignored" in record && record.ignored === true;
 }
 
+function isMalformedRecord(
+  record: ScannedDelegationRecord,
+): record is MalformedGraphRecord {
+  return "malformed" in record && record.malformed === true;
+}
+
 function isStateDelegationType(
   type: string,
 ): type is StateDelegationRecordType {
   return (STATE_DELEGATION_TYPES as readonly string[]).includes(type);
 }
 
+function isApplyDelegationType(
+  type: string,
+): type is ApplyDelegationRecordType {
+  return (APPLY_RECORD_TYPES as readonly string[]).includes(type);
+}
+
 function isIgnoredDelegationType(
   type: string,
 ): type is IgnoredDelegationRecordType {
   return (IGNORED_DELEGATION_TYPES as readonly string[]).includes(type);
+}
+
+function isApplyStatusValue(value: unknown): value is ApplyStatus {
+  return (
+    typeof value === "string" &&
+    (APPLY_STATUSES as readonly string[]).includes(value)
+  );
 }
 
 function isLiveGraphStatus(status: string): status is LiveGraphStatus {
@@ -1831,6 +2961,17 @@ type NormalizedBody =
   | Omit<
       Extract<GraphRecord, { type: "cancel_requested" }>,
       keyof ParsedEnvelope
+    >
+  | Omit<Extract<GraphRecord, { type: "apply_started" }>, keyof ParsedEnvelope>
+  | Omit<Extract<GraphRecord, { type: "apply_prepared" }>, keyof ParsedEnvelope>
+  | Omit<Extract<GraphRecord, { type: "apply_finished" }>, keyof ParsedEnvelope>
+  | Omit<
+      Extract<GraphRecord, { type: "apply_recovered" }>,
+      keyof ParsedEnvelope
+    >
+  | Omit<
+      Extract<GraphRecord, { type: "apply_rollback_finished" }>,
+      keyof ParsedEnvelope
     >;
 
 function parseRecordBody(
@@ -1852,6 +2993,16 @@ function parseRecordBody(
       return parseGraphResumed(raw);
     case "cancel_requested":
       return parseCancelRequested(raw);
+    case "apply_started":
+      return parseApplyStarted(raw);
+    case "apply_prepared":
+      return parseApplyPrepared(raw);
+    case "apply_finished":
+      return parseApplyFinished(raw);
+    case "apply_recovered":
+      return parseApplyRecovered(raw);
+    case "apply_rollback_finished":
+      return parseApplyRollbackFinished(raw);
   }
 }
 
@@ -2058,6 +3209,9 @@ function parseNodeFinished(
   if (raw.reason !== undefined && typeof raw.reason !== "string") {
     return undefined;
   }
+  if (raw.applyStatus !== undefined && !isApplyStatusValue(raw.applyStatus)) {
+    return undefined;
+  }
   return {
     type: "node_finished",
     nodeId: raw.nodeId,
@@ -2087,6 +3241,9 @@ function parseNodeFinished(
       ? { blockedBy: [...(raw.blockedBy as string[])] }
       : {}),
     ...(typeof raw.reason === "string" ? { reason: raw.reason } : {}),
+    ...(typeof raw.applyStatus === "string"
+      ? { applyStatus: raw.applyStatus as ApplyStatus }
+      : {}),
   };
 }
 
@@ -2155,6 +3312,355 @@ function parseCancelRequested(
     source: raw.source,
     ...(typeof raw.reason === "string" ? { reason: raw.reason } : {}),
   };
+}
+
+function parseApplyStarted(
+  raw: Record<string, unknown>,
+): NormalizedBody | undefined {
+  const approval = parseApplyApprovalFacts(raw.approval);
+  if (
+    typeof raw.nodeId !== "string" ||
+    raw.nodeId === "" ||
+    !isPositiveInteger(raw.attempt) ||
+    !isPositiveInteger(raw.applyAttempt) ||
+    !isApplyRecordId(raw.applyId) ||
+    !isPositiveInteger(raw.applySequence) ||
+    !isApplyArtifactPath(raw.patchRef) ||
+    !isBaselineFingerprint(raw.preFingerprint) ||
+    approval === undefined ||
+    (raw.safetyCheckpointId !== undefined &&
+      (typeof raw.safetyCheckpointId !== "string" ||
+        raw.safetyCheckpointId === ""))
+  ) {
+    return undefined;
+  }
+  return {
+    type: "apply_started",
+    nodeId: raw.nodeId,
+    attempt: raw.attempt,
+    applyAttempt: raw.applyAttempt,
+    applyId: raw.applyId,
+    applySequence: raw.applySequence,
+    patchRef: raw.patchRef,
+    preFingerprint: raw.preFingerprint,
+    approval,
+    ...(typeof raw.safetyCheckpointId === "string"
+      ? { safetyCheckpointId: raw.safetyCheckpointId }
+      : {}),
+  };
+}
+
+function parseApplyPrepared(
+  raw: Record<string, unknown>,
+): NormalizedBody | undefined {
+  if (
+    typeof raw.nodeId !== "string" ||
+    raw.nodeId === "" ||
+    !isPositiveInteger(raw.attempt) ||
+    !isPositiveInteger(raw.applyAttempt) ||
+    !isApplyRecordId(raw.applyId) ||
+    !isPositiveInteger(raw.applySequence) ||
+    !isGitObjectId(raw.preTree) ||
+    !isGitObjectId(raw.mergedTree) ||
+    !isBaselineFingerprint(raw.preFingerprint) ||
+    !isBaselineFingerprint(raw.postFingerprint) ||
+    typeof raw.patchHash !== "string" ||
+    !PATCH_HASH_PATTERN.test(raw.patchHash) ||
+    !isPositiveInteger(raw.filesChanged)
+  ) {
+    return undefined;
+  }
+  return {
+    type: "apply_prepared",
+    nodeId: raw.nodeId,
+    attempt: raw.attempt,
+    applyAttempt: raw.applyAttempt,
+    applyId: raw.applyId,
+    applySequence: raw.applySequence,
+    preTree: raw.preTree,
+    preFingerprint: raw.preFingerprint,
+    mergedTree: raw.mergedTree,
+    postFingerprint: raw.postFingerprint,
+    patchHash: raw.patchHash,
+    filesChanged: raw.filesChanged,
+  };
+}
+
+function parseApplyFinished(
+  raw: Record<string, unknown>,
+): NormalizedBody | undefined {
+  const approval = parseApplyApprovalFacts(raw.approval);
+  const error = parseApplyError(raw.error);
+  if (
+    typeof raw.nodeId !== "string" ||
+    raw.nodeId === "" ||
+    !isPositiveInteger(raw.attempt) ||
+    !isPositiveInteger(raw.applyAttempt) ||
+    !isApplyRecordId(raw.applyId) ||
+    (raw.status !== "applied" &&
+      raw.status !== "conflict" &&
+      raw.status !== "failed" &&
+      raw.status !== "skipped") ||
+    (raw.applySequence !== undefined &&
+      !isPositiveInteger(raw.applySequence)) ||
+    (raw.preTree !== undefined && !isGitObjectId(raw.preTree)) ||
+    (raw.postTree !== undefined && !isGitObjectId(raw.postTree)) ||
+    (raw.preFingerprint !== undefined &&
+      !isBaselineFingerprint(raw.preFingerprint)) ||
+    (raw.postFingerprint !== undefined &&
+      !isBaselineFingerprint(raw.postFingerprint)) ||
+    (raw.filesChanged !== undefined &&
+      !isNonNegativeInteger(raw.filesChanged)) ||
+    (raw.patchRef !== undefined && !isApplyArtifactPath(raw.patchRef)) ||
+    (raw.startedAt !== undefined && !isIsoTime(raw.startedAt)) ||
+    (raw.finishedAt !== undefined && !isIsoTime(raw.finishedAt)) ||
+    (raw.durationMs !== undefined && !isNonNegativeNumber(raw.durationMs)) ||
+    (raw.reason !== undefined && typeof raw.reason !== "string") ||
+    raw.error === undefined ||
+    error === undefined ||
+    (raw.conflictRef !== null && !isApplyArtifactPath(raw.conflictRef)) ||
+    approval === undefined ||
+    (raw.checkpointId !== undefined &&
+      (typeof raw.checkpointId !== "string" || raw.checkpointId === "")) ||
+    typeof raw.worktreePreserved !== "boolean" ||
+    (raw.warnings !== undefined && !isStringArray(raw.warnings))
+  ) {
+    return undefined;
+  }
+  return {
+    type: "apply_finished",
+    nodeId: raw.nodeId,
+    attempt: raw.attempt,
+    applyAttempt: raw.applyAttempt,
+    applyId: raw.applyId,
+    status: raw.status,
+    ...(typeof raw.applySequence === "number"
+      ? { applySequence: raw.applySequence }
+      : {}),
+    ...(typeof raw.preTree === "string" ? { preTree: raw.preTree } : {}),
+    ...(typeof raw.postTree === "string" ? { postTree: raw.postTree } : {}),
+    ...(typeof raw.preFingerprint === "string"
+      ? { preFingerprint: raw.preFingerprint }
+      : {}),
+    ...(typeof raw.postFingerprint === "string"
+      ? { postFingerprint: raw.postFingerprint }
+      : {}),
+    ...(typeof raw.filesChanged === "number"
+      ? { filesChanged: raw.filesChanged }
+      : {}),
+    ...(typeof raw.patchRef === "string" ? { patchRef: raw.patchRef } : {}),
+    ...(typeof raw.startedAt === "string" ? { startedAt: raw.startedAt } : {}),
+    ...(typeof raw.finishedAt === "string"
+      ? { finishedAt: raw.finishedAt }
+      : {}),
+    ...(typeof raw.durationMs === "number"
+      ? { durationMs: raw.durationMs }
+      : {}),
+    ...(typeof raw.reason === "string" ? { reason: raw.reason } : {}),
+    error,
+    conflictRef: raw.conflictRef,
+    approval,
+    ...(typeof raw.checkpointId === "string"
+      ? { checkpointId: raw.checkpointId }
+      : {}),
+    worktreePreserved: raw.worktreePreserved,
+    ...(Array.isArray(raw.warnings)
+      ? { warnings: [...(raw.warnings as string[])] }
+      : {}),
+  };
+}
+
+function parseApplyRecovered(
+  raw: Record<string, unknown>,
+): NormalizedBody | undefined {
+  if (
+    typeof raw.nodeId !== "string" ||
+    raw.nodeId === "" ||
+    !isPositiveInteger(raw.attempt) ||
+    !isPositiveInteger(raw.applyAttempt) ||
+    !isApplyRecordId(raw.applyId) ||
+    (raw.status !== "applied" &&
+      raw.status !== "conflict" &&
+      raw.status !== "failed" &&
+      raw.status !== "pending") ||
+    typeof raw.reason !== "string" ||
+    raw.reason === "" ||
+    (raw.applySequence !== undefined &&
+      !isPositiveInteger(raw.applySequence)) ||
+    (raw.preTree !== undefined && !isGitObjectId(raw.preTree)) ||
+    (raw.postTree !== undefined && !isGitObjectId(raw.postTree)) ||
+    (raw.preFingerprint !== undefined &&
+      !isBaselineFingerprint(raw.preFingerprint)) ||
+    (raw.postFingerprint !== undefined &&
+      !isBaselineFingerprint(raw.postFingerprint)) ||
+    (raw.filesChanged !== undefined &&
+      !isNonNegativeInteger(raw.filesChanged)) ||
+    (raw.patchRef !== undefined && !isApplyArtifactPath(raw.patchRef)) ||
+    (raw.conflictRef !== undefined &&
+      raw.conflictRef !== null &&
+      !isApplyArtifactPath(raw.conflictRef)) ||
+    (raw.checkpointId !== undefined &&
+      (typeof raw.checkpointId !== "string" || raw.checkpointId === "")) ||
+    (raw.worktreePreserved !== undefined &&
+      typeof raw.worktreePreserved !== "boolean") ||
+    (raw.warnings !== undefined && !isStringArray(raw.warnings))
+  ) {
+    return undefined;
+  }
+  const error =
+    raw.error === undefined ? undefined : parseApplyError(raw.error);
+  if (raw.error !== undefined && error === undefined) {
+    return undefined;
+  }
+  return {
+    type: "apply_recovered",
+    nodeId: raw.nodeId,
+    attempt: raw.attempt,
+    applyAttempt: raw.applyAttempt,
+    applyId: raw.applyId,
+    ...(typeof raw.applySequence === "number"
+      ? { applySequence: raw.applySequence }
+      : {}),
+    status: raw.status,
+    reason: raw.reason,
+    ...(typeof raw.preTree === "string" ? { preTree: raw.preTree } : {}),
+    ...(typeof raw.postTree === "string" ? { postTree: raw.postTree } : {}),
+    ...(typeof raw.preFingerprint === "string"
+      ? { preFingerprint: raw.preFingerprint }
+      : {}),
+    ...(typeof raw.postFingerprint === "string"
+      ? { postFingerprint: raw.postFingerprint }
+      : {}),
+    ...(typeof raw.filesChanged === "number"
+      ? { filesChanged: raw.filesChanged }
+      : {}),
+    ...(typeof raw.patchRef === "string" ? { patchRef: raw.patchRef } : {}),
+    ...(error !== undefined ? { error } : {}),
+    ...(raw.conflictRef !== undefined
+      ? { conflictRef: raw.conflictRef as string | null }
+      : {}),
+    ...(typeof raw.checkpointId === "string"
+      ? { checkpointId: raw.checkpointId }
+      : {}),
+    ...(typeof raw.worktreePreserved === "boolean"
+      ? { worktreePreserved: raw.worktreePreserved }
+      : {}),
+    ...(Array.isArray(raw.warnings)
+      ? { warnings: [...(raw.warnings as string[])] }
+      : {}),
+  };
+}
+
+function parseApplyRollbackFinished(
+  raw: Record<string, unknown>,
+): NormalizedBody | undefined {
+  if (
+    typeof raw.nodeId !== "string" ||
+    raw.nodeId === "" ||
+    !isApplyRecordId(raw.applyId) ||
+    !isApplyRecordId(raw.rollbackId) ||
+    (raw.status !== "rolled_back" && raw.status !== "conflict") ||
+    !Array.isArray(raw.applySequenceRange) ||
+    raw.applySequenceRange.length !== 2 ||
+    !isPositiveInteger(raw.applySequenceRange[0]) ||
+    !isPositiveInteger(raw.applySequenceRange[1]) ||
+    raw.applySequenceRange[0] > raw.applySequenceRange[1] ||
+    !isIsoTime(raw.startedAt) ||
+    !isIsoTime(raw.finishedAt) ||
+    typeof raw.reason !== "string" ||
+    raw.reason === "" ||
+    (raw.conflictRef !== undefined &&
+      raw.conflictRef !== null &&
+      !isApplyArtifactPath(raw.conflictRef)) ||
+    (raw.preTree !== undefined && !isGitObjectId(raw.preTree)) ||
+    (raw.postTree !== undefined && !isGitObjectId(raw.postTree)) ||
+    (raw.preFingerprint !== undefined &&
+      !isBaselineFingerprint(raw.preFingerprint)) ||
+    (raw.postFingerprint !== undefined &&
+      !isBaselineFingerprint(raw.postFingerprint))
+  ) {
+    return undefined;
+  }
+  const range = raw.applySequenceRange as [number, number];
+  return {
+    type: "apply_rollback_finished",
+    nodeId: raw.nodeId,
+    applyId: raw.applyId,
+    rollbackId: raw.rollbackId,
+    status: raw.status,
+    applySequenceRange: [range[0], range[1]],
+    startedAt: raw.startedAt,
+    finishedAt: raw.finishedAt,
+    reason: raw.reason,
+    ...(raw.conflictRef !== undefined
+      ? { conflictRef: raw.conflictRef as string | null }
+      : {}),
+    ...(typeof raw.preTree === "string" ? { preTree: raw.preTree } : {}),
+    ...(typeof raw.postTree === "string" ? { postTree: raw.postTree } : {}),
+    ...(typeof raw.preFingerprint === "string"
+      ? { preFingerprint: raw.preFingerprint }
+      : {}),
+    ...(typeof raw.postFingerprint === "string"
+      ? { postFingerprint: raw.postFingerprint }
+      : {}),
+  };
+}
+
+function parseApplyApprovalFacts(
+  value: unknown,
+): ApplyApprovalFacts | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  if (value.required === false) {
+    return { required: false };
+  }
+  if (
+    value.required === true &&
+    (value.outcome === "allowed" || value.outcome === "denied") &&
+    typeof value.attributedTo === "string" &&
+    value.attributedTo !== ""
+  ) {
+    return {
+      required: true,
+      outcome: value.outcome,
+      attributedTo: value.attributedTo,
+    };
+  }
+  return undefined;
+}
+
+function parseApplyError(value: unknown): NodeError | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  if (
+    !isRecord(value) ||
+    typeof value.code !== "string" ||
+    value.code === "" ||
+    typeof value.message !== "string"
+  ) {
+    return undefined;
+  }
+  if (value.details !== undefined && !isRecord(value.details)) {
+    return undefined;
+  }
+  return {
+    code: value.code,
+    message: value.message,
+    ...(value.details !== undefined ? { details: { ...value.details } } : {}),
+  };
+}
+
+function isApplyRecordId(value: unknown): value is string {
+  return typeof value === "string" && value !== "" && value.length <= 200;
+}
+
+function isApplyArtifactPath(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    isSafeRelativePosixPath(value, { maxLength: MAX_APPLY_RELATIVE_PATH })
+  );
 }
 
 function parsePlanStartedNode(value: unknown): boolean {

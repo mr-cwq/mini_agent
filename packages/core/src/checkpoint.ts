@@ -14,7 +14,7 @@ import path from "node:path";
 import { z } from "zod";
 import { MiniAgentError } from "./errors.js";
 import { ensurePrivateDirectory } from "./private-dir.js";
-import { inspectRunLock } from "./run-lock.js";
+import { inspectRunLock, type RunLockGuard } from "./run-lock.js";
 import { resolveInsideWorkspace } from "./workspace-path.js";
 import {
   type WorkspaceWalkStopReason,
@@ -73,6 +73,15 @@ export interface RestoreCounts {
   unchanged: number;
   safetyCheckpointId?: string;
   warnings: string[];
+}
+
+export interface RestoreOptions {
+  readonly dryRun?: boolean;
+  /**
+   * The held Run lock that owns a live lock, when the caller already holds it.
+   * A live lock not owned by this guard is always refused.
+   */
+  readonly ownerLock?: RunLockGuard;
 }
 
 interface ManifestFile {
@@ -225,16 +234,55 @@ export class CheckpointManager {
     };
   }
 
+  async inspectCheckpoint(checkpointId: string): Promise<CheckpointOutcome> {
+    if (!isSafeCheckpointId(checkpointId)) {
+      return {
+        complete: false,
+        reason: "Checkpoint id is invalid.",
+        fileCount: 0,
+        bytes: 0,
+      };
+    }
+    const checkpointDirectory = path.join(this.checkpointRoot, checkpointId);
+    let manifest: CheckpointManifest;
+    try {
+      manifest = await readManifest(checkpointDirectory, checkpointId);
+    } catch {
+      return {
+        complete: false,
+        reason: `Checkpoint "${checkpointId}" was not found or is invalid.`,
+        fileCount: 0,
+        bytes: 0,
+      };
+    }
+    return {
+      checkpointId,
+      complete: true,
+      fileCount: manifest.files.length,
+      bytes: manifest.files.reduce((total, file) => total + file.size, 0),
+    };
+  }
+
   async restore(
     checkpointId: string,
-    options: { dryRun?: boolean } = {},
+    options: RestoreOptions = {},
   ): Promise<RestoreCounts> {
     const warnings: string[] = [];
     const lock = await inspectRunLock(this.workspaceRoot);
     if (lock.live) {
-      throw new CheckpointError(
-        `Refusing to restore while an active run holds the lock (pid ${lock.pid}).`,
-      );
+      let owned = false;
+      if (options.ownerLock !== undefined) {
+        try {
+          owned = await options.ownerLock.verify();
+        } catch {
+          owned = false;
+        }
+      }
+      if (!owned) {
+        throw new CheckpointError(
+          `Refusing to restore while an active run holds the lock (pid ${lock.pid}).`,
+        );
+      }
     }
     if (lock.unreadable) {
       throw new CheckpointError(
@@ -243,6 +291,9 @@ export class CheckpointManager {
     }
     if (lock.warning) {
       warnings.push(lock.warning);
+    }
+    if (!isSafeCheckpointId(checkpointId)) {
+      throw new CheckpointError(`Checkpoint "${checkpointId}" was not found.`);
     }
 
     const checkpointDirectory = path.join(this.checkpointRoot, checkpointId);
@@ -445,4 +496,12 @@ async function removeFile(target: string): Promise<void> {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isSafeCheckpointId(checkpointId: string): boolean {
+  return (
+    checkpointId !== "" &&
+    checkpointId.length <= 128 &&
+    /^[A-Za-z0-9_-]+$/.test(checkpointId)
+  );
 }

@@ -12,6 +12,7 @@ packages/core/src/delegation/
   patch.ts        tree diff summary, change/reverse/forward patch generation, path/file-type/cap validation
   apply.ts        stage-then-land, cached merge, conflict/drift/race classification, private refs
   apply-service.ts engine-facing ApplyService seam and WorktreeApplyService (patch/drift/evidence adapter)
+  apply-recovery.ts  CR-03 fingerprint branches, stored patch validation/replay, cancel recovery
   apply-artifacts.ts  apply identity/artifact paths, manifest/log/conflict/failure writers and error-code mapping
   apply-materialize.ts tree-to-worktree materialization, path safety, deletion/pruning and restore behavior
   rollback.ts     suffix rollback planning/execution, rollback manifests, forward restoration, RollbackService

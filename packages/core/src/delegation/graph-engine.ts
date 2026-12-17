@@ -21,8 +21,12 @@ import {
 } from "../subagent.js";
 import type { Usage } from "../types.js";
 import { addUsage, emptyUsage } from "../usage.js";
-import type { ApplyErrorCode } from "./apply-artifacts.js";
-import { boundMessage } from "./apply-artifacts.js";
+import type { ApplyRetrySource } from "./apply.js";
+import type { ApplyErrorCode, ApplyIdentity } from "./apply-artifacts.js";
+import {
+  boundWarnings as boundApplyWarnings,
+  boundMessage,
+} from "./apply-artifacts.js";
 import { createApplyId } from "./apply-paths.js";
 import type {
   ApplyExecutionResult,
@@ -83,7 +87,9 @@ import { GraphRecorder, SessionNotDurableError } from "./recorder.js";
 import type {
   ApplyApprovalFacts,
   ApplyMode,
+  ApplyRecoveredBody,
   GraphBaselineFacts,
+  GraphRecordBody,
   GraphRecordSink,
   GraphResumedFields,
   IsolationMode,
@@ -100,7 +106,6 @@ import { truncateCodePoints } from "./text.js";
 
 const FALLBACK_ERROR_CODE_POINTS = 1_000;
 const LOCK_VERIFY_INTERVAL_MS = 50;
-const MAX_APPLY_WARNINGS = 50;
 const APPLY_ERROR_MESSAGE_CODE_POINTS = 1_000;
 
 /**
@@ -130,12 +135,39 @@ export interface GraphResumeSeedNode extends GraphSeedNodeState {
   readonly timings: NodeTimings;
   readonly transcriptPath: string | null;
   readonly worktree?: NodeWorktreeEvidence;
+  /** Internal worktree start facts used to resume a pending apply. */
+  readonly worktreeFacts?: NodeWorktreeFacts;
+  readonly worktreePreserved?: boolean;
+  /** Whether a `node_finished` record already exists for this node. */
+  readonly finishedRecorded?: boolean;
+  readonly applyError?: NodeError | null;
+  readonly applyConflictRef?: string | null;
   readonly envelope: NodeEnvelope | null;
   readonly error: NodeError | null;
 }
 
 export interface GraphResumeSeed {
   readonly nodes: readonly GraphResumeSeedNode[];
+}
+
+/** One recovered apply record the engine appends after `graph_resumed`. */
+export interface GraphResumeApplyRecovery {
+  readonly nodeId: string;
+  readonly status: "applied" | "conflict" | "failed" | "pending";
+  readonly error: NodeError | null;
+  readonly conflictRef: string | null;
+  readonly record: ApplyRecoveredBody;
+  readonly warnings?: readonly string[];
+}
+
+/** One completed implementer whose apply must run during the resumed attempt. */
+export interface GraphResumeApplySeed {
+  readonly nodeId: string;
+  readonly attempt: number;
+  readonly applyAttempt: number;
+  readonly worktree?: NodeWorktreeFacts;
+  /** Present when retrying an interrupted apply with its stored patch. */
+  readonly retry?: ApplyRetrySource;
 }
 
 /** A resumed attempt's header, sequence, cumulative budget, and prior state. */
@@ -146,6 +178,14 @@ export interface GraphResumeOptions extends GraphResumedFields {
   priorUsage: Usage;
   /** Effective prior node states; terminal nodes keep their evidence. */
   seed: GraphResumeSeed;
+  /** Highest prior apply sequence; the next started apply continues after it. */
+  priorApplySequence?: number;
+  /** Recovery decisions recorded immediately after `graph_resumed`. */
+  applyRecoveries?: readonly GraphResumeApplyRecovery[];
+  /** Completed implementer applies to run before new admissions. */
+  pendingApplies?: readonly GraphResumeApplySeed[];
+  /** Recorded complete checkpoint id to reuse when still valid. */
+  reuseCheckpointId?: string;
 }
 
 /** Parent runtime callbacks the engine uses for apply approval and checkpoints. */
@@ -241,6 +281,7 @@ interface PendingApply {
   readonly worktree?: NodeWorktreeFacts;
   readonly input: NodeExecutionInput;
   readonly lease: DelegationLease;
+  readonly retry?: ApplyRetrySource;
   approval: ApplyApprovalFacts;
 }
 
@@ -289,6 +330,9 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   const nodesById = new Map(plan.nodes.map((node) => [node.id, node]));
   const resumeSeed = resume ? seedResumeState(resume) : undefined;
   const applyMode: ApplyMode = options.applyMode ?? "not_applicable";
+  const resumeSeedById = new Map(
+    (resume?.seed.nodes ?? []).map((node) => [node.id, node]),
+  );
   const state = new GraphState(plan, {
     applyMode,
     ...(resumeSeed ? { seed: resumeSeed.state } : {}),
@@ -338,12 +382,19 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   const signal = runController.signal;
   const facts = resumeSeed?.facts ?? new Map<string, NodeRunFacts>();
   const applyResultFacts = new Map<string, NodeApplyFacts>();
+  const recordedApplyTerminals = new Set<string>();
   const isolationWarnings: string[] = [];
   const inFlight = new Map<string, RunningNode>();
   const pendingApplies: PendingApply[] = [];
-  let applySequenceCounter = 0;
+  let applySequenceCounter = resume?.priorApplySequence ?? 0;
   let safetyCheckpoint: SafetyCheckpointFact | undefined;
+  const reuseCheckpointId = resume?.reuseCheckpointId;
   let cancelRecorded = false;
+  if (resumeSeed) {
+    for (const [nodeId, outcome] of resumeSeed.applyResults) {
+      applyResultFacts.set(nodeId, outcome);
+    }
+  }
   let usage = resume ? resume.priorUsage : emptyUsage();
   const graphBudget: GraphBudgetLimits = options.graphBudget ?? {
     maxTokens: DEFAULT_GRAPH_MAX_TOKENS,
@@ -440,6 +491,13 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         : {}),
       ...(detail.reason !== undefined ? { reason: detail.reason } : {}),
     });
+  };
+
+  const recordApplyFinished = async (
+    body: Extract<GraphRecordBody, { type: "apply_finished" }>,
+  ): Promise<void> => {
+    await recorder.record(body);
+    recordedApplyTerminals.add(body.nodeId);
   };
 
   const recordBlockedNodes = async (
@@ -965,6 +1023,34 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       safetyCheckpoint = { complete: false, reason: "checkpoint_unavailable" };
       return safetyCheckpoint;
     }
+    if (
+      reuseCheckpointId !== undefined &&
+      checkpoint.inspectCheckpoint !== undefined
+    ) {
+      let inspected: RaceResult<CheckpointOutcome>;
+      try {
+        inspected = await raceAbort(
+          checkpoint.inspectCheckpoint(reuseCheckpointId),
+          signal,
+        );
+      } catch {
+        inspected = { kind: "error", error: undefined };
+      }
+      if (inspected.kind === "aborted") {
+        return "aborted";
+      }
+      if (
+        inspected.kind === "value" &&
+        inspected.value.complete &&
+        inspected.value.checkpointId !== undefined
+      ) {
+        safetyCheckpoint = {
+          complete: true,
+          checkpointId: inspected.value.checkpointId,
+        };
+        return safetyCheckpoint;
+      }
+    }
     let raced: RaceResult<CheckpointOutcome>;
     try {
       raced = await raceAbort(checkpoint.createCheckpoint(), signal);
@@ -1061,6 +1147,61 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     };
   };
 
+  const recordPreStartEvidence = async (input: {
+    readonly identity: ApplyIdentity;
+    readonly worktree?: NodeWorktreeFacts;
+    readonly approval: ApplyApprovalFacts;
+    readonly status: "skipped" | "conflict" | "failed";
+    readonly reason: string;
+    readonly errorCode?: ApplyErrorCode;
+    readonly error?: {
+      code: string;
+      message: string;
+      details?: Record<string, unknown>;
+    } | null;
+    readonly message: string;
+    readonly details?: Record<string, unknown>;
+    readonly checkpointId?: string;
+    readonly warnings?: readonly string[];
+    readonly trees?: ApplyServiceTreeFacts;
+  }): Promise<ApplyPreStartRecorded> => {
+    if (
+      options.apply?.recordPreStart === undefined ||
+      options.workspaceRoot === undefined ||
+      input.worktree === undefined
+    ) {
+      return { conflictRef: null };
+    }
+    try {
+      return await options.apply.recordPreStart({
+        workspaceRoot: options.workspaceRoot,
+        identity: input.identity,
+        worktree: input.worktree,
+        status: input.status,
+        reason: input.reason,
+        ...(input.errorCode !== undefined
+          ? { errorCode: input.errorCode }
+          : {}),
+        ...(input.error !== undefined ? { error: input.error } : {}),
+        message: input.message,
+        ...(input.details !== undefined ? { details: input.details } : {}),
+        approval: input.approval,
+        ...(input.checkpointId !== undefined
+          ? { checkpointId: input.checkpointId }
+          : {}),
+        ...(input.warnings !== undefined ? { warnings: input.warnings } : {}),
+        ...(input.trees !== undefined ? { trees: input.trees } : {}),
+      });
+    } catch (error) {
+      return {
+        conflictRef: null,
+        warnings: [
+          `Could not write terminal apply evidence: ${errorMessage(error)}`,
+        ],
+      };
+    }
+  };
+
   const recordPreStartSafe = async (
     pending: PendingApply,
     input: {
@@ -1079,49 +1220,29 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       readonly warnings?: readonly string[];
       readonly trees?: ApplyServiceTreeFacts;
     },
-  ): Promise<ApplyPreStartRecorded> => {
-    if (
-      options.apply?.recordPreStart === undefined ||
-      options.workspaceRoot === undefined ||
-      pending.worktree === undefined
-    ) {
-      return { conflictRef: null };
-    }
-    try {
-      return await options.apply.recordPreStart({
-        workspaceRoot: options.workspaceRoot,
-        identity: {
-          planId: plan.planId,
-          nodeId: pending.nodeId,
-          attempt: pending.attempt,
-          applyAttempt: pending.applyAttempt,
-          applyId: pending.applyId,
-        },
-        worktree: pending.worktree,
-        status: input.status,
-        reason: input.reason,
-        ...(input.errorCode !== undefined
-          ? { errorCode: input.errorCode }
-          : {}),
-        ...(input.error !== undefined ? { error: input.error } : {}),
-        message: input.message,
-        ...(input.details !== undefined ? { details: input.details } : {}),
-        approval: input.approval ?? pending.approval,
-        ...(input.checkpointId !== undefined
-          ? { checkpointId: input.checkpointId }
-          : {}),
-        ...(input.warnings !== undefined ? { warnings: input.warnings } : {}),
-        ...(input.trees !== undefined ? { trees: input.trees } : {}),
-      });
-    } catch (error) {
-      return {
-        conflictRef: null,
-        warnings: [
-          `Could not write terminal apply evidence: ${errorMessage(error)}`,
-        ],
-      };
-    }
-  };
+  ): Promise<ApplyPreStartRecorded> =>
+    recordPreStartEvidence({
+      identity: {
+        planId: plan.planId,
+        nodeId: pending.nodeId,
+        attempt: pending.attempt,
+        applyAttempt: pending.applyAttempt,
+        applyId: pending.applyId,
+      },
+      ...(pending.worktree !== undefined ? { worktree: pending.worktree } : {}),
+      approval: input.approval ?? pending.approval,
+      status: input.status,
+      reason: input.reason,
+      ...(input.errorCode !== undefined ? { errorCode: input.errorCode } : {}),
+      ...(input.error !== undefined ? { error: input.error } : {}),
+      message: input.message,
+      ...(input.details !== undefined ? { details: input.details } : {}),
+      ...(input.checkpointId !== undefined
+        ? { checkpointId: input.checkpointId }
+        : {}),
+      ...(input.warnings !== undefined ? { warnings: input.warnings } : {}),
+      ...(input.trees !== undefined ? { trees: input.trees } : {}),
+    });
 
   const cleanupAppliedWorktree = async (
     pending: PendingApply,
@@ -1216,7 +1337,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         reason: input.reason,
       });
       applyResultFacts.set(nodeId, { error, conflictRef: null });
-      await recorder.record({
+      await recordApplyFinished({
         type: "apply_finished",
         nodeId,
         attempt,
@@ -1259,18 +1380,45 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
 
     let preparation: ApplyPreparation;
     try {
-      preparation = await apply.prepare({
-        workspaceRoot,
-        identity: {
-          planId: plan.planId,
-          nodeId,
-          attempt,
-          applyAttempt,
-          applyId,
-        },
-        worktree: pending.worktree,
-        signal,
-      });
+      if (pending.retry !== undefined) {
+        preparation =
+          apply.prepareRetry !== undefined
+            ? await apply.prepareRetry({
+                workspaceRoot,
+                identity: {
+                  planId: plan.planId,
+                  nodeId,
+                  attempt,
+                  applyAttempt,
+                  applyId,
+                },
+                worktree: pending.worktree,
+                source: pending.retry,
+                signal,
+              })
+            : {
+                kind: "failed",
+                reason: "apply_exception",
+                errorCode: "apply_failed",
+                message:
+                  "The apply service cannot prepare a retry from stored patch evidence.",
+                details: { cause: "retry_unavailable" },
+                warnings: [],
+              };
+      } else {
+        preparation = await apply.prepare({
+          workspaceRoot,
+          identity: {
+            planId: plan.planId,
+            nodeId,
+            attempt,
+            applyAttempt,
+            applyId,
+          },
+          worktree: pending.worktree,
+          signal,
+        });
+      }
     } catch (error) {
       if (signal.aborted || isAbortError(error)) {
         return false;
@@ -1319,7 +1467,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         error,
         conflictRef: preparation.conflictRef,
       });
-      await recorder.record({
+      await recordApplyFinished({
         type: "apply_finished",
         nodeId,
         attempt,
@@ -1347,7 +1495,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       const cleanup = await cleanupAppliedWorktree(pending, noteWarning);
       state.skipApply(nodeId, "empty_patch");
       applyResultFacts.set(nodeId, { error: null, conflictRef: null });
-      await recorder.record({
+      await recordApplyFinished({
         type: "apply_finished",
         nodeId,
         attempt,
@@ -1402,7 +1550,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         }
         const blocked = state.skipApply(nodeId, "approval_denied");
         applyResultFacts.set(nodeId, { error, conflictRef: null });
-        await recorder.record({
+        await recordApplyFinished({
           type: "apply_finished",
           nodeId,
           attempt,
@@ -1459,7 +1607,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         error,
         conflictRef: recorded.conflictRef,
       });
-      await recorder.record({
+      await recordApplyFinished({
         type: "apply_finished",
         nodeId,
         attempt,
@@ -1590,7 +1738,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         await cancelIntentPromise;
       }
       applyResultFacts.set(nodeId, { error: null, conflictRef: null });
-      await recorder.record({
+      await recordApplyFinished({
         type: "apply_finished",
         nodeId,
         attempt,
@@ -1639,7 +1787,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         error,
         conflictRef: execution.conflictRef,
       });
-      await recorder.record({
+      await recordApplyFinished({
         type: "apply_finished",
         nodeId,
         attempt,
@@ -1694,7 +1842,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       await cancelIntentPromise;
     }
     applyResultFacts.set(nodeId, { error, conflictRef: null });
-    await recorder.record({
+    await recordApplyFinished({
       type: "apply_finished",
       nodeId,
       attempt,
@@ -1783,7 +1931,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
             error: null,
             conflictRef: null,
           });
-          await recorder.record({
+          await recordApplyFinished({
             type: "apply_finished",
             nodeId: pending.nodeId,
             attempt: pending.attempt,
@@ -1803,6 +1951,132 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       } finally {
         pending.lease.release();
       }
+    }
+  };
+
+  /**
+   * Settles completed implementers whose pending apply is skipped by graph
+   * cancellation but was never queued with a held lease (for example, resumed
+   * completed implementers settled without processing).
+   */
+  const settleUnrecordedCancelledApplies = async (): Promise<void> => {
+    for (const view of state.nodes) {
+      if (
+        view.type !== "implementer" ||
+        view.status !== "completed" ||
+        view.applyStatus !== "skipped" ||
+        view.applyReason !== "graph_cancelled" ||
+        recordedApplyTerminals.has(view.id)
+      ) {
+        continue;
+      }
+      const attempt = state.attemptOf(view.id);
+      const seedNode = resumeSeedById.get(view.id);
+      const worktree = seedNode?.worktreeFacts;
+      const applyId = createApplyId();
+      const recorded = await recordPreStartEvidence({
+        identity: {
+          planId: plan.planId,
+          nodeId: view.id,
+          attempt,
+          applyAttempt: 1,
+          applyId,
+        },
+        ...(worktree !== undefined ? { worktree } : {}),
+        approval: { required: false },
+        status: "skipped",
+        reason: "graph_cancelled",
+        message: "Apply skipped because the graph was cancelled.",
+        error: null,
+        warnings: [],
+      });
+      const warnings = [...(recorded.warnings ?? [])];
+      for (const warning of warnings) {
+        if (!isolationWarnings.includes(warning)) {
+          isolationWarnings.push(warning);
+        }
+      }
+      applyResultFacts.set(view.id, { error: null, conflictRef: null });
+      await recordApplyFinished({
+        type: "apply_finished",
+        nodeId: view.id,
+        attempt,
+        applyAttempt: 1,
+        applyId,
+        status: "skipped",
+        reason: "graph_cancelled",
+        error: null,
+        conflictRef: null,
+        approval: { required: false },
+        worktreePreserved: worktree !== undefined,
+        ...(warnings.length > 0
+          ? { warnings: boundApplyWarnings(warnings) }
+          : {}),
+      });
+    }
+  };
+
+  /** Runs resumed completed-implementer applies before any new admissions. */
+  const runResumePendingApplies = async (
+    seeds: readonly GraphResumeApplySeed[],
+  ): Promise<void> => {
+    for (const seed of seeds) {
+      if (signal.aborted) {
+        return;
+      }
+      if (!(await lockHeld())) {
+        throw lockLostError();
+      }
+      let lease: DelegationLease;
+      try {
+        lease = await gate.acquire("exclusive", signal);
+      } catch (error) {
+        if (signal.aborted) {
+          return;
+        }
+        throw error;
+      }
+      if (signal.aborted) {
+        lease.release();
+        return;
+      }
+      if (!(await lockHeld())) {
+        lease.release();
+        throw lockLostError();
+      }
+      const node = nodesById.get(seed.nodeId);
+      if (!node) {
+        lease.release();
+        continue;
+      }
+      const input: NodeExecutionInput = {
+        planId: plan.planId,
+        nodeId: seed.nodeId,
+        type: "implementer",
+        prompt: node.prompt,
+        attempt: seed.attempt,
+        signal,
+        lease,
+        retainLease: true,
+      };
+      const pending: PendingApply = {
+        nodeId: seed.nodeId,
+        index: node.index,
+        attempt: seed.attempt,
+        applyAttempt: seed.applyAttempt,
+        applyId: createApplyId(),
+        ...(seed.worktree !== undefined ? { worktree: seed.worktree } : {}),
+        input,
+        lease,
+        ...(seed.retry !== undefined ? { retry: seed.retry } : {}),
+        approval: { required: false },
+      };
+      pendingApplies.push(pending);
+      const completed = await processPendingApply(pending);
+      if (!completed) {
+        return;
+      }
+      pendingApplies.shift();
     }
   };
 
@@ -1831,6 +2105,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       });
     }
     await finalizeCancelledPendingApplies();
+    await settleUnrecordedCancelledApplies();
   };
 
   try {
@@ -1846,6 +2121,21 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
           ? { warnings: [...resume.warnings] }
           : {}),
       });
+      for (const recovery of resume.applyRecoveries ?? []) {
+        await recorder.record(recovery.record);
+        recordedApplyTerminals.add(recovery.nodeId);
+        if (recovery.status !== "pending") {
+          applyResultFacts.set(recovery.nodeId, {
+            error: recovery.error,
+            conflictRef: recovery.conflictRef,
+          });
+        }
+        for (const warning of recovery.warnings ?? []) {
+          if (!isolationWarnings.includes(warning)) {
+            isolationWarnings.push(warning);
+          }
+        }
+      }
       if (cancelResume) {
         // Cancellation is already effective: never-started nodes are swept
         // cancelled; previously started interrupted attempts stay as recorded.
@@ -1855,6 +2145,9 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
             reason: "graph_cancelled",
           });
         }
+        await settleUnrecordedCancelledApplies();
+      } else if (resume.pendingApplies !== undefined) {
+        await runResumePendingApplies(resume.pendingApplies);
       }
     } else {
       await recorder.record({
@@ -1944,7 +2237,9 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       0,
       Math.round(clock.monotonicMs() - startedMono),
     );
-    const warnings = [...(options.warnings ?? []), ...isolationWarnings];
+    const warnings = [
+      ...new Set([...(options.warnings ?? []), ...isolationWarnings]),
+    ];
     const result = projectGraphResult({
       planId: plan.planId,
       status,
@@ -2006,6 +2301,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
 interface ResumeSeed {
   readonly state: GraphStateSeed;
   readonly facts: Map<string, NodeRunFacts>;
+  readonly applyResults: Map<string, NodeApplyFacts>;
 }
 
 /**
@@ -2018,12 +2314,25 @@ function seedResumeState(resume: GraphResumeOptions): ResumeSeed {
   const cancel = resume.resumeAction === "cancel";
   const nodes: GraphSeedNodeState[] = [];
   const facts = new Map<string, NodeRunFacts>();
+  const applyResults = new Map<string, NodeApplyFacts>();
   for (const node of resume.seed.nodes) {
     if (node.status === "interrupted") {
       if (cancel && !node.started) {
         continue;
       }
-      nodes.push({ id: node.id, status: "interrupted", attempt: node.attempt });
+      nodes.push({
+        id: node.id,
+        status: "interrupted",
+        attempt: node.attempt,
+        ...(cancel && node.started && node.applyStatus !== undefined
+          ? {
+              applyStatus: node.applyStatus,
+              ...(node.applyReason !== undefined
+                ? { applyReason: node.applyReason }
+                : {}),
+            }
+          : {}),
+      });
       if (cancel && node.started) {
         facts.set(node.id, seedFacts(node));
       }
@@ -2034,10 +2343,26 @@ function seedResumeState(resume: GraphResumeOptions): ResumeSeed {
       status: node.status,
       attempt: node.attempt,
       ...(node.blockedBy !== undefined ? { blockedBy: node.blockedBy } : {}),
+      ...(node.applyStatus !== undefined
+        ? { applyStatus: node.applyStatus }
+        : {}),
+      ...(node.applyReason !== undefined
+        ? { applyReason: node.applyReason }
+        : {}),
     });
     facts.set(node.id, seedFacts(node));
+    if (node.applyStatus !== undefined && node.applyStatus !== "pending") {
+      applyResults.set(node.id, {
+        error: node.applyError ?? null,
+        conflictRef: node.applyConflictRef ?? null,
+      });
+    }
   }
-  return { state: { nodes, cancellationEffective: cancel }, facts };
+  return {
+    state: { nodes, cancellationEffective: cancel },
+    facts,
+    applyResults,
+  };
 }
 
 function seedFacts(node: GraphResumeSeedNode): NodeRunFacts {
@@ -2048,6 +2373,11 @@ function seedFacts(node: GraphResumeSeedNode): NodeRunFacts {
     durationMs: node.timings.durationMs,
     transcriptPath: node.transcriptPath,
     ...(node.worktree !== undefined ? { worktree: { ...node.worktree } } : {}),
+    ...(node.worktreePreserved !== undefined
+      ? { worktreePreserved: node.worktreePreserved }
+      : node.worktree !== undefined
+        ? { worktreePreserved: node.worktree.status === "preserved" }
+        : {}),
     envelope: node.envelope,
     error: node.error,
   };
@@ -2357,14 +2687,6 @@ function raceAbort<T>(
       (error: unknown) => finish({ kind: "error", error }),
     );
   });
-}
-
-function boundApplyWarnings(warnings: readonly string[]): string[] {
-  const bounded = warnings.slice(0, MAX_APPLY_WARNINGS);
-  if (warnings.length > MAX_APPLY_WARNINGS) {
-    bounded.push(`... ${warnings.length - MAX_APPLY_WARNINGS} more warning(s)`);
-  }
-  return bounded;
 }
 
 interface InternalErrorInput {

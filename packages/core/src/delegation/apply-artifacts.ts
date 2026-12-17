@@ -299,7 +299,7 @@ export function boundMessage(value: string): string {
   return `${value.slice(0, MAX_MESSAGE_LENGTH - 1)}…`;
 }
 
-function boundWarnings(warnings: readonly string[]): string[] {
+export function boundWarnings(warnings: readonly string[]): string[] {
   const bounded = warnings.slice(0, MAX_WARNINGS);
   if (warnings.length > MAX_WARNINGS) {
     bounded.push(`... ${warnings.length - MAX_WARNINGS} more warning(s)`);

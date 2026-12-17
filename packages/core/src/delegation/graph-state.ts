@@ -7,6 +7,7 @@ import {
 import {
   type ApplySkipReason,
   type ApplyStatus,
+  applyStatusBlocksDependents,
   applyStatusSucceeded,
   countGraphStatuses,
   type GraphCounts,
@@ -77,6 +78,9 @@ export interface GraphSeedNodeState {
   /** Highest prior node attempt; null when the node never started. */
   readonly attempt: number | null;
   readonly blockedBy?: readonly string[];
+  /** Effective apply status from reconstruction; omitted leaves the default. */
+  readonly applyStatus?: ApplyStatus;
+  readonly applyReason?: string;
 }
 
 export interface GraphStateSeed {
@@ -571,7 +575,9 @@ export class GraphState {
         if (this.cancelActive && entry.attempt !== null) {
           node.status = "interrupted";
           node.attempt = entry.attempt;
-          skipPendingApply(node, "node_interrupted");
+          if (!applySeededApply(node, entry, this.applyMode)) {
+            skipPendingApply(node, "node_interrupted");
+          }
         } else {
           node.status = "pending";
           node.attempt = entry.attempt === null ? 1 : entry.attempt + 1;
@@ -581,6 +587,7 @@ export class GraphState {
 
       node.status = entry.status;
       node.attempt = entry.attempt ?? 1;
+      const applied = applySeededApply(node, entry, this.applyMode);
       if (entry.status === "blocked") {
         if (entry.blockedBy !== undefined) {
           node.blockedBy = Object.freeze([...entry.blockedBy]);
@@ -591,7 +598,9 @@ export class GraphState {
       if (entry.status === "completed") {
         continue;
       }
-      skipPendingApply(node, skippedApplyReason(entry.status));
+      if (!applied) {
+        skipPendingApply(node, skippedApplyReason(entry.status));
+      }
     }
 
     this.blockSeededDependents();
@@ -608,7 +617,7 @@ export class GraphState {
           continue;
         }
         const blockers = planNode.dependsOn.filter((dependencyId) =>
-          nodeStatusBlocksDependents(this.requireNode(dependencyId).status),
+          seededNodeBlocks(this.requireNode(dependencyId)),
         );
         if (blockers.length === 0) {
           continue;
@@ -722,6 +731,56 @@ function skipPendingApply(
     node.applyStatus = "skipped";
     node.applyReason = reason;
   }
+}
+
+function applySeededApply(
+  node: MutableNodeState,
+  entry: GraphSeedNodeState,
+  applyMode: ApplyMode,
+): boolean {
+  if (entry.applyStatus === undefined) {
+    return false;
+  }
+  if (entry.applyStatus === "running") {
+    throw new GraphStateError(
+      `Cannot seed node "${entry.id}" with live apply status "running".`,
+    );
+  }
+  if (entry.applyStatus === "pending") {
+    if (
+      entry.status !== "completed" ||
+      node.type !== "implementer" ||
+      applyMode !== "pending"
+    ) {
+      throw new GraphStateError(
+        `Node "${entry.id}" cannot seed a pending apply with status "${entry.status}".`,
+      );
+    }
+  } else if (
+    node.type !== "implementer" &&
+    entry.applyStatus !== "not_applicable"
+  ) {
+    throw new GraphStateError(
+      `Read-only node "${entry.id}" cannot seed apply status "${entry.applyStatus}".`,
+    );
+  }
+  node.applyStatus = entry.applyStatus;
+  if (entry.applyReason !== undefined) {
+    node.applyReason = entry.applyReason;
+  } else {
+    node.applyReason = undefined;
+  }
+  return true;
+}
+
+function seededNodeBlocks(node: MutableNodeState): boolean {
+  if (nodeStatusBlocksDependents(node.status)) {
+    return true;
+  }
+  if (node.status !== "completed") {
+    return false;
+  }
+  return applyStatusBlocksDependents(node.applyStatus, node.applyReason);
 }
 
 function skippedApplyReason(

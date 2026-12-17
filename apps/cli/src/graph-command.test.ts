@@ -371,6 +371,126 @@ describe("graph show", () => {
     });
   });
 
+  it("shows an interrupted running apply as pending without reading the workspace", async () => {
+    const baseline = {
+      tree: "b".repeat(40),
+      fingerprint: `bl1-${"c".repeat(64)}`,
+    };
+    const worktree = {
+      path: `.mini-agent/worktrees/${PLAN_A}/node-impl/attempt-1`,
+      nodeBaselineTree: baseline.tree,
+      baselineFingerprint: baseline.fingerprint,
+    };
+    const patchRef = `.mini-agent/delegation/${PLAN_A}/node-impl/attempt-1/apply-1/change.patch`;
+    await writeSession("apply-pending.jsonl", "session-apply-pending", [
+      {
+        ...base(PLAN_A, 1),
+        type: "plan_started",
+        protocolVersion: 1,
+        permissionMode: "ask",
+        isolationMode: "worktree",
+        applyMode: "pending",
+        baseline,
+        budgets: { tokens: 500_000, timeMs: 1_800_000 },
+        nodes: [
+          {
+            id: "impl",
+            type: "implementer",
+            dependsOn: [],
+            prompt: "Implement.",
+          },
+        ],
+      },
+      {
+        ...base(PLAN_A, 2),
+        type: "node_started",
+        nodeId: "impl",
+        attempt: 1,
+        subagentType: "implementer",
+        kind: "implementer",
+        resumed: false,
+        startedAt: at(2),
+        worktree,
+      },
+      {
+        ...base(PLAN_A, 3),
+        type: "node_finished",
+        nodeId: "impl",
+        attempt: 1,
+        status: "completed",
+        usage: USAGE,
+        startedAt: at(2),
+        finishedAt: at(3),
+        durationMs: 1_000,
+        envelope: { status: "completed", summary: "done", findings: [] },
+        applyStatus: "pending",
+        worktreePreserved: true,
+      },
+      {
+        ...base(PLAN_A, 4),
+        type: "apply_started",
+        nodeId: "impl",
+        attempt: 1,
+        applyAttempt: 1,
+        applyId: "apply_0123456789ABCDEFGHJKMNPQRS",
+        applySequence: 1,
+        patchRef,
+        preFingerprint: baseline.fingerprint,
+        approval: { required: false },
+        safetyCheckpointId: "cp_parent",
+      },
+      {
+        ...base(PLAN_A, 5),
+        type: "apply_prepared",
+        nodeId: "impl",
+        attempt: 1,
+        applyAttempt: 1,
+        applyId: "apply_0123456789ABCDEFGHJKMNPQRS",
+        applySequence: 1,
+        preTree: baseline.tree,
+        preFingerprint: baseline.fingerprint,
+        mergedTree: "d".repeat(40),
+        postFingerprint: `bl1-${"e".repeat(64)}`,
+        patchHash: `sha256-${"f".repeat(64)}`,
+        filesChanged: 1,
+      },
+    ]);
+    const output = capture();
+
+    await graphShowCommand(PLAN_A, {
+      ...output.io,
+      session: "session-apply-pending",
+    });
+
+    const shown = JSON.parse(output.stdout()) as GraphShowOutput;
+    expect(shown).toMatchObject({
+      resumable: true,
+      result: {
+        status: "interrupted",
+        nodes: [
+          {
+            id: "impl",
+            status: "completed",
+            apply: { status: "pending", error: null, conflictRef: null },
+            worktree: {
+              path: worktree.path,
+              baselineFingerprint: baseline.fingerprint,
+              status: "preserved",
+            },
+          },
+        ],
+        counts: { apply: { pending: 1 } },
+      },
+    });
+
+    const text = capture({ outputFormat: "text" });
+    await graphShowCommand(PLAN_A, {
+      ...text.io,
+      session: "session-apply-pending",
+    });
+    expect(text.stdout()).toContain("apply=pending");
+  });
+
   it("renders text and resolves a session by prefix or path", async () => {
     const filePath = await writeSession(
       "one.jsonl",
