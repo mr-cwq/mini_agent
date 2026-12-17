@@ -3,6 +3,8 @@ import {
   ApprovalRuleStore,
   CheckpointManager,
   createPermissionPolicy,
+  DEFAULT_APPLY_MAX_PATCH_BYTES,
+  DEFAULT_APPLY_MAX_PATCH_FILES,
   DEFAULT_GRAPH_MAX_TOKENS,
   DEFAULT_GRAPH_TIMEOUT_MS,
   type LLMProvider,
@@ -73,6 +75,8 @@ export async function createEvalRuntime(
       nonGitImplementers: "reject",
       graphMaxTokens: DEFAULT_GRAPH_MAX_TOKENS,
       graphTimeoutMs: DEFAULT_GRAPH_TIMEOUT_MS,
+      applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
+      applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
     },
   };
 

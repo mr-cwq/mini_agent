@@ -10,6 +10,10 @@ import {
   DEFAULT_GRAPH_MAX_TOKENS,
   DEFAULT_GRAPH_TIMEOUT_MS,
 } from "./delegation/budget.js";
+import {
+  DEFAULT_APPLY_MAX_PATCH_BYTES,
+  DEFAULT_APPLY_MAX_PATCH_FILES,
+} from "./delegation/patch.js";
 import { ConfigError } from "./errors.js";
 import type { PermissionMode } from "./permissions.js";
 import {
@@ -87,11 +91,23 @@ export const delegationConfigSchema = z
       .int()
       .positive()
       .default(DEFAULT_GRAPH_TIMEOUT_MS),
+    applyMaxPatchBytes: z
+      .number()
+      .int()
+      .positive()
+      .default(DEFAULT_APPLY_MAX_PATCH_BYTES),
+    applyMaxPatchFiles: z
+      .number()
+      .int()
+      .positive()
+      .default(DEFAULT_APPLY_MAX_PATCH_FILES),
   })
   .default({
     nonGitImplementers: DEFAULT_NON_GIT_IMPLEMENTERS,
     graphMaxTokens: DEFAULT_GRAPH_MAX_TOKENS,
     graphTimeoutMs: DEFAULT_GRAPH_TIMEOUT_MS,
+    applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
+    applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
   });
 
 export type DelegationConfig = z.infer<typeof delegationConfigSchema>;
@@ -244,6 +260,24 @@ function applyEnvironment(
     merged.delegation = {
       ...asRecord(merged.delegation),
       graphTimeoutMs: Number(env.MINI_AGENT_DELEGATION_GRAPH_TIMEOUT_MS),
+    };
+  }
+
+  if (env.MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_BYTES) {
+    merged.delegation = {
+      ...asRecord(merged.delegation),
+      applyMaxPatchBytes: Number(
+        env.MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_BYTES,
+      ),
+    };
+  }
+
+  if (env.MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_FILES) {
+    merged.delegation = {
+      ...asRecord(merged.delegation),
+      applyMaxPatchFiles: Number(
+        env.MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_FILES,
+      ),
     };
   }
 

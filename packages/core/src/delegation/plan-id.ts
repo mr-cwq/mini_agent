@@ -20,11 +20,12 @@ export const defaultPlanIdSource: PlanIdSource = {
 };
 
 /**
- * Mints an opaque plan id from a 48-bit millisecond timestamp and 80 random
- * bits. The engine, never the model, calls this; the timestamp makes the id
- * useful in audit order without making it a security token.
+ * Mints an opaque id from a 48-bit millisecond timestamp and 80 random bits.
+ * The timestamp makes ids useful in audit order without making them security
+ * tokens.
  */
-export function createPlanId(
+export function createOpaqueId(
+  prefix: string,
   source: PlanIdSource = defaultPlanIdSource,
 ): string {
   const time = BigInt(source.now()) & TIME_MASK;
@@ -39,5 +40,14 @@ export function createPlanId(
     value >>= 5n;
   }
 
-  return `plan_${encoded}`;
+  return `${prefix}_${encoded}`;
+}
+
+/**
+ * Mints an opaque plan id. The engine, never the model, calls this.
+ */
+export function createPlanId(
+  source: PlanIdSource = defaultPlanIdSource,
+): string {
+  return createOpaqueId("plan", source);
 }

@@ -1,8 +1,24 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, realpath, rename, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  readlink,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { ensurePrivateDirectory } from "../private-dir.js";
 import { sameFilesystemPath } from "../workspace-path.js";
+import {
+  BASELINE_POLICY,
+  findCaseCollisions,
+  fixedExcludedReason,
+  isMiniAgentPath,
+  isSafeRepoPath,
+  MAX_REPO_PATH_LENGTH,
+  symlinkTargetViolation,
+} from "./baseline-policy.js";
 import { GitCommandError, type GitCommandOptions, runGit } from "./git.js";
 import { errorMessage, lstatOrUndefined } from "./isolation-fs.js";
 import {
@@ -10,12 +26,10 @@ import {
   isGitObjectId,
   isSafePrivateDelegationRef,
   isSafeRelativePosixPath,
-  isWindowsReservedSegment,
   nodeBaselineRefName,
-  pathSegments,
 } from "./isolation-paths.js";
 
-export const BASELINE_POLICY = "delegation-baseline-v1";
+export { BASELINE_POLICY } from "./baseline-policy.js";
 export const BASELINE_MANIFEST_VERSION = 1;
 export const DEFAULT_BASELINE_MAX_FILES = 20_000;
 export const DEFAULT_BASELINE_MAX_BYTES = 50 * 1024 * 1024;
@@ -137,7 +151,6 @@ interface TempIndexContext {
 }
 
 const TMP_DIR = ".mini-agent/tmp";
-const MAX_REPO_PATH_LENGTH = 4096;
 
 export async function captureBaseline(
   options: CaptureBaselineOptions,
@@ -221,11 +234,28 @@ export async function captureBaseline(
         continue;
       }
       if (info.isSymbolicLink()) {
-        throw new BaselineError(
-          "baseline_unsupported",
-          `Tracked path "${changedPath}" was replaced by a symlink.`,
-          { cause: "tracked_path_is_symlink", paths: [changedPath] },
+        if (platform === "win32") {
+          throw new BaselineError(
+            "baseline_unsupported",
+            `Tracked path "${changedPath}" was replaced by a symlink.`,
+            { cause: "tracked_path_is_symlink", paths: [changedPath] },
+          );
+        }
+        const target = await readlink(
+          path.join(workspaceRoot, ...changedPath.split("/")),
         );
+        const violation = symlinkTargetViolation(changedPath, target);
+        if (violation !== undefined) {
+          throw new BaselineError(
+            "baseline_unsupported",
+            violation === "escapes"
+              ? `Tracked symlink "${changedPath}" escapes the worktree.`
+              : `Tracked symlink "${changedPath}" has an unsupported target.`,
+            { cause: "symlink_unsupported", paths: [changedPath] },
+          );
+        }
+        changedSizes.set(changedPath, target.length);
+        continue;
       }
       if (!info.isFile()) {
         throw new BaselineError(
@@ -435,6 +465,22 @@ export function computeBaselineFingerprint(
     platform: input.platform,
   });
   return `bl1-${createHash("sha256").update(payload).digest("hex")}`;
+}
+
+/** Fingerprints an arbitrary tree with the captured repository metadata and HEAD. */
+export function computeBaselineTreeFingerprint(
+  baseline: WorkspaceBaseline,
+  tree: string,
+): string {
+  return computeBaselineFingerprint({
+    head: baseline.head,
+    tree,
+    objectFormat: baseline.manifest.repository.objectFormat,
+    coreFileMode: baseline.manifest.repository.coreFileMode,
+    coreSymlinks: baseline.manifest.repository.coreSymlinks,
+    coreAutocrlf: baseline.manifest.repository.coreAutocrlf,
+    platform: baseline.manifest.repository.platform,
+  });
 }
 
 export async function retainBaselineRef(
@@ -804,42 +850,21 @@ async function parseHeadEntries(
 }
 
 function validateSymlinkTarget(linkPath: string, target: string): void {
-  if (
-    target === "" ||
-    target.includes("\0") ||
-    target.includes("\\") ||
-    target.startsWith("/") ||
-    /^[A-Za-z]:/.test(target)
-  ) {
-    throw new BaselineError(
-      "baseline_unsupported",
-      `Tracked symlink "${linkPath}" has an unsupported target.`,
-      { cause: "symlink_unsupported", paths: [linkPath] },
-    );
+  const violation = symlinkTargetViolation(linkPath, target);
+  if (violation === undefined) {
+    return;
   }
-  const resolved = path.posix.normalize(
-    path.posix.join(path.posix.dirname(linkPath), target),
+  throw new BaselineError(
+    "baseline_unsupported",
+    violation === "escapes"
+      ? `Tracked symlink "${linkPath}" escapes the worktree.`
+      : `Tracked symlink "${linkPath}" has an unsupported target.`,
+    { cause: "symlink_unsupported", paths: [linkPath] },
   );
-  if (
-    resolved === ".." ||
-    resolved.startsWith("../") ||
-    path.posix.isAbsolute(resolved)
-  ) {
-    throw new BaselineError(
-      "baseline_unsupported",
-      `Tracked symlink "${linkPath}" escapes the worktree.`,
-      { cause: "symlink_unsupported", paths: [linkPath] },
-    );
-  }
 }
 
 function assertSafeRepoPath(value: string, platform: NodeJS.Platform): void {
-  if (
-    !isSafeRelativePosixPath(value, { maxLength: MAX_REPO_PATH_LENGTH }) ||
-    value.split("/").some((segment) => segment.toLowerCase() === ".git") ||
-    (platform === "win32" &&
-      pathSegments(value).some((segment) => isWindowsReservedSegment(segment)))
-  ) {
+  if (!isSafeRepoPath(value, platform)) {
     throw new BaselineError(
       "baseline_unsupported",
       `Unsupported repository path "${value}".`,
@@ -849,56 +874,14 @@ function assertSafeRepoPath(value: string, platform: NodeJS.Platform): void {
 }
 
 function assertNoCaseCollision(paths: readonly string[]): void {
-  const lower = new Map<string, string>();
-  const collisions: string[] = [];
-  for (const value of paths) {
-    const key = value.toLowerCase();
-    const previous = lower.get(key);
-    if (previous !== undefined && previous !== value) {
-      collisions.push(previous, value);
-    } else {
-      lower.set(key, value);
-    }
-  }
+  const collisions = findCaseCollisions(paths);
   if (collisions.length > 0) {
     throw new BaselineError(
       "baseline_unsupported",
       "Repository paths collide by case.",
-      { cause: "path_case_collision", paths: [...new Set(collisions)].sort() },
+      { cause: "path_case_collision", paths: collisions },
     );
   }
-}
-
-function fixedExcludedReason(
-  repoPath: string,
-  platform: NodeJS.Platform,
-): "agent-state" | "secret-like" | undefined {
-  if (isMiniAgentPath(repoPath, platform)) {
-    return "agent-state";
-  }
-  const base = repoPath.split("/").at(-1) ?? repoPath;
-  const name = platform === "win32" ? base.toLowerCase() : base;
-  if (
-    name === ".env" ||
-    name.startsWith(".env.") ||
-    name.endsWith(".pem") ||
-    name.endsWith(".key") ||
-    name.startsWith("id_rsa") ||
-    name === ".npmrc" ||
-    name === ".netrc"
-  ) {
-    return "secret-like";
-  }
-  return undefined;
-}
-
-function isMiniAgentPath(repoPath: string, platform: NodeJS.Platform): boolean {
-  const segments = repoPath.split("/");
-  return segments.some((segment) =>
-    platform === "win32"
-      ? segment.toLowerCase() === ".mini-agent"
-      : segment === ".mini-agent",
-  );
 }
 
 function enforceCaps(input: {

@@ -5,6 +5,8 @@ import path from "node:path";
 import {
   type AgentEvent,
   createPermissionPolicy,
+  DEFAULT_APPLY_MAX_PATCH_BYTES,
+  DEFAULT_APPLY_MAX_PATCH_FILES,
   DelegationRuntime,
   type GraphRecord,
   ISOLATION_DISABLED_WARNING,
@@ -652,6 +654,8 @@ describe("task_plan tool", () => {
           nonGitImplementers: "reject",
           graphMaxTokens: 50,
           graphTimeoutMs: 1_800_000,
+          applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
+          applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
         },
       }),
     );
@@ -733,6 +737,8 @@ describe("task_plan tool", () => {
           nonGitImplementers: "serial-unisolated",
           graphMaxTokens: 500_000,
           graphTimeoutMs: 1_800_000,
+          applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
+          applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
         },
       }),
     );

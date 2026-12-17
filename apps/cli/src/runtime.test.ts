@@ -8,6 +8,8 @@ import {
   CheckpointManager,
   Compaction,
   createPermissionPolicy,
+  DEFAULT_APPLY_MAX_PATCH_BYTES,
+  DEFAULT_APPLY_MAX_PATCH_FILES,
   type LLMProvider,
   type Message,
   type MiniAgentConfig,
@@ -36,6 +38,8 @@ const config: MiniAgentConfig = {
     nonGitImplementers: "reject",
     graphMaxTokens: 500_000,
     graphTimeoutMs: 1_800_000,
+    applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
+    applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
   },
 };
 

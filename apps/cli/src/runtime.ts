@@ -151,6 +151,8 @@ export function createRunExecutionContext(
       nonGitImplementers: runtime.config.delegation.nonGitImplementers,
       graphMaxTokens: runtime.config.delegation.graphMaxTokens,
       graphTimeoutMs: runtime.config.delegation.graphTimeoutMs,
+      applyMaxPatchBytes: runtime.config.delegation.applyMaxPatchBytes,
+      applyMaxPatchFiles: runtime.config.delegation.applyMaxPatchFiles,
     },
     maxSteps: runtime.config.maxSteps,
     subagentBudget: runtime.config.subagents,
