@@ -101,10 +101,56 @@ A node worktree kept after its attempt ends because it may contain unapplied
 changes or audit evidence.
 _Avoid_: leftover, artifact
 
+**Apply**:
+Landing one completed implementer node's worktree change onto the parent
+workspace through a patch-based three-way merge; independent of node
+completion.
+_Avoid_: merge (unqualified), deploy, sync
+
+**Apply attempt**:
+One try at landing a node attempt's change, tracked separately from the node
+attempt so an interrupted apply can be retried without rerunning the node.
+_Avoid_: retry, node attempt
+
+**Apply sequence**:
+The monotonic landing order of apply attempts within one graph; the
+baseline-chain and suffix-rollback order key.
+_Avoid_: apply order, index
+
+**Change patch**:
+The Git patch produced from an implementer's node baseline to its result tree,
+used to land or review its changes.
+_Avoid_: diff (display), commit
+
+**Apply journal**:
+The durable evidence of an apply attempt—patch, pre/post trees, fingerprints,
+changed files, log, and outcome—used for review, crash recovery, and rollback.
+_Avoid_: changelog, log file
+
+**Safety checkpoint**:
+The parent Run checkpoint reserved as the restore point before the first apply
+in a graph; complete and required in `auto`, best-effort in `ask`.
+_Avoid_: apply checkpoint, node checkpoint
+
+**Conflict pointer**:
+An opaque reference to the preserved evidence for an apply conflict, present
+only when that evidence exists.
+_Avoid_: conflict path, error
+
 **Apply conflict**:
 A failure to land an implementer node's change cleanly, preserved for review.
 It is an apply status, not a node status.
 _Avoid_: merge conflict (one cause), failure
+
+**Rollback**:
+An audit action that reverses applied node changes without changing their
+apply status.
+_Avoid_: undo, revert (git command), apply status
+
+**Suffix rollback**:
+Rolling back every applied node from the end of the apply sequence down to a
+chosen applied node; later applied nodes reverse with it.
+_Avoid_: partial rollback, selective rollback
 
 **Blocked node**:
 A node that cannot start because an upstream node failed, was cancelled,

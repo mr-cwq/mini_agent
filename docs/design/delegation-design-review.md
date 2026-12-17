@@ -173,6 +173,17 @@ irreversible boundary decisions are in [ADR-0019](../adr/0019-worktree-isolation
   implementation issue remains open; parent #54 stays open for the v0.2.0
   release.
 
+## Stage 5 design (confirmed 2026-12-17)
+
+Implementation design and ticket map are in [delegation-stage-5.md](./delegation-stage-5.md);
+the apply/rollback boundary decisions are in [ADR-0020](../adr/0020-apply-and-rollback-boundary.md).
+
+- The engine owns ordered apply through an injected `ApplyService`; patch generation/validation, stage-then-land, immutable apply evidence, conflict artifacts, and private pre/post tree refs live in core. Worktree cleanup moves from Stage 4 finalize to apply settlement: completed worktrees are preserved until durable `applied` or `skipped(empty_patch)`, and conflicts/failures keep evidence.
+- Patch, validation, drift, empty-patch, approval, and safety-checkpoint work happens while an apply is `pending`; only after gates pass does `apply_started` enter `running` before the staged merge and materialization. Apply approval uses a dedicated parent-approver preview/attribution and never consults approval rules; `auto` requires a complete parent safety checkpoint, `ask` treats it as advisory.
+- Apply records stay additive under `recordVersion: 1`: `applyMode` marks Stage 5 worktree plans while legacy sessions reconstruct `not_applicable`; pre-start terminal records omit `apply_started`; `apply_recovered` stays distinct; offline reconstruction projects unresolved applies as `pending`; CR-03 resume resolves by fingerprint, with owner-aware checkpoint restore and ordered patch replay only when evidence is complete.
+- Rollback is a terminal-graph audit action: `graph rollback <planId> --session <ref> [--from <nodeId>]` does reverse suffix stage-then-land, forward restoration on reverse conflict, durable rollback manifests, and post-terminal `apply_rollback_finished` records that never change graph/apply status.
+- Decisions confirmed in grilling rounds 1–3: full Stage 5 scope including CR-03, rollback, offline eval, and `0.2.0-beta.1`; no Stage 6/7 work in this stage.
+
 ## Gate decision
 
 Stage 0 is accepted. Stage 1 implemented the `task_plan` protocol, all-at-once
@@ -183,5 +194,7 @@ Stage 3 added durable records, reconstruction, explicit resume, and verified Run
 locks, and is accepted under the Stage 3 outcome above. Stage 4 added worktree
 baseline capture, engine-owned isolated execution, additive worktree evidence,
 resume attempt worktrees, and cross-platform conformance, and is accepted under
-the Stage 4 outcome above. The deferred items above are stage-specific and do
-not change the Stage 1, Stage 2, Stage 3, or Stage 4 contracts.
+the Stage 4 outcome above. Stage 5 design is confirmed under the Stage 5 design
+section above; implementation issues are created from its ticket map. The
+deferred items above are stage-specific and do not change the Stage 1, Stage 2,
+Stage 3, or Stage 4 contracts.

@@ -154,11 +154,29 @@ parent workspace with no worktree facts. Preserved worktree and archive
 retention/cleanup remains Stage 5/7; the Stage 7 security review covers
 cross-platform apply behaviour and live-graph evidence.
 
+## Stage 5 planned evidence (apply, conflict, rollback)
+
+| Area                                        | Evidence target                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| AP-01, F-13..15 patch/apply                 | real git tests: patch generation/validation, binary/rename/Linux mode+symlink/Windows rejected types, caps, clean stage-then-land, merge conflict with untouched worktree and real index unchanged, drift twice, apply race, materialization failure restore, conflict artifacts and `conflictRef`                                                                                                 |
+| AP-05, AP-06 approval/checkpoint/ordering   | `task_plan` + real git: `ask` explicit per-node apply approval preview/attribution/no rules/session downgrade/deny skip, parent rules untouched; `auto` complete safety checkpoint required, incomplete conflict, reuse across applies/resume; ordered applies, dependent gating/blocking, exclusivity through apply, cancellation pending skip/running settle, worktree cleanup/result projection |
+| AP-02, AP-04, AP-07 conflict/rollback audit | CLI `graph rollback`: full and `--from` suffix reverse order, lock, reverse conflict with forward restoration, unfinished manifest alignment, post-terminal `apply_rollback_finished` reconstruction, `applied` status preserved, refusal codes/exit behavior                                                                                                                                      |
+| CR-03, F-17/F-18 apply recovery             | reconstruction fixtures + resume: interrupted running/prepared apply projects `pending`; post-fingerprint recovered applied; pre-fingerprint pending retry; ambiguous owner-aware checkpoint restore + replay; missing/conflict evidence `apply_interrupted`; stage-4 session compatibility                                                                                                        |
+| Cross-platform / config                     | Ubuntu and Windows file-type/mode/symlink/cap behavior, git tree/index invariance, apply caps env/config fail closed; offline eval matrix runs both OSes                                                                                                                                                                                                                                           |
+| EVAL-01 apply scenario                      | offline `delegation-apply`: real git fixture, isolated implementer change lands in parent workspace, approval gate, dependent observes applied state, archived evidence, reconstructed apply records on ubuntu + windows                                                                                                                                                                           |
+
+Stage 5 boundaries: rollback is a terminal-graph audit action with no automatic
+conflict resolution; apply/rollback evidence and private tree refs accumulate
+until Stage 7 retention/GC; events/stream-json/TUI remain Stage 6; live-graph,
+performance, and full security evidence remain Stage 7. See
+[delegation-stage-5.md](./delegation-stage-5.md) and
+[ADR-0020](../adr/0020-apply-and-rollback-boundary.md).
+
 ## Property-based tests
 
 - Generator: 1–8 node DAGs with acyclic random edges, mixed types, random readiness order, random capacities/timeouts. Shrink failures; log seed.
 - Invariants: no node starts before dependencies complete and upstream applies land; read-only running ≤3; no implementer overlaps a child Run or apply; no read-only overlaps an implementer/apply; no start/apply after cancellation; every attempt reaches a terminal status or quiescent interruption; graph terminal classification is deterministic; reserved ≤ graph allowance.
-- Prior art: existing scheduler/delegation tests; Stage 3 adds `resume.property.test.ts` over random record sets and interruption points (deterministic reconstruction; terminal nodes never re-run); Stage 4 adds `isolation.property.test.ts` over random dirty/untracked baselines (fingerprint/tree stability and metadata sensitivity) and generated implementer outcomes (preserve unless completed unchanged and archived, then remove).
+- Prior art: existing scheduler/delegation tests; Stage 3 adds `resume.property.test.ts` over random record sets and interruption points (deterministic reconstruction; terminal nodes never re-run); Stage 4 adds `isolation.property.test.ts` over random dirty/untracked baselines (fingerprint/tree stability and metadata sensitivity) and generated implementer outcomes (preserve unless completed unchanged and archived, then remove); Stage 5 adds seeded apply/rollback property coverage (ordered apply invariants, fingerprint classification, rollback suffix order and conflict preservation).
 
 ## Failure injection map
 
