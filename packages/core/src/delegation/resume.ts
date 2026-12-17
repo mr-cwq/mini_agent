@@ -1,4 +1,8 @@
+import { lstat, realpath } from "node:fs/promises";
+import path from "node:path";
+import type { NonGitImplementerPolicy } from "../config.js";
 import type { RunLockGuard } from "../run-lock.js";
+import { captureBaseline } from "./baseline.js";
 import type { NodeBudgetAllowance } from "./budget.js";
 import {
   type DelegationGate,
@@ -8,10 +12,21 @@ import {
 } from "./graph-engine.js";
 import type { GraphResult } from "./graph-result.js";
 import { createAcceptedPlan, type SeedNodeStatus } from "./graph-state.js";
-import type { NodeExecutor } from "./node-executor.js";
+import { describeBaselineCaptureFailure } from "./isolation.js";
+import {
+  WorktreeError,
+  worktreeAbsolutePath,
+  worktreeRelativePath,
+} from "./isolation-paths.js";
+import type { NodeExecutor, NodeIsolation } from "./node-executor.js";
+import {
+  ISOLATION_REASONS,
+  preflightPlan,
+  type RepositoryProbe,
+} from "./preflight.js";
 import type { NodeStatus } from "./protocol.js";
 import { TERMINAL_NODE_STATUSES } from "./protocol.js";
-import type { ReconstructedGraph } from "./reconstruct.js";
+import type { ReconstructedGraph, ReconstructedNode } from "./reconstruct.js";
 import type { GraphRecordSink } from "./records.js";
 
 /** The stable refusal code for a graph that cannot be resumed. */
@@ -45,6 +60,10 @@ export interface ResumeGraphOptions {
   executor: NodeExecutor;
   signal: AbortSignal;
   gate: DelegationGate;
+  /** Worktree isolation service required to resume pending implementers. */
+  isolation?: NodeIsolation;
+  /** Additional audit warnings from resume validation (e.g. missing worktrees). */
+  resumeWarnings?: readonly string[];
   clock?: GraphClock;
   sessionId?: string;
   recordSink?: GraphRecordSink;
@@ -54,6 +73,258 @@ export interface ResumeGraphOptions {
   cancel?: boolean;
   /** Workspace Run lock verified before the attempt, each admission, and finalization. */
   lock?: RunLockGuard;
+}
+
+/** Implementer nodes that still need an attempt when the graph resumes. */
+export function pendingImplementerNodes(
+  graph: ReconstructedGraph,
+): readonly ReconstructedNode[] {
+  const plan = graph.plan;
+  const nodes = graph.nodes;
+  if (!plan || !nodes) {
+    return [];
+  }
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  return plan.nodes
+    .filter((node) => node.type === "implementer")
+    .map((node) => byId.get(node.id))
+    .filter(
+      (node): node is ReconstructedNode =>
+        node !== undefined && node.status === "interrupted",
+    );
+}
+
+export interface ResumeIsolationValidationOptions {
+  readonly reconstruction: ReconstructedGraph;
+  readonly workspaceRoot: string;
+  readonly policy: NonGitImplementerPolicy;
+  readonly platform?: NodeJS.Platform;
+  readonly signal?: AbortSignal;
+  /** Repository probe seam; defaults to the real git probe. */
+  readonly probe?: RepositoryProbe;
+}
+
+export type ResumeIsolationValidationOutcome =
+  | {
+      readonly ok: true;
+      /** False when only read-only work remains and isolation is skipped. */
+      readonly required: boolean;
+      readonly warnings: readonly string[];
+    }
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      readonly message: string;
+      readonly details?: Record<string, unknown>;
+    };
+
+/**
+ * Validates repository isolation capability without writing records or
+ * artifacts before `graph_resumed`. Worktree-mode plans with pending
+ * implementers also run a full, non-persisted baseline capture and verify the
+ * next attempt's worktree path budget. Missing old interrupted worktrees are
+ * audit warnings, never blockers.
+ */
+export async function validateResumeIsolation(
+  options: ResumeIsolationValidationOptions,
+): Promise<ResumeIsolationValidationOutcome> {
+  const graph = options.reconstruction;
+  const plan = graph.plan;
+  const nodes = graph.nodes;
+  if (!plan || !nodes) {
+    throw new GraphResumeError(graph.planId, graphNotResumableMessage(graph));
+  }
+  const pending = pendingImplementerNodes(graph);
+  if (pending.length === 0) {
+    return { ok: true, required: false, warnings: [] };
+  }
+
+  if (plan.isolationMode === "worktree") {
+    const preflight = await preflightPlan({
+      nodes: plan.nodes,
+      workspaceRoot: options.workspaceRoot,
+      policy: "reject",
+      ...(options.probe ? { probe: options.probe } : {}),
+    });
+    if (!preflight.ok) {
+      const issue = preflight.issues[0];
+      const reason =
+        typeof issue?.details?.reason === "string"
+          ? issue.details.reason
+          : ISOLATION_REASONS.worktreeUnavailable;
+      return {
+        ok: false,
+        reason,
+        message: `Delegation graph ${graph.planId} cannot be resumed: ${
+          issue?.message ?? "worktree isolation is unavailable"
+        } (${reason}).`,
+        ...(issue?.details !== undefined ? { details: issue.details } : {}),
+      };
+    }
+    if (preflight.isolationMode !== "worktree") {
+      return {
+        ok: false,
+        reason: ISOLATION_REASONS.worktreeUnavailable,
+        message: `Delegation graph ${graph.planId} cannot be resumed: worktree isolation is unavailable (${ISOLATION_REASONS.worktreeUnavailable}).`,
+      };
+    }
+
+    let workspaceRoot: string;
+    try {
+      workspaceRoot = await realpath(options.workspaceRoot);
+    } catch (error) {
+      return {
+        ok: false,
+        reason: ISOLATION_REASONS.worktreeUnavailable,
+        message: `Delegation graph ${graph.planId} cannot be resumed: workspace cannot be resolved (${ISOLATION_REASONS.worktreeUnavailable}): ${errorMessage(error)}`,
+        details: { cause: "workspace_missing" },
+      };
+    }
+    const platform = options.platform ?? process.platform;
+    for (const node of pending) {
+      const nextAttempt = node.attempt === null ? 1 : node.attempt + 1;
+      try {
+        worktreeAbsolutePath(
+          workspaceRoot,
+          graph.planId,
+          node.id,
+          nextAttempt,
+          platform,
+        );
+      } catch (error) {
+        const reason =
+          error instanceof WorktreeError
+            ? error.reason === ISOLATION_REASONS.worktreePathTooLong
+              ? error.reason
+              : ISOLATION_REASONS.worktreeUnavailable
+            : ISOLATION_REASONS.worktreeUnavailable;
+        return {
+          ok: false,
+          reason,
+          message: `Delegation graph ${graph.planId} cannot be resumed: ${
+            error instanceof Error ? error.message : String(error)
+          } (${reason}).`,
+          details: {
+            ...(error instanceof WorktreeError ? error.details : {}),
+            nodeId: node.id,
+            attempt: nextAttempt,
+          },
+        };
+      }
+    }
+
+    for (const node of pending) {
+      const nextAttempt = node.attempt === null ? 1 : node.attempt + 1;
+      const relative = worktreeRelativePath(graph.planId, node.id, nextAttempt);
+      const segments = relative.split("/");
+      let current = workspaceRoot;
+      for (const segment of segments.slice(0, -1)) {
+        current = path.join(current, segment);
+        const info = await lstat(current).catch(() => undefined);
+        if (
+          info !== undefined &&
+          (info.isSymbolicLink() || !info.isDirectory())
+        ) {
+          return {
+            ok: false,
+            reason: ISOLATION_REASONS.worktreeUnavailable,
+            message: `Delegation graph ${graph.planId} cannot be resumed: worktree parent path is not a safe directory (${ISOLATION_REASONS.worktreeUnavailable}).`,
+            details: {
+              cause: "worktree_path_unsafe",
+              nodeId: node.id,
+              attempt: nextAttempt,
+            },
+          };
+        }
+      }
+      const target = path.join(workspaceRoot, ...segments);
+      const targetInfo = await lstat(target).catch(() => undefined);
+      if (targetInfo !== undefined) {
+        return {
+          ok: false,
+          reason: ISOLATION_REASONS.worktreeUnavailable,
+          message: `Delegation graph ${graph.planId} cannot be resumed: next worktree path already exists (${ISOLATION_REASONS.worktreeUnavailable}).`,
+          details: {
+            cause: "path_exists",
+            nodeId: node.id,
+            attempt: nextAttempt,
+          },
+        };
+      }
+    }
+
+    try {
+      await captureBaseline({
+        workspaceRoot,
+        platform,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+    } catch (error) {
+      if (isAbortError(error)) {
+        throw error;
+      }
+      const failure = describeBaselineCaptureFailure(error);
+      return {
+        ok: false,
+        reason: failure.reason,
+        message: `Delegation graph ${graph.planId} cannot be resumed: worktree baseline validation failed (${failure.reason}): ${failure.message}`,
+        details: failure.details,
+      };
+    }
+
+    const warnings: string[] = [];
+    for (const node of nodes) {
+      if (
+        node.type !== "implementer" ||
+        node.status !== "interrupted" ||
+        !node.started ||
+        node.worktree === undefined
+      ) {
+        continue;
+      }
+      const oldPath = path.join(
+        workspaceRoot,
+        ...node.worktree.path.split("/"),
+      );
+      const info = await lstat(oldPath).catch(() => undefined);
+      if (info === undefined || info.isSymbolicLink() || !info.isDirectory()) {
+        warnings.push(
+          `Interrupted implementer worktree for node "${node.id}" at ${node.worktree.path} is missing; resuming with a fresh worktree.`,
+        );
+      }
+    }
+    return { ok: true, required: true, warnings };
+  }
+
+  const preflight = await preflightPlan({
+    nodes: plan.nodes,
+    workspaceRoot: options.workspaceRoot,
+    policy: options.policy,
+    ...(options.probe ? { probe: options.probe } : {}),
+  });
+  if (!preflight.ok) {
+    const issue = preflight.issues[0];
+    const reason =
+      typeof issue?.details?.reason === "string"
+        ? issue.details.reason
+        : ISOLATION_REASONS.worktreeUnavailable;
+    return {
+      ok: false,
+      reason,
+      message: `Delegation graph ${graph.planId} cannot be resumed: ${
+        issue?.message ?? "implementer isolation is unavailable"
+      }`,
+      ...(issue?.details !== undefined ? { details: issue.details } : {}),
+    };
+  }
+  if (preflight.isolationMode !== plan.isolationMode) {
+    return {
+      ok: false,
+      reason: "isolation_mode_mismatch",
+      message: `Delegation graph ${graph.planId} cannot be resumed: recorded isolation mode "${plan.isolationMode}" is not permitted (current isolation mode is "${preflight.isolationMode}").`,
+    };
+  }
+  return { ok: true, required: true, warnings: [] };
 }
 
 /**
@@ -121,11 +392,23 @@ export async function resumeGraph(
     usage: node.usage,
     timings: node.timings,
     transcriptPath: node.transcriptPath,
+    ...(node.worktree !== undefined ? { worktree: { ...node.worktree } } : {}),
     envelope: node.envelope,
     error: node.error,
     ...(node.blockedBy !== undefined ? { blockedBy: node.blockedBy } : {}),
   }));
   const cancel = options.cancel === true || graph.resumeAction === "cancel";
+  const pendingImplementers = pendingImplementerNodes(graph);
+  const needsWorktreeIsolation =
+    !cancel &&
+    plan.isolationMode === "worktree" &&
+    pendingImplementers.length > 0;
+  if (needsWorktreeIsolation && options.isolation === undefined) {
+    throw new GraphResumeError(
+      graph.planId,
+      `Delegation graph ${graph.planId} cannot be resumed: worktree isolation is required for pending implementer nodes.`,
+    );
+  }
 
   return runGraph({
     plan: acceptedPlan,
@@ -134,10 +417,13 @@ export async function resumeGraph(
     gate: options.gate,
     permissionMode: plan.permissionMode,
     isolationMode: plan.isolationMode,
+    ...(needsWorktreeIsolation && options.isolation !== undefined
+      ? { isolation: options.isolation }
+      : {}),
     ...(plan.isolationSource !== undefined
       ? { isolationSource: plan.isolationSource }
       : {}),
-    warnings: plan.warnings,
+    warnings: [...plan.warnings, ...(options.resumeWarnings ?? [])],
     graphBudget: {
       maxTokens: plan.budgets.tokens,
       timeMs: plan.budgets.timeMs,
@@ -195,4 +481,12 @@ function toSeedStatus(status: NodeStatus, planId: string): SeedNodeStatus {
 
 function isTokenCount(value: number): boolean {
   return Number.isInteger(value) && value >= 0;
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

@@ -166,7 +166,7 @@ export async function prepareGraphBaseline(
     if (isAbortError(error)) {
       throw error;
     }
-    return { ok: false, ...baselineFailure(error) };
+    return { ok: false, ...describeBaselineCaptureFailure(error) };
   }
 
   const manifestPath = path.join(
@@ -198,7 +198,7 @@ export async function prepareGraphBaseline(
     }
     return {
       ok: false,
-      ...baselineFailure(error, "ref_update_failed"),
+      ...describeBaselineCaptureFailure(error, "ref_update_failed"),
     };
   }
 
@@ -609,7 +609,11 @@ function provisioningError(
   });
 }
 
-function baselineFailure(
+/**
+ * Maps a graph-baseline capture failure to the stable rejection reason and
+ * safe details shared by plan preflight and resume validation.
+ */
+export function describeBaselineCaptureFailure(
   error: unknown,
   fallbackCause?: string,
 ): {

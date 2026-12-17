@@ -104,6 +104,7 @@ export interface GraphResumeSeedNode extends GraphSeedNodeState {
   readonly usage: Usage;
   readonly timings: NodeTimings;
   readonly transcriptPath: string | null;
+  readonly worktree?: NodeWorktreeEvidence;
   readonly envelope: NodeEnvelope | null;
   readonly error: NodeError | null;
 }
@@ -1013,6 +1014,7 @@ function seedFacts(node: GraphResumeSeedNode): NodeRunFacts {
     finishedAt: node.timings.finishedAt,
     durationMs: node.timings.durationMs,
     transcriptPath: node.transcriptPath,
+    ...(node.worktree !== undefined ? { worktree: { ...node.worktree } } : {}),
     envelope: node.envelope,
     error: node.error,
   };
