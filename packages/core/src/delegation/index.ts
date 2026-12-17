@@ -1,5 +1,6 @@
 export * from "./apply.js";
 export * from "./apply-paths.js";
+export * from "./apply-service.js";
 export * from "./baseline.js";
 export * from "./budget.js";
 export * from "./graph-engine.js";

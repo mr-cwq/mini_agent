@@ -69,7 +69,7 @@ export interface ApplyManifest {
   readonly attempt: number;
   readonly applyAttempt: number;
   readonly applySequence?: number;
-  readonly status: "prepared" | "applied" | "conflict" | "failed";
+  readonly status: "prepared" | "applied" | "conflict" | "failed" | "skipped";
   readonly preTree?: string;
   readonly preFingerprint?: string;
   readonly postTree?: string;
@@ -155,6 +155,20 @@ export interface RecordApplyFailureOptions extends RecordApplyBaseOptions {
 }
 
 export interface RecordedApplyFailure {
+  readonly paths: ApplyArtifactPaths;
+  readonly patchRef?: string;
+  readonly manifestRef: string;
+  readonly logRef: string;
+  readonly manifest: ApplyManifest;
+}
+
+export interface RecordApplySkippedOptions extends RecordApplyBaseOptions {
+  readonly reason: string;
+  readonly errorCode?: ApplyErrorCode;
+  readonly error?: ApplyManifestError | null;
+}
+
+export interface RecordedApplySkipped {
   readonly paths: ApplyArtifactPaths;
   readonly patchRef?: string;
   readonly manifestRef: string;
@@ -255,6 +269,19 @@ export async function recordApplyFailure(
   ) as Promise<RecordedApplyFailure>;
 }
 
+/**
+ * Persists terminal skipped evidence (patch when known, manifest, and log)
+ * without a conflict pointer or error entry by default.
+ */
+export async function recordApplySkipped(
+  options: RecordApplySkippedOptions,
+): Promise<RecordedApplySkipped> {
+  return writeRecordedOutcome(
+    "skipped",
+    options,
+  ) as Promise<RecordedApplySkipped>;
+}
+
 export function assertApplyIdentity(identity: ApplyIdentity): void {
   applyArtifactPaths(identity);
   if (!APPLY_ID_PATTERN.test(identity.applyId)) {
@@ -342,12 +369,17 @@ export function buildApplyManifest(input: {
 }
 
 async function writeRecordedOutcome<
-  TKind extends "conflict" | "failed",
-  TOptions extends RecordApplyConflictOptions | RecordApplyFailureOptions,
+  TKind extends "conflict" | "failed" | "skipped",
+  TOptions extends
+    | RecordApplyConflictOptions
+    | RecordApplyFailureOptions
+    | RecordApplySkippedOptions,
 >(
   kind: TKind,
   options: TOptions,
-): Promise<RecordedApplyConflict | RecordedApplyFailure> {
+): Promise<
+  RecordedApplyConflict | RecordedApplyFailure | RecordedApplySkipped
+> {
   assertApplyIdentity(options.identity);
   const paths = applyArtifactPaths(options.identity);
   let patchRef = options.patchRef;
@@ -359,18 +391,36 @@ async function writeRecordedOutcome<
     });
     patchRef = paths.patch;
   }
-  const errorCode = options.errorCode ?? applyErrorCodeFor(options.reason);
+  const conflictErrorCode =
+    options.errorCode ??
+    (kind === "skipped"
+      ? undefined
+      : applyErrorCodeFor(
+          options.reason as ApplyConflictReason | ApplyFailureReason,
+        ));
+  const errorCode = conflictErrorCode ?? "apply_conflict";
   const warnings = boundWarnings([
     ...(options.warnings ?? options.patch?.summary.warnings ?? []),
   ]);
   const filesChanged =
     options.filesChanged ?? options.patch?.summary.filesChanged;
   const message = boundMessage(options.message);
-  const error: ApplyManifestError = {
-    code: errorCode,
-    message,
-    ...(options.details !== undefined ? { details: options.details } : {}),
-  };
+  const skippedError =
+    kind === "skipped"
+      ? (options as RecordApplySkippedOptions).error
+      : undefined;
+  const error: ApplyManifestError | undefined =
+    kind === "skipped"
+      ? skippedError === undefined || skippedError === null
+        ? undefined
+        : skippedError
+      : {
+          code: errorCode,
+          message,
+          ...(options.details !== undefined
+            ? { details: options.details }
+            : {}),
+        };
   const conflictRef = kind === "conflict" ? paths.conflict : null;
   const manifest = buildApplyManifest({
     identity: options.identity,
@@ -384,7 +434,7 @@ async function writeRecordedOutcome<
     postTree: options.postTree,
     postFingerprint: options.postFingerprint,
     reason: options.reason,
-    error,
+    ...(error !== undefined ? { error } : {}),
     conflictRef,
   });
   const log =

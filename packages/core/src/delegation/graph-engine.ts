@@ -1,8 +1,18 @@
 import {
+  type ApprovalPreview,
+  type ApprovalRequest,
+  type ApprovalResolution,
+  type Approver,
+  describeApprovalAttribution,
+} from "../approval.js";
+import type { CheckpointOutcome } from "../checkpoint.js";
+import {
   type DelegationKind,
   type DelegationLease,
   MAX_CONCURRENT_READ_ONLY_DELEGATIONS,
 } from "../delegation-scheduler.js";
+import type { AgentEvent } from "../events.js";
+import type { RunCheckpoint } from "../execution-context.js";
 import type { PermissionMode } from "../permissions.js";
 import { type RunLockGuard, RunLockLostError } from "../run-lock.js";
 import {
@@ -11,6 +21,16 @@ import {
 } from "../subagent.js";
 import type { Usage } from "../types.js";
 import { addUsage, emptyUsage } from "../usage.js";
+import type { ApplyErrorCode } from "./apply-artifacts.js";
+import { boundMessage } from "./apply-artifacts.js";
+import { createApplyId } from "./apply-paths.js";
+import type {
+  ApplyExecutionResult,
+  ApplyPreparation,
+  ApplyPreStartRecorded,
+  ApplyService,
+  ApplyServiceTreeFacts,
+} from "./apply-service.js";
 import {
   DEFAULT_GRAPH_MAX_TOKENS,
   DEFAULT_GRAPH_TIMEOUT_MS,
@@ -39,6 +59,7 @@ import {
   type NodeView,
 } from "./graph-state.js";
 import { IsolationProvisioningError } from "./isolation.js";
+import { isAbortError } from "./isolation-fs.js";
 import {
   isSafeRelativePosixPath,
   MAX_TRANSCRIPT_PATH_LENGTH,
@@ -60,6 +81,8 @@ import {
 } from "./protocol.js";
 import { GraphRecorder, SessionNotDurableError } from "./recorder.js";
 import type {
+  ApplyApprovalFacts,
+  ApplyMode,
   GraphBaselineFacts,
   GraphRecordSink,
   GraphResumedFields,
@@ -77,6 +100,8 @@ import { truncateCodePoints } from "./text.js";
 
 const FALLBACK_ERROR_CODE_POINTS = 1_000;
 const LOCK_VERIFY_INTERVAL_MS = 50;
+const MAX_APPLY_WARNINGS = 50;
+const APPLY_ERROR_MESSAGE_CODE_POINTS = 1_000;
 
 /**
  * The Run's shared delegation gate (GLOSSARY: Capacity lease). The engine
@@ -123,6 +148,15 @@ export interface GraphResumeOptions extends GraphResumedFields {
   seed: GraphResumeSeed;
 }
 
+/** Parent runtime callbacks the engine uses for apply approval and checkpoints. */
+export interface GraphApplyRuntime {
+  readonly approver?: Approver;
+  readonly checkpoint?: RunCheckpoint;
+  readonly emit?: (event: AgentEvent) => void;
+  readonly onApprovalResolved?: (resolution: ApprovalResolution) => void;
+  readonly taskCallId?: string;
+}
+
 export interface RunGraphOptions {
   plan: AcceptedPlan;
   executor: NodeExecutor;
@@ -134,6 +168,19 @@ export interface RunGraphOptions {
   baseline?: GraphBaselineFacts;
   /** Optional worktree isolation lifecycle hooks for node attempts. */
   isolation?: NodeIsolation;
+  /**
+   * Whether implementer applies are owed. Accepted worktree implementer plans
+   * pass `pending`; legacy/read-only/unisolated plans omit it.
+   */
+  applyMode?: ApplyMode;
+  /** Injected apply side-effect service used when `applyMode` is `pending`. */
+  apply?: ApplyService;
+  /** Parent runtime callbacks assembled by task_plan or CLI resume. */
+  applyRuntime?: GraphApplyRuntime;
+  /** Workspace root the apply service operates on. */
+  workspaceRoot?: string;
+  /** The parent task call that admitted the plan (additive plan_started). */
+  taskCallId?: string;
   clock?: GraphClock;
   sessionId?: string;
   recordSink?: GraphRecordSink;
@@ -177,9 +224,36 @@ interface RunningNode {
   readonly startedMono: number;
   readonly input: NodeExecutionInput;
   readonly worktree?: NodeWorktreeFacts;
+  /** True when the engine holds the lease through the apply settlement. */
+  readonly retainLease: boolean;
   /** Absent while the child runs; set exactly once at settlement. */
   settlement?: NodeSettlement;
   promise: Promise<void>;
+}
+
+/** One completed implementer waiting for its ordered apply. */
+interface PendingApply {
+  readonly nodeId: string;
+  readonly index: number;
+  readonly attempt: number;
+  readonly applyAttempt: number;
+  readonly applyId: string;
+  readonly worktree?: NodeWorktreeFacts;
+  readonly input: NodeExecutionInput;
+  readonly lease: DelegationLease;
+  approval: ApplyApprovalFacts;
+}
+
+/** Result-facing apply facts not carried by GraphState. */
+interface NodeApplyFacts {
+  error: NodeError | null;
+  conflictRef: string | null;
+}
+
+interface SafetyCheckpointFact {
+  readonly complete: boolean;
+  readonly checkpointId?: string;
+  readonly reason?: string;
 }
 
 /** The facts one node contributes to the result; absent when it never started. */
@@ -214,10 +288,11 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   const cancelResume = resume?.resumeAction === "cancel";
   const nodesById = new Map(plan.nodes.map((node) => [node.id, node]));
   const resumeSeed = resume ? seedResumeState(resume) : undefined;
-  const state = new GraphState(
-    plan,
-    resumeSeed ? { seed: resumeSeed.state } : {},
-  );
+  const applyMode: ApplyMode = options.applyMode ?? "not_applicable";
+  const state = new GraphState(plan, {
+    applyMode,
+    ...(resumeSeed ? { seed: resumeSeed.state } : {}),
+  });
   const lock = options.lock;
   const lockLostError = (): RunLockLostError =>
     new RunLockLostError(
@@ -262,8 +337,13 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   }
   const signal = runController.signal;
   const facts = resumeSeed?.facts ?? new Map<string, NodeRunFacts>();
+  const applyResultFacts = new Map<string, NodeApplyFacts>();
   const isolationWarnings: string[] = [];
   const inFlight = new Map<string, RunningNode>();
+  const pendingApplies: PendingApply[] = [];
+  let applySequenceCounter = 0;
+  let safetyCheckpoint: SafetyCheckpointFact | undefined;
+  let cancelRecorded = false;
   let usage = resume ? resume.priorUsage : emptyUsage();
   const graphBudget: GraphBudgetLimits = options.graphBudget ?? {
     maxTokens: DEFAULT_GRAPH_MAX_TOKENS,
@@ -305,6 +385,15 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     }
   };
 
+  const holdsLeaseForApply = (
+    entry: RunningNode,
+    outcome: NodeOutcome,
+  ): boolean =>
+    entry.retainLease &&
+    outcome === "completed" &&
+    nodesById.get(entry.id)?.type === "implementer" &&
+    state.node(entry.id).applyStatus === "pending";
+
   const executeNode = async (
     input: NodeExecutionInput,
   ): Promise<DelegationExecutionFacts> => {
@@ -343,6 +432,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       ...(nodeFacts?.liveTranscriptPath !== undefined
         ? { liveTranscriptPath: nodeFacts.liveTranscriptPath }
         : {}),
+      applyStatus: state.node(nodeId).applyStatus,
       ...(envelope ? { envelope } : {}),
       ...(nodeFacts?.error ? { error: nodeFacts.error } : {}),
       ...(detail.blockedBy !== undefined
@@ -485,12 +575,31 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         // A cancelled node reports cancellation evidence, not a failure.
         nodeFacts.envelope = cancelledEnvelope(projection.envelope);
         nodeFacts.error = null;
+        if (entry.retainLease) {
+          entry.lease.release();
+        }
         continue;
       }
 
       const blocked = state.finishNode(entry.id, outcome);
       await recordFinished(entry.id, outcome, finishedAt);
       await recordBlockedNodes(blocked, finishedAt);
+
+      if (holdsLeaseForApply(entry, outcome)) {
+        pendingApplies.push({
+          nodeId: entry.id,
+          index: entry.index,
+          attempt: state.attemptOf(entry.id),
+          applyAttempt: 1,
+          applyId: createApplyId(),
+          ...(entry.worktree ? { worktree: entry.worktree } : {}),
+          input: entry.input,
+          lease: entry.lease,
+          approval: { required: false },
+        });
+      } else if (entry.retainLease) {
+        entry.lease.release();
+      }
     }
   };
 
@@ -570,6 +679,8 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       }
 
       const attempt = state.attemptOf(node.id);
+      const retainLease =
+        applyMode === "pending" && node.type === "implementer";
       const baseInput: NodeExecutionInput = {
         planId: plan.planId,
         nodeId: node.id,
@@ -581,6 +692,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
           : {}),
         signal,
         lease,
+        ...(retainLease ? { retainLease: true } : {}),
       };
       let isolationStart: NodeIsolationStart | undefined;
       if (options.isolation) {
@@ -669,6 +781,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         startedMono: nodeStartedMono,
         input,
         ...(worktree ? { worktree } : {}),
+        retainLease,
         promise: Promise.resolve(),
       };
       inFlight.set(node.id, entry);
@@ -706,7 +819,9 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
           finishedMono: clock.monotonicMs(),
           ...(isolationFinish ? { isolationFinish } : {}),
         };
-        entry.lease.release();
+        if (!entry.retainLease) {
+          entry.lease.release();
+        }
       });
     }
   };
@@ -785,6 +900,912 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     }
   };
 
+  const makeApplyError = (
+    code: string,
+    message: string,
+    details?: Record<string, unknown>,
+  ): NodeError => ({
+    code,
+    message: truncateCodePoints(
+      boundMessage(message),
+      APPLY_ERROR_MESSAGE_CODE_POINTS,
+    ),
+    ...(details !== undefined ? { details } : {}),
+  });
+
+  const updateWorktreeStatus = (nodeId: string, removed: boolean): void => {
+    const nodeFacts = facts.get(nodeId);
+    if (!nodeFacts?.worktree) {
+      return;
+    }
+    nodeFacts.worktree = {
+      ...nodeFacts.worktree,
+      status: removed ? "removed" : "preserved",
+    };
+    if (nodeFacts.worktreePreserved !== undefined) {
+      nodeFacts.worktreePreserved = !removed;
+    }
+  };
+
+  const beginCancelIntent = (): Promise<void> | undefined => {
+    if (cancelRecorded || state.isFinalizable()) {
+      return undefined;
+    }
+    if (!state.requestCancellation()) {
+      return undefined;
+    }
+    cancelRecorded = true;
+    const write = recorder.record({
+      type: "cancel_requested",
+      source: "parent_run",
+    });
+    write.catch(() => undefined);
+    return write;
+  };
+
+  const recordCancelIntent = async (): Promise<void> => {
+    if (cancelRecorded || state.isFinalizable()) {
+      return;
+    }
+    cancelRecorded = true;
+    await recorder.record({
+      type: "cancel_requested",
+      source: "parent_run",
+    });
+  };
+
+  const ensureSafetyCheckpoint = async (): Promise<
+    SafetyCheckpointFact | "aborted"
+  > => {
+    if (safetyCheckpoint !== undefined) {
+      return safetyCheckpoint;
+    }
+    const checkpoint = options.applyRuntime?.checkpoint;
+    if (!checkpoint) {
+      safetyCheckpoint = { complete: false, reason: "checkpoint_unavailable" };
+      return safetyCheckpoint;
+    }
+    let raced: RaceResult<CheckpointOutcome>;
+    try {
+      raced = await raceAbort(checkpoint.createCheckpoint(), signal);
+    } catch (error) {
+      safetyCheckpoint = {
+        complete: false,
+        reason: boundMessage(errorMessage(error)),
+      };
+      return safetyCheckpoint;
+    }
+    if (raced.kind === "aborted") {
+      return "aborted";
+    }
+    if (raced.kind === "error") {
+      safetyCheckpoint = {
+        complete: false,
+        reason: boundMessage(errorMessage(raced.error)),
+      };
+      return safetyCheckpoint;
+    }
+    const outcome = raced.value;
+    safetyCheckpoint = {
+      complete: outcome.complete,
+      ...(outcome.checkpointId !== undefined
+        ? { checkpointId: outcome.checkpointId }
+        : {}),
+      ...(outcome.reason !== undefined ? { reason: outcome.reason } : {}),
+    };
+    return safetyCheckpoint;
+  };
+
+  const requestApplyApproval = async (
+    pending: PendingApply,
+    info: Extract<ApplyPreparation, { kind: "ready" }>["info"],
+    candidateSequence: number,
+  ): Promise<ApplyApprovalFacts | "aborted"> => {
+    const runtime = options.applyRuntime;
+    const taskCallId = runtime?.taskCallId ?? options.taskCallId ?? "task_plan";
+    const preview: ApprovalPreview = {
+      kind: "apply",
+      planId: plan.planId,
+      nodeId: pending.nodeId,
+      applyId: pending.applyId,
+      applySequence: candidateSequence,
+      patchRef: info.patchRef,
+      filesChanged: info.filesChanged,
+      insertions: info.insertions,
+      deletions: info.deletions,
+      warnings: [...info.warnings],
+      baselineFingerprint: info.baselineFingerprint,
+    };
+    const request: ApprovalRequest = {
+      toolName: "apply",
+      callId: pending.applyId,
+      preview,
+      subagent: {
+        type: "implementer",
+        taskCallId,
+        nodeId: pending.nodeId,
+        planId: plan.planId,
+        applyId: pending.applyId,
+        applySequence: candidateSequence,
+      },
+    };
+    const attributedTo =
+      describeApprovalAttribution(request) ?? `apply ${pending.applyId}`;
+    const emit = runtime?.emit;
+    const approver = runtime?.approver;
+    const recordResolution = (resolution: ApprovalResolution): void => {
+      emit?.({ type: "approval_resolved", resolution });
+      runtime?.onApprovalResolved?.(resolution);
+    };
+    if (!approver) {
+      recordResolution({ request, outcome: "denied" });
+      return { required: true, outcome: "denied", attributedTo };
+    }
+    emit?.({ type: "approval_requested", request });
+    const raced = await raceAbort(approver.request(request), signal);
+    if (raced.kind === "aborted") {
+      const resolution: ApprovalResolution = { request, outcome: "denied" };
+      recordResolution(resolution);
+      pending.approval = { required: true, outcome: "denied", attributedTo };
+      return "aborted";
+    }
+    const allowed = raced.kind === "value" && raced.value.scope !== "deny";
+    const resolution: ApprovalResolution = allowed
+      ? { request, outcome: "allowed", scope: "once" }
+      : { request, outcome: "denied" };
+    recordResolution(resolution);
+    return {
+      required: true,
+      outcome: allowed ? "allowed" : "denied",
+      attributedTo,
+    };
+  };
+
+  const recordPreStartSafe = async (
+    pending: PendingApply,
+    input: {
+      readonly status: "skipped" | "conflict" | "failed";
+      readonly reason: string;
+      readonly errorCode?: ApplyErrorCode;
+      readonly error?: {
+        code: string;
+        message: string;
+        details?: Record<string, unknown>;
+      } | null;
+      readonly message: string;
+      readonly details?: Record<string, unknown>;
+      readonly approval?: ApplyApprovalFacts;
+      readonly checkpointId?: string;
+      readonly warnings?: readonly string[];
+      readonly trees?: ApplyServiceTreeFacts;
+    },
+  ): Promise<ApplyPreStartRecorded> => {
+    if (
+      options.apply?.recordPreStart === undefined ||
+      options.workspaceRoot === undefined ||
+      pending.worktree === undefined
+    ) {
+      return { conflictRef: null };
+    }
+    try {
+      return await options.apply.recordPreStart({
+        workspaceRoot: options.workspaceRoot,
+        identity: {
+          planId: plan.planId,
+          nodeId: pending.nodeId,
+          attempt: pending.attempt,
+          applyAttempt: pending.applyAttempt,
+          applyId: pending.applyId,
+        },
+        worktree: pending.worktree,
+        status: input.status,
+        reason: input.reason,
+        ...(input.errorCode !== undefined
+          ? { errorCode: input.errorCode }
+          : {}),
+        ...(input.error !== undefined ? { error: input.error } : {}),
+        message: input.message,
+        ...(input.details !== undefined ? { details: input.details } : {}),
+        approval: input.approval ?? pending.approval,
+        ...(input.checkpointId !== undefined
+          ? { checkpointId: input.checkpointId }
+          : {}),
+        ...(input.warnings !== undefined ? { warnings: input.warnings } : {}),
+        ...(input.trees !== undefined ? { trees: input.trees } : {}),
+      });
+    } catch (error) {
+      return {
+        conflictRef: null,
+        warnings: [
+          `Could not write terminal apply evidence: ${errorMessage(error)}`,
+        ],
+      };
+    }
+  };
+
+  const cleanupAppliedWorktree = async (
+    pending: PendingApply,
+    noteWarning: (warning: string, toGraph: boolean) => void,
+  ): Promise<{ worktreePreserved: boolean }> => {
+    const worktree = pending.worktree;
+    if (!worktree || options.isolation?.cleanupApplied === undefined) {
+      updateWorktreeStatus(pending.nodeId, false);
+      return { worktreePreserved: true };
+    }
+    try {
+      const result = await options.isolation.cleanupApplied({
+        input: pending.input,
+        worktree,
+      });
+      for (const warning of result.warnings ?? []) {
+        noteWarning(warning, true);
+      }
+      updateWorktreeStatus(pending.nodeId, !result.worktreePreserved);
+      return { worktreePreserved: result.worktreePreserved };
+    } catch (error) {
+      noteWarning(
+        `Could not remove worktree ${worktree.path}: ${errorMessage(error)}. It was preserved.`,
+        true,
+      );
+      updateWorktreeStatus(pending.nodeId, false);
+      return { worktreePreserved: true };
+    }
+  };
+
+  const createWarningBag = (initial: readonly string[] = []) => {
+    const warnings: string[] = [];
+    const add = (warning: string, toGraph: boolean): void => {
+      if (warnings.includes(warning)) {
+        return;
+      }
+      warnings.push(warning);
+      if (toGraph && !isolationWarnings.includes(warning)) {
+        isolationWarnings.push(warning);
+      }
+    };
+    for (const warning of initial) {
+      add(warning, false);
+    }
+    return { warnings, add };
+  };
+
+  /** Returns false when cancellation/deferral means the entry stays queued. */
+  const processPendingApply = async (
+    pending: PendingApply,
+  ): Promise<boolean> => {
+    const nodeId = pending.nodeId;
+    const attempt = pending.attempt;
+    const applyAttempt = pending.applyAttempt;
+    const applyId = pending.applyId;
+    const apply = options.apply;
+    const workspaceRoot = options.workspaceRoot;
+
+    const finishPreStartFailure = async (input: {
+      readonly reason: string;
+      readonly errorCode: ApplyErrorCode;
+      readonly message: string;
+      readonly details?: Record<string, unknown>;
+      readonly warnings?: readonly string[];
+      readonly recordEvidence?: boolean;
+    }): Promise<void> => {
+      const finishedAt = clock.nowIso();
+      const { warnings: recordWarnings, add: noteWarning } = createWarningBag(
+        input.warnings,
+      );
+      const error = makeApplyError(
+        input.errorCode,
+        input.message,
+        input.details,
+      );
+      if (input.recordEvidence !== false) {
+        const recorded = await recordPreStartSafe(pending, {
+          status: "failed",
+          reason: input.reason,
+          errorCode: input.errorCode,
+          message: input.message,
+          ...(input.details !== undefined ? { details: input.details } : {}),
+          approval: pending.approval,
+          warnings: input.warnings ?? [],
+        });
+        for (const warning of recorded.warnings ?? []) {
+          noteWarning(warning, true);
+        }
+      }
+      const blocked = state.finishPendingApply(nodeId, {
+        status: "failed",
+        reason: input.reason,
+      });
+      applyResultFacts.set(nodeId, { error, conflictRef: null });
+      await recorder.record({
+        type: "apply_finished",
+        nodeId,
+        attempt,
+        applyAttempt,
+        applyId,
+        status: "failed",
+        reason: input.reason,
+        error,
+        conflictRef: null,
+        approval: pending.approval,
+        worktreePreserved: true,
+        ...(recordWarnings.length > 0
+          ? { warnings: boundApplyWarnings(recordWarnings) }
+          : {}),
+      });
+      await recordBlockedNodes(blocked, finishedAt);
+      pending.lease.release();
+    };
+
+    if (!apply || workspaceRoot === undefined) {
+      await finishPreStartFailure({
+        reason: "apply_exception",
+        errorCode: "apply_failed",
+        message: !apply
+          ? "Apply service is not configured for this graph."
+          : "Workspace root is not configured for apply.",
+        details: { cause: "apply_unavailable" },
+      });
+      return true;
+    }
+    if (!pending.worktree) {
+      await finishPreStartFailure({
+        reason: "worktree_missing",
+        errorCode: "worktree_missing",
+        message: "Implementer worktree evidence is missing.",
+        details: { cause: "worktree_missing" },
+      });
+      return true;
+    }
+
+    let preparation: ApplyPreparation;
+    try {
+      preparation = await apply.prepare({
+        workspaceRoot,
+        identity: {
+          planId: plan.planId,
+          nodeId,
+          attempt,
+          applyAttempt,
+          applyId,
+        },
+        worktree: pending.worktree,
+        signal,
+      });
+    } catch (error) {
+      if (signal.aborted || isAbortError(error)) {
+        return false;
+      }
+      preparation = {
+        kind: "failed",
+        reason: "apply_exception",
+        errorCode: "apply_failed",
+        message: errorMessage(error),
+        details: { cause: "apply_exception" },
+        warnings: [],
+      };
+    }
+    if (signal.aborted) {
+      return false;
+    }
+
+    if (preparation.kind === "failed") {
+      await finishPreStartFailure({
+        reason: preparation.reason,
+        errorCode: preparation.errorCode,
+        message: preparation.message,
+        ...(preparation.details !== undefined
+          ? { details: preparation.details }
+          : {}),
+        warnings: preparation.warnings,
+        recordEvidence: false,
+      });
+      return true;
+    }
+    if (preparation.kind === "conflict") {
+      const finishedAt = clock.nowIso();
+      const { warnings: recordWarnings } = createWarningBag(
+        preparation.warnings,
+      );
+      const error = makeApplyError(
+        preparation.errorCode,
+        preparation.message,
+        preparation.details,
+      );
+      const blocked = state.finishPendingApply(nodeId, {
+        status: "conflict",
+        reason: preparation.reason,
+      });
+      applyResultFacts.set(nodeId, {
+        error,
+        conflictRef: preparation.conflictRef,
+      });
+      await recorder.record({
+        type: "apply_finished",
+        nodeId,
+        attempt,
+        applyAttempt,
+        applyId,
+        status: "conflict",
+        reason: preparation.reason,
+        error,
+        conflictRef: preparation.conflictRef,
+        approval: pending.approval,
+        worktreePreserved: true,
+        ...(recordWarnings.length > 0
+          ? { warnings: boundApplyWarnings(recordWarnings) }
+          : {}),
+      });
+      await recordBlockedNodes(blocked, finishedAt);
+      pending.lease.release();
+      return true;
+    }
+
+    if (preparation.kind === "empty") {
+      const { warnings: recordWarnings, add: noteWarning } = createWarningBag(
+        preparation.info.warnings,
+      );
+      const cleanup = await cleanupAppliedWorktree(pending, noteWarning);
+      state.skipApply(nodeId, "empty_patch");
+      applyResultFacts.set(nodeId, { error: null, conflictRef: null });
+      await recorder.record({
+        type: "apply_finished",
+        nodeId,
+        attempt,
+        applyAttempt,
+        applyId,
+        status: "skipped",
+        reason: "empty_patch",
+        error: null,
+        conflictRef: null,
+        approval: { required: false },
+        worktreePreserved: cleanup.worktreePreserved,
+        ...(recordWarnings.length > 0
+          ? { warnings: boundApplyWarnings(recordWarnings) }
+          : {}),
+      });
+      pending.lease.release();
+      return true;
+    }
+
+    // Ready: run the ask approval and parent safety-checkpoint gates.
+    const candidateSequence = applySequenceCounter + 1;
+    const { warnings: recordWarnings, add: noteWarning } = createWarningBag(
+      preparation.info.warnings,
+    );
+    let approval: ApplyApprovalFacts = { required: false };
+    if (options.permissionMode === "ask") {
+      const result = await requestApplyApproval(
+        pending,
+        preparation.info,
+        candidateSequence,
+      );
+      if (result === "aborted") {
+        return false;
+      }
+      approval = result;
+      pending.approval = approval;
+      if (approval.required && approval.outcome === "denied") {
+        const finishedAt = clock.nowIso();
+        const deniedMessage = "User denied applying the implementer's changes.";
+        const error = makeApplyError("apply_approval_denied", deniedMessage);
+        const recorded = await recordPreStartSafe(pending, {
+          status: "skipped",
+          reason: "approval_denied",
+          errorCode: "apply_approval_denied",
+          error,
+          message: deniedMessage,
+          approval,
+          warnings: [],
+        });
+        for (const warning of recorded.warnings ?? []) {
+          noteWarning(warning, true);
+        }
+        const blocked = state.skipApply(nodeId, "approval_denied");
+        applyResultFacts.set(nodeId, { error, conflictRef: null });
+        await recorder.record({
+          type: "apply_finished",
+          nodeId,
+          attempt,
+          applyAttempt,
+          applyId,
+          status: "skipped",
+          reason: "approval_denied",
+          error,
+          conflictRef: null,
+          approval,
+          worktreePreserved: true,
+          ...(recordWarnings.length > 0
+            ? { warnings: boundApplyWarnings(recordWarnings) }
+            : {}),
+        });
+        await recordBlockedNodes(blocked, finishedAt);
+        pending.lease.release();
+        return true;
+      }
+    }
+
+    const checkpointFact = await ensureSafetyCheckpoint();
+    if (checkpointFact === "aborted") {
+      return false;
+    }
+    const checkpointId = checkpointFact.checkpointId;
+    if (!checkpointFact.complete && options.permissionMode === "auto") {
+      const finishedAt = clock.nowIso();
+      const reason = checkpointFact.reason ?? "incomplete";
+      const message = `Safety checkpoint is incomplete (${reason}); refusing to apply in auto mode.`;
+      const details = {
+        cause: "safety_checkpoint_incomplete",
+        reason,
+      };
+      const error = makeApplyError("apply_conflict", message, details);
+      const recorded = await recordPreStartSafe(pending, {
+        status: "conflict",
+        reason: "safety_checkpoint_incomplete",
+        errorCode: "apply_conflict",
+        message,
+        details,
+        approval,
+        ...(checkpointId !== undefined ? { checkpointId } : {}),
+        warnings: [],
+      });
+      for (const warning of recorded.warnings ?? []) {
+        noteWarning(warning, true);
+      }
+      const blocked = state.finishPendingApply(nodeId, {
+        status: "conflict",
+        reason: "safety_checkpoint_incomplete",
+      });
+      applyResultFacts.set(nodeId, {
+        error,
+        conflictRef: recorded.conflictRef,
+      });
+      await recorder.record({
+        type: "apply_finished",
+        nodeId,
+        attempt,
+        applyAttempt,
+        applyId,
+        status: "conflict",
+        reason: "safety_checkpoint_incomplete",
+        error,
+        conflictRef: recorded.conflictRef,
+        approval,
+        ...(checkpointId !== undefined ? { checkpointId } : {}),
+        worktreePreserved: true,
+        ...(recordWarnings.length > 0
+          ? { warnings: boundApplyWarnings(recordWarnings) }
+          : {}),
+      });
+      await recordBlockedNodes(blocked, finishedAt);
+      pending.lease.release();
+      return true;
+    }
+    if (!checkpointFact.complete && options.permissionMode === "ask") {
+      noteWarning(
+        `Safety checkpoint was incomplete (${checkpointFact.reason ?? "incomplete"}); apply proceeded in ask mode.`,
+        true,
+      );
+    }
+    if (signal.aborted) {
+      return false;
+    }
+
+    applySequenceCounter += 1;
+    const applySequence = applySequenceCounter;
+    state.startApply(nodeId);
+    const startedAt = clock.nowIso();
+    const startedMono = clock.monotonicMs();
+    await recorder.record({
+      type: "apply_started",
+      nodeId,
+      attempt,
+      applyAttempt,
+      applyId,
+      applySequence,
+      patchRef: preparation.info.patchRef,
+      preFingerprint: pending.worktree.baselineFingerprint,
+      approval,
+      ...(checkpointId !== undefined
+        ? { safetyCheckpointId: checkpointId }
+        : {}),
+    });
+
+    let cancelIntentPromise: Promise<void> | undefined;
+    const onAbortDuringApply = (): void => {
+      cancelIntentPromise ??= beginCancelIntent();
+    };
+    if (signal.aborted) {
+      onAbortDuringApply();
+    } else {
+      signal.addEventListener("abort", onAbortDuringApply, { once: true });
+    }
+    const detachApplyAbort = (): void => {
+      signal.removeEventListener("abort", onAbortDuringApply);
+    };
+
+    let execution: ApplyExecutionResult;
+    try {
+      execution = await apply.execute({
+        workspaceRoot,
+        identity: {
+          planId: plan.planId,
+          nodeId,
+          attempt,
+          applyAttempt,
+          applyId,
+          applySequence,
+        },
+        baseline: {
+          tree: pending.worktree.nodeBaselineTree,
+          fingerprint: pending.worktree.baselineFingerprint,
+        },
+        onPrepared: async (prepared) => {
+          await recorder.record({
+            type: "apply_prepared",
+            nodeId,
+            attempt,
+            applyAttempt,
+            applyId,
+            applySequence,
+            preTree: prepared.preTree,
+            preFingerprint: prepared.preFingerprint,
+            mergedTree: prepared.postTree,
+            postFingerprint: prepared.postFingerprint,
+            patchHash: prepared.patchHash,
+            filesChanged: prepared.filesChanged,
+          });
+        },
+      });
+    } catch (error) {
+      if (
+        error instanceof SessionNotDurableError ||
+        error instanceof RunLockLostError
+      ) {
+        detachApplyAbort();
+        throw error;
+      }
+      execution = {
+        status: "failed",
+        reason: "apply_exception",
+        errorCode: "apply_failed",
+        message: errorMessage(error),
+        details: { cause: "apply_exception" },
+        warnings: [],
+      };
+    }
+    const finishedAt = clock.nowIso();
+    const durationMs = Math.max(
+      0,
+      Math.round(clock.monotonicMs() - startedMono),
+    );
+    for (const warning of execution.warnings) {
+      noteWarning(warning, false);
+    }
+
+    if (execution.status === "applied") {
+      const cleanup = await cleanupAppliedWorktree(pending, noteWarning);
+      state.finishApply(nodeId, { status: "applied" });
+      detachApplyAbort();
+      if (cancelIntentPromise !== undefined) {
+        await cancelIntentPromise;
+      }
+      applyResultFacts.set(nodeId, { error: null, conflictRef: null });
+      await recorder.record({
+        type: "apply_finished",
+        nodeId,
+        attempt,
+        applyAttempt,
+        applyId,
+        status: "applied",
+        applySequence,
+        preTree: execution.preTree,
+        postTree: execution.postTree,
+        preFingerprint: execution.preFingerprint,
+        postFingerprint: execution.postFingerprint,
+        filesChanged: execution.filesChanged,
+        patchRef: execution.patchRef,
+        startedAt,
+        finishedAt,
+        durationMs,
+        error: null,
+        conflictRef: null,
+        approval,
+        ...(checkpointId !== undefined ? { checkpointId } : {}),
+        worktreePreserved: cleanup.worktreePreserved,
+        ...(recordWarnings.length > 0
+          ? { warnings: boundApplyWarnings(recordWarnings) }
+          : {}),
+      });
+      pending.lease.release();
+      return true;
+    }
+
+    if (execution.status === "conflict") {
+      const error = makeApplyError(
+        execution.errorCode,
+        execution.message,
+        execution.details,
+      );
+      const trees = execution.trees;
+      const blocked = state.finishApply(nodeId, {
+        status: "conflict",
+        reason: execution.reason,
+      });
+      detachApplyAbort();
+      if (cancelIntentPromise !== undefined) {
+        await cancelIntentPromise;
+      }
+      applyResultFacts.set(nodeId, {
+        error,
+        conflictRef: execution.conflictRef,
+      });
+      await recorder.record({
+        type: "apply_finished",
+        nodeId,
+        attempt,
+        applyAttempt,
+        applyId,
+        status: "conflict",
+        applySequence,
+        ...(trees?.preTree !== undefined ? { preTree: trees.preTree } : {}),
+        ...(trees?.postTree !== undefined ? { postTree: trees.postTree } : {}),
+        ...(trees?.preFingerprint !== undefined
+          ? { preFingerprint: trees.preFingerprint }
+          : {}),
+        ...(trees?.postFingerprint !== undefined
+          ? { postFingerprint: trees.postFingerprint }
+          : {}),
+        ...(trees?.filesChanged !== undefined
+          ? { filesChanged: trees.filesChanged }
+          : {}),
+        ...(execution.patchRef !== undefined
+          ? { patchRef: execution.patchRef }
+          : {}),
+        startedAt,
+        finishedAt,
+        durationMs,
+        reason: execution.reason,
+        error,
+        conflictRef: execution.conflictRef,
+        approval,
+        ...(checkpointId !== undefined ? { checkpointId } : {}),
+        worktreePreserved: true,
+        ...(recordWarnings.length > 0
+          ? { warnings: boundApplyWarnings(recordWarnings) }
+          : {}),
+      });
+      await recordBlockedNodes(blocked, finishedAt);
+      pending.lease.release();
+      return true;
+    }
+
+    const error = makeApplyError(
+      execution.errorCode,
+      execution.message,
+      execution.details,
+    );
+    const trees = execution.trees;
+    const blocked = state.finishApply(nodeId, {
+      status: "failed",
+      reason: execution.reason,
+    });
+    detachApplyAbort();
+    if (cancelIntentPromise !== undefined) {
+      await cancelIntentPromise;
+    }
+    applyResultFacts.set(nodeId, { error, conflictRef: null });
+    await recorder.record({
+      type: "apply_finished",
+      nodeId,
+      attempt,
+      applyAttempt,
+      applyId,
+      status: "failed",
+      applySequence,
+      ...(trees?.preTree !== undefined ? { preTree: trees.preTree } : {}),
+      ...(trees?.postTree !== undefined ? { postTree: trees.postTree } : {}),
+      ...(trees?.preFingerprint !== undefined
+        ? { preFingerprint: trees.preFingerprint }
+        : {}),
+      ...(trees?.postFingerprint !== undefined
+        ? { postFingerprint: trees.postFingerprint }
+        : {}),
+      ...(trees?.filesChanged !== undefined
+        ? { filesChanged: trees.filesChanged }
+        : {}),
+      ...(execution.patchRef !== undefined
+        ? { patchRef: execution.patchRef }
+        : {}),
+      startedAt,
+      finishedAt,
+      durationMs,
+      reason: execution.reason,
+      error,
+      conflictRef: null,
+      approval,
+      ...(checkpointId !== undefined ? { checkpointId } : {}),
+      worktreePreserved: true,
+      ...(recordWarnings.length > 0
+        ? { warnings: boundApplyWarnings(recordWarnings) }
+        : {}),
+    });
+    await recordBlockedNodes(blocked, finishedAt);
+    pending.lease.release();
+    return true;
+  };
+
+  const drainApplyQueue = async (): Promise<void> => {
+    while (pendingApplies.length > 0) {
+      if (signal.aborted) {
+        return;
+      }
+      const pending = pendingApplies[0];
+      if (pending === undefined) {
+        return;
+      }
+      const completed = await processPendingApply(pending);
+      if (!completed) {
+        return;
+      }
+      pendingApplies.shift();
+    }
+  };
+
+  const finalizeCancelledPendingApplies = async (): Promise<void> => {
+    const queued = pendingApplies.splice(0);
+    if (queued.length === 0) {
+      return;
+    }
+    for (const pending of queued) {
+      try {
+        const view = state.node(pending.nodeId);
+        if (
+          view.status === "completed" &&
+          view.applyStatus === "skipped" &&
+          view.applyReason === "graph_cancelled"
+        ) {
+          const warnings: string[] = [];
+          const recorded = await recordPreStartSafe(pending, {
+            status: "skipped",
+            reason: "graph_cancelled",
+            message: "Apply skipped because the graph was cancelled.",
+            error: null,
+            approval: pending.approval,
+            warnings: [],
+          });
+          for (const warning of recorded.warnings ?? []) {
+            warnings.push(warning);
+            if (!isolationWarnings.includes(warning)) {
+              isolationWarnings.push(warning);
+            }
+          }
+          applyResultFacts.set(pending.nodeId, {
+            error: null,
+            conflictRef: null,
+          });
+          await recorder.record({
+            type: "apply_finished",
+            nodeId: pending.nodeId,
+            attempt: pending.attempt,
+            applyAttempt: pending.applyAttempt,
+            applyId: pending.applyId,
+            status: "skipped",
+            reason: "graph_cancelled",
+            error: null,
+            conflictRef: null,
+            approval: pending.approval,
+            worktreePreserved: pending.worktree !== undefined,
+            ...(warnings.length > 0
+              ? { warnings: boundApplyWarnings(warnings) }
+              : {}),
+          });
+        }
+      } finally {
+        pending.lease.release();
+      }
+    }
+  };
+
   /**
    * Cancellation drain: no further admission, every in-flight child settles
    * with its partial evidence, then the sweep cancels every unstarted node.
@@ -793,17 +1814,14 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     // Durable intent is written as soon as the abort is observed, before any
     // child drains: a crash mid-drain must resume as cancellation, not rerun.
     // A graph whose work is already terminal never records an intent.
-    if (!state.isFinalizable()) {
-      await recorder.record({
-        type: "cancel_requested",
-        source: "parent_run",
-      });
-    }
+    await recordCancelIntent();
     await Promise.allSettled(
       [...inFlight.values()].map((entry) => entry.promise),
     );
     await applySettled();
-    if (!state.requestCancellation()) {
+    const cancellationActive =
+      state.cancellationEffective || state.requestCancellation();
+    if (!cancellationActive) {
       return;
     }
     const finishedAt = clock.nowIso();
@@ -812,6 +1830,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         reason: "graph_cancelled",
       });
     }
+    await finalizeCancelledPendingApplies();
   };
 
   try {
@@ -849,6 +1868,12 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         ...(options.warnings !== undefined && options.warnings.length > 0
           ? { warnings: [...options.warnings] }
           : {}),
+        ...(options.applyMode !== undefined
+          ? { applyMode: options.applyMode }
+          : {}),
+        ...(options.taskCallId !== undefined
+          ? { taskCallId: options.taskCallId }
+          : {}),
         ...(options.baseline !== undefined
           ? { baseline: { ...options.baseline } }
           : {}),
@@ -865,6 +1890,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     if (!cancelResume) {
       while (true) {
         await applySettled();
+        await drainApplyQueue();
 
         if (signal.aborted) {
           await drainAndCancel();
@@ -924,7 +1950,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       status,
       usage,
       timings: { startedAt, finishedAt, durationMs },
-      nodes: resultNodes(state, facts),
+      nodes: resultNodes(state, facts, applyResultFacts),
       ...(warnings.length > 0 ? { warnings } : {}),
     });
     await recorder.record({
@@ -951,6 +1977,9 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       for (const entry of inFlight.values()) {
         entry.lease.release();
       }
+      for (const pending of pendingApplies) {
+        pending.lease.release();
+      }
       await Promise.allSettled(
         [...inFlight.values()].map((entry) => entry.promise),
       );
@@ -962,6 +1991,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       plan,
       state,
       facts,
+      applyResultFacts,
       usage,
       startedAt,
       durationMs: Math.max(0, Math.round(clock.monotonicMs() - startedMono)),
@@ -1026,14 +2056,21 @@ function seedFacts(node: GraphResumeSeedNode): NodeRunFacts {
 function resultNodes(
   state: GraphState,
   facts: ReadonlyMap<string, NodeRunFacts>,
+  applyFacts: ReadonlyMap<string, NodeApplyFacts>,
 ): GraphNodeResultInput[] {
   return state.nodes.map((view) => {
     const nodeFacts = facts.get(view.id);
+    const applyFact = applyFacts.get(view.id);
     return {
       id: view.id,
       type: view.type,
       status: view.status,
-      apply: { status: view.applyStatus, error: null, conflictRef: null },
+      apply: {
+        status: view.applyStatus,
+        ...(view.applyReason !== undefined ? { reason: view.applyReason } : {}),
+        error: applyFact?.error ?? null,
+        conflictRef: applyFact?.conflictRef ?? null,
+      },
       usage: nodeFacts?.usage ?? emptyUsage(),
       timings: {
         startedAt: nodeFacts?.startedAt ?? null,
@@ -1098,9 +2135,22 @@ function cancelledEnvelope(envelope: NodeEnvelopeInput): NodeEnvelopeInput {
 /** The state machine's blocked-reason vocabulary for an immediate blocker. */
 function blockedReason(state: GraphState, nodeId: string): string {
   const blockerId = state.node(nodeId).blockedBy?.[0];
-  const blockerStatus =
-    blockerId === undefined ? undefined : state.node(blockerId).status;
-  switch (blockerStatus) {
+  if (blockerId === undefined) {
+    return "upstream_failed";
+  }
+  const blocker = state.node(blockerId);
+  if (blocker.status === "completed" && blocker.applyStatus !== "applied") {
+    if (blocker.applyStatus === "conflict") {
+      return "upstream_apply_conflict";
+    }
+    if (blocker.applyStatus === "failed") {
+      return "upstream_apply_failed";
+    }
+    if (blocker.applyStatus === "skipped") {
+      return "upstream_apply_skipped";
+    }
+  }
+  switch (blocker.status) {
     case "blocked":
       return "upstream_blocked";
     case "budget_exceeded":
@@ -1277,10 +2327,51 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+type RaceResult<T> =
+  | { readonly kind: "value"; readonly value: T }
+  | { readonly kind: "error"; readonly error: unknown }
+  | { readonly kind: "aborted" };
+
+function raceAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<RaceResult<T>> {
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    return Promise.resolve({ kind: "aborted" });
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result: RaceResult<T>): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      resolve(result);
+    };
+    const onAbort = (): void => finish({ kind: "aborted" });
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => finish({ kind: "value", value }),
+      (error: unknown) => finish({ kind: "error", error }),
+    );
+  });
+}
+
+function boundApplyWarnings(warnings: readonly string[]): string[] {
+  const bounded = warnings.slice(0, MAX_APPLY_WARNINGS);
+  if (warnings.length > MAX_APPLY_WARNINGS) {
+    bounded.push(`... ${warnings.length - MAX_APPLY_WARNINGS} more warning(s)`);
+  }
+  return bounded;
+}
+
 interface InternalErrorInput {
   plan: AcceptedPlan;
   state: GraphState;
   facts: ReadonlyMap<string, NodeRunFacts>;
+  applyResultFacts: ReadonlyMap<string, NodeApplyFacts>;
   usage: DelegationExecutionFacts["usage"];
   startedAt: string;
   finishedAt: string;
@@ -1304,6 +2395,7 @@ function internalErrorResult(input: InternalErrorInput): GraphResult {
   const entries: GraphNodeResultInput[] = input.plan.nodes.map((node) => {
     const view = viewById.get(node.id);
     const nodeFacts = input.facts.get(node.id);
+    const applyFact = input.applyResultFacts.get(node.id);
     const status: NodeStatus =
       view && isTerminalNodeStatus(view.status) ? view.status : "failed";
     return {
@@ -1312,8 +2404,11 @@ function internalErrorResult(input: InternalErrorInput): GraphResult {
       status,
       apply: {
         status: view?.applyStatus ?? "not_applicable",
-        error: null,
-        conflictRef: null,
+        ...(view?.applyReason !== undefined
+          ? { reason: view.applyReason }
+          : {}),
+        error: applyFact?.error ?? null,
+        conflictRef: applyFact?.conflictRef ?? null,
       },
       usage: nodeFacts?.usage ?? emptyUsage(),
       timings: {
@@ -1368,6 +2463,9 @@ function literalResult(
     status: entry.status,
     apply: {
       status: entry.apply.status,
+      ...(entry.apply.reason !== undefined
+        ? { reason: entry.apply.reason }
+        : {}),
       error: entry.apply.error ?? null,
       conflictRef: entry.apply.conflictRef ?? null,
     },

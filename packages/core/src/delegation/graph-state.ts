@@ -7,6 +7,7 @@ import {
 import {
   type ApplySkipReason,
   type ApplyStatus,
+  applyStatusSucceeded,
   countGraphStatuses,
   type GraphCounts,
   type GraphStatus,
@@ -15,6 +16,7 @@ import {
   TERMINAL_APPLY_STATUSES,
   TERMINAL_NODE_STATUSES,
 } from "./protocol.js";
+import type { ApplyMode } from "./records.js";
 
 export class GraphStateError extends Error {
   constructor(message: string) {
@@ -48,13 +50,6 @@ export interface CreateAcceptedPlanInput {
 }
 
 /**
- * How an implementer's apply dimension starts. `not_applicable` means the node
- * runs unisolated and owes no apply (Stage 1); `pending` means an apply must
- * settle after the node completes.
- */
-export type ApplyMode = "not_applicable" | "pending";
-
-/**
  * The terminal statuses a live engine may assign to a running node.
  * `interrupted` is derived by the session reader (#58), never assigned live.
  */
@@ -67,7 +62,7 @@ export const LIVE_NODE_OUTCOMES = [
 export type NodeOutcome = (typeof LIVE_NODE_OUTCOMES)[number];
 
 export type ApplyOutcome =
-  { status: "applied" } | { status: "conflict" | "failed" };
+  { status: "applied" } | { status: "conflict" | "failed"; reason?: string };
 
 /**
  * One node's effective prior state when seeding a resumed attempt. Terminal
@@ -97,7 +92,7 @@ export interface NodeView
   extends Pick<AcceptedPlanNode, "id" | "type" | "index"> {
   readonly status: NodeStatus;
   readonly applyStatus: ApplyStatus;
-  readonly applyReason?: ApplySkipReason;
+  readonly applyReason?: string;
   readonly blockedBy?: readonly string[];
   /** Budget reason set by the graph-budget sweep. */
   readonly reason?: GraphBudgetReason;
@@ -109,7 +104,7 @@ interface MutableNodeState
   /** The attempt this node's current or upcoming start uses. */
   attempt: number;
   applyStatus: ApplyStatus;
-  applyReason?: ApplySkipReason;
+  applyReason?: string;
   blockedBy?: readonly string[];
   reason?: GraphBudgetReason;
 }
@@ -158,7 +153,7 @@ export class GraphState {
   readonly plan: AcceptedPlan;
   readonly applyMode: ApplyMode;
   private graphStatus: GraphStatus = "running";
-  private cancellationEffective = false;
+  private cancelActive = false;
   private readonly nodesById: Map<string, MutableNodeState>;
   private readonly order: readonly string[];
 
@@ -180,7 +175,7 @@ export class GraphState {
 
     this.plan = plan;
     this.applyMode = options.applyMode ?? "not_applicable";
-    this.cancellationEffective = options.seed?.cancellationEffective === true;
+    this.cancelActive = options.seed?.cancellationEffective === true;
     this.order = plan.nodes.map((node) => node.id);
     this.nodesById = new Map(
       plan.nodes.map((node) => [
@@ -209,6 +204,11 @@ export class GraphState {
     return this.graphStatus;
   }
 
+  /** True once cancellation took effect for this graph attempt. */
+  get cancellationEffective(): boolean {
+    return this.cancelActive;
+  }
+
   get nodes(): readonly NodeView[] {
     return this.order.map((id) => this.view(this.requireNode(id)));
   }
@@ -219,7 +219,7 @@ export class GraphState {
 
   /** Marks newly eligible pending nodes ready and returns them in plan order. */
   refreshReadiness(): readonly string[] {
-    if (this.graphStatus !== "running" || this.cancellationEffective) {
+    if (this.graphStatus !== "running" || this.cancelActive) {
       return [];
     }
 
@@ -243,7 +243,7 @@ export class GraphState {
 
   startNode(id: string): void {
     this.assertRunning();
-    if (this.cancellationEffective) {
+    if (this.cancelActive) {
       throw new GraphStateError(
         "Cannot start a node after cancellation took effect.",
       );
@@ -256,7 +256,7 @@ export class GraphState {
   /** Fails a ready node before its child Run starts (execution-root setup). */
   failReadyNode(id: string): readonly string[] {
     this.assertRunning();
-    if (this.cancellationEffective) {
+    if (this.cancelActive) {
       throw new GraphStateError(
         "Cannot fail a node after cancellation took effect.",
       );
@@ -293,7 +293,7 @@ export class GraphState {
 
   startApply(id: string): void {
     this.assertRunning();
-    if (this.cancellationEffective) {
+    if (this.cancelActive) {
       throw new GraphStateError(
         "Cannot start an apply after cancellation took effect.",
       );
@@ -322,7 +322,36 @@ export class GraphState {
     }
 
     node.applyStatus = outcome.status;
+    node.applyReason =
+      outcome.status === "applied" ? undefined : outcome.reason;
     return applyOutcomeSucceeded(outcome) ? [] : this.blockDependents(id);
+  }
+
+  /**
+   * Terminates a pending apply before it enters `running` (validation, drift,
+   * safety checkpoint, or I/O failure). Pre-start conflicts/failures block
+   * dependents exactly like running outcomes.
+   */
+  finishPendingApply(
+    id: string,
+    outcome: { status: "conflict" | "failed"; reason?: string },
+  ): readonly string[] {
+    this.assertRunning();
+    const node = this.requireNode(id);
+    if (node.status !== "completed") {
+      throw new GraphStateError(
+        `Cannot finish an apply for node "${id}" before it completes.`,
+      );
+    }
+    if (node.applyStatus !== "pending") {
+      throw new GraphStateError(
+        `Node "${id}" has no pending apply; it is "${node.applyStatus}".`,
+      );
+    }
+
+    node.applyStatus = outcome.status;
+    node.applyReason = outcome.reason;
+    return this.blockDependents(id);
   }
 
   /**
@@ -356,10 +385,14 @@ export class GraphState {
 
   /** Records cancellation intent; false when every node and apply is terminal. */
   requestCancellation(): boolean {
-    if (this.graphStatus !== "running" || this.isFinalizable()) {
+    if (
+      this.graphStatus !== "running" ||
+      this.cancelActive ||
+      this.isFinalizable()
+    ) {
       return false;
     }
-    this.cancellationEffective = true;
+    this.cancelActive = true;
     return true;
   }
 
@@ -368,7 +401,7 @@ export class GraphState {
     if (this.graphStatus !== "running") {
       throw new GraphStateError(`The graph is already "${this.graphStatus}".`);
     }
-    if (!this.cancellationEffective) {
+    if (!this.cancelActive) {
       throw new GraphStateError("Cancellation was not requested.");
     }
 
@@ -415,7 +448,7 @@ export class GraphState {
     dimension: GraphBudgetDimension,
   ): readonly { id: string; reason: GraphBudgetReason }[] {
     this.assertRunning();
-    if (this.cancellationEffective) {
+    if (this.cancelActive) {
       throw new GraphStateError(
         "Cannot exhaust the graph budget after cancellation took effect.",
       );
@@ -468,7 +501,7 @@ export class GraphState {
     }
 
     let status: GraphStatus;
-    if (this.cancellationEffective) {
+    if (this.cancelActive) {
       status = "cancelled";
     } else if (
       !this.order.some((id) => this.requireNode(id).status === "completed")
@@ -535,7 +568,7 @@ export class GraphState {
 
       const node = this.requireNode(entry.id);
       if (entry.status === "interrupted") {
-        if (this.cancellationEffective && entry.attempt !== null) {
+        if (this.cancelActive && entry.attempt !== null) {
           node.status = "interrupted";
           node.attempt = entry.attempt;
           skipPendingApply(node, "node_interrupted");
@@ -705,11 +738,7 @@ function skippedApplyReason(
 }
 
 function applySucceeded(node: MutableNodeState): boolean {
-  return (
-    node.applyStatus === "applied" ||
-    node.applyStatus === "not_applicable" ||
-    (node.applyStatus === "skipped" && node.applyReason === "empty_patch")
-  );
+  return applyStatusSucceeded(node.applyStatus, node.applyReason);
 }
 
 function applyOutcomeSucceeded(outcome: ApplyOutcome): boolean {

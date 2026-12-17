@@ -17,6 +17,7 @@ import {
   type CaptureWorktreeResultOptions,
   captureWorktreeResult,
   type ManagedWorktree,
+  WorktreeError,
 } from "./worktree.js";
 
 export const DEFAULT_APPLY_MAX_PATCH_BYTES = 10 * 1024 * 1024;
@@ -713,6 +714,12 @@ function assertPositiveLimit(value: number, label: string): void {
 function mapCaptureError(error: unknown): PatchError {
   if (error instanceof PatchError) {
     return error;
+  }
+  if (error instanceof WorktreeError) {
+    return new PatchError("io_error", error.message, {
+      ...error.details,
+      cause: error.reason,
+    });
   }
   if (error instanceof BaselineError) {
     const cause =

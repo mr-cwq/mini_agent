@@ -112,6 +112,11 @@ One try at landing a node attempt's change, tracked separately from the node
 attempt so an interrupted apply can be retried without rerunning the node.
 _Avoid_: retry, node attempt
 
+**Apply mode**:
+Whether a graph owes ordered landing for its worktree implementers (`pending`)
+or has no apply dimension (`not_applicable`).
+_Avoid_: apply enabled, auto apply
+
 **Apply sequence**:
 The monotonic landing order of apply attempts within one graph; the
 baseline-chain and suffix-rollback order key.

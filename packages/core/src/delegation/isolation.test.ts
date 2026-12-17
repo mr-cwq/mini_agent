@@ -271,7 +271,7 @@ describe.skipIf(!gitAvailable)("WorktreeIsolation", () => {
     return { root, isolation };
   }
 
-  it("removes a clean unchanged implementer after archiving its transcript", async () => {
+  it("preserves a completed worktree until cleanupApplied removes it after archiving", async () => {
     const { root: repo, isolation } = await prepareIsolation();
     const input = implementerInput("change");
     const prepared = await isolation.prepare(input);
@@ -298,13 +298,13 @@ describe.skipIf(!gitAvailable)("WorktreeIsolation", () => {
     });
 
     expect(finish).toMatchObject({
-      worktreePreserved: false,
+      worktreePreserved: true,
       transcriptPath: `.mini-agent/delegation/${TEST_PLAN_ID}/node-change/attempt-1/transcript.jsonl`,
+      liveTranscriptPath: `${prepared.worktree.path}/${liveRelative}`,
     });
-    expect(finish).not.toHaveProperty("liveTranscriptPath");
-    expect(await exists(rootPath)).toBe(false);
+    expect(await exists(rootPath)).toBe(true);
     expect(hasRef(repo, nodeBaselineRefName(TEST_PLAN_ID, "change", 1))).toBe(
-      false,
+      true,
     );
     const archive = path.join(
       repo,
@@ -317,6 +317,16 @@ describe.skipIf(!gitAvailable)("WorktreeIsolation", () => {
     );
     await expect(readFile(archive, "utf8")).resolves.toContain(
       '"type":"subagent_start"',
+    );
+
+    const cleanup = await isolation.cleanupApplied({
+      input,
+      worktree: prepared.worktree,
+    });
+    expect(cleanup).toEqual({ worktreePreserved: false });
+    expect(await exists(rootPath)).toBe(false);
+    expect(hasRef(repo, nodeBaselineRefName(TEST_PLAN_ID, "change", 1))).toBe(
+      false,
     );
   });
 
@@ -437,6 +447,44 @@ describe.skipIf(!gitAvailable)("WorktreeIsolation", () => {
     });
     expect(finish.warnings?.join(" ")).toMatch(/archive/i);
     expect(await exists(rootPath)).toBe(true);
+    const cleanup = await isolation.cleanupApplied({
+      input,
+      worktree: prepared.worktree,
+    });
+    expect(cleanup.worktreePreserved).toBe(true);
+    expect(await exists(rootPath)).toBe(true);
+  });
+
+  it("reports the worktree as removed when cleanup fails after deleting the directory", async () => {
+    root = await createGitRepo();
+    const isolation = new WorktreeIsolation({
+      workspaceRoot: root,
+      removeWorktree: async (worktree) => {
+        await rm(worktree.path, { recursive: true, force: true });
+        throw new Error("could not remove node baseline ref");
+      },
+    });
+    const input = implementerInput("change");
+    const prepared = await isolation.prepare(input);
+    const rootPath = prepared?.executionRoot;
+    if (!prepared || !rootPath) {
+      throw new Error("expected worktree preparation");
+    }
+    const liveRelative = await createLiveTranscript(rootPath, "change");
+    await isolation.finalize({
+      input,
+      facts: completedFacts(liveRelative),
+      worktree: prepared.worktree,
+    });
+
+    const cleanup = await isolation.cleanupApplied({
+      input,
+      worktree: prepared.worktree,
+    });
+
+    expect(cleanup.worktreePreserved).toBe(false);
+    expect(cleanup.warnings?.join(" ")).toMatch(/cleanup reported/i);
+    expect(await exists(rootPath)).toBe(false);
   });
 
   it("preserves with a warning when cleanup fails and never deletes unknown directories", async () => {
@@ -472,9 +520,14 @@ describe.skipIf(!gitAvailable)("WorktreeIsolation", () => {
       facts: completedFacts(liveRelative),
       worktree: prepared.worktree,
     });
-
     expect(finish.worktreePreserved).toBe(true);
-    expect(finish.warnings?.join(" ")).toMatch(/remove|clean/i);
+
+    const cleanup = await isolation.cleanupApplied({
+      input,
+      worktree: prepared.worktree,
+    });
+    expect(cleanup.worktreePreserved).toBe(true);
+    expect(cleanup.warnings?.join(" ")).toMatch(/remove|clean/i);
     expect(cleanupOptions).toEqual([{ retries: 2, retryDelayMs: 5 }]);
     expect(await exists(rootPath)).toBe(true);
     await expect(

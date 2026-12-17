@@ -16,6 +16,7 @@ import {
   type ApprovalRequest,
   type Approver,
   describeApprovalAttribution,
+  describeApprovalPreview,
 } from "./approval.js";
 import { ApprovalRuleStore } from "./approval-rules.js";
 import type { AgentEvent } from "./events.js";
@@ -146,6 +147,65 @@ describe("describeApprovalAttribution", () => {
     expect(
       describeApprovalAttribution({ ...request, subagent: undefined }),
     ).toBeUndefined();
+    expect(
+      describeApprovalAttribution({
+        ...request,
+        subagent: {
+          type: "implementer",
+          taskCallId: "call_plan",
+          nodeId: "change",
+          planId: "plan_abc",
+          applyId: "apply_xyz",
+          applySequence: 2,
+        },
+      }),
+    ).toBe(
+      "subagent implementer · call_plan · node change · plan plan_abc · apply apply_xyz #2",
+    );
+  });
+
+  it("renders the dedicated apply preview with counts, warnings, and baseline", () => {
+    const request: ApprovalRequest = {
+      toolName: "apply",
+      callId: "apply_xyz",
+      preview: {
+        kind: "apply",
+        planId: "plan_abc",
+        nodeId: "change",
+        applyId: "apply_xyz",
+        applySequence: 1,
+        patchRef:
+          ".mini-agent/delegation/plan_abc/node-change/attempt-1/apply-1/change.patch",
+        filesChanged: 2,
+        insertions: 5,
+        deletions: 1,
+        warnings: [
+          "binary file: logo.png",
+          "mode change: script.sh (100644 -> 100755)",
+        ],
+        baselineFingerprint: `bl1-${"a".repeat(64)}`,
+      },
+      subagent: {
+        type: "implementer",
+        taskCallId: "call_plan",
+        nodeId: "change",
+        planId: "plan_abc",
+        applyId: "apply_xyz",
+        applySequence: 1,
+      },
+    };
+
+    expect(describeApprovalPreview(request)).toBe(
+      [
+        "apply: plan plan_abc · node change · apply_xyz #1",
+        "patch: .mini-agent/delegation/plan_abc/node-change/attempt-1/apply-1/change.patch",
+        "files: 2 (+5 -1)",
+        `baseline: bl1-${"a".repeat(64)}`,
+        "warnings:",
+        "- binary file: logo.png",
+        "- mode change: script.sh (100644 -> 100755)",
+      ].join("\n"),
+    );
   });
 });
 
