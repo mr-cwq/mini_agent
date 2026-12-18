@@ -54,7 +54,11 @@ compaction does not rewrite them.
 - `graph_finished` is last for its `graphAttempt` except post-terminal audit-only
   `apply_rollback_finished` records, which may follow it with contiguous `graphSeq` and the
   same `graphAttempt` without changing graph/apply state. `cancel_requested` precedes terminal
-  records caused by it. A state change is durable before its event is published (#57 O11).
+  records caused by it. A state change is durable before its event is published (#57 O11):
+  committed records project one public lifecycle event each with the same
+  `planId`/`graphAttempt`/`graphSeq`/`at` (Stage 6); `graph_result` is a non-persisted payload
+  event after `graph_finished`. `node_ready` is additive; older readers ignore it and keep
+  `graphSeq` continuity.
 
 ## 3. Record types
 
@@ -183,12 +187,32 @@ timings of its effective attempt.
 | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Old session, no delegation records                        | Readable; no graph state; no new warnings.                                                                                                                                                                                        |
 | Stage 4 session without `applyMode`                       | Reconstructs implementers as `not_applicable`; no apply records required; existing `graph_finished` counts stay valid.                                                                                                            |
+| Old session without `node_ready` records                  | Reconstructs identically; `node_ready` is additive and older readers ignore it while preserving `graphSeq` continuity.                                                                                                            |
+| Missing, stale, or unwritable Transcript index artifact   | Ignored for state; records derive the same Transcript index. A write failure is a bounded warning and never changes graph status; `transcriptIndexPath` is omitted when no artifact was written.                                  |
 | Unknown record type or field                              | Ignored. A new v1 record type MUST NOT be required to derive terminal state.                                                                                                                                                      |
 | `recordVersion` above `1`                                 | Graph is `unsupported`: not reconstructed, no completion claim; resume refuses `record_schema_unsupported`.                                                                                                                       |
 | Torn or malformed line                                    | Skip with a warning; never repair. Terminal facts require complete records.                                                                                                                                                       |
 | Duplicate `(planId,graphSeq)`                             | Equal payload: ignore the later copy. Different payload: fail closed `interrupted`, no resume.                                                                                                                                    |
 | Missing transcript, worktree, patch, or conflict artifact | Keep the recorded status; resume refuses the affected apply (`worktree_missing`) or becomes `conflict`. A missing old worktree for an interrupted implementer never blocks its fresh attempt and is recorded as an audit warning. |
 | `plan_rejected`                                           | Preserved in history; no graph, no resume.                                                                                                                                                                                        |
+
+## 10. Stage 6 derived observability artifacts (non-authoritative)
+
+- **Graph report:** a pure projection of live or reconstructed facts (usage, timings, budgets,
+  counts, node reasons/errors/apply state). It is exposed by `graph_result` events and
+  `graph show --output-format json`, never embedded in the Graph result, and never read back
+  for state.
+- **Transcript index:** derived from durable records (`buildTranscriptIndexFromReconstructed`);
+  entries sort by plan order then attempt and carry pointers/sources/status/usage without
+  transcript content or apply/conflict pointers. The convenience file
+  `.mini-agent/delegation/<planId>/transcript-index.json` is written atomically as private
+  `0600` state (`0700` directory; shared private writer on Windows) only after durable
+  `graph_finished` in a durable session with a workspace. It is never read for reconstruction;
+  a missing/stale file never affects status or completion. `GraphResult.transcriptIndexPath` is
+  present only when the write succeeded.
+- **Events:** public graph lifecycle events mirror committed records one-for-one after append;
+  `graph_result` is a payload event without `graphSeq`. Events and reports never become a
+  second state source; old sessions and old readers keep working additively.
 
 ## Appendix A: Session reconstruction spike
 
@@ -220,9 +244,15 @@ reconstruct no graph and stay readable.
 
 ## Open questions
 
-| Question                                                                           | Owner         |
-| ---------------------------------------------------------------------------------- | ------------- |
-| Retention and GC for preserved worktrees, patches, conflict refs, and transcripts. | Stage 7 (#59) |
+| Question                                                                                                          | Owner         |
+| ----------------------------------------------------------------------------------------------------------------- | ------------- |
+| Retention and GC for preserved worktrees, patches, conflict refs, transcripts, and the Transcript index artifact. | Stage 7 (#59) |
+
+Resolved in Stage 6 ([ADR-0021](../adr/0021-graph-observability-boundary.md),
+[stage 6 seams](./delegation-stage-6.md)): additive `node_ready` records preserve
+`graphSeq` continuity; the Graph report and Transcript index are derived diagnostics
+(records authoritative), the index artifact is private/atomic and optional in the
+Graph result, and `graph_result` is a non-persisted payload event.
 
 Resolved in Stage 5 ([ADR-0020](../adr/0020-apply-and-rollback-boundary.md),
 [stage 5 seams](./delegation-stage-5.md)): distinct `apply_recovered`; pre-start

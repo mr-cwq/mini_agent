@@ -118,8 +118,9 @@ The orchestrator runs plans through `task_plan`.
   ledger, the concurrent engine, baseline capture and worktree isolation
   services, the bounded Graph result, durable graph records and the fail-closed
   recorder, tolerant reconstruction, the seeded resume engine, implementer
-  preflight, patch/apply primitives and evidence, CR-03 apply recovery, and
-  terminal-graph rollback. Core never imports tools.
+  preflight, patch/apply primitives and evidence, CR-03 apply recovery,
+  terminal-graph rollback, the dependency digest, Graph report, Transcript
+  index, and graph lifecycle event projection. Core never imports tools.
 - `packages/tools/src/task-plan.ts` adapts the tool: control checks, the Run's
   single graph lease, preflight/baseline capture, and the executor that wraps
   subagent execution (forwarding the engine-resolved worktree execution root).
@@ -229,18 +230,44 @@ The orchestrator runs plans through `task_plan`.
 - Stage 5 limits: one graph per Run, no automatic conflict resolution, no apply
   or per-node rollback for `task` or non-git `serial-unisolated` implementers,
   and no automatic artifact retention/GC, live-graph evidence, performance
-  limits, or full security review yet. Stage 6 adds graph lifecycle events,
-  stream-json observability, Graph report, Transcript index, the TUI graph
-  panel, and `/graph` commands.
+  limits, or full security review yet.
+- Stage 6 observability: dependent child prompts append a bounded untrusted
+  Dependency digest of direct dependencies in plan order (no `next_steps`,
+  errors, or transcripts); `GraphResult.summary` stays deterministic while a
+  diagnostic Graph report is derived from live or reconstructed facts; the
+  Transcript index is derived from records and written atomically as a private
+  per-plan artifact only after durable `graph_finished` (an optional
+  `GraphResult.transcriptIndexPath` warns without changing graph status on
+  failure). A unified commit sequence emits one public event per committed
+  lifecycle record with matching `planId`/`graphAttempt`/`graphSeq`/`at`
+  (no-sink runs sequence contiguously); additive `node_ready`,
+  `apply_prepared`/`apply_recovered`, and `graph_resumed` keep streams aligned,
+  while `graph_result` is a no-`graphSeq` payload emitted after
+  `graph_finished` and before the `task_plan` tool result. Stream-json emits
+  graph events unchanged with the outer Run `result` unchanged; text stderr
+  prints compact lifecycle and report summaries; the TUI adds an event-driven
+  frozen graph panel, interrupted banner, `Ctrl+G`, and `/graph list|show|resume`
+  over the active session. Stage 6 adds no configuration keys.
 - Stage 5 evidence: `patch.test.ts`, `apply.test.ts`, `apply-service.test.ts`,
   `graph-engine.apply.test.ts`, `reconstruct.apply.test.ts`,
   `apply-reconstruction.property.test.ts`, `resume-apply.test.ts`,
   `rollback.test.ts`, `rollback.property.test.ts`,
   `task-plan-isolation.test.ts`, and `apps/cli/src/graph-rollback.test.ts`
   cover AP-01..07, F-13..16, and CR-03; the offline `delegation-apply` eval runs
-  on ubuntu and windows. Remaining: Stage 6 observability eval/conformance
-  gate, Stage 7 retention/GC, live-graph evidence, performance, and security
-  review.
+  on ubuntu and windows.
+- Stage 6 evidence: `dependency-digest.test.ts`, `graph-report.test.ts`,
+  `transcript-index.test.ts`, `transcript-index.artifact.test.ts`,
+  `graph-events.test.ts`, `graph-result.test.ts`,
+  `packages/tools/src/task-plan.test.ts`, `apps/cli/src/render.test.ts`,
+  `graph-event-text.test.ts`, `graph-report-text.test.ts`,
+  `transcript-index-text.test.ts`, `graph-resume.test.ts`, `graph-command.test.ts`,
+  `graph-panel.test.tsx`, `tui-graph.test.tsx`, and
+  `interactive-session-graph.test.ts` cover DG-01..03, EV-01..08, GR-01..02,
+  TI-01..02, and PS-01; the offline `delegation-observability` eval runs on
+  ubuntu and windows. See [delegation-evaluation.md](design/delegation-evaluation.md)
+  and [delegation-threat-model.md](design/delegation-threat-model.md).
+  Remaining: Stage 7 retention/GC, live-graph evidence, performance, security
+  review, and the `0.2.0` release; Stage 6 changes are kept in a changeset.
 
 ## Permissions, checkpoints, and the workspace
 
@@ -292,8 +319,10 @@ through `loadPrompt`, never as scattered string literals.
   archives worktree evidence; `delegation-apply` verifies approval-gated clean
   apply, dependent observation of landed state, archived apply evidence, and
   reconstructed apply records; `delegation-resume` resumes a committed interrupted
-  session through reconstruction and the seeded engine; `delegation-limits`
-  covers `task` outcomes.
+  session through reconstruction and the seeded engine; `delegation-observability`
+  verifies the dependency digest in the dependent request, unified graph events,
+  `graph_result`/Graph report, stored Transcript index, and reconstruction;
+  `delegation-limits` covers `task` outcomes.
 
 The offline suite is deterministic and never retries. Live scenarios run only
 with `--live`, are manual, and are not a CI gate. See
@@ -341,10 +370,12 @@ with `--live`, are manual, and are not a CI gate. See
 - `packages/core/src/session.ts` and `session-reader.ts` — persistence and resume
 - `packages/core/src/compaction.ts` — context budgeting
 - `packages/tools/src/delegation.ts` — subagent execution
-- `packages/core/src/delegation/` — protocol, validation, graph engine, durable records/recorder, reconstruction, resume, apply/recovery, and rollback
+- `packages/core/src/delegation/` — protocol, validation, graph engine, durable records/recorder, reconstruction, resume, apply/recovery, rollback, dependency digest, Graph report, Transcript index, and graph events
 - `packages/core/src/run-lock.ts` — workspace Run lock ownership and verification
 - `packages/tools/src/task-plan.ts` — the `task_plan` tool adapter
 - `apps/cli/src/graph-command.ts` — offline `graph list`/`show`, `graph resume`, and `graph rollback`
+- `apps/cli/src/graph-event-text.ts`, `graph-report-text.ts`, and `transcript-index-text.ts` — compact lifecycle, Graph report, and Transcript index text rendering
+- `apps/cli/src/graph-show-text.ts` — shared graph show/resume/result text rendering
 - `apps/cli/src/graph-resume-core.ts` — shared CLI/TUI resume lock, validation, seed, and event core
 - `apps/cli/src/graph-panel.tsx` — pure graph-event reducer, TUI panel, and interrupted banner
 - `apps/cli/src/runtime.ts` — runtime assembly and Run recording

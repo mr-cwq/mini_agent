@@ -179,9 +179,21 @@ CR-03 recovery, `rollback.test.ts`/`rollback.property.test.ts` and
 `apps/cli/src/graph-rollback.test.ts` suffix/conflict/audit, plus the offline
 `delegation-apply` eval. Stage 5 limits: no
 automatic conflict resolution, no apply/rollback for `task` or non-git
-`serial-unisolated` implementers, no graph events, stream-json, or TUI panel
-(Stage 6), and no automatic evidence retention/GC, live-graph evidence,
-performance limits, or full security review (Stage 7).
+`serial-unisolated` implementers, and no automatic evidence retention/GC,
+live-graph evidence, performance limits, or full security review (Stage 7).
+
+Stage 6 observability adds **no configuration keys or environment variables**.
+Dependency digest bounds, Graph report fields, Graph lifecycle events,
+`GraphResult.transcriptIndexPath`, the Transcript index artifact, and the TUI
+graph panel are fixed contracts and engine-generated values; the model, plans,
+and prompts cannot change them. Stage 6 evidence (DG-01..03, EV-01..08,
+GR-01..02, TI-01..02, PS-01) is recorded in
+[delegation-evaluation.md](design/delegation-evaluation.md) and
+[delegation-threat-model.md](design/delegation-threat-model.md), including the
+offline `delegation-observability` eval on ubuntu and windows. Stage 6 changes
+are kept in a changeset for Stage 7's `0.2.0` release; orphan retention/GC,
+live-graph evidence, performance limits, and the full security review remain
+Stage 7.
 
 ## CLI overrides
 
@@ -237,13 +249,15 @@ All generated state lives under `.mini-agent/` in the workspace:
 | `worktrees/<plan-id>/node-<node-id>/attempt-<n>/`                  | Isolated implementer worktrees                          |
 | `delegation/<plan-id>/baseline.json`                               | Graph baseline manifest (`0600`)                        |
 | `delegation/<plan-id>/node-<node-id>/attempt-<n>/transcript.jsonl` | Archived node transcripts                               |
+| `delegation/<plan-id>/transcript-index.json`                       | Derived Transcript index artifact (`0600`, dir `0700`)  |
 | `delegation/<plan-id>/node-<node-id>/attempt-<n>/apply-<m>/`       | Apply patch/manifest/log/conflict artifacts (`0600`)    |
 | `delegation/<plan-id>/rollback/<rollback-id>/`                     | Rollback manifest/reverse patches/log/conflict (`0600`) |
 | `tool-output/<session-id>/<tool-call-id>.*.log`                    | Full shell output                                       |
 | `repo-map.json`                                                    | Cached repo map                                         |
 
 These files are agent state, not source content. They are excluded from
-checkpoint snapshots and the repo map.
+checkpoint snapshots and the repo map. The Transcript index artifact is a
+derived convenience copy; durable session records remain authoritative.
 
 ## Secrets
 

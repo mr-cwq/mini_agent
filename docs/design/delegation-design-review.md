@@ -1,6 +1,6 @@
 # Delegation Engine design review
 
-- Status: accepted. Stage 0 design gate (#62); Stage 1 outcome (#76), Stage 2 outcome (#88), Stage 3 outcome (#97), Stage 4 outcome (#107), and Stage 5 outcome (#116) recorded below; Stage 6 design confirmed 2026-12-18.
+- Status: accepted. Stage 0 design gate (#62); Stage 1 outcome (#76), Stage 2 outcome (#88), Stage 3 outcome (#97), Stage 4 outcome (#107), Stage 5 outcome (#116), and Stage 6 outcome (#127) recorded below.
 - Date: 2026-12-16. Parent spec: #54.
 - Scope: the v0.2.0 Delegation Engine design set.
 - Decision: Stage 1 may start. No open finding blocks protocol/sequential
@@ -21,19 +21,20 @@
 
 ## Review checklist
 
-| Area        | Question                                                                                             | Outcome |
-| ----------- | ---------------------------------------------------------------------------------------------------- | ------- |
-| Boundary    | Is one active graph per Run, depth 1, and `task` compatibility explicit?                             | Pass    |
-| Protocol    | Are plan identity, limits, validation, result caps, and `isError` semantics unambiguous?             | Pass    |
-| States      | Are graph/node/apply statuses orthogonal, transitions closed, and terminal precedence deterministic? | Pass    |
-| Scheduling  | Are dependency gating, caps, fairness, cancellation, and budget reservation specified?               | Pass    |
-| Failure     | Does every failure map to a node/apply/graph outcome and a test?                                     | Pass    |
-| Persistence | Can the reader reconstruct completed/interrupted/apply-running graphs without tool text?             | Pass    |
-| Resume      | Are terminal refusals, restart policies, and apply recovery deterministic?                           | Pass    |
-| Isolation   | Is the baseline verifiable, dirty-workspace safe, and non-git fail-closed?                           | Pass    |
-| Apply       | Is landing staged, drift-checked, approval-gated, conflict-preserving, and rollback-audited?         | Pass    |
-| Security    | Are trust boundaries, path/permission/resource threats, and residual risk recorded?                  | Pass    |
-| Evaluation  | Does every Stage 0 failure map to a test, with CI/live separation and property invariants?           | Pass    |
+| Area          | Question                                                                                                            | Outcome |
+| ------------- | ------------------------------------------------------------------------------------------------------------------- | ------- |
+| Boundary      | Is one active graph per Run, depth 1, and `task` compatibility explicit?                                            | Pass    |
+| Protocol      | Are plan identity, limits, validation, result caps, and `isError` semantics unambiguous?                            | Pass    |
+| States        | Are graph/node/apply statuses orthogonal, transitions closed, and terminal precedence deterministic?                | Pass    |
+| Scheduling    | Are dependency gating, caps, fairness, cancellation, and budget reservation specified?                              | Pass    |
+| Failure       | Does every failure map to a node/apply/graph outcome and a test?                                                    | Pass    |
+| Persistence   | Can the reader reconstruct completed/interrupted/apply-running graphs without tool text?                            | Pass    |
+| Resume        | Are terminal refusals, restart policies, and apply recovery deterministic?                                          | Pass    |
+| Isolation     | Is the baseline verifiable, dirty-workspace safe, and non-git fail-closed?                                          | Pass    |
+| Apply         | Is landing staged, drift-checked, approval-gated, conflict-preserving, and rollback-audited?                        | Pass    |
+| Security      | Are trust boundaries, path/permission/resource threats, and residual risk recorded?                                 | Pass    |
+| Evaluation    | Does every Stage 0 failure map to a test, with CI/live separation and property invariants?                          | Pass    |
+| Observability | Are dependency digests bounded, graph events unified with records, summary deterministic, and report/index derived? | Pass    |
 
 ## Findings resolved during review
 
@@ -56,7 +57,6 @@
 | Approval preview representation for apply     | Stage 5 (#59)       |
 | Native Linux apply CI verification            | Stage 5             |
 | Live graph determinism and provider variation | Stage 7 (#61)       |
-| TUI graph-panel layout and keyboard           | Stage 6             |
 
 ## Implementation sequence
 
@@ -256,6 +256,34 @@ Implementation design and ticket map are in [delegation-stage-6.md](./delegation
   no version bump (changeset kept for Stage 7 `0.2.0`); new offline
   `delegation-observability` eval; fixed Stage 6 constants with no new config.
 
+## Stage 6 outcome (2026-12-18)
+
+- Implemented #122–#126; #127 is this conformance gate. The slices cover the
+  bounded Dependency digest, structured Graph report, derived Transcript index
+  with optional `GraphResult.transcriptIndexPath`, unified graph lifecycle
+  events and `graph_result` payload, stream-json/text CLI observability, TUI
+  graph panel with interrupted banners and `/graph` commands, and the offline
+  `delegation-observability` eval.
+- Conformance: DG-01..03, EV-01..08, GR-01..02, TI-01..02, and PS-01 are covered
+  by core, tools, CLI, TUI, and seeded property suites plus the offline
+  `delegation-observability` eval on `delegation-project`; CI runs unit suites
+  and offline eval on ubuntu and windows, with POSIX-only mode/symlink checks
+  explicit and Windows atomic replacement covered. See
+  [delegation-evaluation.md](./delegation-evaluation.md) and
+  [delegation-threat-model.md](./delegation-threat-model.md).
+- Version: no package version bump and no release notes for a beta.2; the
+  fixed-group Stage 6 changeset stays in `.changeset/` for Stage 7's `0.2.0`
+  release. No package is published.
+- Boundary: records remain authoritative; the report, transcript index artifact,
+  and TUI panel are diagnostic projections; the digest is untrusted data, not a
+  security boundary; no configuration keys, transcript viewer, TUI rollback, or
+  automatic synthesis call were added. Orphan retention/GC, live-graph evidence,
+  performance limits, the full security review, and the `0.2.0` release remain
+  Stage 7.
+- Decision: Stage 6 accepted; Stage 7 may start. No other Stage 6
+  implementation issue remains open; parent #54 stays open for the `0.2.0`
+  release.
+
 ## Gate decision
 
 Stage 0 is accepted. Stage 1 implemented the `task_plan` protocol, all-at-once
@@ -268,7 +296,10 @@ baseline capture, engine-owned isolated execution, additive worktree evidence,
 resume attempt worktrees, and cross-platform conformance, and is accepted under
 the Stage 4 outcome above. Stage 5 added ordered apply, conflict/drift evidence,
 CR-03 apply recovery, terminal-graph rollback, and post-terminal audit records,
-and is accepted under the Stage 5 outcome above. Stage 6 design is confirmed
-and awaits implementation. The deferred items above are
-stage-specific and do not change the Stage 1, Stage 2, Stage 3, Stage 4, or
-Stage 5 contracts.
+and is accepted under the Stage 5 outcome above. Stage 6 added dependency
+digests, Graph reports, Transcript indexes, unified graph events and
+`graph_result` payloads, stream-json/text observability, the TUI panel, and
+`/graph` commands with cross-platform conformance, and is accepted under the
+Stage 6 outcome above. The deferred items above are stage-specific and do not
+change the Stage 1–6 contracts; Stage 7 remains the hardening and `0.2.0`
+release. Parent #54 stays open until that release.

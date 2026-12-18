@@ -71,7 +71,8 @@ offline eval runs on both as well. Stage 1 and Stage 2 rows (VC, SP, BG, CN,
 TR, PROTO, records) and Stage 3's read-only CR/F-17/F-18/COMPAT subset are
 delivered; Stage 4 delivers IS-01..03, CR-02, and the isolation eval row;
 Stage 5 delivers AP-01..07, F-13..16, CR-03, and the apply eval row.
-Observability (EV) and performance (PERF) remain deferred to Stages 6–7.
+Stage 6 delivers EV-01..08, the observability eval row, and DG/GR/TI/PS;
+performance (PERF) remains Stage 7.
 
 ## Stage 2 conformance evidence (2026-12-16)
 
@@ -173,16 +174,41 @@ cross-platform apply behaviour and live-graph evidence.
 Stage 5 boundaries: rollback is a terminal-graph audit action with no automatic
 conflict resolution; apply/rollback evidence, private tree refs, and preserved
 worktrees accumulate until Stage 7 retention/GC. Graph events, stream-json, and
-the TUI panel remain Stage 6; live-graph evidence, performance/CI thresholds,
-and the full security review remain Stage 7. See
+the TUI panel were Stage 6; live-graph evidence, performance/CI thresholds, and
+the full security review remain Stage 7. See
 [delegation-stage-5.md](./delegation-stage-5.md) and
 [ADR-0020](../adr/0020-apply-and-rollback-boundary.md).
+
+## Stage 6 conformance evidence (2026-12-18)
+
+| Area                               | Evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Dependency digest (DG-01..03)      | `packages/core/src/delegation/dependency-digest.test.ts`: direct dependencies in plan order, fixed field caps/normalization/reduction ladder, missing-envelope placeholder, live vs reconstructed resume parity; `delegation-graph`/`delegation-resume` evals assert effective child prompts and transcript evidence; `delegation-observability` asserts the exact plan-order digest in the dependent's actual model request with no `next_steps` or transcript content                                                                                                                                                                                                                                              |
+| Graph report (GR-01..02)           | `packages/core/src/delegation/graph-report.test.ts`: pure builder, derived counts/apply facts/reasons/errors, live vs reconstructed parity, rejected/record-less undefined; `apps/cli/src/graph-report-text.test.ts`; `graph show` JSON/text and TUI report summary; `delegation-observability` asserts complete live report fields and reconstruction parity                                                                                                                                                                                                                                                                                                                                                        |
+| Transcript index (TI-01..02)       | `packages/core/src/delegation/transcript-index.test.ts`: plan/attempt ordering, archive/live/none sources, historical attempts, old sessions; `transcript-index.artifact.test.ts`: atomic private write after durable `graph_finished`, POSIX `0700`/`0600`, cross-platform replacement, write failure warning only, resumed parity; `apps/cli/src/graph-command.test.ts`/`transcript-index-text.test.ts`; `delegation-observability` asserts stored index equals derived index and permissions                                                                                                                                                                                                                      |
+| Events and payload (EV-01..08)     | `packages/core/src/delegation/graph-events.test.ts`: one event per committed record with matching stamp, rejection boundaries, apply/prepared/recovered events and budget facts, no-sink contiguous sequencing/bounds, resume continuation/no live `graph_interrupted`, append/lock-loss interruption boundaries, old vs `node_ready` sessions, seeded projection/engine event-record properties; `packages/tools/src/task-plan.test.ts`, `apps/cli/src/render.test.ts`, `apps/cli/src/graph-resume.test.ts`, `graph-event-text.test.ts`; EV-06 TUI in `graph-panel.test.tsx`/`tui-graph.test.tsx` and interactive `/graph` tests cover panel states, freeze, banner, toggle, approval, cancel, commands, and errors |
+| Parent synthesis (PS-01)           | `packages/core/src/delegation/graph-result.test.ts`: 48 KiB bounding, envelopes/transcript pointers retained, no `report`, wall-clock-free deterministic summary; `packages/tools/src/task-plan.test.ts` asserts the bounded Graph result is the only model-facing synthesis input with no automatic synthesis call; `delegation-observability` asserts `graph_result.result` equals the `task_plan` tool result and parent call count                                                                                                                                                                                                                                                                               |
+| End-to-end observability (EVAL-01) | offline `delegation-observability` on `delegation-project` (ubuntu and windows CI): two independent read-only roots plus a dependent reviewer; exact plan-order digest without `next_steps`/transcript content in the dependent's actual request; contiguous events matching session records; complete Graph report; stored Transcript index equals derived index with POSIX permissions and cross-platform replacement; reconstruction equals the final result without the optional index pointer                                                                                                                                                                                                                   |
+| Compatibility and cross-platform   | EV-07 old-session reconstruction and `COMPAT-01` unchanged; old stream-json consumers ignore additive events and the outer Run `result` is unchanged; `graph_result` keeps no `graphSeq`; offline eval is credential-free and deterministic (well under the 2-minute budget, ~10s local) on ubuntu and windows; lock-loss CLI test asserts the stable record prefix across lock-poll timing; Windows replacement and POSIX-only mode/symlink boundaries are explicit                                                                                                                                                                                                                                                 |
+| Property coverage                  | Seeded `graph-events.test.ts` projection and live engine properties (40 record seeds + 24 engine seeds) verify contiguous `graphSeq`, event/record parity, bounded prompt-free payloads, and no lifecycle events after `graph_finished`; `graph-report.test.ts` live/reconstructed parity and `transcript-index.artifact.test.ts` resumed parity complement the Stage 1–5 properties                                                                                                                                                                                                                                                                                                                                 |
+
+Stage 6 boundaries: durable records remain the sole state source; the Graph
+report, Transcript index artifact, and TUI panel are diagnostic projections;
+`GraphResult.summary` stays deterministic and `GraphResult.report` does not
+exist; the dependency digest is untrusted data, not a security boundary; no
+configuration keys, transcript viewer, TUI rollback, or automatic synthesis
+call were added. Stage 6 changes are staged in a changeset for Stage 7's
+`0.2.0` release without a version bump. Remaining Stage 7 work: orphan
+retention/GC, live-graph evidence, performance limits, the full security
+review, and the `0.2.0` release. See
+[delegation-stage-6.md](./delegation-stage-6.md) and
+[ADR-0021](../adr/0021-graph-observability-boundary.md).
 
 ## Property-based tests
 
 - Generator: 1–8 node DAGs with acyclic random edges, mixed types, random readiness order, random capacities/timeouts. Shrink failures; log seed.
 - Invariants: no node starts before dependencies complete and upstream applies land; read-only running ≤3; no implementer overlaps a child Run or apply; no read-only overlaps an implementer/apply; no start/apply after cancellation; every attempt reaches a terminal status or quiescent interruption; graph terminal classification is deterministic; reserved ≤ graph allowance.
-- Prior art: existing scheduler/delegation tests; Stage 3 adds `resume.property.test.ts` over random record sets and interruption points (deterministic reconstruction; terminal nodes never re-run); Stage 4 adds `isolation.property.test.ts` over random dirty/untracked baselines (fingerprint/tree stability and metadata sensitivity) and generated implementer outcomes (preserve unless completed unchanged and archived, then remove); Stage 5 adds `apply-reconstruction.property.test.ts` (seeded terminal apply lifecycles recovery evidence), `rollback.property.test.ts` (seeded post-terminal rollback audit reconstruction, suffix order, latest-audit conflict eligibility), and the seeded real-git suffix/drift property in `rollback.test.ts` (reverse execution order, audit records, conflict state preservation).
+- Prior art: existing scheduler/delegation tests; Stage 3 adds `resume.property.test.ts` over random record sets and interruption points (deterministic reconstruction; terminal nodes never re-run); Stage 4 adds `isolation.property.test.ts` over random dirty/untracked baselines (fingerprint/tree stability and metadata sensitivity) and generated implementer outcomes (preserve unless completed unchanged and archived, then remove); Stage 5 adds `apply-reconstruction.property.test.ts` (seeded terminal apply lifecycles recovery evidence), `rollback.property.test.ts` (seeded post-terminal rollback audit reconstruction, suffix order, latest-audit conflict eligibility), and the seeded real-git suffix/drift property in `rollback.test.ts` (reverse execution order, audit records, conflict state preservation); Stage 6 adds seeded `graph-events.test.ts` projection/engine properties (contiguous event/record commit sequence, prompt-free bounded payloads, no lifecycle events after `graph_finished`).
 
 ## Failure injection map
 
@@ -225,6 +251,6 @@ and the full security review remain Stage 7. See
 
 - Exact CI wall-clock thresholds and memory ceiling (#61/Stage 7).
 - Fault-injection harness placement: unit seam vs eval fixture (#61).
-- TUI graph-panel test depth (#61/Stage 6).
 - Live graph determinism and provider variation; record, do not score (#61).
 - Transcript/artifact retention affects fixture cleanup assertions (#58/#59).
+- Resolved in Stage 6: TUI graph-panel test depth (reducer, component, ink-testing-library, and interactive-session coverage).

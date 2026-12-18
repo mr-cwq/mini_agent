@@ -1,6 +1,6 @@
 # Delegation Engine Stage 6 implementation design
 
-- Status: approved 2026-12-18 (grilling rounds 1–3). Parent spec: #54. Prior stages: [1](./delegation-stage-1.md), [2](./delegation-stage-2.md), [3](./delegation-stage-3.md), [4](./delegation-stage-4.md), [5](./delegation-stage-5.md).
+- Status: accepted 2026-12-18 (grilling rounds 1–3; implemented #122–#126, gated by #127). Parent spec: #54. Prior stages: [1](./delegation-stage-1.md), [2](./delegation-stage-2.md), [3](./delegation-stage-3.md), [4](./delegation-stage-4.md), [5](./delegation-stage-5.md).
 - Scope: bounded dependency digest, Graph report and parent synthesis inputs, unified graph event protocol, stream-json and CLI text observability, TUI graph panel and `/graph` commands, transcript index, usage/timing reporting, and conformance/eval coverage.
 - Normative contracts: [protocol](./delegation-protocol.md), [state machines](./delegation-state-machine.md), [persistence](./delegation-persistence.md), [threat model](./delegation-threat-model.md), [ADR-0015](../adr/0015-delegation-engine.md), [ADR-0021](../adr/0021-graph-observability-boundary.md). This document owns Stage 6 implementation seams and resolved edge cases.
 - Non-goals: version bump or release (Stage 7 `0.2.0`), orphan retention/GC, live-graph evidence, performance/security review, new provider/config keys, automatic synthesis model calls, transcript viewer, TUI rollback, or a model-facing `report` field in the Graph result.
@@ -23,6 +23,8 @@ apps/cli/src/runtime.ts           resume event wiring for TUI/stream-json
 apps/cli/src/graph-command.ts     graph show report/index, stream-json resume, stream/text renderers
 apps/cli/src/graph-resume-core.ts shared CLI/TUI resume lock, validation, seed, and event core
 apps/cli/src/graph-event-text.ts  compact stderr graph lifecycle and report-summary rendering
+apps/cli/src/graph-report-text.ts Graph report text rendering
+apps/cli/src/transcript-index-text.ts Transcript index text rendering
 apps/cli/src/graph-show-text.ts   shared graph show/resume/result text rendering
 apps/cli/src/tui.tsx, graph-panel.tsx, interactive-session.ts   panel, reducer, `/graph` commands
 evals/src/scenarios/delegation-observability.ts + fixture reuse `delegation-project`
@@ -108,3 +110,14 @@ evals/src/scenarios/delegation-observability.ts + fixture reuse `delegation-proj
 | #125  | Add the TUI graph panel and `/graph` commands                         | #123, #124 | Live/frozen panel, banner, `/graph` list/show/resume, approval/lock/cancel wiring, Ctrl+G  |
 | #126  | Add the observability offline eval and conformance coverage           | #122–#125  | `delegation-observability` scenario, cross-platform/CLI/TUI/property coverage              |
 | #127  | Gate observability conformance, docs, ADR-0021, and changeset         | #122–#126  | Conformance evidence, docs/ADR/glossary/design review, changeset kept for Stage 7 `0.2.0`  |
+
+## Outcome
+
+Implemented in #122–#126 and gated in #127 with conformance evidence recorded in
+[delegation-evaluation.md](./delegation-evaluation.md) and
+[delegation-threat-model.md](./delegation-threat-model.md). The offline
+`delegation-observability` eval runs on ubuntu and windows; the fixed-group
+Stage 6 changeset remains in `.changeset/` for Stage 7's `0.2.0` release with no
+version bump or new configuration keys. Stage 6 is accepted; orphan retention/GC,
+live-graph evidence, performance limits, the full security review, and the `0.2.0`
+release remain Stage 7 (parent #54 stays open).
