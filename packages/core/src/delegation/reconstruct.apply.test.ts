@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Usage } from "../types.js";
+import { buildGraphReportFromReconstructed } from "./graph-report.js";
 import type { GraphResult } from "./graph-result.js";
 import { worktreeRelativePath } from "./isolation-paths.js";
 import { countGraphStatuses } from "./protocol.js";
@@ -451,6 +452,54 @@ describe("Stage 5 apply reconstruction", () => {
       id: "review",
       apply: { status: "not_applicable" },
     });
+  });
+
+  it("derives Graph report apply duration and filesChanged from apply records", () => {
+    const { reconstructed } = reconstruct([
+      planStarted(1, [BUILD, REVIEW]),
+      nodeStarted(2, BUILD),
+      nodeFinished(3, BUILD),
+      applyStarted(4),
+      applyPrepared(5),
+      applyFinished(6, {
+        applySequence: 1,
+        worktreePreserved: false,
+        extra: { warnings: ["apply warning"] },
+      }),
+      nodeStarted(7, REVIEW),
+      nodeFinished(8, REVIEW),
+      graphFinished(9, "completed", { applied: 1, not_applicable: 1 }, [
+        "completed",
+        "completed",
+      ]),
+    ]);
+
+    const report = buildGraphReportFromReconstructed(reconstructed);
+
+    expect(report).toMatchObject({
+      reportVersion: 1,
+      planId: PLAN_ID,
+      graphAttempt: 1,
+      status: "completed",
+      budgets: { tokens: 500_000, timeMs: 1_800_000 },
+      counts: { total: 2, apply: { applied: 1, not_applicable: 1 } },
+      warnings: ["apply warning"],
+    });
+    expect(report?.nodes[0]).toMatchObject({
+      id: "build",
+      type: "implementer",
+      status: "completed",
+      apply: {
+        status: "applied",
+        durationMs: 1_000,
+        filesChanged: 1,
+      },
+      usage: USAGE,
+      timings: expect.objectContaining({ durationMs: 1_000 }),
+    });
+    expect(report?.nodes[0]?.apply).not.toHaveProperty("reason");
+    expect(report?.nodes[0]?.apply).not.toHaveProperty("errorCode");
+    expect(report?.nodes[1]?.apply).toEqual({ status: "not_applicable" });
   });
 
   it("accepts pre-start terminal apply outcomes without apply_started or sequence", () => {

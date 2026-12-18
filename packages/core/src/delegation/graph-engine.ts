@@ -44,9 +44,16 @@ import {
   TokenLedger,
 } from "./budget.js";
 import {
+  applyDependencyDigest,
+  type DependencyDigestNode,
+  projectDependencyDigest,
+} from "./dependency-digest.js";
+import { buildGraphReport, type GraphReport } from "./graph-report.js";
+import {
   boundNodeEnvelope,
   type GraphNodeResultInput,
   type GraphResult,
+  type GraphTimings,
   type NodeEnvelope,
   type NodeEnvelopeInput,
   type NodeError,
@@ -144,6 +151,12 @@ export interface GraphResumeSeedNode extends GraphSeedNodeState {
   readonly applyConflictRef?: string | null;
   readonly envelope: NodeEnvelope | null;
   readonly error: NodeError | null;
+  /** Recorded live node reason, when one exists (for example `upstream_failed`). */
+  readonly reason?: string;
+  /** Recorded apply duration for a terminal apply, when the apply started. */
+  readonly applyDurationMs?: number;
+  /** Recorded files changed for a terminal apply, when evidence exists. */
+  readonly applyFilesChanged?: number;
 }
 
 export interface GraphResumeSeed {
@@ -242,6 +255,8 @@ export interface RunGraphOptions {
    * children, writes no `graph_finished`, and throws `RunLockLostError`.
    */
   lock?: RunLockGuard;
+  /** Observes the diagnostic Graph report once finalization commits. */
+  onGraphReport?: (report: GraphReport) => void;
 }
 
 /** A child's terminal instant and facts, stamped before the batch applies it. */
@@ -289,6 +304,8 @@ interface PendingApply {
 interface NodeApplyFacts {
   error: NodeError | null;
   conflictRef: string | null;
+  durationMs?: number;
+  filesChanged?: number;
 }
 
 interface SafetyCheckpointFact {
@@ -381,7 +398,84 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   }
   const signal = runController.signal;
   const facts = resumeSeed?.facts ?? new Map<string, NodeRunFacts>();
+  const dependencyDigestFor = (
+    node: AcceptedPlan["nodes"][number],
+  ): string | undefined => {
+    const dependencies: DependencyDigestNode[] = [];
+    for (const candidate of plan.nodes) {
+      if (!node.dependsOn.includes(candidate.id)) {
+        continue;
+      }
+      const view = state.node(candidate.id);
+      const dependencyFacts = facts.get(candidate.id);
+      dependencies.push({
+        id: candidate.id,
+        type: candidate.type,
+        status: view.status,
+        applyStatus: view.applyStatus,
+        ...(view.applyReason !== undefined
+          ? { applyReason: view.applyReason }
+          : {}),
+        envelope: dependencyFacts?.envelope ?? null,
+      });
+    }
+    return projectDependencyDigest(dependencies);
+  };
   const applyResultFacts = new Map<string, NodeApplyFacts>();
+  const nodeReasons = new Map<string, string>();
+  for (const seedNode of resume?.seed.nodes ?? []) {
+    if (seedNode.reason !== undefined) {
+      nodeReasons.set(seedNode.id, seedNode.reason);
+    }
+  }
+  const buildLiveReport = (input: {
+    readonly status: GraphStatus;
+    readonly usage: Usage;
+    readonly timings: GraphTimings;
+    readonly warnings: readonly string[];
+  }): GraphReport =>
+    buildGraphReport({
+      planId: plan.planId,
+      graphAttempt: recorder.graphAttempt,
+      status: input.status,
+      usage: input.usage,
+      timings: input.timings,
+      budgets: { tokens: graphBudget.maxTokens, timeMs: graphBudget.timeMs },
+      warnings: input.warnings,
+      nodes: state.nodes.map((view) => {
+        const nodeFacts = facts.get(view.id);
+        const applyFact = applyResultFacts.get(view.id);
+        return {
+          id: view.id,
+          type: view.type,
+          status: view.status,
+          ...(nodeReasons.get(view.id) !== undefined
+            ? { reason: nodeReasons.get(view.id) }
+            : {}),
+          error: nodeFacts?.error ?? blockedNodeError(view),
+          apply: {
+            status: view.applyStatus,
+            ...(view.applyReason !== undefined
+              ? { reason: view.applyReason }
+              : {}),
+            error: applyFact?.error ?? null,
+            ...(applyFact?.durationMs !== undefined
+              ? { durationMs: applyFact.durationMs }
+              : {}),
+            ...(applyFact?.filesChanged !== undefined
+              ? { filesChanged: applyFact.filesChanged }
+              : {}),
+          },
+          usage: nodeFacts?.usage ?? emptyUsage(),
+          timings: {
+            startedAt: nodeFacts?.startedAt ?? null,
+            finishedAt: nodeFacts?.finishedAt ?? null,
+            durationMs: nodeFacts?.durationMs ?? null,
+          },
+          transcriptPath: nodeFacts?.transcriptPath ?? null,
+        };
+      }),
+    });
   const recordedApplyTerminals = new Set<string>();
   const isolationWarnings: string[] = [];
   const inFlight = new Map<string, RunningNode>();
@@ -460,8 +554,26 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     nodeId: string,
     status: RecordedNodeStatus,
     finishedAt: string,
-    detail: { blockedBy?: readonly string[]; reason?: string } = {},
+    detail: {
+      blockedBy?: readonly string[];
+      reason?: string;
+      warnings?: readonly string[];
+    } = {},
   ): Promise<void> => {
+    if (detail.reason !== undefined) {
+      nodeReasons.set(nodeId, detail.reason);
+    }
+    const warnings =
+      detail.warnings === undefined || detail.warnings.length === 0
+        ? undefined
+        : boundApplyWarnings(detail.warnings);
+    if (warnings !== undefined) {
+      for (const warning of warnings) {
+        if (!isolationWarnings.includes(warning)) {
+          isolationWarnings.push(warning);
+        }
+      }
+    }
     const nodeFacts = facts.get(nodeId);
     const transcriptPath = nodeFacts?.transcriptPath;
     const envelope = nodeFacts?.envelope
@@ -490,6 +602,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         ? { blockedBy: [...detail.blockedBy] }
         : {}),
       ...(detail.reason !== undefined ? { reason: detail.reason } : {}),
+      ...(warnings !== undefined ? { warnings } : {}),
     });
   };
 
@@ -498,6 +611,19 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   ): Promise<void> => {
     await recorder.record(body);
     recordedApplyTerminals.add(body.nodeId);
+    applyResultFacts.set(body.nodeId, {
+      error: body.error,
+      conflictRef: body.conflictRef,
+      ...(body.durationMs !== undefined ? { durationMs: body.durationMs } : {}),
+      ...(body.filesChanged !== undefined
+        ? { filesChanged: body.filesChanged }
+        : {}),
+    });
+    for (const warning of body.warnings ?? []) {
+      if (!isolationWarnings.includes(warning)) {
+        isolationWarnings.push(warning);
+      }
+    }
   };
 
   const recordBlockedNodes = async (
@@ -537,7 +663,9 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       envelope: null,
       error: nodeError,
     });
-    await recordFinished(nodeId, "failed", finishedAt);
+    await recordFinished(nodeId, "failed", finishedAt, {
+      reason: failure.reason,
+    });
     await recordBlockedNodes(blocked, finishedAt);
   };
 
@@ -577,9 +705,6 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       }
       const execution = settlement.facts;
       const finishedAt = settlement.finishedAt;
-      if (settlement.isolationFinish?.warnings !== undefined) {
-        isolationWarnings.push(...settlement.isolationFinish.warnings);
-      }
 
       // Termination releases the unused allowance and charges observed usage.
       // The capacity lease was already released at settlement.
@@ -640,7 +765,18 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       }
 
       const blocked = state.finishNode(entry.id, outcome);
-      await recordFinished(entry.id, outcome, finishedAt);
+      let reason: string | undefined;
+      if (outcome === "budget_exceeded") {
+        const dimension = nodeFacts.error?.details?.dimension;
+        if (dimension === "tokens" || dimension === "time") {
+          reason = `node_${dimension}`;
+        }
+      }
+      const nodeWarnings = settlement.isolationFinish?.warnings;
+      await recordFinished(entry.id, outcome, finishedAt, {
+        ...(reason !== undefined ? { reason } : {}),
+        ...(nodeWarnings !== undefined ? { warnings: nodeWarnings } : {}),
+      });
       await recordBlockedNodes(blocked, finishedAt);
 
       if (holdsLeaseForApply(entry, outcome)) {
@@ -743,7 +879,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         planId: plan.planId,
         nodeId: node.id,
         type: node.type,
-        prompt: node.prompt,
+        prompt: applyDependencyDigest(node.prompt, dependencyDigestFor(node)),
         attempt,
         ...(options.sessionId !== undefined
           ? { sessionId: options.sessionId }
@@ -2125,9 +2261,16 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         await recorder.record(recovery.record);
         recordedApplyTerminals.add(recovery.nodeId);
         if (recovery.status !== "pending") {
+          const previous = applyResultFacts.get(recovery.nodeId);
+          const filesChanged =
+            recovery.record.filesChanged ?? previous?.filesChanged;
           applyResultFacts.set(recovery.nodeId, {
             error: recovery.error,
             conflictRef: recovery.conflictRef,
+            ...(previous?.durationMs !== undefined
+              ? { durationMs: previous.durationMs }
+              : {}),
+            ...(filesChanged !== undefined ? { filesChanged } : {}),
           });
         }
         for (const warning of recovery.warnings ?? []) {
@@ -2259,6 +2402,14 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       durationMs,
       summary: result.summary,
     });
+    options.onGraphReport?.(
+      buildLiveReport({
+        status,
+        usage,
+        timings: { startedAt, finishedAt, durationMs },
+        warnings,
+      }),
+    );
 
     return result;
   } catch (error) {
@@ -2355,6 +2506,12 @@ function seedResumeState(resume: GraphResumeOptions): ResumeSeed {
       applyResults.set(node.id, {
         error: node.applyError ?? null,
         conflictRef: node.applyConflictRef ?? null,
+        ...(node.applyDurationMs !== undefined
+          ? { durationMs: node.applyDurationMs }
+          : {}),
+        ...(node.applyFilesChanged !== undefined
+          ? { filesChanged: node.applyFilesChanged }
+          : {}),
       });
     }
   }

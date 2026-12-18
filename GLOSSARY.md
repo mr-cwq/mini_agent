@@ -1,549 +1,246 @@
-# mini-agent
-
-A coding agent that works inside a workspace under an explicit permission policy.
-This context fixes the vocabulary used in code, issues, and design documents.
-
-## Agency and runs
-
-**Agent**:
-An actor that repeatedly asks a model what to do next and executes the resulting
-tool calls until a terminal outcome.
-_Avoid_: assistant, bot, worker
-
-**Orchestrator**:
-The top-level agent that owns the user conversation and may delegate bounded work
-to subagents.
-_Avoid_: main agent, controller
-
-**Subagent**:
-An agent with a fresh context and a restricted tool set, spawned to complete one
-bounded task.
-_Avoid_: child agent, helper, worker
-
-**Delegation**:
-The orchestrator handing a bounded task to a subagent.
-_Avoid_: handoff, spawn
-
-**Delegation plan**:
-An immutable set of Delegation nodes and their dependencies submitted as one
-unit.
-_Avoid_: task graph, job, work plan
-
-**Delegation node**:
-One typed subagent task in a Delegation plan, with a prompt and dependencies.
-_Avoid_: task (the tool), job, step
-
-**Delegation graph**:
-The runtime execution of one Delegation plan, including scheduling, statuses,
-applies, and results.
-_Avoid_: plan (that is static), DAG
-
-**Plan order**:
-The order in which nodes appear in a Delegation plan. It fixes result order and
-tie-breaking between otherwise equally ready nodes; it is not an execution order.
-_Avoid_: execution order, priority
-
-**Dependency order**:
-The execution order a Delegation plan's dependencies impose: a node may start
-only after all its dependencies have completed successfully.
-_Avoid_: plan order, schedule
-
-**Graph result**:
-The bounded summary of a Delegation graph: node statuses, envelopes, apply
-facts, usage, timings, and transcript pointers.
-_Avoid_: envelope (that is one node), report
-
-**Worktree baseline**:
-The commit and allowed working-tree state an implementer node's worktree starts
-from; later nodes include prior applies. Its graph and node forms are the graph
-baseline and node baseline.
-_Avoid_: snapshot (that is a checkpoint), branch
-
-**Graph baseline**:
-The workspace state captured when a plan with implementer nodes is admitted; it
-anchors the baseline chain and audit.
-_Avoid_: snapshot (that is a checkpoint), node baseline
-
-**Node baseline**:
-The workspace state captured immediately before an implementer attempt
-provisions its worktree; it includes earlier applied changes.
-_Avoid_: graph baseline, checkpoint
-
-**Baseline fingerprint**:
-A `bl1-` SHA-256 digest over a baseline's head, tree, capture policy, object
-format, and repository/platform metadata; recomputable to detect drift or
-incompatible resume.
-_Avoid_: hash, tree id
-
-**Baseline manifest**:
-The private `baseline.json` artifact for a captured baseline: included and
-excluded paths with reasons, counts, tree, fingerprint, and repository metadata.
-_Avoid_: snapshot, checkpoint
-
-**Private ref**:
-A `refs/mini-agent/delegation/...` ref that keeps baseline trees reachable
-without being a branch or user ref.
-_Avoid_: tag, branch
-
-**Node worktree**:
-The isolated linked git worktree that is the workspace for one implementer
-attempt, including its tools, shell working directory, transcript, and node
-checkpoint.
-_Avoid_: sandbox, branch, copy
-
-**Node execution root**:
-The workspace root a node's child Run resolves against: the node worktree for
-an isolated implementer, otherwise the parent workspace.
-_Avoid_: cwd, workspace copy
-
-**Preserved worktree**:
-A node worktree kept after its attempt ends because it may contain unapplied
-changes or audit evidence.
-_Avoid_: leftover, artifact
-
-**Apply**:
-Landing one completed implementer node's worktree change onto the parent
-workspace through a patch-based three-way merge; independent of node
-completion.
-_Avoid_: merge (unqualified), deploy, sync
-
-**Apply attempt**:
-One try at landing a node attempt's change, tracked separately from the node
-attempt so an interrupted apply can be retried without rerunning the node.
-_Avoid_: retry, node attempt
-
-**Apply mode**:
-Whether a graph owes ordered landing for its worktree implementers (`pending`)
-or has no apply dimension (`not_applicable`).
-_Avoid_: apply enabled, auto apply
-
-**Apply sequence**:
-The monotonic landing order of apply attempts within one graph; the
-baseline-chain and suffix-rollback order key.
-_Avoid_: apply order, index
-
-**Change patch**:
-The Git patch produced from an implementer's node baseline to its result tree,
-used to land or review its changes.
-_Avoid_: diff (display), commit
-
-**Apply journal**:
-The durable evidence of an apply attempt—patch, pre/post trees, fingerprints,
-changed files, log, and outcome—used for review, crash recovery, and rollback.
-_Avoid_: changelog, log file
-
-**Safety checkpoint**:
-The parent Run checkpoint reserved as the restore point before the first apply
-in a graph; complete and required in `auto`, best-effort in `ask`.
-_Avoid_: apply checkpoint, node checkpoint
-
-**Conflict pointer**:
-An opaque reference to the preserved evidence for an apply conflict, present
-only when that evidence exists.
-_Avoid_: conflict path, error
-
-**Apply conflict**:
-A failure to land an implementer node's change cleanly, preserved for review.
-It is an apply status, not a node status.
-_Avoid_: merge conflict (one cause), failure
-
-**Rollback**:
-An audit action that reverses applied node changes without changing their
-apply status.
-_Avoid_: undo, revert (git command), apply status
-
-**Suffix rollback**:
-Rolling back every applied node from the end of the apply sequence down to a
-chosen applied node; later applied nodes reverse with it.
-_Avoid_: partial rollback, selective rollback
-
-**Reverse patch**:
-A validated patch from an apply's post tree back to its pre tree, generated
-and staged in the same way as the original change patch.
-_Avoid_: undo diff, revert patch
-
-**Rollback manifest**:
-The durable per-rollback step ledger and artifact layout under
-`.mini-agent/delegation/<planId>/rollback/<rollbackId>/` used to align an
-interrupted rollback by parent fingerprint.
-_Avoid_: undo log, rollback journal
-
-**Blocked node**:
-A node that cannot start because an upstream node failed, was cancelled,
-exhausted its budget, or failed to apply.
-_Avoid_: skipped, cancelled
-
-**Step**:
-One model response together with the tool calls it requests and their results.
-_Avoid_: turn, iteration
-
-**Run**:
-The execution of an agent loop from one prompt or delegation until a terminal
-outcome.
-_Avoid_: conversation, request, turn
-
-**Run execution context**:
-The configuration and dependencies a Run shares with every child Run it
-delegates to: provider and model selection, budgets, permissions, approvals,
-checkpoint, compaction, and limits. Per-run values stay outside it.
-_Avoid_: run config, delegation host
-
-**Terminal outcome**:
-The condition that ends a run: completion, step limit, cancellation, budget
-exhaustion, or an unrecoverable error.
-_Avoid_: done reason, exit status
-
-**Session**:
-A persisted agent conversation that can contain one or more runs.
-_Avoid_: transcript, log, history
-
-**Resume**:
-Starting a new run in an existing session, using that session's prior messages as
-context. Distinct from Graph resume, which opens a new attempt for one plan.
-_Avoid_: replay, continue
-
-**Headless run**:
-A run with no human available to approve actions, which therefore requires an
-explicit permission mode.
-_Avoid_: batch run, non-interactive run
-
-**Prompt**:
-The request that starts a run: the user's message in the orchestrator, or the
-delegation text in a subagent.
-_Avoid_: query, input
-
-**Slash command**:
-A directive typed in the interactive terminal that controls the agent or its
-context without starting a run.
-_Avoid_: command (that is a shell command), prompt
-
-**Todo list**:
-The agent's ordered list of intended work items and their statuses.
-_Avoid_: task list (the task tool delegates to subagents), plan (that is a
-permission mode or a planner's output)
-
-## Context
-
-**Context**:
-The system prompt and message history presented to the model for one step.
-_Avoid_: prompt (the user request), memory
-
-**Session context**:
-The message history and system prompt carried from one Run to the next in a
-Session.
-_Avoid_: conversation, context (unqualified)
-
-**Session reader**:
-The single JSONL decoder used by resume, recent-Session listing, and id
-resolution.
-_Avoid_: session parser, log loader
-
-**Interactive Session**:
-The in-process owner of Session context, orchestrator profile, permission mode,
-usage, status, and Run submission for the TUI.
-_Avoid_: controller, app state
-
-**Context budget**:
-The token allowance for a step's context before compaction or a terminal outcome.
-_Avoid_: context window (the model's hard maximum)
-
-**Context window**:
-The model's hard maximum number of tokens for one request.
-_Avoid_: context budget (the policy limit that triggers compaction)
-
-**Compaction**:
-Replacing older context with a structured summary when the context budget is
-nearly exhausted.
-_Avoid_: summarization (the summary is the artifact), truncation (that applies to
-tool output)
-
-**Compaction summary**:
-The structured artifact that replaces older context during compaction: goal,
-settled decisions, relevant files, pending work, and errors.
-_Avoid_: summary (unqualified), transcript
-
-**Project instructions**:
-Standing guidance committed in the workspace and loaded at the start of every run.
-_Avoid_: memory, rules, config
-
-**Learned memory**:
-Knowledge the agent records for its own future runs. Deferred beyond v1.
-_Avoid_: memory (unqualified)
-
-**Repo map**:
-A compact structural overview of the workspace used to decide what to read next.
-_Avoid_: index, symbol table
-
-## Models
-
-**Provider**:
-An adapter that connects the agent to a model API and normalizes its streaming
-output.
-_Avoid_: backend, vendor, client
-
-**Model**:
-The language model that generates responses for a step.
-_Avoid_: LLM, provider
-
-**Model profile**:
-A named way to reach a model: provider, endpoint, model name, and credential
-reference.
-_Avoid_: model config, endpoint
-
-**Model role**:
-The named responsibility that selects a model profile: orchestrator, subagent, or
-compact.
-_Avoid_: reviewer as a model role (reviewer is a subagent type)
-
-## Tools
-
-**Tool**:
-A capability the model can invoke, described by a name, purpose, and input schema.
-_Avoid_: function, capability, command
-
-**Tool call**:
-A model's request to invoke one tool with specific arguments.
-_Avoid_: invocation, action
-
-**Tool result**:
-The outcome of a tool call returned to the model, marked as an error when the call
-failed.
-_Avoid_: output, response
-
-**Prepared tool call**:
-A state-changing tool call whose approval preview and executor were derived from
-the same workspace state, so the approved change is the applied change.
-_Avoid_: pending action, dry run
-
-**Read-only tool**:
-A tool that does not change the workspace's source content, and is allowed in
-every permission mode. Writing agent state does not make a tool state-changing.
-_Avoid_: safe tool
-
-**State-changing tool**:
-A tool that changes the workspace's source content or runs a command, and is
-gated by the permission mode.
-_Avoid_: write tool (shell changes state without writing), mutating tool
-
-## Safety and permissions
-
-**Agent state**:
-Generated local data the agent keeps for itself, such as sessions, checkpoints,
-approval rules, and caches. It is not source content.
-_Avoid_: metadata, cache
-
-**Workspace**:
-The directory tree the agent may operate in.
-_Avoid_: project, repo, sandbox, cwd
-
-**Workspace walker**:
-The shared traversal that applies ignore, symlink, cap, and abort policy for
-checkpoint snapshots and the repo map.
-_Avoid_: file scanner, crawler
-
-**Workspace jail**:
-The enforcement that every file path resolves inside the workspace, including
-through symlinks. It is not an OS sandbox.
-_Avoid_: sandbox, chroot
-
-**Run lock**:
-A workspace-local marker that identifies a live run and blocks restore while
-that run may still mutate the workspace.
-_Avoid_: mutex, session lock
-
-**Permission mode**:
-The policy that decides which tool calls may run without a human: plan (read-only),
-ask (state changes need approval), or auto (state changes run after a checkpoint).
-_Avoid_: safety level, approval mode
-
-**Approval**:
-A human decision to allow one state-changing tool call once, for the session,
-persistently for the workspace, or not at all.
-_Avoid_: consent, confirmation
-
-**Approval rule**:
-A remembered decision that lets a matching state-changing tool call run without
-prompting again. A rule matches an exact workspace path, an exact command, or
-one tool, and belongs to the workspace where it was granted; a node worktree
-does not inherit it.
-_Avoid_: permission rule, allowlist
-
-**Checkpoint**:
-A file snapshot of the workspace taken before a run's first state-changing
-operation, so the run can be undone. An implementer attempt takes a separate
-node checkpoint of its node worktree.
-_Avoid_: snapshot, backup, patch
-
-**Node checkpoint**:
-A file snapshot of one implementer attempt's node worktree taken before its
-first state-changing operation, distinct from the Run checkpoint.
-_Avoid_: run checkpoint, backup
-
-**Deny list**:
-A list of catastrophic commands rejected regardless of permission mode; defense in
-depth, not a sandbox.
-_Avoid_: blocklist, blacklist
-
-## Subagent types
-
-**Subagent type**:
-A template for a subagent that fixes its prompt and tool set.
-_Avoid_: agent kind, role
-
-**Explore**:
-A read-only subagent type that searches the workspace and reports findings.
-_Avoid_: search agent
-
-**Reviewer**:
-A read-only subagent type that inspects code or changes for defects.
-_Avoid_: critic, auditor
-
-**Planner**:
-A read-only subagent type that produces an implementation plan.
-_Avoid_: architect, designer
-
-**Implementer**:
-A writable subagent type that carries out a delegated task. An isolated graph
-implementer runs in its node worktree; a `task` implementer or non-git opt-in
-implementer runs in the current workspace.
-_Avoid_: coder, worker
-
-**Read-only delegation**:
-A delegation whose subagent cannot change source content. Up to three run in
-parallel.
-_Avoid_: parallel agent
-
-**Exclusive delegation**:
-A delegation that may change source content. It waits for active read-only
-delegations and blocks new ones until it finishes.
-_Avoid_: writer lock, mutex
-
-**Isolation mode**:
-The execution arrangement for implementer nodes: none for read-only plans,
-worktree isolation for graph implementers in a git workspace, and serial
-unisolated execution in a non-git workspace that explicitly opts in.
-_Avoid_: sandbox (isolation is not containment)
-
-**Admission**:
-The decision and act of starting a ready Delegation node once its dependency,
-capacity, exclusivity, budget, and cancellation gates all allow it.
-_Avoid_: scheduling, dequeue
-
-**Reservation**:
-The full token allowance a running Delegation node holds against the graph
-budget until it terminates, when observed usage replaces it.
-_Avoid_: allocation, quota (the limit itself)
-
-**Graph budget**:
-The token and time allowances for one Delegation graph that bound admissions,
-distinct from a node's own subagent budget.
-_Avoid_: plan limit, global budget
-
-**Capacity lease**:
-The right to run one delegation under the Run's shared capacity: up to three
-read-only leases at once, or one exclusive lease that excludes every read-only
-lease. Held from admission until that delegation finishes.
-_Avoid_: queue slot, worker
-
-**Graph lease**:
-The one Delegation graph a Run may own at a time. A second plan is refused
-while the lease is held; it is never queued behind the active graph.
-_Avoid_: lock, mutex
-
-**Graph record**:
-A persisted audit fact of one Delegation plan's lifecycle, ordered by its
-sequence number and never rewritten.
-_Avoid_: event (events are published, records are committed), log line
-
-**Graph attempt**:
-One live execution of a Delegation plan. The first is attempt 1; each Graph
-resume opens the next attempt under the same plan id and graph sequence.
-_Avoid_: retry (nodes retry in a new attempt), graph run
-
-**Interrupted**:
-The derived status of a graph or node whose durable records contain no valid
-finalization. It is never a live outcome and may be followed by a Graph resume.
-_Avoid_: crashed, aborted (that is cancellation)
-
-**Reconstruction**:
-Deriving graph, node, and apply state from durable graph records alone, never
-from transcripts, prompts, or tool output.
-_Avoid_: replay, rebuild
-
-**Graph resume**:
-An explicit action that opens a new Graph attempt for an Interrupted graph
-without re-running terminal nodes. Distinct from Resume (session).
-_Avoid_: retry, replay, continue
-
-**Control rejection**:
-A refusal before a plan is admitted, such as having no delegation context, a
-child Run, or an already-active graph. It has no plan identity.
-_Avoid_: validation error, preflight failure
-
-**Preflight rejection**:
-A refusal of a validated plan whose environment cannot run it, such as
-unavailable implementer isolation. It keeps the plan identity so the refusal is
-attributable.
-_Avoid_: validation error, control rejection
-
-**Subagent budget**:
-The token and time allowance for one subagent, after which it stops and returns
-a partial result.
-_Avoid_: timeout, limit
-
-**Subagent transcript**:
-The persisted record of one delegation's messages, separate from the parent
-session.
-_Avoid_: subagent log, child session
-
-**Live transcript**:
-A subagent transcript written inside the executing workspace or node worktree
-while the child runs.
-_Avoid_: raw log, temp transcript
-
-**Archived transcript**:
-The canonical transcript copy under
-`.mini-agent/delegation/<planId>/node-<nodeId>/attempt-<n>/transcript.jsonl`,
-written before worktree cleanup.
-_Avoid_: backup transcript, transcript
-
-**Subagent result**:
-The structured summary a subagent returns: findings, files it touched, and
-recommended next steps.
-_Avoid_: output, response
-
-## Quality and release
-
-**Eval suite**:
-The runnable set of eval scenarios that guards cross-module behavior. The
-offline suite runs deterministically in CI; the live suite runs selected
-scenarios against a real model, gated by environment credentials, and is never a
-CI gate.
-_Avoid_: test suite, benchmark
-
-**Eval scenario**:
-One fixture repository plus a scripted provider and a set of assertions that
-verifies one cross-module behavior end to end.
-_Avoid_: test case, benchmark, sample
-
-**Fixture repository**:
-A small, pinned workspace copied into a temporary directory for a test or eval
-run, so the scenario starts from known content.
-_Avoid_: sample repo, test repo
-
-**Golden expectation**:
-A checked-in expected structure — event order, tool-call sequence, or final
-message — compared after volatile fields such as timestamps, absolute paths, and
-session ids are stripped.
-_Avoid_: snapshot (that is a checkpoint), baseline
-
-**Release artifact**:
-The installable package produced by CI for a version: the CLI tarball and its
-checksums.
-_Avoid_: build output, bundle
-
-**Supported platform**:
-A platform tier with an explicit guarantee. First-class platforms are tested in
-CI; best-effort platforms are usable but unverified; unsupported platforms make
-no guarantee.
-_Avoid_: OS target, environment
+# mini-agent 迷你智能体术语规范
+
+一款在工作空间内遵循显式权限策略运行的编码智能体，本文档统一代码、议题与设计文档的术语体系。
+
+## 一、智能体与运行
+
+- **智能体（Agent）**：循环调用模型决策、执行工具调用，直至达成终止结果的执行主体。
+  禁用表述：助手、机器人、执行器
+- **编排器（Orchestrator）**：持有用户对话、可向子智能体委派限定任务的顶层智能体。
+  禁用表述：主智能体、控制器
+- **子智能体（Subagent）**：拥有全新上下文与受限工具集，用于完成单项限定任务的派生智能体。
+  禁用表述：子代理、助手、执行器
+- **委派（Delegation）**：编排器将限定任务交付给子智能体执行的行为。
+  禁用表述：交接、派生
+- **委派计划（Delegation plan）**：一次性提交的不可变任务集合，包含若干委派节点及其依赖关系。
+  禁用表述：任务图、作业、工作计划
+- **委派节点（Delegation node）**：委派计划中带提示词与依赖关系的单类型子智能体任务。
+  禁用表述：任务、作业、步骤
+- **委派执行图（Delegation graph）**：委派计划的运行时执行实体，包含调度、状态、应用操作与结果。
+  禁用表述：计划（静态概念）、有向无环图
+- **计划顺序（Plan order）**：委派计划中节点的排列顺序，决定结果顺序与就绪节点平局判定，非执行顺序。
+  禁用表述：执行顺序、优先级
+- **依赖顺序（Dependency order）**：依赖关系决定的执行顺序，节点仅在所有依赖成功完成后启动。
+  禁用表述：计划顺序、调度
+- **执行图结果（Graph result）**：委派执行图的限定汇总，含节点状态、信封、应用记录、用量、耗时与转录索引。
+  禁用表述：信封（单节点概念）、图摘要、图报告
+- **依赖摘要（Dependency digest）**：下游节点获取的上游结果精简片段，含总结、结论与改动文件，不含完整转录。
+  禁用表述：依赖交接、上游数据包
+- **执行图概要（Graph summary）**：执行图结果`summary`字段的确定性信息，含计划 ID、状态、计数与节点列表。
+  禁用表述：图报告、诊断信息
+- **执行图报告（Graph report）**：单张执行图的诊断视图，含用量、耗时、预算、节点原因与索引，区别于执行图概要。
+  禁用表述：执行图概要、遥测数据
+- **执行图事件（Graph event）**：执行图生命周期的有序事实，供流式 JSON、终端 UI 与测试消费。
+  禁用表述：图记录、日志行
+- **转录索引（Transcript index）**：单张执行图内所有节点尝试的转录指针与基础状态有序列表。
+  禁用表述：转录列表、日志索引
+- **工作树基线（Worktree baseline）**：实现类节点工作树的起始提交与允许状态，后续节点包含前置变更；分为执行图基线与节点基线。
+  禁用表述：快照、分支
+- **执行图基线（Graph baseline）**：含实现类节点的计划准入时捕获的工作区状态，是基线链与审计锚点。
+  禁用表述：快照、节点基线
+- **节点基线（Node baseline）**：实现类节点创建工作树前捕获的工作区状态，包含此前已应用的变更。
+  禁用表述：执行图基线、检查点
+- **基线指纹（Baseline fingerprint）**：基于基线生成的`bl1-`前缀 SHA-256 摘要，可重计算以检测漂移或不兼容恢复。
+  禁用表述：哈希、树 ID
+- **基线清单（Baseline manifest）**：捕获基线生成的私有`baseline.json`产物，含路径规则、计数、指纹与仓库元数据。
+  禁用表述：快照、检查点
+- **私有引用（Private ref）**：`refs/mini-agent/delegation/...`格式 Git 引用，保活基线树，不属于分支或用户引用。
+  禁用表述：标签、分支
+- **节点工作树（Node worktree）**：隔离的 Git 关联工作树，是单轮实现类节点尝试的工作空间，含工具、目录、转录与检查点。
+  禁用表述：沙箱、分支、副本
+- **节点执行根目录（Node execution root）**：节点子运行解析路径的根目录；隔离实现类为节点工作树，其余为父工作区。
+  禁用表述：工作目录、工作区副本
+- **留存工作树（Preserved worktree）**：节点结束后保留的工作树，用于留存未应用变更或审计证据。
+  禁用表述：残留文件、产物
+- **应用（Apply）**：通过补丁三向合并，将实现类节点变更合入父工作区，独立于节点完成状态。
+  禁用表述：合并（无限定）、部署、同步
+- **应用尝试（Apply attempt）**：单次变更落盘尝试，独立于节点尝试追踪，中断后可重试无需重跑节点。
+  禁用表述：重试、节点尝试
+- **应用模式（Apply mode）**：执行图是否按顺序落盘变更（`pending`），或无应用维度（`not_applicable`）。
+  禁用表述：应用启用、自动应用
+- **应用序列（Apply sequence）**：单张执行图内应用尝试的单调落盘顺序，是基线链与后缀回滚的顺序依据。
+  禁用表述：应用顺序、索引
+- **变更补丁（Change patch）**：实现类节点从基线到结果树生成的 Git 补丁，用于落盘或评审。
+  禁用表述：差异、提交
+- **应用日志（Apply journal）**：应用尝试的持久化审计证据，用于评审、崩溃恢复与回滚。
+  禁用表述：变更日志、日志文件
+- **安全检查点（Safety checkpoint）**：执行图首次应用前预留的父运行还原点；`auto`模式强制生成，`ask`模式尽力生成。
+  禁用表述：应用检查点、节点检查点
+- **冲突指针（Conflict pointer）**：应用冲突留存证据的不透明引用，仅在证据存在时出现。
+  禁用表述：冲突路径、错误
+- **应用冲突（Apply conflict）**：节点变更无法干净落盘的失败状态，属于应用状态而非节点状态。
+  禁用表述：合并冲突、失败
+- **回滚（Rollback）**：撤销已应用变更的审计操作，不改变应用状态。
+  禁用表述：撤销、还原（Git 命令）、应用状态
+- **后缀回滚（Suffix rollback）**：从应用序列末尾回滚至指定节点，后续节点同步撤销。
+  禁用表述：部分回滚、选择性回滚
+- **反向补丁（Reverse patch）**：从应用后树还原至前树的验证补丁，生成逻辑与原补丁一致。
+  禁用表述：撤销差异、还原补丁
+- **回滚清单（Rollback manifest）**：单步回滚的持久化台账，用于中断后按父指纹对齐恢复。
+  禁用表述：撤销日志、回滚日志
+- **阻塞节点（Blocked node）**：因上游失败、取消、预算耗尽或应用失败而无法启动的节点。
+  禁用表述：已跳过、已取消
+- **步骤（Step）**：单次模型响应，及其请求的工具调用与对应执行结果。
+  禁用表述：轮次、迭代
+- **运行实例（Run）**：智能体从启动到达成终止结果的完整执行过程。
+  禁用表述：对话、请求、轮次
+- **运行执行上下文（Run execution context）**：运行向子运行共享的配置与依赖，含模型选型、预算、权限、检查点等。
+  禁用表述：运行配置、委派宿主
+- **终止结果（Terminal outcome）**：结束运行的条件：完成、步数超限、取消、预算耗尽或不可恢复错误。
+  禁用表述：完成原因、退出状态
+- **会话（Session）**：可包含多次运行的持久化智能体对话。
+  禁用表述：转录、日志、历史
+- **会话恢复（Resume）**：在已有会话中启动新运行，沿用历史上下文；区别于执行图恢复。
+  禁用表述：重放、继续
+- **无头运行（Headless run）**：无人审批的运行场景，需显式指定权限模式。
+  禁用表述：批量运行、非交互运行
+- **提示词（Prompt）**：启动运行的请求；编排器中为用户消息，子智能体中为委派文本。
+  禁用表述：查询、输入
+- **斜杠命令（Slash command）**：交互终端中控制智能体、不启动运行的指令。
+  禁用表述：命令（Shell 命令）、提示词
+- **待办列表（Todo list）**：智能体维护的有序工作项及状态列表。
+  禁用表述：任务列表、计划
+
+## 二、上下文
+
+- **上下文（Context）**：单步推理中提供给模型的系统提示与消息历史。
+  禁用表述：提示词（用户请求）、记忆
+- **会话上下文（Session context）**：同一会话内跨运行传递的消息历史与系统提示。
+  禁用表述：对话、上下文（无限定）
+- **会话读取器（Session reader）**：统一 JSONL 解码器，用于会话恢复、列表查询与 ID 解析。
+  禁用表述：会话解析器、日志加载器
+- **交互会话（Interactive Session）**：终端 UI 对应的会话内存持有者，管理上下文、权限、用量与运行提交。
+  禁用表述：控制器、应用状态
+- **上下文预算（Context budget）**：单步上下文的 Token 配额，触达后触发压缩或终止。
+  禁用表述：上下文窗口（模型硬上限）
+- **上下文窗口（Context window）**：模型单次请求的 Token 数硬上限。
+  禁用表述：上下文预算（策略上限）
+- **上下文压缩（Compaction）**：预算接近耗尽时，用结构化摘要替换旧上下文的操作。
+  禁用表述：摘要、截断
+- **压缩摘要（Compaction summary）**：压缩时替换旧上下文的结构化产物，含目标、决策、相关文件、待办与错误。
+  禁用表述：摘要、转录
+- **项目说明（Project instructions）**：存放于工作空间、每次运行启动时加载的常驻指引。
+  禁用表述：记忆、规则、配置
+- **学习记忆（Learned memory）**：智能体为后续运行记录的知识，v1 版本暂不实现。
+  禁用表述：记忆（无限定）
+- **仓库概览（Repo map）**：工作空间的精简结构总览，用于决策下一步读取的文件。
+  禁用表述：索引、符号表
+
+## 三、模型
+
+- **提供方（Provider）**：连接智能体与模型 API、标准化流式输出的适配器。
+  禁用表述：后端、厂商、客户端
+- **模型（Model）**：生成单步响应的语言模型。
+  禁用表述：大语言模型、提供方
+- **模型配置集（Model profile）**：具名的模型访问配置，含提供方、端点、模型名与凭证引用。
+  禁用表述：模型配置、端点
+- **模型角色（Model role）**：对应配置集的职责分类：编排器、子智能体、压缩。
+  禁用表述：评审员（属于子智能体类型）
+
+## 四、工具
+
+- **工具（Tool）**：模型可调用的能力，由名称、用途与输入 Schema 定义。
+  禁用表述：函数、能力、命令
+- **工具调用（Tool call）**：模型发起的带参数单工具调用请求。
+  禁用表述：调用、动作
+- **工具结果（Tool result）**：返回给模型的执行结果，失败时标记为错误。
+  禁用表述：输出、响应
+- **预校验工具调用（Prepared tool call）**：变更类工具调用，审批预览与执行基于同一工作区状态，保证变更一致。
+  禁用表述：待执行动作、试运行
+- **只读工具（Read-only tool）**：不修改工作区源码的工具，所有权限模式均允许。
+  禁用表述：安全工具
+- **变更类工具（State-changing tool）**：修改源码或执行命令的工具，受权限模式管控。
+  禁用表述：写入工具、变异工具
+
+## 五、安全与权限
+
+- **智能体状态（Agent state）**：智能体自身生成的本地数据，如会话、检查点、缓存，不属于源码。
+  禁用表述：元数据、缓存
+- **工作空间（Workspace）**：智能体可操作的目录树。
+  禁用表述：项目、仓库、沙箱、工作目录
+- **工作空间遍历器（Workspace walker）**：共享目录遍历组件，为检查点与仓库概览应用忽略、限流等策略。
+  禁用表述：文件扫描器、爬虫
+- **工作空间边界约束（Workspace jail）**：强制所有路径（含符号链接）均落在工作空间内的校验机制，非系统级沙箱。
+  禁用表述：沙箱、根目录限制
+- **运行锁（Run lock）**：工作空间本地标记，标识运行中实例，阻止运行期间执行还原。
+  禁用表述：互斥锁、会话锁
+- **权限模式（Permission mode）**：管控工具调用是否可免人工执行的策略：`plan`只读、`ask`变更需审批、`auto`自动建检查点后执行。
+  禁用表述：安全等级、审批模式
+- **审批（Approval）**：人工对变更类调用的许可决策，范围包括单次、会话级、持久级或拒绝。
+  禁用表述：同意、确认
+- **审批规则（Approval rule）**：留存的审批决策，匹配调用可免二次提示，节点工作树不继承。
+  禁用表述：权限规则、白名单
+- **检查点（Checkpoint）**：运行首次变更前生成的工作区快照，用于撤销变更；实现类节点有独立节点检查点。
+  禁用表述：快照、备份、补丁
+- **节点检查点（Node checkpoint）**：实现类节点首次变更前生成的自身工作树快照，区别于运行检查点。
+  禁用表述：运行检查点、备份
+- **拒绝列表（Deny list）**：全权限模式均拦截的高危命令列表，纵深防御机制而非沙箱。
+  禁用表述：黑名单
+
+## 六、子智能体类型
+
+- **子智能体类型（Subagent type）**：固定提示词与工具集的子智能体模板。
+  禁用表述：智能体种类、角色
+- **探索型（Explore）**：只读子智能体，搜索工作空间并上报发现。
+  禁用表述：搜索智能体
+- **评审型（Reviewer）**：只读子智能体，检查代码或变更缺陷。
+  禁用表述：评论员、审计员
+- **规划型（Planner）**：只读子智能体，生成实现方案。
+  禁用表述：架构师、设计师
+- **实现型（Implementer）**：可写子智能体，执行委派任务；隔离模式下运行于节点工作树，非隔离模式运行于当前工作区。
+  禁用表述：编码员、执行器
+- **只读委派（Read-only delegation）**：不可修改源码的委派，最多 3 个并行执行。
+  禁用表述：并行智能体
+- **排他委派（Exclusive delegation）**：可修改源码的委派，需等待只读委派完成，且执行期间阻塞新只读委派。
+  禁用表述：写锁、互斥锁
+- **隔离模式（Isolation mode）**：实现类节点的执行方式：只读无隔离、Git 环境工作树隔离、非 Git 环境串行非隔离。
+  禁用表述：沙箱
+- **准入（Admission）**：满足依赖、容量、排他性、预算等所有闸门后，启动就绪节点的动作。
+  禁用表述：调度、出队
+- **预留配额（Reservation）**：运行中节点占用的执行图 Token 配额，节点终止后替换为实际用量。
+  禁用表述：分配、配额（上限）
+- **执行图预算（Graph budget）**：单张执行图的 Token 与时间配额，用于管控准入，区别于子智能体自身预算。
+  禁用表述：计划限制、全局预算
+- **容量租约（Capacity lease）**：共享容量下的单委派执行权限；最多 3 个只读并行，或 1 个排他阻塞所有只读。
+  禁用表述：队列槽位、执行器
+- **执行图租约（Graph lease）**：运行同一时间仅可持有一张执行图的权限；活跃图存在时拒绝新计划，不排队。
+  禁用表述：锁、互斥锁
+- **执行图记录（Graph record）**：委派计划生命周期的持久化审计事实，按序列号排序且不可修改。
+  禁用表述：事件、日志行
+- **执行图尝试（Graph attempt）**：计划的单次活跃执行；首次为尝试 1，每次恢复新开一次尝试。
+  禁用表述：重试、图运行
+- **中断状态（Interrupted）**：无有效终结信息的派生状态，非活跃结果，可后续执行图恢复。
+  禁用表述：崩溃、中止
+- **状态重建（Reconstruction）**：仅通过持久化记录推导图、节点与应用状态，不依赖转录与提示词。
+  禁用表述：重放、重建
+- **执行图恢复（Graph resume）**：对中断执行图新开尝试，不重跑已终止节点；区别于会话恢复。
+  禁用表述：重试、重放、继续
+- **管控拒绝（Control rejection）**：计划准入前的拒绝，无计划标识。
+  禁用表述：校验错误、预检失败
+- **预检拒绝（Preflight rejection）**：已校验计划因环境无法执行被拒绝，保留计划标识可追溯。
+  禁用表述：校验错误、管控拒绝
+- **子智能体预算（Subagent budget）**：单子智能体的 Token 与时间配额，超限后停止并返回部分结果。
+  禁用表述：超时、限制
+- **子智能体转录（Subagent transcript）**：单次委派的持久化消息记录，独立于父会话。
+  禁用表述：子智能体日志、子会话
+- **实时转录（Live transcript）**：子运行执行期间写入工作区的转录文件。
+  禁用表述：原始日志、临时转录
+- **归档转录（Archived transcript）**：规范存放的转录副本，工作树清理前写入。
+  禁用表述：备份转录、转录
+- **子智能体结果（Subagent result）**：子智能体返回的结构化总结，含发现、改动文件与建议下一步。
+  禁用表述：输出、响应
+
+## 七、质量与发布
+
+- **评测套件（Eval suite）**：可运行的评测场景集合，保障跨模块行为一致性；分离线 CI 版与在线真实模型版。
+  禁用表述：测试套件、基准测试
+- **评测场景（Eval scenario）**：由样例仓库、模拟提供方与断言组成的端到端验证用例。
+  禁用表述：测试用例、基准、样例
+- **样例仓库（Fixture repository）**：供测试使用的小型固定工作空间，确保起始内容一致。
+  禁用表述：示例仓库、测试仓库
+- **标准预期（Golden expectation）**：入库的预期结构，剔除易变字段后对比验证。
+  禁用表述：快照、基线
+- **发布产物（Release artifact）**：CI 生成的对应版本可安装包，含 CLI 压缩包与校验和。
+  禁用表述：构建输出、捆绑包
+- **支持平台（Supported platform）**：分保障等级的平台：一级经 CI 测试、尽力级可用未验证、不支持级无保障。
+  禁用表述：操作系统目标、环境

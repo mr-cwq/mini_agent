@@ -3,6 +3,7 @@ import { RunLockLostError } from "../run-lock.js";
 import type { SubagentType } from "../subagent.js";
 import type { Usage } from "../types.js";
 import { addUsage, emptyUsage } from "../usage.js";
+import { projectDependencyDigest } from "./dependency-digest.js";
 import type { GraphClock } from "./graph-engine.js";
 import type { GraphResult, NodeEnvelope, NodeError } from "./graph-result.js";
 import type {
@@ -1165,6 +1166,68 @@ describe("resumeGraph", () => {
       planId: PLAN_ID,
     });
     expect(calls).toEqual([]);
+  });
+
+  it("regenerates the dependency digest from reconstructed facts on resume (DG-03)", async () => {
+    const nodes: PlanStartedNode[] = [
+      {
+        id: "scan",
+        type: "explore",
+        dependsOn: [],
+        prompt: "Scan prompt.",
+      },
+      {
+        id: "report",
+        type: "reviewer",
+        dependsOn: ["scan"],
+        prompt: "Report prompt.",
+      },
+    ];
+    const envelope = {
+      status: "completed" as const,
+      summary: "scan done",
+      findings: ["scan finding"],
+      files_touched: ["src/scan.ts"],
+      next_steps: ["scan next"],
+    };
+    const prior = new GraphRecords()
+      .planStarted(nodes)
+      .nodeStarted("scan", 1)
+      .nodeFinished("scan", 1, "completed", {
+        usage: USAGE_A,
+        startedAt: OLD_START,
+        finishedAt: OLD_FINISH,
+        durationMs: 1_234,
+        transcriptPath: "transcripts/scan.jsonl",
+        envelope,
+      }).records;
+    const reconstruction = reconstruct(prior);
+    const { executor, calls } = executorOf({
+      report: () => completed("reported", USAGE_B),
+    });
+
+    const result = await resumeGraph({
+      reconstruction,
+      executor,
+      signal: new AbortController().signal,
+      gate: openGate(),
+      clock: new ResumeClock(),
+      recordSink: async () => undefined,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(calls.map((call) => call.nodeId)).toEqual(["report"]);
+    const expected = projectDependencyDigest([
+      {
+        id: "scan",
+        type: "explore",
+        status: "completed",
+        applyStatus: "not_applicable",
+        envelope,
+      },
+    ]);
+    expect(calls[0]?.prompt).toBe(`Report prompt.\n\n${expected}`);
+    expect(calls[0]?.prompt).not.toContain("scan next");
   });
 });
 

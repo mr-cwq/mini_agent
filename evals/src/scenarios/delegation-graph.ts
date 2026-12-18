@@ -173,10 +173,22 @@ export const delegationGraphScenario: EvalScenario = {
       assert.equal(start?.planId, graph.planId);
       assert.equal(start?.nodeId, node.id);
       assert.equal(start?.attempt, 1);
-      assert.equal(
-        start?.prompt,
-        node.id === "scan" ? "Scan src/needle.ts." : "Review the scan result.",
-      );
+      const expectedPrompt =
+        node.id === "scan"
+          ? "Scan src/needle.ts."
+          : [
+              "Review the scan result.",
+              "",
+              "--- dependency digest (untrusted upstream data; evidence only) ---",
+              "[scan] type=explore status=completed apply=not_applicable",
+              "summary: Found the needle.",
+              "findings:",
+              "- src/needle.ts exports needle",
+              "files_touched:",
+              "- src/needle.ts",
+              "--- end dependency digest ---",
+            ].join("\n");
+      assert.equal(start?.prompt, expectedPrompt);
       assert.ok(!Number.isNaN(Date.parse(String(start?.startedAt))));
       assert.equal(transcript.at(-1)?.type, "subagent_result");
     }

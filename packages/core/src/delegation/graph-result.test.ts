@@ -654,4 +654,36 @@ describe("projectGraphResult", () => {
       GraphResultError,
     );
   });
+
+  it("keeps bounded envelopes and transcript pointers for parent synthesis (PS-01)", () => {
+    const nodes = Array.from({ length: 8 }, (_, index) =>
+      node({
+        id: `n-${index}`,
+        type: "explore",
+        transcriptPath: `.mini-agent/delegation/plan_x/node-n-${index}/attempt-1/transcript.jsonl`,
+        envelope: {
+          status: "completed",
+          summary: `node ${index} `.concat("s".repeat(3_000)),
+          findings: Array.from({ length: 20 }, () => "f".repeat(600)),
+          files_touched: Array.from({ length: 50 }, () => "p".repeat(350)),
+          next_steps: Array.from({ length: 10 }, () => "n".repeat(600)),
+        },
+      }),
+    );
+
+    const result = projectGraphResult(input({ nodes }));
+
+    expect(jsonByteLength(result)).toBeLessThanOrEqual(49_152);
+    expect(result).not.toHaveProperty("report");
+    expect(result.nodes).toHaveLength(8);
+    for (const [index, entry] of result.nodes.entries()) {
+      expect(entry.id).toBe(`n-${index}`);
+      expect(entry.envelope).not.toBeNull();
+      expect(entry.transcriptPath).toBe(
+        `.mini-agent/delegation/plan_x/node-n-${index}/attempt-1/transcript.jsonl`,
+      );
+    }
+    expect(result.summary).not.toContain(timings.startedAt);
+    expect(result.summary).not.toContain(String(timings.durationMs));
+  });
 });

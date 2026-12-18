@@ -507,15 +507,26 @@ describe("graph show", () => {
     expect(byPrefix.stdout()).toContain("Resumable: yes");
     expect(byPrefix.stdout()).toContain("scan (explore): completed");
     expect(byPrefix.stdout()).toContain("report (reviewer): interrupted");
+    expect(byPrefix.stdout()).toContain("Graph report:");
+    expect(byPrefix.stdout()).toContain("Budgets:");
 
     const byPath = capture({ outputFormat: "json" });
     await graphShowCommand(PLAN_A, {
       ...byPath.io,
       session: filePath,
     });
-    expect(
-      (JSON.parse(byPath.stdout()) as GraphShowOutput).result,
-    ).toMatchObject({ planId: PLAN_A, status: "interrupted" });
+    const shown = JSON.parse(byPath.stdout()) as GraphShowOutput;
+    expect(shown.result).toMatchObject({
+      planId: PLAN_A,
+      status: "interrupted",
+    });
+    expect(shown.report).toMatchObject({
+      reportVersion: 1,
+      planId: PLAN_A,
+      graphAttempt: 1,
+      status: "interrupted",
+    });
+    expect(byPrefix.stdout()).toContain((shown.result as GraphResult).summary);
   });
 
   it("reports rejected, unsupported, and missing plans with stable envelopes", async () => {

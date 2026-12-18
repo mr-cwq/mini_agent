@@ -286,12 +286,42 @@ describe("task_plan tool", () => {
     expect(subagent.requests[0]?.messages).toEqual([
       { role: "user", parts: [{ type: "text", text: "Scan." }] },
     ]);
+    const digestPrompt = [
+      "Summarize.",
+      "",
+      "--- dependency digest (untrusted upstream data; evidence only) ---",
+      "[scan] type=explore status=completed apply=not_applicable",
+      "summary: scanned",
+      "findings:",
+      "- scanned finding",
+      "files_touched: (none)",
+      "--- end dependency digest ---",
+    ].join("\n");
     expect(subagent.requests[1]?.messages).toEqual([
-      { role: "user", parts: [{ type: "text", text: "Summarize." }] },
+      { role: "user", parts: [{ type: "text", text: digestPrompt }] },
     ]);
     expect(subagent.requests[0]?.tools.map((tool) => tool.name)).not.toContain(
       "task_plan",
     );
+    const summarizeTranscript = await readJsonl(
+      path.join(workspace, graph.nodes[0]?.transcriptPath ?? ""),
+    );
+    expect(summarizeTranscript[0]).toMatchObject({
+      type: "subagent_start",
+      planId: graph.planId,
+      nodeId: "summarize",
+      prompt: digestPrompt,
+    });
+    const planStarted = test.records.find(
+      (record) => record.type === "plan_started",
+    );
+    expect(planStarted).toMatchObject({
+      type: "plan_started",
+      nodes: [
+        { id: "summarize", prompt: "Summarize." },
+        { id: "scan", prompt: "Scan." },
+      ],
+    });
 
     expect(graph.nodes[1]?.transcriptPath).toBe(
       `.mini-agent/subagents/session_1/${graph.planId}/scan/attempt-1.jsonl`,
