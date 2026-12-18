@@ -3,7 +3,9 @@
 A production-minded, from-scratch multi-agent coding agent.
 
 > **Status: experimental (0.2.0-beta.1).** The command-line surface and configuration
-> may still change. Do not use it in unattended production workflows.
+> may still change. Do not use it in unattended production workflows. Stage 6
+> delegation observability is implemented and staged in a changeset for the
+> Stage 7 `0.2.0` release; no beta.2 version is released.
 
 ## Why
 
@@ -89,8 +91,12 @@ stdout are a TTY. See [docs/cli.md](docs/cli.md) for every command and flag.
   transcripts, then lands changes in order through patch-validated apply with
   per-apply approval, safety checkpoints, conflict evidence, CR-03 recovery, and
   terminal-graph `graph rollback` audit records.
+- Makes running graphs observable with bounded dependency digests, diagnostic
+  Graph reports, a derived Transcript index artifact, unified graph lifecycle
+  events and `graph_result` payloads, stream-json/text output, and a TUI graph
+  panel with `/graph list|show|resume` commands.
 - Ships an Ink TUI with streaming output, a todo panel, approval dialogs, slash
-  commands, and a status bar.
+  commands, the graph panel, and a status bar.
 
 ## Configuration
 
@@ -123,11 +129,20 @@ the behavior is verified there.
 
 ## Known limitations
 
-- MCP, hooks, `web_fetch`, Anthropic/Responses adapters, learned memory, graph
-  events/stream-json/TUI, and automatic artifact retention/GC are not implemented.
+- MCP, hooks, `web_fetch`, Anthropic/Responses adapters, and learned memory are
+  not implemented.
+- Stage 6 observability is staged in a changeset for the Stage 7 `0.2.0` release;
+  orphan artifact/worktree/transcript retention and GC, live-graph evidence,
+  performance limits, and the full security review remain Stage 7.
 - Delegation apply has no automatic conflict resolution, and rollback is an
-  explicit terminal-graph audit action; evidence and private tree refs accumulate
-  until Stage 7 retention.
+  explicit terminal-graph audit action; apply/rollback evidence, preserved
+  worktrees, and the Transcript index artifact accumulate until Stage 7
+  retention. Dependency digests are untrusted data, not an injection-proof
+  boundary, and secret redaction remains heuristic.
+- The TUI graph panel and `/graph list`/`show` are read-only projections of the
+  active session; `/graph resume <planId> [--cancel]` runs on the active session
+  with the shared Run lock, validation, approval, and cancellation semantics.
+  There is no transcript viewer, TUI rollback, or TUI `--session` selector.
 - The workspace jail is path enforcement, not an OS sandbox. The catastrophic
   command deny list is defense in depth, not a sandbox claim.
 - `plan` mode is the default for non-interactive runs. Runs without a TTY have

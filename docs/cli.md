@@ -135,11 +135,11 @@ safety-checkpoint restore and ordered patch replay when complete, otherwise
 `not_applicable`.
 
 Stage 5 limits: one graph per Run, no automatic conflict resolution, no apply
-or per-node rollback for `task` or non-git `serial-unisolated` implementers, no
-graph events/stream-json/TUI yet, and no automatic artifact retention/GC,
-live-graph evidence, performance limits, or full security review yet. Apply and
-rollback evidence directories, private tree refs, and preserved worktrees
-accumulate until Stage 7. Stage 5 evidence (AP-01..07, F-13..16, CR-03) lives in
+or per-node rollback for `task` or non-git `serial-unisolated` implementers, and
+no automatic artifact retention/GC, live-graph evidence, performance limits, or
+full security review yet. Apply and rollback evidence directories, private tree
+refs, and preserved worktrees accumulate until Stage 7. Stage 5 evidence
+(AP-01..07, F-13..16, CR-03) lives in
 `packages/core/src/delegation/patch.test.ts`, `apply.test.ts`,
 `apply-service.test.ts`, `graph-engine.apply.test.ts`,
 `reconstruct.apply.test.ts`, `apply-reconstruction.property.test.ts`,
@@ -147,8 +147,17 @@ accumulate until Stage 7. Stage 5 evidence (AP-01..07, F-13..16, CR-03) lives in
 `packages/tools/src/task-plan-isolation.test.ts`,
 `apps/cli/src/graph-rollback.test.ts`, and the offline `delegation-apply` eval
 on ubuntu and windows; see [delegation-evaluation.md](design/delegation-evaluation.md).
-Stage 6 adds graph events/stream-json/TUI; Stage 7 adds orphan retention/GC,
-live-graph evidence, performance, and the security review.
+
+Stage 6 adds dependency digests, the Graph report and Transcript index, unified
+graph lifecycle events and `graph_result`, stream-json/text observability, the
+TUI graph panel, and `/graph` commands, with no new configuration keys.
+Conformance evidence (DG-01..03, EV-01..08, GR-01..02, TI-01..02, PS-01) lives
+in the core/CLI/TUI suites and the offline `delegation-observability` eval
+(`delegation-project`, ubuntu and windows); see
+[delegation-evaluation.md](design/delegation-evaluation.md) and
+[delegation-threat-model.md](design/delegation-threat-model.md). Stage 6
+changes are kept in a changeset for Stage 7's `0.2.0` release; Stage 7 adds
+orphan retention/GC, live-graph evidence, performance, and the security review.
 
 ## Delegation graph history and resume
 
@@ -165,7 +174,15 @@ malformed record before later records leaves a sequence gap and fails closed.
 `recordVersion` above 1 is `unsupported`. Old sessions without delegation
 records load unchanged and reconstruct `none`. `graph show` also reports
 post-terminal `apply_rollback_finished` audit facts (`rollbacks` in JSON and a
-`Rollbacks:` block in text) without changing graph or apply status.
+`Rollbacks:` block in text) without changing graph or apply status. It derives
+the diagnostic Graph report and Transcript index from records: JSON adds
+optional `report` and `transcriptIndex`, and text renders the Graph summary,
+report, rollbacks, and transcript index. The per-plan
+`.mini-agent/delegation/<planId>/transcript-index.json` artifact is written
+atomically as private `0600` state (`0700` directory) only after durable
+`graph_finished`; write failures warn only, records remain authoritative, and a
+missing or stale artifact never changes reconstructed state. `GraphResult.summary`
+stays deterministic; no `report` field is embedded in the Graph result.
 
 `mini-agent graph resume <planId> --session <ref> [--cancel] [--force]` loads
 the current runtime, re-validates the recorded plan (current config must permit
@@ -336,9 +353,10 @@ header shows the short plan id, attempt, status, live elapsed time from event
 timestamps, tokens/budget, and counts. Plan-order rows show the dependency
 marker, node type, status, apply badge, duration, tokens, reason/error code, and
 a truncated transcript pointer. It freezes on `graph_result` and shows the
-Graph report summary. On TUI start and after runs or resumes, resumable
-interrupted graphs in the active session show a banner with the
-`/graph resume <planId>` hint; scan failures only warn as system lines.
+Graph report summary. On TUI start and after runs or resumes, interrupted
+graphs in the active session show a banner with the `/graph resume <planId>`
+hint when resumable (non-resumable interruptions are marked without a hint);
+scan failures only warn as system lines.
 
 `/graph list` and `/graph show <planId>` read only the active persisted session
 and never mutate session state. `/graph resume <planId> [--cancel]` runs on the

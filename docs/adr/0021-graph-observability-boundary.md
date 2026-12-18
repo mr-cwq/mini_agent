@@ -2,7 +2,10 @@
 
 - Status: accepted
 - Date: 2026-12-18
-- Implementation: Stage 6 design and implementation (#54). Related: ADR-0011, ADR-0015, ADR-0018, ADR-0019, ADR-0020.
+- Implementation: Stage 6 design and implementation (#54; tickets #122–#127; gated 2026-12-18). Related: ADR-0011, ADR-0015, ADR-0018, ADR-0019, ADR-0020.
+- Outcome: implemented and conformance-gated with DG/EV/GR/TI/PS coverage and the offline
+  `delegation-observability` eval; no version bump or new configuration keys. Stage 6
+  changes remain in a changeset for Stage 7's `0.2.0` release.
 
 ## Context
 
@@ -22,8 +25,9 @@ event and summary surfaces are hard to change once consumers depend on them.
   the durable append resolves. Without a sink an in-memory sequencer assigns
   the same contiguous sequence. Additive `node_ready` records and
   `apply_prepared`/`apply_recovered`/`graph_resumed` events keep the streams
-  aligned; `apply_rollback_finished` stays record-only offline audit and
-  `graph_interrupted` stays recovery-derived.
+  aligned, and `graph_resumed` records/events carry the same prompt-free
+  `nodes` metadata; `apply_rollback_finished` stays record-only offline audit
+  and `graph_interrupted` stays recovery-derived.
 - **`graph_result` is a payload event.** One agent-level `graph_result` event
   carrying the protocol Graph result and the Graph report is emitted after
   `graph_finished` and before the `task_plan` tool result. It is not a
@@ -82,3 +86,15 @@ event and summary surfaces are hard to change once consumers depend on them.
   full security review remain Stage 7.
 - Prompt-injection risk in the digest and heuristic redaction limits are
   documented residual risks; the digest adds no new secret-detection claim.
+
+## Implementation evidence
+
+- [delegation-evaluation.md](../design/delegation-evaluation.md) records DG/EV/GR/TI/PS
+  conformance, the offline `delegation-observability` eval on ubuntu and windows, and
+  the Stage 7 retention/live-graph/performance/security boundaries.
+- [delegation-threat-model.md](../design/delegation-threat-model.md) records event
+  ordering, digest isolation, private Transcript index artifacts, and TUI/`/graph`
+  read-only and resume boundaries.
+- [delegation-stage-6.md](../design/delegation-stage-6.md), [architecture.md](../architecture.md),
+  [cli.md](../cli.md), and [configuration.md](../configuration.md) record the
+  implementation seams, operator surfaces, and the absence of new configuration keys.
