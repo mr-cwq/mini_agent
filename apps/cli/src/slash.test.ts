@@ -4,6 +4,8 @@ import {
   formatModelProfiles,
   formatPermissionMode,
   formatRecentSessions,
+  GRAPH_HELP,
+  parseGraphSlashCommand,
   parseSlashCommand,
   SLASH_HELP,
   unquoteArgument,
@@ -85,10 +87,58 @@ describe("SLASH_HELP", () => {
       "permissions",
       "resume",
       "compact",
+      "graph",
     ]) {
       expect(SLASH_HELP).toContain(`/${command}`);
     }
     expect(SLASH_HELP).toContain("Show this help.");
+  });
+});
+
+describe("parseGraphSlashCommand", () => {
+  it("parses help, list, show, and resume forms", () => {
+    expect(parseGraphSlashCommand([])).toEqual({ action: "help" });
+    expect(parseGraphSlashCommand(["help"])).toEqual({ action: "help" });
+    expect(parseGraphSlashCommand(["list"])).toEqual({ action: "list" });
+    expect(parseGraphSlashCommand(["show", "plan_123"])).toEqual({
+      action: "show",
+      planId: "plan_123",
+    });
+    expect(parseGraphSlashCommand(["resume", "plan_123"])).toEqual({
+      action: "resume",
+      planId: "plan_123",
+      cancel: false,
+    });
+    expect(parseGraphSlashCommand(["resume", "plan_123", "--cancel"])).toEqual({
+      action: "resume",
+      planId: "plan_123",
+      cancel: true,
+    });
+    expect(parseGraphSlashCommand(["resume", "--cancel", "plan_123"])).toEqual({
+      action: "resume",
+      planId: "plan_123",
+      cancel: true,
+    });
+  });
+
+  it("reports clear usage errors for invalid graph commands", () => {
+    expect(parseGraphSlashCommand(["show"])).toMatchObject({
+      action: "invalid",
+      message: expect.stringContaining(GRAPH_HELP),
+    });
+    expect(parseGraphSlashCommand(["show", "one", "two"])).toMatchObject({
+      action: "invalid",
+    });
+    expect(parseGraphSlashCommand(["resume"])).toMatchObject({
+      action: "invalid",
+    });
+    expect(
+      parseGraphSlashCommand(["resume", "plan_1", "--force"]),
+    ).toMatchObject({ action: "invalid" });
+    expect(parseGraphSlashCommand(["wat"])).toMatchObject({
+      action: "invalid",
+      message: expect.stringContaining('Unknown /graph subcommand "wat".'),
+    });
   });
 });
 

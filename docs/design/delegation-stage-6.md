@@ -21,7 +21,9 @@ packages/core/src/events.ts   AgentEvent union + graph lifecycle events + `graph
 packages/tools/src/task-plan.ts   dependency digest prompt composition, rejection event, event wiring
 apps/cli/src/runtime.ts           resume event wiring for TUI/stream-json
 apps/cli/src/graph-command.ts     graph show report/index, stream-json resume, stream/text renderers
+apps/cli/src/graph-resume-core.ts shared CLI/TUI resume lock, validation, seed, and event core
 apps/cli/src/graph-event-text.ts  compact stderr graph lifecycle and report-summary rendering
+apps/cli/src/graph-show-text.ts   shared graph show/resume/result text rendering
 apps/cli/src/tui.tsx, graph-panel.tsx, interactive-session.ts   panel, reducer, `/graph` commands
 evals/src/scenarios/delegation-observability.ts + fixture reuse `delegation-project`
 ```

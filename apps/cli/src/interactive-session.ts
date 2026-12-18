@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import {
   type AgentEvent,
   type AgentRunResult,
@@ -16,11 +17,21 @@ import {
   type Message,
   type ModelProfile,
   type PermissionMode,
+  planIdsInRecords,
+  type ReconstructedGraph,
+  reconstructGraph,
   resolveModelProfile,
   SessionStore,
+  scanDelegationRecords,
   splitCompactedSystem,
   type Usage,
 } from "@mini-agent/core";
+import {
+  GraphResumeCommandError,
+  type GraphResumeFailureCode,
+  resumeSessionGraph,
+} from "./graph-resume-core.js";
+import { renderGraphShowText } from "./graph-show-text.js";
 import {
   createProviderForProfile,
   createRunSession,
@@ -31,6 +42,8 @@ import {
   formatModelProfiles,
   formatPermissionMode,
   formatRecentSessions,
+  GRAPH_HELP,
+  parseGraphSlashCommand,
   parseSlashCommand,
   SLASH_HELP,
   type SlashCommand,
@@ -40,6 +53,12 @@ import {
 export interface SessionContext {
   messages: Message[];
   system?: string;
+}
+
+/** Graphs reconstructed from the active persisted session's records. */
+export interface SessionGraphScan {
+  graphs: ReconstructedGraph[];
+  warnings: string[];
 }
 
 export function sessionContextAfterRun(
@@ -78,6 +97,8 @@ export interface SessionSnapshot {
   status: string;
   running: boolean;
   commandBusy: boolean;
+  /** True while `/graph resume` owns the active operation. */
+  resumingGraph: boolean;
 }
 
 export interface InteractiveSessionOptions {
@@ -98,6 +119,8 @@ export interface InteractiveRunView {
   onSystemMessage?: (text: string) => void;
   /** Called once a prompt will start a run, before the provider is asked. */
   onRunStart?: (prompt: string) => void;
+  /** Called before a resumed graph emits events so views can seed state. */
+  onGraphReconstruction?: (graph: ReconstructedGraph) => void;
 }
 
 export interface CommandResult {
@@ -133,7 +156,11 @@ export interface InteractiveSession {
   context(): SessionContext;
   submit(input: string, options: InteractiveRunView): Promise<SubmitResult>;
   run(prompt: string, view: InteractiveRunView): Promise<AgentRunResult>;
-  executeCommand(command: SlashCommand): Promise<CommandResult>;
+  executeCommand(
+    command: SlashCommand,
+    view?: InteractiveRunView,
+  ): Promise<CommandResult>;
+  scanGraphs(): Promise<SessionGraphScan>;
   flush(): Promise<void>;
 }
 
@@ -158,6 +185,7 @@ class CliInteractiveSession implements InteractiveSession {
   private sessionIdState: string | undefined;
   private running = false;
   private commandBusy = false;
+  private resumingGraph = false;
 
   constructor(options: InteractiveSessionOptions) {
     this.runtime = options.runtime;
@@ -188,6 +216,7 @@ class CliInteractiveSession implements InteractiveSession {
       status: this.statusState,
       running: this.running,
       commandBusy: this.commandBusy,
+      resumingGraph: this.resumingGraph,
     };
   }
 
@@ -213,7 +242,7 @@ class CliInteractiveSession implements InteractiveSession {
 
     const command = parseSlashCommand(prompt);
     if (command) {
-      const result = await this.executeCommand(command);
+      const result = await this.executeCommand(command, options);
       return result.handled
         ? {
             kind: "command",
@@ -282,7 +311,10 @@ class CliInteractiveSession implements InteractiveSession {
     }
   }
 
-  async executeCommand(command: SlashCommand): Promise<CommandResult> {
+  async executeCommand(
+    command: SlashCommand,
+    view?: InteractiveRunView,
+  ): Promise<CommandResult> {
     if (this.running || this.commandBusy) {
       return { handled: false, ignored: true, messages: [] };
     }
@@ -322,11 +354,45 @@ class CliInteractiveSession implements InteractiveSession {
         case "compact": {
           return await this.compact();
         }
+        case "graph": {
+          return await this.graph(command, view);
+        }
       }
     } finally {
       this.commandBusy = false;
       this.notify();
     }
+  }
+
+  async scanGraphs(): Promise<SessionGraphScan> {
+    const active = await this.readActiveScan();
+    if (active === undefined) {
+      return { graphs: [], warnings: [] };
+    }
+    const { scan } = active;
+    const planIds = planIdsInRecords(scan.records).sort((left, right) =>
+      left.localeCompare(right),
+    );
+    return {
+      graphs: planIds.map((planId) => reconstructGraph(scan.records, planId)),
+      warnings: [...scan.warnings],
+    };
+  }
+
+  /** Reads and tolerantly scans the active session once for `/graph` views. */
+  private async readActiveScan(): Promise<
+    | {
+        store: SessionStore;
+        scan: ReturnType<typeof scanDelegationRecords>;
+      }
+    | undefined
+  > {
+    const store = this.runtime.sessionStore;
+    if (store === undefined) {
+      return undefined;
+    }
+    const scan = scanDelegationRecords(await readFile(store.path, "utf8"));
+    return { store, scan };
   }
 
   async flush(): Promise<void> {
@@ -462,6 +528,154 @@ class CliInteractiveSession implements InteractiveSession {
     }
   }
 
+  private async graph(
+    command: SlashCommand,
+    view?: InteractiveRunView,
+  ): Promise<CommandResult> {
+    const action = parseGraphSlashCommand(command.args);
+    switch (action.action) {
+      case "help": {
+        return { handled: true, ignored: false, messages: [GRAPH_HELP] };
+      }
+      case "invalid": {
+        return { handled: true, ignored: false, messages: [action.message] };
+      }
+      case "list": {
+        return await this.graphList();
+      }
+      case "show": {
+        return await this.graphShow(action.planId);
+      }
+      case "resume": {
+        return await this.graphResume(action.planId, action.cancel, view);
+      }
+    }
+  }
+
+  private async graphList(): Promise<CommandResult> {
+    const store = this.runtime.sessionStore;
+    if (!store) {
+      return noActiveSessionResult();
+    }
+    try {
+      const scan = await this.scanGraphs();
+      const lines: string[] = [];
+      for (const warning of scan.warnings) {
+        lines.push(`graph warning: ${warning}`);
+      }
+      if (scan.graphs.length === 0) {
+        lines.push("No delegation plans in the active session.");
+      } else {
+        lines.push("Delegation graphs:");
+        for (const graph of scan.graphs) {
+          const reason =
+            graph.reason !== undefined ? ` reason=${graph.reason}` : "";
+          lines.push(
+            `  ${graph.planId} status=${graph.status} attempt=${graph.graphAttempt} resumable=${graph.resumable ? "yes" : "no"} action=${graph.resumeAction}${reason}`,
+          );
+        }
+      }
+      return { handled: true, ignored: false, messages: [lines.join("\n")] };
+    } catch (error) {
+      return {
+        handled: true,
+        ignored: false,
+        messages: [`graph list: ${errorMessage(error)}`],
+      };
+    }
+  }
+
+  private async graphShow(planId: string): Promise<CommandResult> {
+    try {
+      const active = await this.readActiveScan();
+      if (active === undefined) {
+        return noActiveSessionResult();
+      }
+      const reconstructed = reconstructGraph(active.scan.records, planId, {
+        warnings: active.scan.warnings,
+      });
+      return {
+        handled: true,
+        ignored: false,
+        messages: [renderGraphShowText(reconstructed).trimEnd()],
+      };
+    } catch (error) {
+      return {
+        handled: true,
+        ignored: false,
+        messages: [`graph show: ${errorMessage(error)}`],
+      };
+    }
+  }
+
+  private async graphResume(
+    planId: string,
+    cancel: boolean,
+    view?: InteractiveRunView,
+  ): Promise<CommandResult> {
+    const store = this.runtime.sessionStore;
+    if (!store) {
+      return graphResumeFailure(
+        "session_not_durable",
+        planId,
+        "No active persisted session.",
+      );
+    }
+
+    this.running = true;
+    this.resumingGraph = true;
+    this.statusState = "resuming graph";
+    this.notify();
+    const warnings: string[] = [];
+    const signal = view?.signal ?? new AbortController().signal;
+    try {
+      const { result } = await resumeSessionGraph({
+        runtime: this.runtime,
+        store,
+        planId,
+        verifySession: true,
+        ...(cancel ? { cancel: true } : {}),
+        signal,
+        ...(view?.approver ? { approver: view.approver } : {}),
+        emit: (event) => view?.onEvent?.(event),
+        ...(view?.onGraphReconstruction
+          ? { onGraphReconstruction: view.onGraphReconstruction }
+          : {}),
+        onWarning: (warning) => {
+          warnings.push(warning);
+        },
+      });
+
+      this.statusState = result.status;
+      const resultWarnings = (result.warnings ?? []).filter(
+        (warning) => !warnings.includes(warning),
+      );
+      return {
+        handled: true,
+        ignored: false,
+        messages: [
+          ...warnings.map((warning) => `graph warning: ${warning}`),
+          ...resultWarnings.map((warning) => `graph warning: ${warning}`),
+          result.summary,
+        ],
+      };
+    } catch (error) {
+      this.statusState = "ready";
+      if (error instanceof GraphResumeCommandError) {
+        return graphResumeFailure(error.code, planId, error.message);
+      }
+      return {
+        handled: true,
+        ignored: false,
+        messages: [`graph resume failed: ${errorMessage(error)}`],
+      };
+    } finally {
+      this.resumingGraph = false;
+      this.running = false;
+      this.notify();
+    }
+  }
+
   private switchModel(command: SlashCommand): string[] {
     if (command.args.length === 0) {
       return [
@@ -538,4 +752,24 @@ class CliInteractiveSession implements InteractiveSession {
       listener(snapshot);
     }
   }
+}
+
+function noActiveSessionResult(): CommandResult {
+  return {
+    handled: true,
+    ignored: false,
+    messages: ["graph: no active persisted session."],
+  };
+}
+
+function graphResumeFailure(
+  code: GraphResumeFailureCode,
+  planId: string,
+  message: string,
+): CommandResult {
+  return {
+    handled: true,
+    ignored: false,
+    messages: [`graph resume failed: ${code}: ${planId}: ${message}`],
+  };
 }
