@@ -306,7 +306,7 @@ async function fileExists(filePath: string): Promise<boolean> {
 }
 
 describe("TUI graph panel and banner", () => {
-  it("seeds the panel and banner from an interrupted active session and toggles with Ctrl+G", async () => {
+  it("EV-06 seeds the panel and banner from an interrupted active session and toggles with Ctrl+G", async () => {
     const store = await createStore();
     await recordSeededInterrupted(store);
     const runtime = await makeRuntime(new FakeProvider([]), store);
@@ -331,7 +331,7 @@ describe("TUI graph panel and banner", () => {
     instance.unmount();
   });
 
-  it("resumes, updates live, freezes with the report summary, and clears the banner", async () => {
+  it("EV-06 resumes, updates live, freezes with the report summary, and clears the banner", async () => {
     const store = await createStore();
     await recordSeededInterrupted(store);
     const provider = new FakeProvider([
@@ -364,7 +364,7 @@ describe("TUI graph panel and banner", () => {
     instance.unmount();
   });
 
-  it("routes graph resume approvals through the approval dialog and ignores Ctrl+G while open", async () => {
+  it("EV-06 routes graph resume approvals through the approval dialog and ignores Ctrl+G while open", async () => {
     const store = await createStore();
     await recordSimpleInterrupted(store, [BUILD_NODE], {
       isolationMode: "serial-unisolated",
@@ -410,7 +410,7 @@ describe("TUI graph panel and banner", () => {
     instance.unmount();
   });
 
-  it("cancels a resume with Ctrl+C while an approval dialog is open", async () => {
+  it("EV-06 cancels a resume with Ctrl+C while an approval dialog is open", async () => {
     const store = await createStore();
     await recordSimpleInterrupted(store, [BUILD_NODE], {
       isolationMode: "serial-unisolated",
@@ -443,7 +443,7 @@ describe("TUI graph panel and banner", () => {
     instance.unmount();
   });
 
-  it("shows a non-resumable interrupted banner without a resume hint", async () => {
+  it("EV-06 shows a non-resumable interrupted banner without a resume hint", async () => {
     const store = await createStore();
     await store.recordDelegation(planStarted(1, [SCAN_NODE]));
     await store.recordDelegation(planStarted(2, [SCAN_NODE]));
@@ -455,7 +455,7 @@ describe("TUI graph panel and banner", () => {
     instance.unmount();
   });
 
-  it("runs /graph list and /graph show against the active session without mutating it", async () => {
+  it("EV-06 runs /graph list and /graph show against the active session without mutating it", async () => {
     const store = await createStore();
     await recordSimpleInterrupted(store);
     const before = await readFile(store.path, "utf8");
@@ -481,7 +481,7 @@ describe("TUI graph panel and banner", () => {
     instance.unmount();
   });
 
-  it("rescans after a failed run and surfaces an interrupted graph", async () => {
+  it("EV-06 rescans after a failed run and surfaces an interrupted graph", async () => {
     const store = await createStore();
     const fake = new FakeProvider([
       { error: { message: "provider crashed", retryable: false } },
@@ -508,7 +508,7 @@ describe("TUI graph panel and banner", () => {
     instance.unmount();
   });
 
-  it("toggles while a resume is running and cancels it with Ctrl+C", async () => {
+  it("EV-06 toggles while a resume is running and cancels it with Ctrl+C", async () => {
     const store = await createStore();
     await recordSimpleInterrupted(store);
     const provider = new FakeProvider([
@@ -539,7 +539,7 @@ describe("TUI graph panel and banner", () => {
     instance.unmount();
   });
 
-  it("warns without failing when the start scan cannot read the active session", async () => {
+  it("EV-06 warns without failing when the start scan cannot read the active session", async () => {
     const store = await createStore();
     const runtime = await makeRuntime(new FakeProvider([]), store);
     await rm(store.path, { force: true });

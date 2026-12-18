@@ -1290,15 +1290,32 @@ describe("graph resume", () => {
 
     expect(streamCalls).toBe(1);
     const lines = await readJsonl(filePath);
-    expect(lines.map((line) => line.type)).toEqual([
+    const types = lines.map((line) => line.type);
+    // Lock loss may land during the child stream or after its settled
+    // node_finished append; both leave the same prefix and never finalize.
+    expect(types.slice(0, 5)).toEqual([
       "session_start",
       "plan_started",
       "graph_resumed",
       "node_ready",
       "node_started",
-      "node_finished",
     ]);
-    expect(lines.some((line) => line.type === "graph_finished")).toBe(false);
+    expect(
+      types.every((type) =>
+        [
+          "session_start",
+          "plan_started",
+          "graph_resumed",
+          "node_ready",
+          "node_started",
+          "node_finished",
+        ].includes(String(type)),
+      ),
+    ).toBe(true);
+    expect(
+      types.filter((type) => type === "node_finished").length,
+    ).toBeLessThanOrEqual(1);
+    expect(types).not.toContain("graph_finished");
     expect(await fileExists(lockPath)).toBe(false);
   });
 
