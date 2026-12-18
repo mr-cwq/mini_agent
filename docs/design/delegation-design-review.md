@@ -193,8 +193,13 @@ the apply/rollback boundary decisions are in [ADR-0020](../adr/0020-apply-and-ro
   recovery, and terminal-graph suffix rollback with forward restoration,
   durable manifests, and post-terminal audit records.
 - Conformance: AP-01..07, F-13..16, and CR-03 are covered by real-git core,
-  tools, and CLI suites that run on ubuntu and windows. Seeded properties cover
-  apply reconstruction and rollback audit/target selection. The offline
+  tools, and CLI suites that run on ubuntu and windows: `patch.test.ts`,
+  `apply.test.ts`, `apply-service.test.ts`, `graph-engine.apply.test.ts`,
+  `reconstruct.apply.test.ts`, `resume-apply.test.ts`, `rollback.test.ts`,
+  `task-plan-isolation.test.ts`, and `apps/cli/src/graph-rollback.test.ts`.
+  Seeded properties cover apply reconstruction (`apply-reconstruction.property.test.ts`),
+  rollback audit/target selection (`rollback.property.test.ts`), and a real-git
+  rollback suffix/drift property in `rollback.test.ts`. The offline
   `delegation-apply` eval runs on ubuntu and windows in the CI matrix and
   verifies an approval-gated clean apply, dependent observation of landed
   state, archived apply evidence, and reconstructed apply records. See

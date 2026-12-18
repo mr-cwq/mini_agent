@@ -170,7 +170,14 @@ preview/attribution and never reads or writes approval rules; `auto` requires
 one complete parent safety checkpoint per graph attempt. `graph rollback` is an
 explicit terminal-graph audit action with no apply approval or rollback
 checkpoint. Stage 5 evidence for AP-01..07, F-13..16, and CR-03 is recorded in
-[delegation-evaluation.md](design/delegation-evaluation.md). Stage 5 limits: no
+[delegation-evaluation.md](design/delegation-evaluation.md): `config.test.ts`
+apply caps, `patch.test.ts` patch/file-type/symlink/mode caps,
+`apply.test.ts`/`apply-service.test.ts` clean/conflict/drift/race/I/O,
+`graph-engine.apply.test.ts` and `task-plan-isolation.test.ts`
+approval/checkpoint/ordering, `reconstruct.apply.test.ts`/`resume-apply.test.ts`
+CR-03 recovery, `rollback.test.ts`/`rollback.property.test.ts` and
+`apps/cli/src/graph-rollback.test.ts` suffix/conflict/audit, plus the offline
+`delegation-apply` eval. Stage 5 limits: no
 automatic conflict resolution, no apply/rollback for `task` or non-git
 `serial-unisolated` implementers, no graph events, stream-json, or TUI panel
 (Stage 6), and no automatic evidence retention/GC, live-graph evidence,

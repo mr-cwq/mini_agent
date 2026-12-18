@@ -818,6 +818,86 @@ describe.skipIf(!gitAvailable)("graph rollback execution", () => {
       rollbackGraph(rollbackOptions(fixture, { fromNodeId: "unknown-node" })),
     ).rejects.toMatchObject({ code: "nothing_to_rollback" });
   });
+
+  it("rolls back seeded suffix choices in a real git workspace and preserves drift conflicts", async () => {
+    const fixture = await createAppliedFixture();
+    const cases: Array<{
+      readonly fromNodeId?: "alpha" | "beta";
+      readonly drift: boolean;
+    }> = [
+      { drift: false },
+      { fromNodeId: "beta", drift: false },
+      { fromNodeId: "alpha", drift: true },
+      { drift: true },
+    ];
+    for (const [index, entry] of cases.entries()) {
+      const rollbackId = `rollback_${String(index + 1).padStart(26, "0")}`;
+      const appended: GraphRecord[] = [];
+      if (entry.drift) {
+        await writeFiles(fixture.workspace, [
+          { path: "b.txt", content: "external edit\n" },
+        ]);
+      }
+      const result = await rollbackGraph(
+        rollbackOptions(fixture, {
+          createRollbackId: () => rollbackId,
+          ...(entry.fromNodeId !== undefined
+            ? { fromNodeId: entry.fromNodeId }
+            : {}),
+          recordSink: async (record) => {
+            appended.push(record);
+          },
+        }),
+      );
+
+      let currentTree: string;
+      if (entry.drift) {
+        expect(result.status).toBe("conflict");
+        expect(result.steps.map((step) => [step.nodeId, step.status])).toEqual([
+          ["beta", "conflict"],
+        ]);
+        expect(appendedNodes(appended)).toEqual(["beta"]);
+        expect(
+          await readFile(path.join(fixture.workspace, "b.txt"), "utf8"),
+        ).toBe("external edit\n");
+        await writeFiles(fixture.workspace, [
+          { path: "b.txt", content: "beta\n" },
+        ]);
+        currentTree = (
+          await captureBaseline({ workspaceRoot: fixture.workspace })
+        ).tree;
+      } else {
+        const expectedSteps =
+          entry.fromNodeId === "beta" ? ["beta"] : ["beta", "alpha"];
+        expect(result.status).toBe("rolled_back");
+        expect(result.steps.map((step) => step.nodeId)).toEqual(expectedSteps);
+        expect(
+          result.steps.every((step) => step.status === "rolled_back"),
+        ).toBe(true);
+        expect(appendedNodes(appended)).toEqual(expectedSteps);
+        const current = await captureBaseline({
+          workspaceRoot: fixture.workspace,
+        });
+        expect(current.tree).toBe(
+          entry.fromNodeId === "beta"
+            ? fixture.trees.one.tree
+            : fixture.trees.base.tree,
+        );
+        currentTree = current.tree;
+      }
+
+      await materializeTreeChange({
+        workspaceRoot: fixture.workspace,
+        fromTree: currentTree,
+        toTree: fixture.trees.two.tree,
+      });
+      const reset = await captureBaseline({
+        workspaceRoot: fixture.workspace,
+      });
+      expect(reset.tree).toBe(fixture.trees.two.tree);
+      expect(reset.fingerprint).toBe(fixture.trees.two.fingerprint);
+    }
+  });
 });
 
 function manifestFor(input: {
