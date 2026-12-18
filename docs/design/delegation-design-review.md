@@ -1,6 +1,6 @@
 # Delegation Engine design review
 
-- Status: accepted. Stage 0 design gate (#62); Stage 1 outcome (#76), Stage 2 outcome (#88), Stage 3 outcome (#97), Stage 4 outcome (#107), and Stage 5 outcome (#116) recorded below.
+- Status: accepted. Stage 0 design gate (#62); Stage 1 outcome (#76), Stage 2 outcome (#88), Stage 3 outcome (#97), Stage 4 outcome (#107), and Stage 5 outcome (#116) recorded below; Stage 6 design confirmed 2026-12-18.
 - Date: 2026-12-16. Parent spec: #54.
 - Scope: the v0.2.0 Delegation Engine design set.
 - Decision: Stage 1 may start. No open finding blocks protocol/sequential
@@ -217,6 +217,45 @@ the apply/rollback boundary decisions are in [ADR-0020](../adr/0020-apply-and-ro
   implementation issue remains open; parent #54 stays open for the v0.2.0
   release.
 
+## Stage 6 design (confirmed 2026-12-18)
+
+Implementation design and ticket map are in [delegation-stage-6.md](./delegation-stage-6.md)
+(tickets #122–#127); the observability boundary decisions are in
+[ADR-0021](../adr/0021-graph-observability-boundary.md).
+
+- Dependency digest: direct dependencies only in plan order; bounded `summary`,
+  `findings`, `files_touched` plus status/apply facts; fixed limits and
+  deterministic reduction; untrusted-data fence appended to the child prompt;
+  no `next_steps`, errors, transcript pointers, or transcript content; the
+  immutable plan prompt and `plan_started` stay unchanged.
+- Graph report is a separate diagnostic view (usage, timings, budgets, apply
+  facts, reasons) generated from live or reconstructed facts; the model-facing
+  `GraphResult.summary` keeps its deterministic contract. Parent synthesis
+  remains the bounded Graph result plus an evidence index, with no second
+  unbounded payload or automatic synthesis call.
+- Transcript index is derived from durable records and written atomically as
+  `0600` per-plan JSON only after `graph_finished`; records remain authoritative,
+  write failures warn only, and the Graph result gains optional
+  `transcriptIndexPath`.
+- Unified commit sequence: every lifecycle fact gets one `graphSeq`; with a
+  sink one durable record and one event are emitted from the same fact after
+  the append commits; `GraphRecorder` sequences in memory without a sink.
+  Additive `node_ready` record and `apply_prepared`/`apply_recovered`/
+  `graph_resumed` events keep sequences aligned; `apply_rollback_finished`
+  stays offline audit and `graph_interrupted` stays recovery-derived.
+- `graph_result` is an agent-level payload event (no `graphSeq`) emitted after
+  `graph_finished` and before the `task_plan` tool result, carrying the protocol
+  Graph result and Graph report. Stream-json emits graph events unchanged and
+  keeps the outer Run `result` unchanged; `graph resume` supports stream-json;
+  CLI text stderr gains compact lifecycle lines and the report summary.
+- TUI adds a read-only event-driven graph panel that freezes on `graph_result`,
+  an interrupted banner, `Ctrl+G` toggle, and `/graph list|show|resume [--cancel]`
+  for the current session, reusing the resume lock, approval, and cancellation
+  semantics. No transcript viewer or TUI rollback.
+- Decisions confirmed in grilling rounds 1–3: 5 implementation tickets + 1 gate;
+  no version bump (changeset kept for Stage 7 `0.2.0`); new offline
+  `delegation-observability` eval; fixed Stage 6 constants with no new config.
+
 ## Gate decision
 
 Stage 0 is accepted. Stage 1 implemented the `task_plan` protocol, all-at-once
@@ -229,6 +268,7 @@ baseline capture, engine-owned isolated execution, additive worktree evidence,
 resume attempt worktrees, and cross-platform conformance, and is accepted under
 the Stage 4 outcome above. Stage 5 added ordered apply, conflict/drift evidence,
 CR-03 apply recovery, terminal-graph rollback, and post-terminal audit records,
-and is accepted under the Stage 5 outcome above. The deferred items above are
+and is accepted under the Stage 5 outcome above. Stage 6 design is confirmed
+and awaits implementation. The deferred items above are
 stage-specific and do not change the Stage 1, Stage 2, Stage 3, Stage 4, or
 Stage 5 contracts.
