@@ -461,7 +461,11 @@ describe("Stage 5 apply reconstruction", () => {
       nodeFinished(3, BUILD),
       applyStarted(4),
       applyPrepared(5),
-      applyFinished(6, { applySequence: 1, worktreePreserved: false }),
+      applyFinished(6, {
+        applySequence: 1,
+        worktreePreserved: false,
+        extra: { warnings: ["apply warning"] },
+      }),
       nodeStarted(7, REVIEW),
       nodeFinished(8, REVIEW),
       graphFinished(9, "completed", { applied: 1, not_applicable: 1 }, [
@@ -479,6 +483,7 @@ describe("Stage 5 apply reconstruction", () => {
       status: "completed",
       budgets: { tokens: 500_000, timeMs: 1_800_000 },
       counts: { total: 2, apply: { applied: 1, not_applicable: 1 } },
+      warnings: ["apply warning"],
     });
     expect(report?.nodes[0]).toMatchObject({
       id: "build",

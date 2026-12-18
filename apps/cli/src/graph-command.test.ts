@@ -515,9 +515,18 @@ describe("graph show", () => {
       ...byPath.io,
       session: filePath,
     });
-    expect(
-      (JSON.parse(byPath.stdout()) as GraphShowOutput).result,
-    ).toMatchObject({ planId: PLAN_A, status: "interrupted" });
+    const shown = JSON.parse(byPath.stdout()) as GraphShowOutput;
+    expect(shown.result).toMatchObject({
+      planId: PLAN_A,
+      status: "interrupted",
+    });
+    expect(shown.report).toMatchObject({
+      reportVersion: 1,
+      planId: PLAN_A,
+      graphAttempt: 1,
+      status: "interrupted",
+    });
+    expect(byPrefix.stdout()).toContain((shown.result as GraphResult).summary);
   });
 
   it("reports rejected, unsupported, and missing plans with stable envelopes", async () => {

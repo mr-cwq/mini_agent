@@ -8,7 +8,7 @@
 
 Stage 5 leaves graph state observable only through durable session records and
 offline CLI inspection. Stage 6 must make a running graph understandable and
-diagnosable through dependency handoff, reports, events, stream-json, and the
+diagnosable through dependency digests, reports, events, stream-json, and the
 TUI, without changing the model-facing protocol, breaking old sessions, or
 creating a second source of truth beside append-only records. These public
 event and summary surfaces are hard to change once consumers depend on them.

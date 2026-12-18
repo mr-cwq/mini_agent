@@ -165,6 +165,8 @@ export type GraphRecordBody =
       blockedBy?: string[];
       /** State-machine reason, e.g. `upstream_failed` or `graph_cancelled`. */
       reason?: string;
+      /** Bounded warnings recorded while finishing the node. */
+      warnings?: string[];
     }
   | {
       type: "graph_finished";

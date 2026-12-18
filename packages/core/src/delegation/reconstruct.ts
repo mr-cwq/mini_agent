@@ -643,7 +643,27 @@ export function reconstructGraph(
   }
 
   const { state } = walk;
-  const baseWarnings = [...preWalkWarnings, ...state.resumeWarnings];
+  const durableWarnings: string[] = [];
+  for (const record of active) {
+    if (
+      record.type === "apply_finished" ||
+      record.type === "apply_recovered" ||
+      record.type === "node_finished"
+    ) {
+      for (const warning of record.warnings ?? []) {
+        if (!durableWarnings.includes(warning)) {
+          durableWarnings.push(warning);
+        }
+      }
+    }
+  }
+  const baseWarnings = [
+    ...new Set([
+      ...preWalkWarnings,
+      ...state.resumeWarnings,
+      ...durableWarnings,
+    ]),
+  ];
   const derivation = deriveEffectiveState(plan, state);
   const effective = derivation.nodes;
   const usage = sumUsage(state.finishRecords);
@@ -3273,6 +3293,9 @@ function parseNodeFinished(
   if (raw.applyStatus !== undefined && !isApplyStatusValue(raw.applyStatus)) {
     return undefined;
   }
+  if (raw.warnings !== undefined && !isStringArray(raw.warnings)) {
+    return undefined;
+  }
   return {
     type: "node_finished",
     nodeId: raw.nodeId,
@@ -3304,6 +3327,9 @@ function parseNodeFinished(
     ...(typeof raw.reason === "string" ? { reason: raw.reason } : {}),
     ...(typeof raw.applyStatus === "string"
       ? { applyStatus: raw.applyStatus as ApplyStatus }
+      : {}),
+    ...(Array.isArray(raw.warnings)
+      ? { warnings: [...(raw.warnings as string[])] }
       : {}),
   };
 }

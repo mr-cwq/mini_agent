@@ -3,9 +3,9 @@ import { RunLockLostError } from "../run-lock.js";
 import type { SubagentType } from "../subagent.js";
 import type { Usage } from "../types.js";
 import { addUsage, emptyUsage } from "../usage.js";
+import { projectDependencyDigest } from "./dependency-digest.js";
 import type { GraphClock } from "./graph-engine.js";
 import type { GraphResult, NodeEnvelope, NodeError } from "./graph-result.js";
-import { projectDependencyDigest } from "./handoff.js";
 import type {
   DelegationExecutionFacts,
   NodeExecutionInput,

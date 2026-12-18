@@ -73,6 +73,7 @@ export interface GraphShowOutput {
   graphAttempt: number;
   resumable: boolean;
   resumeAction: ResumeAction;
+  report?: GraphReport;
   rollbacks?: readonly ReconstructedRollback[];
   liveRun?: true;
 }
@@ -216,6 +217,7 @@ export async function graphShowCommand(
     warnings: scan.warnings,
   });
   const liveRun = await liveRunHint(options.cwd);
+  const report = buildGraphReportFromReconstructed(reconstructed);
 
   if (options.outputFormat === "json") {
     const output: GraphShowOutput = {
@@ -223,6 +225,7 @@ export async function graphShowCommand(
       graphAttempt: reconstructed.graphAttempt,
       resumable: reconstructed.resumable,
       resumeAction: reconstructed.resumeAction,
+      ...(report !== undefined ? { report } : {}),
       ...(reconstructed.rollbacks !== undefined
         ? { rollbacks: reconstructed.rollbacks }
         : {}),
@@ -931,6 +934,7 @@ function renderShowText(
     }
   }
   if (isGraphResult(result)) {
+    lines.push(result.summary);
     lines.push(
       ...(report
         ? renderGraphReportLines(report)

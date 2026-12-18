@@ -43,6 +43,11 @@ import {
   type NodeBudgetAllowance,
   TokenLedger,
 } from "./budget.js";
+import {
+  applyDependencyDigest,
+  type DependencyDigestNode,
+  projectDependencyDigest,
+} from "./dependency-digest.js";
 import { buildGraphReport, type GraphReport } from "./graph-report.js";
 import {
   boundNodeEnvelope,
@@ -64,11 +69,6 @@ import {
   type NodeOutcome,
   type NodeView,
 } from "./graph-state.js";
-import {
-  applyDependencyDigest,
-  type DependencyDigestNode,
-  projectDependencyDigest,
-} from "./handoff.js";
 import { IsolationProvisioningError } from "./isolation.js";
 import { isAbortError } from "./isolation-fs.js";
 import {
@@ -554,10 +554,25 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     nodeId: string,
     status: RecordedNodeStatus,
     finishedAt: string,
-    detail: { blockedBy?: readonly string[]; reason?: string } = {},
+    detail: {
+      blockedBy?: readonly string[];
+      reason?: string;
+      warnings?: readonly string[];
+    } = {},
   ): Promise<void> => {
     if (detail.reason !== undefined) {
       nodeReasons.set(nodeId, detail.reason);
+    }
+    const warnings =
+      detail.warnings === undefined || detail.warnings.length === 0
+        ? undefined
+        : boundApplyWarnings(detail.warnings);
+    if (warnings !== undefined) {
+      for (const warning of warnings) {
+        if (!isolationWarnings.includes(warning)) {
+          isolationWarnings.push(warning);
+        }
+      }
     }
     const nodeFacts = facts.get(nodeId);
     const transcriptPath = nodeFacts?.transcriptPath;
@@ -587,6 +602,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         ? { blockedBy: [...detail.blockedBy] }
         : {}),
       ...(detail.reason !== undefined ? { reason: detail.reason } : {}),
+      ...(warnings !== undefined ? { warnings } : {}),
     });
   };
 
@@ -603,6 +619,11 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         ? { filesChanged: body.filesChanged }
         : {}),
     });
+    for (const warning of body.warnings ?? []) {
+      if (!isolationWarnings.includes(warning)) {
+        isolationWarnings.push(warning);
+      }
+    }
   };
 
   const recordBlockedNodes = async (
@@ -624,7 +645,6 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     error: unknown,
   ): Promise<void> => {
     const failure = provisioningFailureOf(error);
-    nodeReasons.set(nodeId, failure.reason);
     const finishedAt = clock.nowIso();
     const nodeError: NodeError = {
       code: failure.code,
@@ -643,7 +663,9 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       envelope: null,
       error: nodeError,
     });
-    await recordFinished(nodeId, "failed", finishedAt);
+    await recordFinished(nodeId, "failed", finishedAt, {
+      reason: failure.reason,
+    });
     await recordBlockedNodes(blocked, finishedAt);
   };
 
@@ -683,9 +705,6 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       }
       const execution = settlement.facts;
       const finishedAt = settlement.finishedAt;
-      if (settlement.isolationFinish?.warnings !== undefined) {
-        isolationWarnings.push(...settlement.isolationFinish.warnings);
-      }
 
       // Termination releases the unused allowance and charges observed usage.
       // The capacity lease was already released at settlement.
@@ -746,13 +765,18 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       }
 
       const blocked = state.finishNode(entry.id, outcome);
+      let reason: string | undefined;
       if (outcome === "budget_exceeded") {
         const dimension = nodeFacts.error?.details?.dimension;
         if (dimension === "tokens" || dimension === "time") {
-          nodeReasons.set(entry.id, `node_${dimension}`);
+          reason = `node_${dimension}`;
         }
       }
-      await recordFinished(entry.id, outcome, finishedAt);
+      const nodeWarnings = settlement.isolationFinish?.warnings;
+      await recordFinished(entry.id, outcome, finishedAt, {
+        ...(reason !== undefined ? { reason } : {}),
+        ...(nodeWarnings !== undefined ? { warnings: nodeWarnings } : {}),
+      });
       await recordBlockedNodes(blocked, finishedAt);
 
       if (holdsLeaseForApply(entry, outcome)) {
@@ -2237,9 +2261,16 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         await recorder.record(recovery.record);
         recordedApplyTerminals.add(recovery.nodeId);
         if (recovery.status !== "pending") {
+          const previous = applyResultFacts.get(recovery.nodeId);
+          const filesChanged =
+            recovery.record.filesChanged ?? previous?.filesChanged;
           applyResultFacts.set(recovery.nodeId, {
             error: recovery.error,
             conflictRef: recovery.conflictRef,
+            ...(previous?.durationMs !== undefined
+              ? { durationMs: previous.durationMs }
+              : {}),
+            ...(filesChanged !== undefined ? { filesChanged } : {}),
           });
         }
         for (const warning of recovery.warnings ?? []) {

@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { emptyUsage } from "../usage.js";
-import { runGraph } from "./graph-engine.js";
-import { createAcceptedPlan } from "./graph-state.js";
 import {
   applyDependencyDigest,
   DEPENDENCY_DIGEST_LIMITS,
   type DependencyDigestNode,
   projectDependencyDigest,
-} from "./handoff.js";
+} from "./dependency-digest.js";
+import { runGraph } from "./graph-engine.js";
+import { createAcceptedPlan } from "./graph-state.js";
 import type {
   DelegationExecutionFacts,
   NodeExecutionInput,
@@ -41,7 +41,7 @@ function dependency(
 }
 
 describe("projectDependencyDigest", () => {
-  it("renders direct dependencies in the supplied plan order with bounded fields only", () => {
+  it("DG-01 renders direct dependencies in the supplied plan order with bounded fields only", () => {
     const digest = projectDependencyDigest([
       dependency({
         id: "scan",
@@ -85,7 +85,7 @@ describe("projectDependencyDigest", () => {
     expect(digest).not.toContain("transcript");
   });
 
-  it("returns undefined for no dependencies and appends with a blank line", () => {
+  it("DG-01 returns undefined for no dependencies and appends with a blank line", () => {
     expect(projectDependencyDigest([])).toBeUndefined();
     expect(applyDependencyDigest("Do the work.", undefined)).toBe(
       "Do the work.",
@@ -95,7 +95,7 @@ describe("projectDependencyDigest", () => {
     );
   });
 
-  it("renders a placeholder for a missing reconstructed envelope", () => {
+  it("DG-02 renders a placeholder for a missing reconstructed envelope", () => {
     const digest = projectDependencyDigest([
       dependency({ id: "old", envelope: null }),
     ]);
@@ -112,7 +112,7 @@ describe("projectDependencyDigest", () => {
     );
   });
 
-  it("normalizes control characters and caps the summary field", () => {
+  it("DG-02 normalizes control characters and caps the summary field", () => {
     const digest = projectDependencyDigest([
       dependency({
         id: "huge",
@@ -135,7 +135,7 @@ describe("projectDependencyDigest", () => {
     );
   });
 
-  it("caps findings, files touched, and their item lengths with omission markers", () => {
+  it("DG-02 caps findings, files touched, and their item lengths with omission markers", () => {
     const findingsDigest = projectDependencyDigest([
       dependency({
         id: "findings",
@@ -183,7 +183,7 @@ describe("projectDependencyDigest", () => {
     );
   });
 
-  it("keeps one dependency block within its per-dependency cap", () => {
+  it("DG-02 keeps one dependency block within its per-dependency cap", () => {
     const digest = projectDependencyDigest([
       dependency({
         id: "only",
@@ -204,7 +204,7 @@ describe("projectDependencyDigest", () => {
     expect(digest).toContain("summary: ");
   });
 
-  it("reduces uniformly so seven large dependencies stay within the total cap", () => {
+  it("DG-02 reduces uniformly so seven large dependencies stay within the total cap", () => {
     const deps = Array.from({ length: 7 }, (_, index) =>
       dependency({
         id: `n${index}`,
@@ -230,7 +230,7 @@ describe("projectDependencyDigest", () => {
     }
   });
 
-  it("applies the reduction ladder uniformly when combined dependencies exceed the total cap", () => {
+  it("DG-02 applies the reduction ladder uniformly when combined dependencies exceed the total cap", () => {
     const deps = Array.from({ length: 7 }, (_, index) =>
       dependency({
         id: `m${index}`,
@@ -259,7 +259,7 @@ describe("projectDependencyDigest", () => {
     }
   });
 
-  it("keeps an explicit omission marker when a field is dropped entirely", () => {
+  it("DG-02 keeps an explicit omission marker when a field is dropped entirely", () => {
     const digest = projectDependencyDigest([
       dependency({
         id: "drop",
@@ -292,7 +292,7 @@ describe("runGraph dependency digest", () => {
     };
   }
 
-  it("injects a direct-dependency digest in plan order and leaves records immutable", async () => {
+  it("DG-01 injects a direct-dependency digest in plan order and leaves records immutable", async () => {
     const plan = createAcceptedPlan({
       planId: TEST_PLAN_ID,
       nodes: [
@@ -383,7 +383,7 @@ describe("runGraph dependency digest", () => {
     expect(JSON.stringify(records)).not.toContain("dependency digest");
   });
 
-  it("regenerates the same digest from reconstructed dependency facts on resume", async () => {
+  it("DG-03 regenerates the same digest from reconstructed dependency facts on resume", async () => {
     const plan = createAcceptedPlan({
       planId: TEST_PLAN_ID,
       nodes: [

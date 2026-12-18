@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Usage } from "../types.js";
+import { emptyUsage } from "../usage.js";
 import { runGraph } from "./graph-engine.js";
 import {
   buildGraphReport,
@@ -80,7 +81,7 @@ function input(overrides: Partial<GraphReportInput> = {}): GraphReportInput {
 }
 
 describe("buildGraphReport", () => {
-  it("projects the diagnostic report with derived counts and apply facts", () => {
+  it("GR-01 projects the diagnostic report with derived counts and apply facts", () => {
     const report = buildGraphReport(input());
 
     expect(report.reportVersion).toBe(GRAPH_REPORT_VERSION);
@@ -157,7 +158,7 @@ describe("buildGraphReport", () => {
     expect(buildGraphReport(input())).toEqual(report);
   });
 
-  it("derives the apply error code and does not mutate its input", () => {
+  it("GR-01 derives the apply error code and does not mutate its input", () => {
     const source = input({
       nodes: [
         {
@@ -206,7 +207,7 @@ describe("buildGraphReportFromReconstructed", () => {
     };
   }
 
-  it("builds the report from durable facts with reasons, errors, timings, and apply state", () => {
+  it("GR-01 builds the report from durable facts with reasons, errors, timings, and apply state", () => {
     const records = [
       {
         ...base(1),
@@ -249,6 +250,7 @@ describe("buildGraphReportFromReconstructed", () => {
         reason: "tool_error",
         error: { code: "subagent_error", message: "boom" },
         applyStatus: "not_applicable",
+        warnings: ["scan warning"],
       },
       {
         ...base(4),
@@ -295,7 +297,7 @@ describe("buildGraphReportFromReconstructed", () => {
       usage: USAGE_A,
       timings: { startedAt: at(1), finishedAt: at(5), durationMs: 4_000 },
       budgets: { tokens: 500_000, timeMs: 1_800_000 },
-      warnings: [],
+      warnings: ["scan warning"],
     });
     expect(report?.nodes).toEqual([
       {
@@ -327,7 +329,7 @@ describe("buildGraphReportFromReconstructed", () => {
     ]);
   });
 
-  it("returns undefined for rejected or record-less plans", () => {
+  it("GR-01 returns undefined for rejected or record-less plans", () => {
     const rejected = scanDelegationRecords(
       JSON.stringify({
         ...base(1),
@@ -344,7 +346,7 @@ describe("buildGraphReportFromReconstructed", () => {
   });
 });
 describe("runGraph live Graph report", () => {
-  it("captures node reasons, errors, and usage from live execution", async () => {
+  it("GR-01 captures node reasons, errors, and usage from live execution", async () => {
     const plan = createAcceptedPlan({
       planId: PLAN_ID,
       nodes: [
@@ -409,6 +411,149 @@ describe("runGraph live Graph report", () => {
         details: { upstreamIds: ["scan"] },
       },
       apply: { status: "not_applicable" },
+    });
+  });
+});
+
+describe("GR-01 live and reconstructed parity", () => {
+  it("GR-01 derives the same report from live facts and reconstructed records", async () => {
+    const plan = createAcceptedPlan({
+      planId: PLAN_ID,
+      nodes: [{ id: "scan", type: "explore", dependsOn: [], prompt: "Scan." }],
+    });
+    const records: import("./records.js").GraphRecord[] = [];
+    const reports: GraphReport[] = [];
+    const executor: NodeExecutor = {
+      async execute(): Promise<DelegationExecutionFacts> {
+        return {
+          envelope: {
+            status: "budget_exceeded",
+            summary: "partial",
+            findings: [],
+          },
+          usage: USAGE_A,
+          budgetExceededBy: "tokens",
+        };
+      },
+    };
+
+    const result = await runGraph({
+      plan,
+      executor,
+      signal: new AbortController().signal,
+      permissionMode: "ask",
+      isolationMode: "none",
+      gate: openGate(),
+      graphBudget: { maxTokens: 500_000, timeMs: 1_800_000 },
+      recordSink: async (record) => {
+        records.push(record);
+      },
+      onGraphReport: (report) => reports.push(report),
+    });
+
+    expect(result.status).toBe("failed");
+    const scan = scanDelegationRecords(
+      records.map((record) => JSON.stringify(record)).join("\n"),
+    );
+    const reconstructed = reconstructGraph(scan.records, PLAN_ID);
+    const fromRecords = buildGraphReportFromReconstructed(reconstructed);
+
+    expect(fromRecords).toBeDefined();
+    expect(fromRecords).toEqual(reports[0]);
+    expect(reports[0]?.nodes[0]).toMatchObject({
+      status: "budget_exceeded",
+      reason: "node_tokens",
+      error: {
+        code: "node_budget_exceeded",
+        details: { dimension: "tokens" },
+      },
+    });
+  });
+
+  it("GR-01 preserves seeded apply evidence when resume recovery settles an apply", async () => {
+    const plan = createAcceptedPlan({
+      planId: PLAN_ID,
+      nodes: [
+        {
+          id: "impl",
+          type: "implementer",
+          dependsOn: [],
+          prompt: "Implement.",
+        },
+      ],
+    });
+    const reports: GraphReport[] = [];
+    const executor: NodeExecutor = {
+      async execute(): Promise<DelegationExecutionFacts> {
+        throw new Error("node must not run");
+      },
+    };
+
+    const result = await runGraph({
+      plan,
+      executor,
+      signal: new AbortController().signal,
+      permissionMode: "ask",
+      isolationMode: "worktree",
+      applyMode: "pending",
+      gate: openGate(),
+      graphBudget: { maxTokens: 500_000, timeMs: 1_800_000 },
+      onGraphReport: (report) => reports.push(report),
+      resume: {
+        priorGraphAttempt: 1,
+        resumeAction: "continue",
+        nextGraphSeq: 4,
+        priorUsage: emptyUsage(),
+        seed: {
+          nodes: [
+            {
+              id: "impl",
+              status: "completed",
+              attempt: 1,
+              started: true,
+              usage: USAGE_B,
+              timings: {
+                startedAt: "2026-12-15T10:00:00.000Z",
+                finishedAt: "2026-12-15T10:00:01.000Z",
+                durationMs: 1_000,
+              },
+              transcriptPath: "transcripts/impl.jsonl",
+              applyStatus: "applied",
+              applyError: null,
+              applyConflictRef: null,
+              applyDurationMs: 500,
+              applyFilesChanged: 3,
+              envelope: { status: "completed", summary: "done" },
+              error: null,
+            },
+          ],
+        },
+        applyRecoveries: [
+          {
+            nodeId: "impl",
+            status: "applied",
+            error: null,
+            conflictRef: null,
+            record: {
+              type: "apply_recovered",
+              nodeId: "impl",
+              attempt: 1,
+              applyAttempt: 1,
+              applyId: "apply_0123456789ABCDEFGHJKMNPQRS",
+              status: "applied",
+              reason: "post_fingerprint",
+            },
+          },
+        ],
+      },
+    });
+
+    expect(result.status).toBe("completed");
+    expect(reports).toHaveLength(1);
+    expect(reports[0]?.nodes[0]?.apply).toMatchObject({
+      status: "applied",
+      durationMs: 500,
+      filesChanged: 3,
     });
   });
 });

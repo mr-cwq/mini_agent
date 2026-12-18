@@ -55,7 +55,6 @@ export interface GraphReportApplyInput {
   status: ApplyStatus;
   reason?: string;
   error?: NodeError | null;
-  errorCode?: string;
   durationMs?: number | null;
   filesChanged?: number | null;
 }
@@ -95,7 +94,7 @@ function copyError(error: NodeError | null | undefined): NodeError | null {
 }
 
 function reportApply(apply: GraphReportApplyInput): GraphReportApply {
-  const errorCode = apply.errorCode ?? apply.error?.code;
+  const errorCode = apply.error?.code;
   return {
     status: apply.status,
     ...(apply.reason !== undefined ? { reason: apply.reason } : {}),

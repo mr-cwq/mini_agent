@@ -9,7 +9,7 @@
 
 ```text
 packages/core/src/delegation/
-  handoff.ts           pure Dependency digest projection and fixed limits
+  dependency-digest.ts pure Dependency digest projection and fixed limits
   graph-report.ts      structured Graph report and pure builder
   transcript-index.ts  pure Transcript index builder, artifact path, atomic writer
   graph-events.ts      GraphEvent types, record-to-event projection, field bounds
@@ -18,7 +18,7 @@ packages/core/src/delegation/
   graph-engine.ts      digest injection, report/result facts, index write, event emission
   resume.ts            resumed event sequencing, digest regeneration, index/report
 packages/core/src/events.ts   AgentEvent union + graph lifecycle events + `graph_result` payload
-packages/tools/src/task-plan.ts   dependency digest prompt handoff, rejection event, event wiring
+packages/tools/src/task-plan.ts   dependency digest prompt composition, rejection event, event wiring
 apps/cli/src/runtime.ts           resume event wiring for TUI/stream-json
 apps/cli/src/graph-command.ts     graph show report/index, stream-json resume, stream/text renderers
 apps/cli/src/tui.tsx, graph-panel.tsx, interactive-session.ts   panel, reducer, `/graph` commands

@@ -1258,6 +1258,7 @@ describe("graph engine ordered apply", () => {
     });
     const runtime = runtimeWith({ checkpoint: checkpoint.checkpoint });
     const { records, sink } = recordSink();
+    const reports: GraphReport[] = [];
 
     const result = await runGraph(
       baseRun(plan, executor, {
@@ -1266,11 +1267,13 @@ describe("graph engine ordered apply", () => {
         apply: apply.service,
         applyRuntime: runtime.runtime,
         recordSink: sink,
+        onGraphReport: (report) => reports.push(report),
       }),
     );
 
     expect(result.status).toBe("completed");
     expect(result.warnings).toContain("busy handle");
+    expect(reports[0]?.warnings).toContain("busy handle");
     expect(result.nodes[0]).toMatchObject({
       apply: { status: "applied", error: null, conflictRef: null },
       worktree: { status: "preserved" },

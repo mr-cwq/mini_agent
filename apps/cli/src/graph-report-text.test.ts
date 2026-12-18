@@ -56,7 +56,7 @@ function reportOf(
 }
 
 describe("renderGraphReportText", () => {
-  it("renders budgets, usage, timings, counts, nodes, apply facts, and warnings", () => {
+  it("GR-02 renders budgets, usage, timings, counts, nodes, apply facts, and warnings", () => {
     expect(renderGraphReportText(reportOf())).toBe(
       [
         "Graph report:",
@@ -75,7 +75,7 @@ describe("renderGraphReportText", () => {
     );
   });
 
-  it("omits the warnings section when there are no warnings", () => {
+  it("GR-02 omits the warnings section when there are no warnings", () => {
     const lines = renderGraphReportLines(reportOf({ warnings: [] }));
 
     expect(lines.at(-1)).toBe(
