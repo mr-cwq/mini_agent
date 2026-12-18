@@ -628,6 +628,9 @@ export async function resumeGraph(
     usage: node.usage,
     timings: node.timings,
     transcriptPath: node.transcriptPath,
+    ...(node.liveTranscriptPath !== undefined
+      ? { liveTranscriptPath: node.liveTranscriptPath }
+      : {}),
     ...(node.worktree !== undefined ? { worktree: { ...node.worktree } } : {}),
     ...(node.worktreeFacts !== undefined
       ? { worktreeFacts: { ...node.worktreeFacts } }
@@ -779,6 +782,9 @@ export async function resumeGraph(
       // Cumulative consumption of every prior attempt feeds the ledger.
       priorUsage,
       seed: { nodes: seedNodes },
+      ...(graph.attempts !== undefined
+        ? { priorAttempts: graph.attempts }
+        : {}),
       priorApplySequence: graph.applySequence ?? 0,
       ...(applyRecoveries.length > 0 ? { applyRecoveries } : {}),
       ...(pendingApplySeeds.length > 0

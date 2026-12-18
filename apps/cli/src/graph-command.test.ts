@@ -8,6 +8,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { TranscriptIndex } from "@mini-agent/core";
 import { ConfigError, type GraphResult, type Usage } from "@mini-agent/core";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -526,7 +527,97 @@ describe("graph show", () => {
       graphAttempt: 1,
       status: "interrupted",
     });
+    expect(shown.transcriptIndex).toEqual({
+      indexVersion: 1,
+      planId: PLAN_A,
+      graphAttempt: 1,
+      graphStatus: "interrupted",
+      entries: [
+        {
+          nodeId: "scan",
+          attempt: 1,
+          type: "explore",
+          status: "completed",
+          applyStatus: "not_applicable",
+          transcriptPath: null,
+          transcriptSource: "none",
+          startedAt: at(2),
+          finishedAt: at(3),
+          durationMs: 1_000,
+          usage: USAGE,
+        },
+      ],
+    } satisfies TranscriptIndex);
     expect(byPrefix.stdout()).toContain((shown.result as GraphResult).summary);
+    expect(byPrefix.stdout()).toContain("Transcript index:");
+    expect(byPrefix.stdout()).toContain(
+      "scan (explore) attempt=1: completed; apply=not_applicable; source=none",
+    );
+  });
+
+  it("TI-02 exposes derived transcript sources and handles old sessions null-safely", async () => {
+    const livePath = `.mini-agent/subagents/session-one/${PLAN_A}/scan/attempt-1.jsonl`;
+    const records = interruptedRecords(PLAN_A).map((record) => {
+      if (
+        record.type === "node_finished" &&
+        "nodeId" in record &&
+        record.nodeId === "scan"
+      ) {
+        return { ...record, transcriptPath: livePath };
+      }
+      return record;
+    });
+    await writeSession("evidence.jsonl", "session-evidence", records);
+    const output = capture();
+
+    await graphShowCommand(PLAN_A, {
+      ...output.io,
+      session: "session-evidence",
+    });
+
+    const shown = JSON.parse(output.stdout()) as GraphShowOutput;
+    expect(shown.report).toBeDefined();
+    expect(shown.transcriptIndex?.entries[0]).toMatchObject({
+      nodeId: "scan",
+      attempt: 1,
+      transcriptPath: livePath,
+      transcriptSource: "live",
+    });
+    expect(shown.transcriptIndex?.entries[0]).not.toHaveProperty(
+      "liveTranscriptPath",
+    );
+
+    await writeSession("old.jsonl", "session-old", interruptedRecords(PLAN_A));
+    const oldOutput = capture();
+    await graphShowCommand(PLAN_A, {
+      ...oldOutput.io,
+      session: "session-old",
+    });
+    const oldShown = JSON.parse(oldOutput.stdout()) as GraphShowOutput;
+    expect(oldShown.transcriptIndex?.entries[0]).toMatchObject({
+      transcriptPath: null,
+      transcriptSource: "none",
+    });
+    expect(oldShown.report).toBeDefined();
+
+    const rejected = capture();
+    await writeSession("rejected-index.jsonl", "session-rejected-index", [
+      {
+        ...base(PLAN_A, 1),
+        type: "plan_rejected",
+        stage: "validation",
+        errors: [
+          { code: "plan_empty", message: "A plan must contain a node." },
+        ],
+      },
+    ]);
+    await graphShowCommand(PLAN_A, {
+      ...rejected.io,
+      session: "session-rejected-index",
+    });
+    const rejectedShown = JSON.parse(rejected.stdout()) as GraphShowOutput;
+    expect(rejectedShown).not.toHaveProperty("transcriptIndex");
+    expect(rejectedShown).not.toHaveProperty("report");
   });
 
   it("reports rejected, unsupported, and missing plans with stable envelopes", async () => {

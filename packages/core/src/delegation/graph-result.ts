@@ -30,6 +30,7 @@ const ENVELOPE_ERROR_CODE_POINTS = 1_000;
 const NODE_ERROR_CODE_POINTS = 1_000;
 const APPLY_ERROR_CODE_POINTS = 1_000;
 const APPLY_REASON_CODE_POINTS = 200;
+const RESULT_WARNING_CODE_POINTS = 500;
 
 export class GraphResultError extends Error {
   constructor(message: string) {
@@ -153,6 +154,8 @@ export interface GraphResultInput {
   timings: GraphTimings;
   nodes: readonly GraphNodeResultInput[];
   warnings?: readonly string[];
+  /** Workspace-relative Transcript index pointer when the artifact was written. */
+  transcriptIndexPath?: string;
 }
 
 export interface GraphResult {
@@ -165,6 +168,7 @@ export interface GraphResult {
   summary: string;
   nodes: GraphNodeResultEntry[];
   warnings?: string[];
+  transcriptIndexPath?: string;
   truncation?: GraphTruncation;
 }
 
@@ -200,7 +204,7 @@ export function projectGraphResult(input: GraphResultInput): GraphResult {
       applyStatus: node.apply.status,
     })),
   );
-  const warnings = boundWarnings(input.warnings ?? []);
+  const warnings = boundResultWarnings(input.warnings ?? []);
   const summary = buildSummary(
     input.planId,
     input.status,
@@ -226,6 +230,9 @@ export function projectGraphResult(input: GraphResultInput): GraphResult {
     summary: summary.summary,
     nodes,
     ...(warnings.length > 0 ? { warnings } : {}),
+    ...(input.transcriptIndexPath !== undefined
+      ? { transcriptIndexPath: input.transcriptIndexPath }
+      : {}),
   };
 
   if (
@@ -748,12 +755,18 @@ function buildSummary(
   return { summary, dropped, shortened };
 }
 
-function boundWarnings(warnings: readonly string[]): string[] {
+/** Caps result warnings to 9 entries of 500 code points plus an overflow note. */
+export function boundResultWarnings(warnings: readonly string[]): string[] {
   const bounded = warnings
     .slice(0, 9)
-    .map((warning) => truncateCodePoints(warning, 500));
+    .map((warning) => truncateCodePoints(warning, RESULT_WARNING_CODE_POINTS));
   if (warnings.length > 9) {
     bounded.push(`${warnings.length - 9} more warnings omitted.`);
   }
   return bounded;
+}
+
+/** Code-point cap the Graph result applies to each warning entry. */
+export function boundResultWarning(warning: string): string {
+  return truncateCodePoints(warning, RESULT_WARNING_CODE_POINTS);
 }

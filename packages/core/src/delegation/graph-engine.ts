@@ -51,6 +51,8 @@ import {
 import { buildGraphReport, type GraphReport } from "./graph-report.js";
 import {
   boundNodeEnvelope,
+  boundResultWarning,
+  boundResultWarnings,
   type GraphNodeResultInput,
   type GraphResult,
   type GraphTimings,
@@ -110,6 +112,12 @@ import {
   delegationKindFor,
 } from "./scheduler.js";
 import { truncateCodePoints } from "./text.js";
+import {
+  buildTranscriptIndex,
+  type TranscriptIndexAttempt,
+  transcriptIndexArtifactPath,
+  writeTranscriptIndexArtifact,
+} from "./transcript-index.js";
 
 const FALLBACK_ERROR_CODE_POINTS = 1_000;
 const LOCK_VERIFY_INTERVAL_MS = 50;
@@ -141,6 +149,8 @@ export interface GraphResumeSeedNode extends GraphSeedNodeState {
   readonly usage: Usage;
   readonly timings: NodeTimings;
   readonly transcriptPath: string | null;
+  /** Live transcript pointer carried from the reconstructed worktree attempt. */
+  readonly liveTranscriptPath?: string;
   readonly worktree?: NodeWorktreeEvidence;
   /** Internal worktree start facts used to resume a pending apply. */
   readonly worktreeFacts?: NodeWorktreeFacts;
@@ -191,6 +201,8 @@ export interface GraphResumeOptions extends GraphResumedFields {
   priorUsage: Usage;
   /** Effective prior node states; terminal nodes keep their evidence. */
   seed: GraphResumeSeed;
+  /** Attempt facts from earlier graph attempts, for the Transcript index. */
+  priorAttempts?: readonly TranscriptIndexAttempt[];
   /** Highest prior apply sequence; the next started apply continues after it. */
   priorApplySequence?: number;
   /** Recovery decisions recorded immediately after `graph_resumed`. */
@@ -423,11 +435,68 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   };
   const applyResultFacts = new Map<string, NodeApplyFacts>();
   const nodeReasons = new Map<string, string>();
+  const attemptKey = (nodeId: string, attempt: number): string =>
+    `${nodeId}\0${attempt}`;
+  const attemptedAttempts = new Set<string>();
+  const priorAttempts = new Map<string, TranscriptIndexAttempt>();
+  for (const attempt of resume?.priorAttempts ?? []) {
+    priorAttempts.set(attemptKey(attempt.nodeId, attempt.attempt), {
+      ...attempt,
+      usage: { ...attempt.usage },
+    });
+  }
   for (const seedNode of resume?.seed.nodes ?? []) {
     if (seedNode.reason !== undefined) {
       nodeReasons.set(seedNode.id, seedNode.reason);
     }
   }
+  const buildLiveIndex = (status: GraphStatus) => {
+    const attempts = new Map(priorAttempts);
+    for (const view of state.nodes) {
+      const nodeFacts = facts.get(view.id);
+      const attempt = state.attemptOf(view.id);
+      const key = attemptKey(view.id, attempt);
+      if (!priorAttempts.has(key) && !attemptedAttempts.has(key)) {
+        continue;
+      }
+      attempts.set(key, {
+        nodeId: view.id,
+        attempt,
+        type: view.type,
+        status: view.status,
+        applyStatus: view.applyStatus,
+        transcriptPath: nodeFacts?.transcriptPath ?? null,
+        ...(nodeFacts?.liveTranscriptPath !== undefined
+          ? { liveTranscriptPath: nodeFacts.liveTranscriptPath }
+          : {}),
+        startedAt: nodeFacts?.startedAt ?? null,
+        finishedAt: nodeFacts?.finishedAt ?? null,
+        durationMs: nodeFacts?.durationMs ?? null,
+        usage: nodeFacts?.usage ?? emptyUsage(),
+      });
+    }
+    return buildTranscriptIndex({
+      planId: plan.planId,
+      graphAttempt: recorder.graphAttempt,
+      graphStatus: status,
+      planOrder: plan.nodes.map((node) => node.id),
+      attempts: [...attempts.values()],
+    });
+  };
+  const transcriptIndexWarning = (detail: string): string =>
+    boundResultWarning(`Could not write transcript index${detail}`);
+  const transcriptIndexFailureReason = (error: unknown): string => {
+    if (error !== null && typeof error === "object") {
+      const record = error as { code?: unknown; reason?: unknown };
+      if (typeof record.code === "string" && record.code !== "") {
+        return truncateCodePoints(record.code, 64);
+      }
+      if (typeof record.reason === "string" && record.reason !== "") {
+        return truncateCodePoints(record.reason, 64);
+      }
+    }
+    return "write_failed";
+  };
   const buildLiveReport = (input: {
     readonly status: GraphStatus;
     readonly usage: Usage;
@@ -579,6 +648,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     const envelope = nodeFacts?.envelope
       ? boundNodeEnvelope(nodeFacts.envelope)
       : undefined;
+    attemptedAttempts.add(attemptKey(nodeId, state.attemptOf(nodeId)));
     await recorder.record({
       type: "node_finished",
       nodeId,
@@ -937,6 +1007,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         await discardPrepared(input, worktree);
         throw error;
       }
+      attemptedAttempts.add(attemptKey(node.id, attempt));
 
       // An abort may land while the start append is in flight; the sweep then
       // owns this node and the executor must not be called. The start evidence
@@ -2383,14 +2454,44 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     const warnings = [
       ...new Set([...(options.warnings ?? []), ...isolationWarnings]),
     ];
-    const result = projectGraphResult({
-      planId: plan.planId,
-      status,
-      usage,
-      timings: { startedAt, finishedAt, durationMs },
-      nodes: resultNodes(state, facts, applyResultFacts),
-      ...(warnings.length > 0 ? { warnings } : {}),
-    });
+    const workspaceRoot = options.workspaceRoot;
+    // The artifact projects durable records; without a sink there is no
+    // committed graph_finished to project from.
+    const durableSession =
+      options.sessionId !== undefined &&
+      workspaceRoot !== undefined &&
+      options.recordSink !== undefined;
+    let transcriptIndexPath: string | undefined;
+    let indexWarning: string | undefined;
+    if (durableSession) {
+      try {
+        transcriptIndexPath = transcriptIndexArtifactPath(plan.planId);
+      } catch (error) {
+        indexWarning = transcriptIndexWarning(
+          `: ${transcriptIndexFailureReason(error)}`,
+        );
+      }
+    }
+    const nodesInput = resultNodes(state, facts, applyResultFacts);
+    const projectResult = (
+      inputWarnings: readonly string[],
+      resultIndexPath?: string,
+    ): GraphResult =>
+      projectGraphResult({
+        planId: plan.planId,
+        status,
+        usage,
+        timings: { startedAt, finishedAt, durationMs },
+        nodes: nodesInput,
+        ...(inputWarnings.length > 0 ? { warnings: inputWarnings } : {}),
+        ...(resultIndexPath !== undefined
+          ? { transcriptIndexPath: resultIndexPath }
+          : {}),
+      });
+    let result = projectResult(
+      indexWarning !== undefined ? [indexWarning, ...warnings] : warnings,
+      transcriptIndexPath,
+    );
     await recorder.record({
       type: "graph_finished",
       status: liveStatus(status),
@@ -2402,12 +2503,33 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       durationMs,
       summary: result.summary,
     });
+    if (transcriptIndexPath !== undefined && workspaceRoot !== undefined) {
+      try {
+        await writeTranscriptIndexArtifact(
+          workspaceRoot,
+          buildLiveIndex(status),
+        );
+      } catch (error) {
+        const failure = transcriptIndexWarning(
+          ` ${transcriptIndexPath}: ${transcriptIndexFailureReason(error)}`,
+        );
+        const failureWarnings = [failure, ...warnings];
+        try {
+          result = projectResult(failureWarnings);
+        } catch {
+          // A pathological result cannot absorb the warning; keep the graph
+          // status and the bounded warning on the existing result.
+          delete result.transcriptIndexPath;
+          result.warnings = boundResultWarnings(failureWarnings);
+        }
+      }
+    }
     options.onGraphReport?.(
       buildLiveReport({
         status,
         usage,
         timings: { startedAt, finishedAt, durationMs },
-        warnings,
+        warnings: result.warnings ?? [],
       }),
     );
 
@@ -2529,6 +2651,9 @@ function seedFacts(node: GraphResumeSeedNode): NodeRunFacts {
     finishedAt: node.timings.finishedAt,
     durationMs: node.timings.durationMs,
     transcriptPath: node.transcriptPath,
+    ...(node.liveTranscriptPath !== undefined
+      ? { liveTranscriptPath: node.liveTranscriptPath }
+      : {}),
     ...(node.worktree !== undefined ? { worktree: { ...node.worktree } } : {}),
     ...(node.worktreePreserved !== undefined
       ? { worktreePreserved: node.worktreePreserved }

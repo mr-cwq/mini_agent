@@ -24,5 +24,6 @@ export * from "./resume.js";
 export * from "./rollback.js";
 export * from "./runtime.js";
 export * from "./scheduler.js";
+export * from "./transcript-index.js";
 export * from "./validate.js";
 export * from "./worktree.js";
