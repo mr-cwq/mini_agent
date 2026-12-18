@@ -1,11 +1,6 @@
 import type { SubagentType } from "../subagent.js";
 import type { Usage } from "../types.js";
-import type {
-  GraphResult,
-  GraphTimings,
-  NodeError,
-  NodeTimings,
-} from "./graph-result.js";
+import type { GraphTimings, NodeError, NodeTimings } from "./graph-result.js";
 import {
   type ApplyStatus,
   countGraphStatuses,
@@ -13,7 +8,10 @@ import {
   type GraphStatus,
   type NodeStatus,
 } from "./protocol.js";
-import type { ReconstructedGraph, ReconstructedResult } from "./reconstruct.js";
+import {
+  isReconstructedGraphResult,
+  type ReconstructedGraph,
+} from "./reconstruct.js";
 
 export const GRAPH_REPORT_VERSION = 1;
 
@@ -146,23 +144,6 @@ export function buildGraphReport(input: GraphReportInput): GraphReport {
   };
 }
 
-const RECONSTRUCTED_STATUSES: ReadonlySet<string> = new Set([
-  "completed",
-  "partial",
-  "failed",
-  "cancelled",
-  "interrupted",
-]);
-
-function isGraphResult(result: ReconstructedResult): result is GraphResult {
-  return (
-    RECONSTRUCTED_STATUSES.has(result.status) &&
-    "protocolVersion" in result &&
-    "counts" in result &&
-    "nodes" in result
-  );
-}
-
 /**
  * Derives the Graph report from a reconstructed terminal or interrupted graph.
  * Rejected, unsupported, or record-less plans have no report.
@@ -171,7 +152,7 @@ export function buildGraphReportFromReconstructed(
   graph: ReconstructedGraph,
 ): GraphReport | undefined {
   const { plan, nodes, result } = graph;
-  if (!plan || !nodes || !isGraphResult(result)) {
+  if (!plan || !nodes || !isReconstructedGraphResult(result)) {
     return undefined;
   }
   const byId = new Map(nodes.map((node) => [node.id, node]));

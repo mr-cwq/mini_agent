@@ -6,6 +6,7 @@ import {
   type Approver,
   acquireRunLock,
   buildGraphReportFromReconstructed,
+  buildTranscriptIndexFromReconstructed,
   ConfigError,
   type GraphApplyRuntime,
   type GraphReport,
@@ -13,6 +14,7 @@ import {
   GraphResumeError,
   graphNotResumableMessage,
   inspectRunLock,
+  isReconstructedGraphResult,
   listSessionPaths,
   type PermissionMode,
   planIdsInRecords,
@@ -35,6 +37,7 @@ import {
   SessionNotDurableError,
   SessionStore,
   scanDelegationRecords,
+  type TranscriptIndex,
   validatePlan,
   validateResumeIsolation,
   WorktreeApplyService,
@@ -49,6 +52,7 @@ import {
   type Runtime,
   type RuntimeOptions,
 } from "./runtime.js";
+import { renderTranscriptIndexLines } from "./transcript-index-text.js";
 
 export type GraphOutputFormat = "text" | "json";
 
@@ -74,6 +78,7 @@ export interface GraphShowOutput {
   resumable: boolean;
   resumeAction: ResumeAction;
   report?: GraphReport;
+  transcriptIndex?: TranscriptIndex;
   rollbacks?: readonly ReconstructedRollback[];
   liveRun?: true;
 }
@@ -218,6 +223,7 @@ export async function graphShowCommand(
   });
   const liveRun = await liveRunHint(options.cwd);
   const report = buildGraphReportFromReconstructed(reconstructed);
+  const transcriptIndex = buildTranscriptIndexFromReconstructed(reconstructed);
 
   if (options.outputFormat === "json") {
     const output: GraphShowOutput = {
@@ -226,6 +232,7 @@ export async function graphShowCommand(
       resumable: reconstructed.resumable,
       resumeAction: reconstructed.resumeAction,
       ...(report !== undefined ? { report } : {}),
+      ...(transcriptIndex !== undefined ? { transcriptIndex } : {}),
       ...(reconstructed.rollbacks !== undefined
         ? { rollbacks: reconstructed.rollbacks }
         : {}),
@@ -927,13 +934,14 @@ function renderShowText(
   }
   const result = reconstructed.result;
   const report = buildGraphReportFromReconstructed(reconstructed);
+  const transcriptIndex = buildTranscriptIndexFromReconstructed(reconstructed);
   if (reconstructed.warnings.length > 0 && report === undefined) {
     lines.push("Warnings:");
     for (const warning of reconstructed.warnings) {
       lines.push(`- ${warning}`);
     }
   }
-  if (isGraphResult(result)) {
+  if (isReconstructedGraphResult(result)) {
     lines.push(result.summary);
     lines.push(
       ...(report
@@ -964,6 +972,9 @@ function renderShowText(
       }
       lines.push(line);
     }
+  }
+  if (transcriptIndex !== undefined) {
+    lines.push(...renderTranscriptIndexLines(transcriptIndex));
   }
   if (liveRun.live) {
     lines.push(liveRunLine(liveRun).trimEnd());
@@ -1000,18 +1011,4 @@ function renderGraphResultText(result: GraphResult): string[] {
 
 function compareText(left: string, right: string): number {
   return left.localeCompare(right);
-}
-
-const GRAPH_RESULT_STATUSES: readonly string[] = [
-  "completed",
-  "partial",
-  "failed",
-  "cancelled",
-  "interrupted",
-];
-
-function isGraphResult(
-  result: ReconstructedGraph["result"],
-): result is GraphResult {
-  return GRAPH_RESULT_STATUSES.includes(result.status);
 }

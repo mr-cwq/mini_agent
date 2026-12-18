@@ -49,6 +49,7 @@ import {
   type ResumeAction,
 } from "./records.js";
 import { projectRejection, type RejectionEnvelope } from "./rejection.js";
+import type { TranscriptIndexAttempt } from "./transcript-index.js";
 
 /** Stable statuses reconstruction can derive from durable records. */
 export type ReconstructionStatus =
@@ -266,6 +267,8 @@ export interface ReconstructedNode {
   readonly usage: Usage;
   readonly timings: NodeTimings;
   readonly transcriptPath: string | null;
+  /** Live transcript pointer preserved when worktree archiving was unavailable. */
+  readonly liveTranscriptPath?: string;
   readonly worktree?: NodeWorktreeEvidence;
   readonly apply?: ReconstructedApply;
   readonly envelope: NodeEnvelope | null;
@@ -293,6 +296,8 @@ export interface ReconstructedGraph {
   readonly result: ReconstructedResult;
   readonly warnings: readonly string[];
   readonly nodes?: readonly ReconstructedNode[];
+  /** Every effective and historical node attempt, in plan/attempt order. */
+  readonly attempts?: readonly TranscriptIndexAttempt[];
   readonly plan?: ReconstructedPlan;
   readonly nextGraphSeq?: number;
   /** Highest assigned apply sequence, or 0 when none was started. */
@@ -666,6 +671,7 @@ export function reconstructGraph(
   ];
   const derivation = deriveEffectiveState(plan, state);
   const effective = derivation.nodes;
+  const attempts = reconstructAttempts(plan, state, effective);
   const usage = sumUsage(state.finishRecords);
   const nodesInput = toNodeInputs(plan.nodes, effective);
 
@@ -751,6 +757,7 @@ export function reconstructGraph(
       result,
       warnings: baseWarnings,
       nodes: effective,
+      attempts,
       plan,
       nextGraphSeq: maxSeq + 1,
       ...(derivation.applySequence !== undefined
@@ -786,6 +793,7 @@ export function reconstructGraph(
     result,
     warnings: baseWarnings,
     nodes: effective,
+    attempts,
     plan,
     nextGraphSeq: maxSeq + 1,
     ...(derivation.applySequence !== undefined
@@ -794,6 +802,105 @@ export function reconstructGraph(
     ...(derivation.safetyCheckpointId !== undefined
       ? { safetyCheckpointId: derivation.safetyCheckpointId }
       : {}),
+  };
+}
+
+const GRAPH_RESULT_STATUSES: ReadonlySet<string> = new Set([
+  "completed",
+  "partial",
+  "failed",
+  "cancelled",
+  "interrupted",
+]);
+
+/** True when reconstruction produced a Graph result rather than an envelope. */
+export function isReconstructedGraphResult(
+  result: ReconstructedResult,
+): result is GraphResult {
+  return (
+    GRAPH_RESULT_STATUSES.has(result.status) &&
+    "protocolVersion" in result &&
+    "counts" in result &&
+    "nodes" in result
+  );
+}
+
+/**
+ * Projects every node attempt: prior interrupted starts become historical
+ * entries, and the effective reconstructed node contributes its own attempt.
+ * Nodes with neither a start nor a finish record have no entry.
+ */
+function reconstructAttempts(
+  plan: ReconstructedPlan,
+  state: WalkState,
+  effective: readonly ReconstructedNode[],
+): TranscriptIndexAttempt[] {
+  const byId = new Map(effective.map((node) => [node.id, node]));
+  const pendingApplyMode = plan.applyMode === "pending";
+  const attempts: TranscriptIndexAttempt[] = [];
+  for (const planNode of plan.nodes) {
+    const node = byId.get(planNode.id);
+    if (!node) {
+      continue;
+    }
+    const tracker = state.trackers.get(planNode.id);
+    const starts = tracker
+      ? [...tracker.starts.values()].sort(
+          (left, right) => left.attempt - right.attempt,
+        )
+      : [];
+    for (const start of starts) {
+      if (node.attempt !== null && start.attempt === node.attempt) {
+        continue;
+      }
+      attempts.push({
+        nodeId: planNode.id,
+        attempt: start.attempt,
+        type: planNode.type,
+        status: "interrupted",
+        applyStatus:
+          planNode.type === "implementer" && pendingApplyMode
+            ? "skipped"
+            : "not_applicable",
+        transcriptPath: null,
+        startedAt: start.startedAt,
+        finishedAt: null,
+        durationMs: null,
+        usage: emptyUsage(),
+      });
+    }
+    if (node.attempt === null) {
+      continue;
+    }
+    const effectiveAttempt = reconstructedNodeAttempt(node);
+    if (effectiveAttempt !== undefined) {
+      attempts.push(effectiveAttempt);
+    }
+  }
+  return attempts;
+}
+
+/** Projects one reconstructed node's effective attempt when it has one. */
+export function reconstructedNodeAttempt(
+  node: ReconstructedNode,
+): TranscriptIndexAttempt | undefined {
+  if (node.attempt === null) {
+    return undefined;
+  }
+  return {
+    nodeId: node.id,
+    attempt: node.attempt,
+    type: node.type,
+    status: node.status,
+    applyStatus: node.apply?.status ?? "not_applicable",
+    transcriptPath: node.transcriptPath,
+    ...(node.liveTranscriptPath !== undefined
+      ? { liveTranscriptPath: node.liveTranscriptPath }
+      : {}),
+    startedAt: node.timings.startedAt,
+    finishedAt: node.timings.finishedAt,
+    durationMs: node.timings.durationMs,
+    usage: { ...node.usage },
   };
 }
 
@@ -2173,6 +2280,18 @@ function applyPendingModeNode(
     });
   }
   if (node.status !== "completed") {
+    // The graph budget refuses unstarted nodes before they owe an apply.
+    if (
+      node.status === "budget_exceeded" &&
+      !node.started &&
+      node.error?.code === "graph_budget_exceeded"
+    ) {
+      return withApply(node, {
+        status: "not_applicable",
+        error: null,
+        conflictRef: null,
+      });
+    }
     const reason = skippedApplyReasonFor(node);
     return withApply(node, {
       status: "skipped",
@@ -2419,6 +2538,9 @@ function finishedNode(
         }
       : { startedAt: null, finishedAt: null, durationMs: null },
     transcriptPath: finish.transcriptPath ?? null,
+    ...(finish.liveTranscriptPath !== undefined
+      ? { liveTranscriptPath: finish.liveTranscriptPath }
+      : {}),
     ...(worktree ? { worktree } : {}),
     ...(start?.worktree ? { worktreeFacts: { ...start.worktree } } : {}),
     envelope: finish.envelope ?? null,
