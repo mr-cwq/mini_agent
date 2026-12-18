@@ -197,8 +197,10 @@ export const delegationGraphScenario: EvalScenario = {
       records.map((record) => record.type),
       [
         "plan_started",
+        "node_ready",
         "node_started",
         "node_finished",
+        "node_ready",
         "node_started",
         "node_finished",
         "graph_finished",
@@ -206,15 +208,15 @@ export const delegationGraphScenario: EvalScenario = {
     );
     assert.deepEqual(
       records.map((record) => record.graphSeq),
-      [1, 2, 3, 4, 5, 6],
+      [1, 2, 3, 4, 5, 6, 7, 8],
     );
     assert.ok(records.every((record) => record.planId === graph.planId));
     assert.equal(records[0]?.type, "plan_started");
     if (records[0]?.type === "plan_started") {
       assert.equal(records[0].isolationMode, "none");
     }
-    if (records[1]?.type === "node_started") {
-      assert.equal(records[1].nodeId, "scan");
+    if (records[2]?.type === "node_started") {
+      assert.equal(records[2].nodeId, "scan");
     }
     const finished = records.at(-1);
     assert.equal(finished?.type, "graph_finished");

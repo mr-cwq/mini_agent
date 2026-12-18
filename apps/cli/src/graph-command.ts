@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import {
+  type AgentEvent,
   type ApprovalResolution,
   type Approver,
   acquireRunLock,
@@ -43,6 +44,7 @@ import {
   WorktreeApplyService,
 } from "@mini-agent/core";
 import type { Command } from "commander";
+import { renderGraphEventStderrText } from "./graph-event-text.js";
 import { renderGraphReportLines } from "./graph-report-text.js";
 import { parsePermissionMode } from "./options.js";
 import {
@@ -55,6 +57,7 @@ import {
 import { renderTranscriptIndexLines } from "./transcript-index-text.js";
 
 export type GraphOutputFormat = "text" | "json";
+export type GraphResumeOutputFormat = GraphOutputFormat | "stream-json";
 
 export interface GraphCommandIO {
   cwd: string;
@@ -63,6 +66,10 @@ export interface GraphCommandIO {
   stdout: (text: string) => void;
   stderr?: (text: string) => void;
 }
+
+export type GraphResumeCommandIO = Omit<GraphCommandIO, "outputFormat"> & {
+  outputFormat: GraphResumeOutputFormat;
+};
 
 export interface GraphListOptions extends GraphCommandIO {
   session?: string;
@@ -181,7 +188,7 @@ export class GraphResumeCommandError extends Error {
   }
 }
 
-export interface GraphResumeCommandOptions extends GraphCommandIO {
+export interface GraphResumeCommandOptions extends GraphResumeCommandIO {
   session: string;
   cancel?: boolean;
   force?: boolean;
@@ -479,12 +486,26 @@ export async function graphResumeCommand(
         : undefined;
     const taskCallId = plan.taskCallId ?? "graph_resume";
     const approvalWrites: Promise<void>[] = [];
+    const emit =
+      options.outputFormat === "stream-json"
+        ? (event: AgentEvent): void => {
+            options.stdout(`${JSON.stringify(event)}\n`);
+          }
+        : options.outputFormat === "text"
+          ? (event: AgentEvent): void => {
+              const text = renderGraphEventStderrText(event);
+              if (text !== "") {
+                options.stderr?.(text);
+              }
+            }
+          : undefined;
     const applyRuntime: GraphApplyRuntime | undefined =
       apply !== undefined
         ? {
             ...(options.approver ? { approver: options.approver } : {}),
             checkpoint: runtime.checkpoints,
             taskCallId,
+            ...(emit !== undefined ? { emit } : {}),
             onApprovalResolved: (resolution: ApprovalResolution) => {
               approvalWrites.push(
                 store.recordApproval(resolution).catch(() => undefined),
@@ -519,6 +540,7 @@ export async function graphResumeCommand(
         onGraphReport: (value) => {
           report = value;
         },
+        ...(emit !== undefined ? { emit } : {}),
       });
     } catch (error) {
       throw mapResumeFailure(error, planId);
@@ -528,7 +550,7 @@ export async function graphResumeCommand(
 
     if (options.outputFormat === "json") {
       options.stdout(`${JSON.stringify(result, null, 2)}\n`);
-    } else {
+    } else if (options.outputFormat === "text") {
       options.stdout(renderResumeResultText(result, report));
     }
     return result;
@@ -682,6 +704,17 @@ export function parseGraphOutputFormat(value: string): GraphOutputFormat {
   );
 }
 
+export function parseGraphResumeOutputFormat(
+  value: string,
+): GraphResumeOutputFormat {
+  if (value === "text" || value === "json" || value === "stream-json") {
+    return value;
+  }
+  throw new ConfigError(
+    `Invalid output format "${value}". graph resume supports: text, json, stream-json.`,
+  );
+}
+
 /** Registers `mini-agent graph list`, `show`, `resume`, and `rollback`. */
 export function registerGraphCommands(program: Command): void {
   const graph = program
@@ -749,7 +782,7 @@ export function registerGraphCommands(program: Command): void {
         command: Command,
       ): Promise<void> => {
         await graphResumeCommand(planId, {
-          ...cliGraphIO(command),
+          ...cliResumeGraphIO(command),
           ...cliResumeGlobals(command),
           session: commandOptions.session,
           ...(commandOptions.cancel ? { cancel: true } : {}),
@@ -895,6 +928,20 @@ function cliGraphIO(command: Command): GraphCommandIO {
   return {
     cwd: process.cwd(),
     outputFormat: parseGraphOutputFormat(globals.outputFormat ?? "text"),
+    stdout: (text) => process.stdout.write(text),
+    stderr: (text) => process.stderr.write(text),
+    ...(globals.sessionDir ? { sessionDir: globals.sessionDir } : {}),
+  };
+}
+
+function cliResumeGraphIO(command: Command): GraphResumeCommandIO {
+  const globals = command.optsWithGlobals() as {
+    outputFormat?: string;
+    sessionDir?: string;
+  };
+  return {
+    cwd: process.cwd(),
+    outputFormat: parseGraphResumeOutputFormat(globals.outputFormat ?? "text"),
     stdout: (text) => process.stdout.write(text),
     stderr: (text) => process.stderr.write(text),
     ...(globals.sessionDir ? { sessionDir: globals.sessionDir } : {}),

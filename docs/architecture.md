@@ -137,8 +137,9 @@ The orchestrator runs plans through `task_plan`.
   `graph_budget_exceeded` and the exhausted dimension.
 - The Run's abort stops admissions, drains in-flight nodes with their partial
   usage and transcripts, cancels unstarted nodes, and preserves completed work.
-- The engine writes `plan_started`, `node_started`, `node_finished`,
-  `graph_resumed`, `cancel_requested`, and `graph_finished` to the session
+- The engine writes `plan_started`, `node_ready`, `node_started`,
+  `node_finished`, `graph_resumed`, `cancel_requested`, and `graph_finished` to
+  the session
   through a fail-closed recorder; a validation or preflight rejection writes
   only `plan_rejected`. Every append is awaited; a failed append stops
   admissions, cancels in-flight children, appends nothing further, and reports
@@ -226,9 +227,11 @@ The orchestrator runs plans through `task_plan`.
   reconstruction and `graph show`. Rollback needs no apply approval or rollback
   checkpoint.
 - Stage 5 limits: one graph per Run, no automatic conflict resolution, no apply
-  or per-node rollback for `task` or non-git `serial-unisolated` implementers, no
-  graph events/stream-json/TUI yet, and no automatic artifact retention/GC,
-  live-graph evidence, performance limits, or full security review yet.
+  or per-node rollback for `task` or non-git `serial-unisolated` implementers,
+  and no automatic artifact retention/GC, live-graph evidence, performance
+  limits, or full security review yet. Stage 6 adds graph lifecycle events,
+  stream-json observability, Graph report, and Transcript index; the TUI panel
+  and `/graph` commands follow in Stage 6.
 - Stage 5 evidence: `patch.test.ts`, `apply.test.ts`, `apply-service.test.ts`,
   `graph-engine.apply.test.ts`, `reconstruct.apply.test.ts`,
   `apply-reconstruction.property.test.ts`, `resume-apply.test.ts`,

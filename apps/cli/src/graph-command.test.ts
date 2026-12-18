@@ -19,6 +19,7 @@ import {
   graphListCommand,
   graphShowCommand,
   parseGraphOutputFormat,
+  parseGraphResumeOutputFormat,
   registerGraphCommands,
 } from "./graph-command.js";
 
@@ -881,5 +882,8 @@ describe("graph command registration", () => {
     expect(parseGraphOutputFormat("json")).toBe("json");
     expect(parseGraphOutputFormat("text")).toBe("text");
     expect(() => parseGraphOutputFormat("stream-json")).toThrow(ConfigError);
+    expect(parseGraphResumeOutputFormat("stream-json")).toBe("stream-json");
+    expect(parseGraphResumeOutputFormat("json")).toBe("json");
+    expect(() => parseGraphResumeOutputFormat("yaml")).toThrow(ConfigError);
   });
 });

@@ -5,7 +5,7 @@ mini-agent [options]
 mini-agent restore <checkpoint-id> [--dry-run] [--force]
 mini-agent graph list [--session <ref>] [--output-format text|json]
 mini-agent graph show <plan-id> --session <ref> [--output-format text|json]
-mini-agent graph resume <plan-id> --session <ref> [--cancel] [--force] [--output-format text|json]
+mini-agent graph resume <plan-id> --session <ref> [--cancel] [--force] [--output-format text|json|stream-json]
 mini-agent graph rollback <plan-id> --session <ref> [--from <node-id>] [--output-format text|json]
 ```
 
@@ -80,8 +80,9 @@ Cancelling the Run stops admissions, drains in-flight nodes with their partial
 usage and transcripts, cancels unstarted nodes, and preserves completed work.
 The plan itself cannot be amended or cancelled through the tool.
 
-Plan and node records (`plan_started`, `plan_rejected`, `node_started`,
-`node_finished`, `graph_resumed`, `cancel_requested`, `graph_finished`) are
+Plan and node records (`plan_started`, `plan_rejected`, `node_ready`,
+`node_started`, `node_finished`, `graph_resumed`, `cancel_requested`,
+`graph_finished`) are
 appended to the session JSONL through a fail-closed per-plan recorder: each
 append is awaited, durable cancellation intent precedes its sweep, and a failed
 append stops admissions, cancels in-flight children, appends nothing further,
@@ -228,9 +229,10 @@ stable codes `graph_not_rollbackable`, `nothing_to_rollback`,
 
 ### `text`
 
-Assistant text goes to stdout. Tool, approval, todo, checkpoint, and completion
-summaries go to stderr. The final stderr line reports the terminal reason,
-token usage, and session id.
+Assistant text goes to stdout. Tool, approval, todo, checkpoint, graph
+lifecycle (`[graph]`, `[node]`, `[apply]`), and completion summaries go to
+stderr; `graph_result` prints the final Graph report summary. The final stderr
+line reports the terminal reason, token usage, and session id.
 
 ```bash
 mini-agent -p "Summarize src/loop.ts" --permission-mode plan
@@ -258,7 +260,15 @@ Stdout is newline-delimited JSON: one object per agent event, then one
 `{ "type": "result", ... }` record. Event types include `text_delta`,
 `tool_call_start`, `tool_call_end`, `tool_result`, `usage`, `todo_updated`,
 `checkpoint_created`, `approval_requested`, `approval_resolved`,
-`subagent_event`, `compaction`, `error`, and `done`.
+`subagent_event`, `compaction`, `graph_started`, `graph_rejected`,
+`graph_resumed`, `graph_cancel_requested`, `node_ready`, `node_started`,
+`node_finished`, `apply_started`, `apply_prepared`, `apply_finished`,
+`apply_recovered`, `graph_finished`, `graph_result`, `error`, and `done`.
+Graph lifecycle events share the committed records' `planId`, `graphAttempt`,
+`graphSeq`, and `at`; `graph_result` is a payload event without `graphSeq`
+carrying `result` and `report`. The outer `result` stays unchanged.
+`graph resume --output-format stream-json` emits the same graph event stream plus
+`graph_result` (no outer Run `result` line).
 
 ## Exit codes
 

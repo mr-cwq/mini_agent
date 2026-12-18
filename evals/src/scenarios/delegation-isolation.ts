@@ -339,6 +339,7 @@ export const delegationIsolationScenario: EvalScenario = {
     expectRecordTypes(sessionRecords.records, [
       "session_start",
       "plan_started",
+      "node_ready",
       "node_started",
       "node_finished",
       "apply_started",

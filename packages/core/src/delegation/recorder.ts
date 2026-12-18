@@ -70,17 +70,14 @@ export class GraphRecorder {
   }
 
   /**
-   * Appends one record and resolves only once the sink committed it. Calls are
-   * serialized so sequence numbers follow append order. Without a sink, runs
-   * have no durability and record nothing.
+   * Stamps one record in commit order and returns it. With a sink the promise
+   * resolves only after the durable append succeeds; without a sink the
+   * in-memory sequencer still assigns contiguous `graphSeq` and `at`.
    */
-  record(body: GraphRecordBody): Promise<void> {
-    const run = async (): Promise<void> => {
+  record(body: GraphRecordBody): Promise<GraphRecord> {
+    const run = async (): Promise<GraphRecord> => {
       if (this.failure) {
         throw this.failure;
-      }
-      if (!this.sink) {
-        return;
       }
 
       const graphSeq = this.seq;
@@ -93,25 +90,31 @@ export class GraphRecorder {
         ...body,
       } as GraphRecord;
 
-      try {
-        await this.sink(record);
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error);
-        this.failure = new SessionNotDurableError(
-          truncateCodePoints(
-            `Recording delegation graph ${this.planId} failed; the session is not durable: ${detail}`,
-            MAX_ERROR_CODE_POINTS,
-          ),
-          this.planId,
-          { cause: error },
-        );
-        throw this.failure;
+      if (this.sink) {
+        try {
+          await this.sink(record);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          this.failure = new SessionNotDurableError(
+            truncateCodePoints(
+              `Recording delegation graph ${this.planId} failed; the session is not durable: ${detail}`,
+              MAX_ERROR_CODE_POINTS,
+            ),
+            this.planId,
+            { cause: error },
+          );
+          throw this.failure;
+        }
       }
       this.seq = graphSeq + 1;
+      return record;
     };
 
     const result = this.chain.then(run);
-    this.chain = result.catch(() => undefined);
+    this.chain = result.then(
+      () => undefined,
+      () => undefined,
+    );
     return result;
   }
 }

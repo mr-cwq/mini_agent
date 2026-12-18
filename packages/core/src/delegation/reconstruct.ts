@@ -39,8 +39,10 @@ import {
   type ApplyMode,
   type GraphBaselineFacts,
   type GraphRecord,
+  type GraphResumedNode,
   type IsolationMode,
   type LiveGraphStatus,
+  type NodeBudgetFact,
   type NodeWorktreeFacts,
   type PlanRejectionStage,
   type PlanStartedNode,
@@ -3412,6 +3414,13 @@ function parseNodeFinished(
   if (raw.reason !== undefined && typeof raw.reason !== "string") {
     return undefined;
   }
+  let budget: NodeBudgetFact | undefined;
+  if (raw.budget !== undefined) {
+    budget = parseNodeBudgetFact(raw.budget);
+    if (budget === undefined) {
+      return undefined;
+    }
+  }
   if (raw.applyStatus !== undefined && !isApplyStatusValue(raw.applyStatus)) {
     return undefined;
   }
@@ -3447,6 +3456,7 @@ function parseNodeFinished(
       ? { blockedBy: [...(raw.blockedBy as string[])] }
       : {}),
     ...(typeof raw.reason === "string" ? { reason: raw.reason } : {}),
+    ...(budget !== undefined ? { budget } : {}),
     ...(typeof raw.applyStatus === "string"
       ? { applyStatus: raw.applyStatus as ApplyStatus }
       : {}),
@@ -3497,6 +3507,17 @@ function parseGraphResumed(
   ) {
     return undefined;
   }
+  let nodes: GraphResumedNode[] | undefined;
+  if (raw.nodes !== undefined) {
+    if (!Array.isArray(raw.nodes) || !raw.nodes.every(isResumedNode)) {
+      return undefined;
+    }
+    nodes = raw.nodes.map((node) => ({
+      id: node.id,
+      type: node.type,
+      dependsOn: [...node.dependsOn],
+    }));
+  }
   return {
     type: "graph_resumed",
     priorGraphAttempt: raw.priorGraphAttempt,
@@ -3504,6 +3525,33 @@ function parseGraphResumed(
     ...(Array.isArray(raw.warnings)
       ? { warnings: [...(raw.warnings as string[])] }
       : {}),
+    ...(nodes !== undefined ? { nodes } : {}),
+  };
+}
+
+function isResumedNode(value: unknown): value is GraphResumedNode {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    value.id !== "" &&
+    isSubagentType(value.type) &&
+    isStringArray(value.dependsOn)
+  );
+}
+
+function parseNodeBudgetFact(value: unknown): NodeBudgetFact | undefined {
+  if (
+    !isRecord(value) ||
+    (value.kind !== "tokens" && value.kind !== "time") ||
+    !isNonNegativeNumber(value.limit) ||
+    !isNonNegativeNumber(value.observed)
+  ) {
+    return undefined;
+  }
+  return {
+    kind: value.kind,
+    limit: value.limit,
+    observed: value.observed,
   };
 }
 

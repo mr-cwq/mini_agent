@@ -473,7 +473,7 @@ describe.skipIf(!gitAvailable)("task_plan isolated implementers", () => {
     });
 
     const interruptedContent = `${records
-      .slice(0, 2)
+      .slice(0, 3)
       .map((record) => JSON.stringify(record))
       .join("\n")}\n`;
     const interruptedScan = scanDelegationRecords(interruptedContent);

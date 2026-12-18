@@ -125,6 +125,8 @@ class BarrierProvider implements LLMProvider {
   }
 }
 
+const PLAN_ID = "plan_0123456789ABCDEFGHJKMNPQRS";
+
 function submitTurn(summary: string) {
   return {
     toolCalls: [
@@ -218,7 +220,10 @@ async function readJsonl(filePath: string): Promise<Record<string, unknown>[]> {
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
-function directContext(runtime: DelegationRuntime) {
+function directContext(
+  runtime: DelegationRuntime,
+  emit: (event: AgentEvent) => void = () => undefined,
+) {
   const signal = new AbortController().signal;
   const execution: RunExecutionContext = {
     provider: new FakeProvider([]),
@@ -231,7 +236,7 @@ function directContext(runtime: DelegationRuntime) {
     signal,
     sessionId: "session_1",
     toolCallId: "call_plan",
-    delegation: { execution, signal, runtime, emit: () => undefined },
+    delegation: { execution, signal, runtime, emit },
   };
 }
 
@@ -351,14 +356,16 @@ describe("task_plan tool", () => {
 
     expect(test.records.map((record) => record.type)).toEqual([
       "plan_started",
+      "node_ready",
       "node_started",
       "node_finished",
+      "node_ready",
       "node_started",
       "node_finished",
       "graph_finished",
     ]);
     expect(test.records.map((record) => record.graphSeq)).toEqual([
-      1, 2, 3, 4, 5, 6,
+      1, 2, 3, 4, 5, 6, 7, 8,
     ]);
     expect(test.records.every((record) => record.planId === graph.planId)).toBe(
       true,
@@ -428,6 +435,8 @@ describe("task_plan tool", () => {
     expect(subagent.peakActive).toBe(2);
     expect(test.records.map((record) => record.type)).toEqual([
       "plan_started",
+      "node_ready",
+      "node_ready",
       "node_started",
       "node_started",
       "node_finished",
@@ -487,6 +496,143 @@ describe("task_plan tool", () => {
         ? rejected.errors.map((error) => error.code)
         : [],
     ).toEqual(["duplicate_node_id"]);
+  });
+
+  it("EV-02 emits graph_rejected for recorded rejections and nothing for control rejections", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_plan",
+            name: "task_plan",
+            arguments: planArguments([SCAN, { ...SCAN, prompt: "Again." }]),
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const test = harness(parent, new FakeProvider([]));
+    const events: AgentEvent[] = [];
+    const result = await runAgent("delegate", {
+      ...options(test),
+      onEvent: (event) => events.push(event),
+    });
+    const graphEvents = events.filter((event) =>
+      event.type.startsWith("graph_"),
+    );
+    expect(graphEvents.map((event) => event.type)).toEqual(["graph_rejected"]);
+    expect(graphEvents[0]).toMatchObject({
+      type: "graph_rejected",
+      planId: test.records[0]?.planId,
+      graphAttempt: 1,
+      graphSeq: 1,
+      at: test.records[0]?.at,
+      stage: "validation",
+    });
+    expect(events.some((event) => event.type === "graph_result")).toBe(false);
+    const rejectedIndex = events.findIndex(
+      (event) => event.type === "graph_rejected",
+    );
+    const toolResultIndex = events.findIndex(
+      (event) =>
+        event.type === "tool_result" && event.toolCallId === "call_plan",
+    );
+    expect(rejectedIndex).toBeGreaterThanOrEqual(0);
+    expect(rejectedIndex).toBeLessThan(toolResultIndex);
+    expect(toolResultFor(result.messages, "call_plan")?.isError).toBe(true);
+
+    const controlEvents: AgentEvent[] = [];
+    const nested = await taskPlanTool.execute(
+      planArguments([SCAN]),
+      directContext(new DelegationRuntime({ depth: 1 }), (event) =>
+        controlEvents.push(event),
+      ),
+    );
+    expect(nested.isError).toBe(true);
+    const runtime = new DelegationRuntime({ depth: 0 });
+    expect(runtime.tryAcquireGraph(PLAN_ID)).toBe(true);
+    const active = await taskPlanTool.execute(
+      planArguments([SCAN]),
+      directContext(runtime, (event) => controlEvents.push(event)),
+    );
+    expect(active.isError).toBe(true);
+    expect(controlEvents).toEqual([]);
+  });
+
+  it("EV-01 emits graph_result after graph_finished and before each tool_result", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_1",
+            name: "task_plan",
+            arguments: planArguments([SCAN]),
+          },
+        ],
+      },
+      {
+        toolCalls: [
+          {
+            id: "call_2",
+            name: "task_plan",
+            arguments: planArguments([
+              { ...SCAN, id: "scan-2", prompt: "Scan two." },
+            ]),
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([
+      submitTurn("first"),
+      submitTurn("second"),
+    ]);
+    const test = harness(parent, subagent);
+    const events: AgentEvent[] = [];
+    const result = await runAgent("delegate", {
+      ...options(test),
+      onEvent: (event) => events.push(event),
+    });
+
+    expect(result.reason).toBe("completed");
+    const graphResults = events.filter(
+      (event) => event.type === "graph_result",
+    );
+    expect(graphResults).toHaveLength(2);
+    const toolResults = events.filter(
+      (event) => event.type === "tool_result" && event.name === "task_plan",
+    );
+    expect(toolResults).toHaveLength(2);
+    for (const [index, graphResult] of graphResults.entries()) {
+      if (graphResult.type !== "graph_result") {
+        throw new Error("expected graph_result");
+      }
+      const toolResult = toolResults[index];
+      if (toolResult?.type !== "tool_result") {
+        throw new Error("expected tool_result");
+      }
+      expect(graphResult).not.toHaveProperty("graphSeq");
+      expect(graphResult.planId).toBe(graphResult.result.planId);
+      expect(graphResult.report).toMatchObject({
+        planId: graphResult.planId,
+        graphAttempt: 1,
+        status: "completed",
+      });
+      const parsed = JSON.parse(toolResult.content) as { planId: string };
+      expect(parsed.planId).toBe(graphResult.planId);
+      expect(graphResult.result).toEqual(parsed);
+      const graphResultIndex = events.indexOf(graphResult);
+      const toolResultIndex = events.indexOf(toolResult);
+      const finishedIndex = events.findIndex(
+        (event) =>
+          event.type === "graph_finished" &&
+          event.planId === graphResult.planId,
+      );
+      expect(finishedIndex).toBeGreaterThanOrEqual(0);
+      expect(finishedIndex).toBeLessThan(graphResultIndex);
+      expect(graphResultIndex).toBeLessThan(toolResultIndex);
+    }
+    expect(new Set(graphResults.map((event) => event.planId)).size).toBe(2);
   });
 
   it("keeps shape errors generic and writes no protocol result", async () => {

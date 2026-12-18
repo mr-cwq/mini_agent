@@ -344,20 +344,22 @@ describe("resumeGraph", () => {
       appended.map((record) => `${record.type}:${record.graphSeq}`),
     ).toEqual([
       "graph_resumed:5",
-      "node_started:6",
-      "node_finished:7",
-      "node_started:8",
-      "node_finished:9",
-      "graph_finished:10",
+      "node_ready:6",
+      "node_started:7",
+      "node_finished:8",
+      "node_ready:9",
+      "node_started:10",
+      "node_finished:11",
+      "graph_finished:12",
     ]);
     expect(appended.every((record) => record.graphAttempt === 2)).toBe(true);
-    expect(appended[1]).toMatchObject({
+    expect(appended[2]).toMatchObject({
       type: "node_started",
       nodeId: "b",
       attempt: 2,
       resumed: true,
     });
-    expect(appended[3]).toMatchObject({
+    expect(appended[5]).toMatchObject({
       type: "node_started",
       nodeId: "c",
       attempt: 1,
@@ -441,12 +443,14 @@ describe("resumeGraph", () => {
     });
     expect(appended.map((record) => record.type)).toEqual([
       "graph_resumed",
+      "node_ready",
       "node_started",
       "node_finished",
+      "node_ready",
       "node_finished",
       "graph_finished",
     ]);
-    expect(appended[3]).toMatchObject({
+    expect(appended[5]).toMatchObject({
       type: "node_finished",
       nodeId: "c",
       attempt: 1,
@@ -513,18 +517,19 @@ describe("resumeGraph", () => {
     expect(afterType(appended, "node_started")).toEqual([]);
     expect(appended.map((record) => record.type)).toEqual([
       "graph_resumed",
+      "node_ready",
       "node_finished",
       "node_finished",
       "graph_finished",
     ]);
-    expect(appended[1]).toMatchObject({
+    expect(appended[2]).toMatchObject({
       type: "node_finished",
       nodeId: "b",
       attempt: 1,
       status: "budget_exceeded",
       reason: "graph_tokens",
     });
-    expect(appended[2]).toMatchObject({
+    expect(appended[3]).toMatchObject({
       type: "node_finished",
       nodeId: "c",
       attempt: 1,
@@ -843,7 +848,7 @@ describe("resumeGraph", () => {
       priorGraphAttempt: 2,
       resumeAction: "continue",
     });
-    expect(appended[1]).toMatchObject({
+    expect(appended[2]).toMatchObject({
       type: "node_started",
       nodeId: "b",
       attempt: 3,
@@ -976,6 +981,8 @@ describe("resumeGraph", () => {
     expect(childAborted).toBe(true);
     expect(appended.map((record) => record.type)).toEqual([
       "graph_resumed",
+      "node_ready",
+      "node_ready",
       "node_started",
     ]);
     expect(afterType(appended, "graph_finished")).toEqual([]);
@@ -1039,6 +1046,7 @@ describe("resumeGraph", () => {
     expect(childAborted).toBe(true);
     expect(appended.map((record) => record.type)).toEqual([
       "graph_resumed",
+      "node_ready",
       "node_started",
     ]);
     expect(afterType(appended, "graph_finished")).toEqual([]);
@@ -1073,6 +1081,7 @@ describe("resumeGraph", () => {
 
     expect(appended.map((record) => record.type)).toEqual([
       "graph_resumed",
+      "node_ready",
       "node_started",
       "node_finished",
     ]);

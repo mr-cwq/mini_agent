@@ -221,6 +221,7 @@ export const delegationResumeScenario: EvalScenario = {
       "node_started",
       "node_finished",
       "graph_resumed",
+      "node_ready",
       "node_started",
       "node_finished",
       "graph_finished",
@@ -230,7 +231,7 @@ export const delegationResumeScenario: EvalScenario = {
     );
     assert.deepEqual(
       delegationRecords.map((record) => record.graphSeq),
-      [1, 2, 3, 4, 5, 6, 7],
+      [1, 2, 3, 4, 5, 6, 7, 8],
     );
     const appended = after.records.slice(before.records.length);
     assert.ok(appended.every((record) => record.graphAttempt === 2));
@@ -238,17 +239,20 @@ export const delegationResumeScenario: EvalScenario = {
     assert.equal(appended[0]?.planId, PLAN_ID);
     assert.equal(appended[0]?.priorGraphAttempt, 1);
     assert.equal(appended[0]?.resumeAction, "continue");
-    assert.equal(appended[1]?.type, "node_started");
+    assert.equal(appended[1]?.type, "node_ready");
     assert.equal(appended[1]?.nodeId, "report");
     assert.equal(appended[1]?.attempt, 1);
-    assert.equal(appended[1]?.resumed, false);
-    assert.equal(appended[2]?.type, "node_finished");
+    assert.equal(appended[2]?.type, "node_started");
     assert.equal(appended[2]?.nodeId, "report");
     assert.equal(appended[2]?.attempt, 1);
-    assert.equal(appended[2]?.status, "completed");
-    assert.equal(appended[3]?.type, "graph_finished");
+    assert.equal(appended[2]?.resumed, false);
+    assert.equal(appended[3]?.type, "node_finished");
+    assert.equal(appended[3]?.nodeId, "report");
+    assert.equal(appended[3]?.attempt, 1);
     assert.equal(appended[3]?.status, "completed");
-    assert.deepEqual(appended[3]?.usage, USAGE);
+    assert.equal(appended[4]?.type, "graph_finished");
+    assert.equal(appended[4]?.status, "completed");
+    assert.deepEqual(appended[4]?.usage, USAGE);
     assert.equal(
       appended.some(
         (record) => record.type === "node_started" && record.nodeId === "scan",

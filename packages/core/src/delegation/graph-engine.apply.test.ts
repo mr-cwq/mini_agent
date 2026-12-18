@@ -427,11 +427,19 @@ describe("graph engine ordered apply", () => {
         applySequence: 1,
       },
     });
-    expect(runtime.events.map((event) => event.type)).toEqual([
-      "approval_requested",
-      "approval_resolved",
-    ]);
-    expect(runtime.events[1]).toMatchObject({
+    expect(
+      runtime.events
+        .filter(
+          (event) =>
+            event.type === "approval_requested" ||
+            event.type === "approval_resolved",
+        )
+        .map((event) => event.type),
+    ).toEqual(["approval_requested", "approval_resolved"]);
+    const approvalResolved = runtime.events.find(
+      (event) => event.type === "approval_resolved",
+    );
+    expect(approvalResolved).toMatchObject({
       type: "approval_resolved",
       resolution: { request, outcome: "allowed", scope: "once" },
     });
@@ -440,13 +448,58 @@ describe("graph engine ordered apply", () => {
       outcome: "allowed",
       scope: "once",
     });
-    expect(records.map((record) => record.type)).toEqual([
-      "plan_started",
+    const graphEvents = runtime.events.filter(
+      (event) =>
+        event.type !== "approval_requested" &&
+        event.type !== "approval_resolved",
+    );
+    expect(graphEvents.map((event) => event.type)).toEqual([
+      "graph_started",
+      "node_ready",
       "node_started",
       "node_finished",
       "apply_started",
       "apply_prepared",
       "apply_finished",
+      "node_ready",
+      "node_started",
+      "node_finished",
+      "graph_finished",
+      "graph_result",
+    ]);
+    for (const [index, record] of records.entries()) {
+      expect(graphEvents[index]).toMatchObject({
+        planId: record.planId,
+        graphAttempt: record.graphAttempt,
+        graphSeq: record.graphSeq,
+        at: record.at,
+      });
+    }
+    expect(graphEvents[5]).toMatchObject({
+      type: "apply_prepared",
+      nodeId: "change",
+      filesChanged: 1,
+    });
+    expect(graphEvents[6]).toMatchObject({
+      type: "apply_finished",
+      nodeId: "change",
+      status: "applied",
+      filesChanged: 1,
+    });
+    expect(graphEvents.at(-1)).toMatchObject({
+      type: "graph_result",
+      planId: PLAN_ID,
+      result: { status: "completed" },
+    });
+    expect(records.map((record) => record.type)).toEqual([
+      "plan_started",
+      "node_ready",
+      "node_started",
+      "node_finished",
+      "apply_started",
+      "apply_prepared",
+      "apply_finished",
+      "node_ready",
       "node_started",
       "node_finished",
       "graph_finished",
@@ -457,13 +510,13 @@ describe("graph engine ordered apply", () => {
       taskCallId: "call_plan",
       isolationMode: "worktree",
     });
-    expect(records[2]).toMatchObject({
+    expect(records[3]).toMatchObject({
       type: "node_finished",
       nodeId: "change",
       applyStatus: "pending",
       worktreePreserved: true,
     });
-    expect(records[3]).toMatchObject({
+    expect(records[4]).toMatchObject({
       type: "apply_started",
       nodeId: "change",
       attempt: 1,
@@ -479,7 +532,7 @@ describe("graph engine ordered apply", () => {
       },
       safetyCheckpointId: "parent_cp",
     });
-    expect(records[4]).toMatchObject({
+    expect(records[5]).toMatchObject({
       type: "apply_prepared",
       nodeId: "change",
       attempt: 1,
@@ -493,7 +546,7 @@ describe("graph engine ordered apply", () => {
       patchHash: PATCH_HASH,
       filesChanged: 1,
     });
-    expect(records[5]).toMatchObject({
+    expect(records[6]).toMatchObject({
       type: "apply_finished",
       nodeId: "change",
       attempt: 1,
@@ -517,8 +570,8 @@ describe("graph engine ordered apply", () => {
       checkpointId: "parent_cp",
       worktreePreserved: false,
     });
-    expect(records[5]).not.toHaveProperty("reason");
-    expect(records[6]).toMatchObject({
+    expect(records[6]).not.toHaveProperty("reason");
+    expect(records[8]).toMatchObject({
       type: "node_started",
       nodeId: "review",
     });
@@ -1211,6 +1264,7 @@ describe("graph engine ordered apply", () => {
       expect(result.nodes[1]?.status).toBe("blocked");
       expect(records.map((record) => record.type)).toEqual([
         "plan_started",
+        "node_ready",
         "node_started",
         "node_finished",
         "apply_started",
@@ -1219,7 +1273,7 @@ describe("graph engine ordered apply", () => {
         "node_finished",
         "graph_finished",
       ]);
-      expect(records[5]).toMatchObject({
+      expect(records[6]).toMatchObject({
         type: "apply_finished",
         status: execution.status,
         applySequence: 1,
@@ -1231,7 +1285,7 @@ describe("graph engine ordered apply", () => {
         filesChanged: 1,
         worktreePreserved: true,
       });
-      expect(records[6]).toMatchObject({
+      expect(records[7]).toMatchObject({
         type: "node_finished",
         nodeId: "review",
         status: "blocked",
@@ -1523,6 +1577,7 @@ describe("graph engine ordered apply", () => {
     });
     expect(records.map((record) => record.type)).toEqual([
       "plan_started",
+      "node_ready",
       "node_started",
       "node_finished",
       "apply_started",

@@ -361,6 +361,8 @@ describe("runGraph", () => {
     // first completion is applied.
     expect(records.map((record) => record.type)).toEqual([
       "plan_started",
+      "node_ready",
+      "node_ready",
       "node_started",
       "node_started",
       "node_finished",
@@ -368,7 +370,7 @@ describe("runGraph", () => {
       "graph_finished",
     ]);
     expect(records.map((record) => record.graphSeq)).toEqual([
-      1, 2, 3, 4, 5, 6,
+      1, 2, 3, 4, 5, 6, 7, 8,
     ]);
     for (const record of records) {
       expect(record).toMatchObject({
@@ -639,7 +641,7 @@ describe("runGraph", () => {
       baselineFingerprint: baseline.fingerprint,
     };
     const discarded: string[] = [];
-    const { sink } = recordSink({ failAt: 2 });
+    const { sink } = recordSink({ failAt: 3 });
     const { executor, calls } = executorOf({ impl: () => completed("impl") });
     const isolation: NodeIsolation = {
       prepare: async () => ({ worktree }),
@@ -2101,9 +2103,10 @@ describe("durable graph records", () => {
     expect(calls).toHaveLength(1);
     expect(order).toEqual([
       "graph_resumed:4:2",
-      "node_started:5:2",
-      "node_finished:6:2",
-      "graph_finished:7:2",
+      "node_ready:5:2",
+      "node_started:6:2",
+      "node_finished:7:2",
+      "graph_finished:8:2",
     ]);
   });
 
@@ -2344,7 +2347,7 @@ describe("durable graph records", () => {
     ).rejects.toMatchObject({ code: "session_not_durable" });
 
     expect(calls).toEqual([]);
-    expect(attempts).toBe(2);
+    expect(attempts).toBe(3);
     expect(acquired).toEqual(["read-only"]);
     expect(released).toEqual(["read-only"]);
   });
@@ -2373,6 +2376,7 @@ describe("durable graph records", () => {
     expect(calls.map((call) => call.nodeId)).toEqual(["a"]);
     expect(attempts.map((record) => record.type)).toEqual([
       "plan_started",
+      "node_ready",
       "node_started",
       "node_finished",
     ]);
@@ -2414,6 +2418,8 @@ describe("durable graph records", () => {
 
     expect(attempted.map((record) => record.type)).toEqual([
       "plan_started",
+      "node_ready",
+      "node_ready",
       "node_started",
       "node_started",
       "node_finished",
@@ -2452,6 +2458,8 @@ describe("durable graph records", () => {
     });
     expect(attempted.map((record) => record.type)).toEqual([
       "plan_started",
+      "node_ready",
+      "node_ready",
       "node_started",
       "node_started",
       "cancel_requested",

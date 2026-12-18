@@ -42,7 +42,11 @@ import {
 } from "@mini-agent/core";
 import { FakeProvider } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type GraphCommandIO, graphResumeCommand } from "./graph-command.js";
+import {
+  type GraphCommandIO,
+  type GraphResumeOutputFormat,
+  graphResumeCommand,
+} from "./graph-command.js";
 import type { Runtime, RuntimeOptions } from "./runtime.js";
 
 const PLAN_ID = "plan_0123456789ABCDEFGHJKMNPQRS";
@@ -476,8 +480,12 @@ function submitTurn(summary = "done", usage?: Usage) {
   };
 }
 
-function capture(overrides: Partial<GraphCommandIO> = {}): {
-  io: GraphCommandIO;
+type CaptureIO = Omit<GraphCommandIO, "outputFormat"> & {
+  outputFormat: GraphResumeOutputFormat;
+};
+
+function capture(overrides: Partial<CaptureIO> = {}): {
+  io: CaptureIO;
   stdout: () => string;
   stderr: () => string;
 } {
@@ -508,7 +516,7 @@ async function injectedResume(
     config?: RuntimeConfigOverrides;
     cancel?: boolean;
     force?: boolean;
-    outputFormat?: "json" | "text";
+    outputFormat?: GraphResumeOutputFormat;
   } = {},
 ) {
   const store = (await SessionStore.load(sessionsDir, sessionId)).store;
@@ -621,6 +629,7 @@ describe("graph resume", () => {
       "node_finished",
       "node_started",
       "graph_resumed",
+      "node_ready",
       "node_started",
       "node_finished",
       "graph_finished",
@@ -633,22 +642,30 @@ describe("graph resume", () => {
       resumeAction: "continue",
     });
     expect(lines[6]).toMatchObject({
+      type: "node_ready",
+      nodeId: "report",
+      attempt: 2,
+      graphSeq: 6,
+      graphAttempt: 2,
+    });
+    expect(lines[7]).toMatchObject({
       type: "node_started",
       nodeId: "report",
       attempt: 2,
       resumed: true,
-      graphSeq: 6,
+      graphSeq: 7,
       graphAttempt: 2,
     });
-    expect(lines[8]).toMatchObject({
+    expect(lines[9]).toMatchObject({
       type: "graph_finished",
       status: "completed",
       graphAttempt: 2,
-      graphSeq: 8,
+      graphSeq: 9,
     });
     const allowed = new Set([
       "session_start",
       "plan_started",
+      "node_ready",
       "node_started",
       "node_finished",
       "graph_resumed",
@@ -656,6 +673,107 @@ describe("graph resume", () => {
     ]);
     expect(lines.every((line) => allowed.has(String(line.type)))).toBe(true);
     expect(await fileExists(lockPath)).toBe(false);
+  });
+
+  it("EV-05 emits graph events and graph_result for graph resume stream-json", async () => {
+    await writeSession(
+      "session-stream-json",
+      new GraphRecords()
+        .planStarted(PAIR)
+        .nodeStarted("scan", 1)
+        .nodeFinished("scan", 1, "completed", {
+          usage: USAGE,
+          startedAt: OLD_START,
+          finishedAt: OLD_FINISH,
+          durationMs: 1_234,
+          envelope: { status: "completed", summary: "scan done" },
+        })
+        .nodeStarted("report", 1, "reviewer").records,
+    );
+    const provider = new FakeProvider([
+      submitTurn("reported", {
+        inputTokens: 20,
+        outputTokens: 10,
+        totalTokens: 30,
+      }),
+    ]);
+
+    const run = await injectedResume(PLAN_ID, "session-stream-json", provider, {
+      outputFormat: "stream-json",
+    });
+
+    expect(run.result.status).toBe("completed");
+    const lines = run
+      .stdout()
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines.map((line) => line.type)).toEqual([
+      "graph_resumed",
+      "node_ready",
+      "node_started",
+      "node_finished",
+      "graph_finished",
+      "graph_result",
+    ]);
+    expect(lines[0]).toMatchObject({
+      type: "graph_resumed",
+      planId: PLAN_ID,
+      graphAttempt: 2,
+      graphSeq: 5,
+      priorGraphAttempt: 1,
+      resumeAction: "continue",
+      nodeIds: ["scan", "report"],
+      nodeCount: 2,
+    });
+    expect(lines.slice(0, 5).map((line) => line.graphSeq)).toEqual([
+      5, 6, 7, 8, 9,
+    ]);
+    expect(lines.slice(0, 5).map((line) => line.graphAttempt)).toEqual([
+      2, 2, 2, 2, 2,
+    ]);
+    expect(lines.at(-1)).toMatchObject({
+      type: "graph_result",
+      planId: PLAN_ID,
+      result: run.result,
+      report: {
+        reportVersion: 1,
+        planId: PLAN_ID,
+        graphAttempt: 2,
+        status: "completed",
+      },
+    });
+    expect(lines.at(-1)).not.toHaveProperty("graphSeq");
+    expect(JSON.stringify(lines)).not.toContain('"type":"result"');
+    expect(run.stderr()).toBe("");
+  });
+
+  it("EV-06 writes compact lifecycle and report lines to stderr in text mode", async () => {
+    await writeSession(
+      "session-text-events",
+      new GraphRecords()
+        .planStarted(SINGLE)
+        .nodeStarted("scan", 1)
+        .nodeFinished("scan", 1, "completed", {
+          usage: USAGE,
+          startedAt: OLD_START,
+          finishedAt: OLD_FINISH,
+          durationMs: 1_234,
+          envelope: { status: "completed", summary: "scan done" },
+        }).records,
+    );
+    const provider = new FakeProvider([]);
+
+    const run = await injectedResume(PLAN_ID, "session-text-events", provider, {
+      outputFormat: "text",
+    });
+
+    expect(run.result.status).toBe("completed");
+    expect(run.stderr()).toContain(`[graph] resumed ${PLAN_ID} attempt=2`);
+    expect(run.stderr()).toContain("[graph] finished");
+    expect(run.stderr()).toContain("[graph] report");
+    expect(run.stderr()).toContain("status=completed");
+    expect(run.stdout()).toContain(`Plan ${PLAN_ID}: completed`);
   });
 
   it("finalizes cancelled on --cancel without starting nodes", async () => {
@@ -1176,6 +1294,7 @@ describe("graph resume", () => {
       "session_start",
       "plan_started",
       "graph_resumed",
+      "node_ready",
       "node_started",
       "node_finished",
     ]);
