@@ -15,7 +15,7 @@ packages/core/src/delegation/
   apply-recovery.ts  CR-03 fingerprint branches, stored patch validation/replay, cancel recovery
   apply-artifacts.ts  apply identity/artifact paths, manifest/log/conflict/failure writers and error-code mapping
   apply-materialize.ts tree-to-worktree materialization, path safety, deletion/pruning and restore behavior
-  rollback.ts     suffix rollback planning/execution, rollback manifests, forward restoration, RollbackService
+  rollback.ts     suffix rollback target planning (`rollbackTargets`), execution, rollback manifests, forward restoration, RollbackService
   records.ts      + applyMode/taskCallId, apply_started/prepared/finished/recovered/rollback records
   reconstruct.ts  + apply record validation, attempts, legacy compatibility, recovery evidence, post-terminal audit
   resume.ts       + CR-03 recovery, apply re-prompt/reuse, owner-aware checkpoint restore

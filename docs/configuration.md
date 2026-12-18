@@ -97,34 +97,38 @@ A reviewer is a subagent **type**, not a model role.
 
 ### Other keys
 
-| Key                             | Default   | Meaning                                                  |
-| ------------------------------- | --------- | -------------------------------------------------------- |
-| `maxSteps`                      | `50`      | Maximum model steps in one Run.                          |
-| `permissions`                   | `plan`    | `plan`, `ask`, or `auto`.                                |
-| `compaction.threshold`          | `0.8`     | Fraction of the context window that triggers compaction. |
-| `compaction.keepMessages`       | `6`       | Recent messages kept after compaction.                   |
-| `subagents.maxTokens`           | `100000`  | Token budget for one subagent.                           |
-| `subagents.timeoutMs`           | `600000`  | Time budget for one subagent, in milliseconds.           |
-| `delegation.nonGitImplementers` | `reject`  | `reject` or `serial-unisolated` in a non-git workspace.  |
-| `delegation.graphMaxTokens`     | `500000`  | Token allowance for all nodes in one graph.              |
-| `delegation.graphTimeoutMs`     | `1800000` | Admission window for one graph, in milliseconds.         |
+| Key                             | Default    | Meaning                                                  |
+| ------------------------------- | ---------- | -------------------------------------------------------- |
+| `maxSteps`                      | `50`       | Maximum model steps in one Run.                          |
+| `permissions`                   | `plan`     | `plan`, `ask`, or `auto`.                                |
+| `compaction.threshold`          | `0.8`      | Fraction of the context window that triggers compaction. |
+| `compaction.keepMessages`       | `6`        | Recent messages kept after compaction.                   |
+| `subagents.maxTokens`           | `100000`   | Token budget for one subagent.                           |
+| `subagents.timeoutMs`           | `600000`   | Time budget for one subagent, in milliseconds.           |
+| `delegation.nonGitImplementers` | `reject`   | `reject` or `serial-unisolated` in a non-git workspace.  |
+| `delegation.graphMaxTokens`     | `500000`   | Token allowance for all nodes in one graph.              |
+| `delegation.graphTimeoutMs`     | `1800000`  | Admission window for one graph, in milliseconds.         |
+| `delegation.applyMaxPatchBytes` | `10485760` | Maximum gzip-compressed `change.patch` bytes per apply.  |
+| `delegation.applyMaxPatchFiles` | `5000`     | Maximum files changed per apply patch.                   |
 
 ## Environment variables
 
-| Variable                                     | Effect                                                  |
-| -------------------------------------------- | ------------------------------------------------------- |
-| `MINI_AGENT_PERMISSION_MODE`                 | Overrides `permissions`.                                |
-| `MINI_AGENT_MAX_STEPS`                       | Overrides `maxSteps`.                                   |
-| `MINI_AGENT_SUBAGENT_MAX_TOKENS`             | Overrides `subagents.maxTokens`.                        |
-| `MINI_AGENT_SUBAGENT_TIMEOUT_MS`             | Overrides `subagents.timeoutMs`.                        |
-| `MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS` | Overrides `delegation.nonGitImplementers`.              |
-| `MINI_AGENT_DELEGATION_GRAPH_MAX_TOKENS`     | Overrides `delegation.graphMaxTokens`.                  |
-| `MINI_AGENT_DELEGATION_GRAPH_TIMEOUT_MS`     | Overrides `delegation.graphTimeoutMs`.                  |
-| `MINI_AGENT_BASE_URL`                        | Sets `models.main.baseURL`.                             |
-| `MINI_AGENT_MODEL`                           | Sets `models.main.model`.                               |
-| `MINI_AGENT_API_KEY_ENV`                     | Sets `models.main.apiKeyEnv`.                           |
-| `<apiKeyEnv>`                                | The API key read by the selected profile.               |
-| `BASH`                                       | Overrides the `bash` executable used by the shell tool. |
+| Variable                                      | Effect                                                  |
+| --------------------------------------------- | ------------------------------------------------------- |
+| `MINI_AGENT_PERMISSION_MODE`                  | Overrides `permissions`.                                |
+| `MINI_AGENT_MAX_STEPS`                        | Overrides `maxSteps`.                                   |
+| `MINI_AGENT_SUBAGENT_MAX_TOKENS`              | Overrides `subagents.maxTokens`.                        |
+| `MINI_AGENT_SUBAGENT_TIMEOUT_MS`              | Overrides `subagents.timeoutMs`.                        |
+| `MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS`  | Overrides `delegation.nonGitImplementers`.              |
+| `MINI_AGENT_DELEGATION_GRAPH_MAX_TOKENS`      | Overrides `delegation.graphMaxTokens`.                  |
+| `MINI_AGENT_DELEGATION_GRAPH_TIMEOUT_MS`      | Overrides `delegation.graphTimeoutMs`.                  |
+| `MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_BYTES` | Overrides `delegation.applyMaxPatchBytes`.              |
+| `MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_FILES` | Overrides `delegation.applyMaxPatchFiles`.              |
+| `MINI_AGENT_BASE_URL`                         | Sets `models.main.baseURL`.                             |
+| `MINI_AGENT_MODEL`                            | Sets `models.main.model`.                               |
+| `MINI_AGENT_API_KEY_ENV`                      | Sets `models.main.apiKeyEnv`.                           |
+| `<apiKeyEnv>`                                 | The API key read by the selected profile.               |
+| `BASH`                                        | Overrides the `bash` executable used by the shell tool. |
 
 `MINI_AGENT_BASE_URL`, `MINI_AGENT_MODEL`, and `MINI_AGENT_API_KEY_ENV` create or
 update the `main` profile. That makes a configuration file optional when those
@@ -156,6 +160,28 @@ The graph time limit is an admission deadline, not a hard kill: every admitted
 node must still fit its full `subagents.timeoutMs` before it starts, so admitted
 node timers expire at or before the deadline. The model cannot raise or lower
 these limits; they come only from configuration and environment variables.
+
+Git-top-level implementer plans also use ordered apply. `delegation.applyMaxPatchBytes`
+(default `10485760`, gzip-compressed `change.patch` bytes) and
+`delegation.applyMaxPatchFiles` (default `5000`) cap each apply patch; exceeding
+either is a pre-materialization `conflict(patch_too_large)`, and invalid values
+fail closed as positive integers. `ask` requires a dedicated per-apply approval
+preview/attribution and never reads or writes approval rules; `auto` requires
+one complete parent safety checkpoint per graph attempt. `graph rollback` is an
+explicit terminal-graph audit action with no apply approval or rollback
+checkpoint. Stage 5 evidence for AP-01..07, F-13..16, and CR-03 is recorded in
+[delegation-evaluation.md](design/delegation-evaluation.md): `config.test.ts`
+apply caps, `patch.test.ts` patch/file-type/symlink/mode caps,
+`apply.test.ts`/`apply-service.test.ts` clean/conflict/drift/race/I/O,
+`graph-engine.apply.test.ts` and `task-plan-isolation.test.ts`
+approval/checkpoint/ordering, `reconstruct.apply.test.ts`/`resume-apply.test.ts`
+CR-03 recovery, `rollback.test.ts`/`rollback.property.test.ts` and
+`apps/cli/src/graph-rollback.test.ts` suffix/conflict/audit, plus the offline
+`delegation-apply` eval. Stage 5 limits: no
+automatic conflict resolution, no apply/rollback for `task` or non-git
+`serial-unisolated` implementers, no graph events, stream-json, or TUI panel
+(Stage 6), and no automatic evidence retention/GC, live-graph evidence,
+performance limits, or full security review (Stage 7).
 
 ## CLI overrides
 
@@ -200,16 +226,21 @@ rules file is ignored with a warning rather than failing the run.
 
 All generated state lives under `.mini-agent/` in the workspace:
 
-| Path                                                           | Contents                     |
-| -------------------------------------------------------------- | ---------------------------- |
-| `sessions/<timestamp>-<id>.jsonl`                              | Session records              |
-| `checkpoints/<checkpoint-id>/`                                 | File snapshots and manifests |
-| `permissions.json`                                             | Workspace approval rules     |
-| `run.lock`                                                     | Marker for an active Run     |
-| `subagents/<session-id>/<tool-call-id>.jsonl`                  | Per-delegation transcripts   |
-| `subagents/<session-id>/<plan-id>/<node-id>/attempt-<n>.jsonl` | Graph node transcripts       |
-| `tool-output/<session-id>/<tool-call-id>.*.log`                | Full shell output            |
-| `repo-map.json`                                                | Cached repo map              |
+| Path                                                               | Contents                                                |
+| ------------------------------------------------------------------ | ------------------------------------------------------- |
+| `sessions/<timestamp>-<id>.jsonl`                                  | Session records                                         |
+| `checkpoints/<checkpoint-id>/`                                     | File snapshots and manifests                            |
+| `permissions.json`                                                 | Workspace approval rules                                |
+| `run.lock`                                                         | Marker for an active Run                                |
+| `subagents/<session-id>/<tool-call-id>.jsonl`                      | Per-delegation transcripts                              |
+| `subagents/<session-id>/<plan-id>/<node-id>/attempt-<n>.jsonl`     | Graph node transcripts                                  |
+| `worktrees/<plan-id>/node-<node-id>/attempt-<n>/`                  | Isolated implementer worktrees                          |
+| `delegation/<plan-id>/baseline.json`                               | Graph baseline manifest (`0600`)                        |
+| `delegation/<plan-id>/node-<node-id>/attempt-<n>/transcript.jsonl` | Archived node transcripts                               |
+| `delegation/<plan-id>/node-<node-id>/attempt-<n>/apply-<m>/`       | Apply patch/manifest/log/conflict artifacts (`0600`)    |
+| `delegation/<plan-id>/rollback/<rollback-id>/`                     | Rollback manifest/reverse patches/log/conflict (`0600`) |
+| `tool-output/<session-id>/<tool-call-id>.*.log`                    | Full shell output                                       |
+| `repo-map.json`                                                    | Cached repo map                                         |
 
 These files are agent state, not source content. They are excluded from
 checkpoint snapshots and the repo map.

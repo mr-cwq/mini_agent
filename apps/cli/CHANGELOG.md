@@ -1,5 +1,73 @@
 # mini-agent
 
+## 0.2.0-beta.1
+
+### Minor Changes
+
+- b8a6524: Make delegation graphs durable and resumable. Graph records now append through
+  a fail-closed per-plan recorder; a failed append aborts in-flight children,
+  appends nothing further, and surfaces `session_not_durable` without
+  `graph_finished`. `scanDelegationRecords` and `reconstructGraph` derive
+  completed, partial, failed, cancelled, interrupted, rejected, unsupported, and
+  none from session records alone, keeping tail truncation resumable while gaps,
+  conflicting duplicates, contradictory finals, illegal ordering, and unsupported
+  record schemas fail closed. `resumeGraph` opens the next graph attempt without
+  re-running terminal nodes, continues `graphSeq` and node attempts, accumulates
+  prior token consumption while resetting the admission deadline and node
+  allowance, finalizes all-terminal or cancelled resumes without starting nodes,
+  and keeps a second interruption resumable. Add offline `mini-agent graph
+  list`/`show`, and `mini-agent graph resume <planId> --session <ref> [--cancel]
+  [--force]` with plan re-validation, Run lock ownership verification through the
+  attempt, stable refusal codes, and no run-boundary, message, usage, or
+  checkpoint writes. Run locks now carry an ownership token and `verify()`; the
+  engine cancels in-flight children on lock loss and writes no `graph_finished`.
+- 720b67f: Run `task_plan` implementers in isolated git worktrees. Preflight captures a
+  dirty/untracked graph baseline with a stable fingerprint, private manifest, and
+  private ref, or rejects the whole plan with `isolation_unavailable` and a
+  specific reason. Each implementer attempt gets an engine-provisioned worktree
+  from a fresh node baseline; file tools, repo map, shell cwd, child prompt,
+  live transcript, and a lazily created node checkpoint resolve against the
+  worktree while parent session state stays parent-scoped. Worktree children
+  inherit no parent approval rules: `ask` requires explicit plan/node-attributed
+  approval per state-changing call, and `auto` uses the node checkpoint.
+
+  Transcripts archive under `.mini-agent/delegation/<planId>/node-<nodeId>/attempt-<n>/`
+  before cleanup; only completed unchanged worktrees with an archived transcript
+  are removed, while dirty, failed, cancelled, budget-exceeded, and interrupted
+  worktrees are preserved with evidence. Additive `isolationMode: "worktree"`,
+  baseline/worktree/preserved/live-transcript record fields, and bounded node
+  worktree evidence in Graph results stay within `recordVersion: 1` and preserve
+  old-session, `task`, and non-git `serial-unisolated` compatibility. `graph
+  resume` re-validates repository, worktree, baseline, and metadata before
+  starting pending implementers, provisions fresh `attempt-<n+1>` worktrees, and
+  leaves old worktrees untouched with a durable warning if missing. The offline
+  `delegation-isolation` eval and CI offline eval matrix now cover ubuntu and
+  windows. Stage 4 has no apply, conflict, drift, or rollback; those remain
+  Stage 5.
+- 422c3db: Land isolated implementer worktree changes in ordered apply and roll them back.
+  `task_plan` now prepares pending applies with validated text/binary patches,
+  path/file-type/mode/symlink checks, and configurable compressed size/file caps
+  (`delegation.applyMaxPatchBytes`/`applyMaxPatchFiles` and their
+  `MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_*` overrides); skips empty diffs; runs
+  double drift checks; requires a dedicated per-apply `ask` approval preview and
+  attribution without approval rules, or one complete parent safety checkpoint per
+  graph attempt in `auto`; assigns monotonic `applySequence`; runs cached
+  stage-then-land in a private temp index; verifies post fingerprints; archives
+  immutable `0600` `change.patch`/manifest/log/conflict artifacts and pre/post
+  tree refs; removes worktrees only after durable applied/empty outcomes; and
+  blocks dependents on non-successful applies. Add additive `applyMode`,
+  `apply_started`/`apply_prepared`/`apply_finished`/`apply_recovered` records,
+  offline apply reconstruction, and CR-03 resume recovery by parent fingerprint
+  with owner-aware safety-checkpoint restore, validated stored-patch replay/retry,
+  and `apply_interrupted` conflicts. Add `mini-agent graph rollback <planId>
+  --session <ref> [--from <nodeId>] [--output-format text|json]` for lock-held
+  terminal-graph suffix rollback with reverse stage-then-land, durable rollback
+  manifests, forward restoration on reverse conflict, and post-terminal
+  `apply_rollback_finished` audit records exposed by `graph show` without changing
+  graph/apply status. Legacy Stage 4 sessions reconstruct applies as
+  `not_applicable`; `task` and non-git `serial-unisolated` implementers are
+  unchanged.
+
 ## 0.2.0-alpha.1
 
 ### Minor Changes

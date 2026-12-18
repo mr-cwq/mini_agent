@@ -2,7 +2,7 @@
 
 A production-minded, from-scratch multi-agent coding agent.
 
-> **Status: experimental (0.1).** The command-line surface and configuration
+> **Status: experimental (0.2.0-beta.1).** The command-line surface and configuration
 > may still change. Do not use it in unattended production workflows.
 
 ## Why
@@ -20,11 +20,11 @@ maintainable TypeScript project, without an agent framework.
 
 ## Install
 
-Download the release tarball (`mini-agent-0.1.0.tgz` for 0.1.0) from the GitHub
-Releases page and install it with npm:
+Download the release tarball (`mini-agent-0.2.0-beta.1.tgz` for 0.2.0-beta.1)
+from the GitHub Releases page and install it with npm:
 
 ```bash
-npm install --global ./mini-agent-0.1.0.tgz
+npm install --global ./mini-agent-0.2.0-beta.1.tgz
 mini-agent --version
 ```
 
@@ -82,10 +82,13 @@ stdout are a TTY. See [docs/cli.md](docs/cli.md) for every command and flag.
   structured summary.
 - Delegates bounded work to `explore`, `reviewer`, `planner`, and `implementer`
   subagents with budgets, transcripts, and concurrency limits.
-- Runs read-only delegation plans through `task_plan` with up to three concurrent
+- Runs delegation plans through `task_plan` with up to three concurrent read-only
   nodes, exclusive implementers, graph token/time budgets, cancellation, bounded
-  graph results, and session records; implementers are rejected unless isolation
-  is explicitly configured.
+  graph results, durable records, and explicit `graph resume`.
+- Isolates implementers in git worktrees with fresh baselines and archived
+  transcripts, then lands changes in order through patch-validated apply with
+  per-apply approval, safety checkpoints, conflict evidence, CR-03 recovery, and
+  terminal-graph `graph rollback` audit records.
 - Ships an Ink TUI with streaming output, a todo panel, approval dialogs, slash
   commands, and a status bar.
 
@@ -120,15 +123,18 @@ the behavior is verified there.
 
 ## Known limitations
 
-- MCP, hooks, `web_fetch`, Anthropic/Responses adapters, learned memory,
-  delegation apply/conflict/rollback, and graph events/TUI are not implemented.
+- MCP, hooks, `web_fetch`, Anthropic/Responses adapters, learned memory, graph
+  events/stream-json/TUI, and automatic artifact retention/GC are not implemented.
+- Delegation apply has no automatic conflict resolution, and rollback is an
+  explicit terminal-graph audit action; evidence and private tree refs accumulate
+  until Stage 7 retention.
 - The workspace jail is path enforcement, not an OS sandbox. The catastrophic
   command deny list is defense in depth, not a sandbox claim.
 - `plan` mode is the default for non-interactive runs. Runs without a TTY have
   no approver, so state-changing calls are denied.
 - Windows symlink creation still requires privileges; worktree isolation rejects
   tracked symlinks from git tree metadata there.
-- 0.1 is an experimental release; config and CLI changes may be breaking.
+- 0.2.0-beta.1 is an experimental beta; config and CLI changes may be breaking.
 
 Troubleshooting:
 

@@ -320,7 +320,7 @@ interface RollbackConflictArtifact {
   readonly warnings?: readonly string[];
 }
 
-interface RollbackTarget {
+export interface RollbackTarget {
   readonly nodeId: string;
   readonly applyId: string;
   readonly applySequence: number;
@@ -394,7 +394,7 @@ export async function rollbackGraph(
 
   let targets: RollbackTarget[];
   try {
-    targets = resolveTargets(
+    targets = rollbackTargets(
       reconstruction,
       options.fromNodeId,
       existingRollbacks,
@@ -889,10 +889,16 @@ function assertTerminalGraph(reconstruction: ReconstructedGraph): void {
   }
 }
 
-function resolveTargets(
+/**
+ * Pure rollback target selection: effective applied implementers not already
+ * rolled back by the latest audit fact, in ascending applySequence order.
+ * `fromNodeId` restricts the result to that node and every later active apply.
+ */
+export function rollbackTargets(
   reconstruction: ReconstructedGraph,
-  fromNodeId: string | undefined,
-  existingRollbacks: readonly ReconstructedRollback[],
+  fromNodeId?: string,
+  existingRollbacks: readonly ReconstructedRollback[] = reconstruction.rollbacks ??
+    [],
 ): RollbackTarget[] {
   const nodes = reconstruction.nodes ?? [];
   const rolledBack = rolledBackApplyIds(existingRollbacks);

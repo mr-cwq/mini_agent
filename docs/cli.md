@@ -6,6 +6,7 @@ mini-agent restore <checkpoint-id> [--dry-run] [--force]
 mini-agent graph list [--session <ref>] [--output-format text|json]
 mini-agent graph show <plan-id> --session <ref> [--output-format text|json]
 mini-agent graph resume <plan-id> --session <ref> [--cancel] [--force] [--output-format text|json]
+mini-agent graph rollback <plan-id> --session <ref> [--from <node-id>] [--output-format text|json]
 ```
 
 Without `-p/--print`, mini-agent starts the interactive terminal UI. It requires
@@ -111,17 +112,42 @@ and may opt into serial, unisolated execution with
 `MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS`; `task` implementers stay in the
 parent workspace. See [configuration.md](configuration.md).
 
-Stage 4 limits: one graph per Run, no apply/conflict/rollback, no graph events,
-stream-json, or TUI graph panel, and no automatic resume on session load.
-Preserved worktrees stay in place until explicit later cleanup. Stage 4
-evidence lives in `packages/core/src/delegation/baseline.test.ts`,
-`worktree.test.ts`, `isolation.test.ts`, `isolation.property.test.ts`,
-`worktree-records.test.ts`, `packages/tools/src/task-plan-isolation.test.ts`,
-`apps/cli/src/graph-resume.test.ts`, and the offline `delegation-isolation`
-eval on ubuntu and windows; see [delegation-evaluation.md](design/delegation-evaluation.md).
-Stage 5 adds apply/conflict/rollback, Stage 6 adds graph events/stream-json/TUI,
-and Stage 7 adds orphan retention/GC, live-graph evidence, performance, and the
-security review.
+Completed implementer worktrees land through the engine's ordered apply. Patch
+generation/validation, compressed size/file caps, empty-patch detection, the
+first drift check, `ask` apply approval, and the `auto` safety checkpoint happen
+while an apply is `pending`. Apply approval uses a dedicated `kind: "apply"`
+preview (patch pointer, changed files, insertions/deletions, warnings, baseline
+fingerprint) attributed to `planId`, `nodeId`, `applyId`, and `taskCallId`; it
+never reads or writes approval rules, and approver session/workspace scopes
+count as `once`. `auto` requires one complete parent safety checkpoint per graph
+attempt; `ask` treats an incomplete checkpoint as a warning. Passing gates
+assigns monotonic `applySequence`, writes `apply_started`/`apply_prepared`,
+merges in a private temp index, materializes only differing paths, and verifies
+the post-fingerprint. Conflicts preserve the worktree, `change.patch`, manifest,
+log, transcript, and `conflictRef` (`conflict.json` when present) and block
+dependents; `applied` and `skipped(empty_patch)` clean up the worktree only after
+evidence is archived. `graph resume` resolves interrupted applies by parent
+fingerprint (post → recovered `applied`, never reapplied; pre → recovered
+`pending` retry with the validated stored patch; ambiguous → owner-aware
+safety-checkpoint restore and ordered patch replay when complete, otherwise
+`apply_interrupted` conflict). Legacy Stage 4 sessions reconstruct applies as
+`not_applicable`.
+
+Stage 5 limits: one graph per Run, no automatic conflict resolution, no apply
+or per-node rollback for `task` or non-git `serial-unisolated` implementers, no
+graph events/stream-json/TUI yet, and no automatic artifact retention/GC,
+live-graph evidence, performance limits, or full security review yet. Apply and
+rollback evidence directories, private tree refs, and preserved worktrees
+accumulate until Stage 7. Stage 5 evidence (AP-01..07, F-13..16, CR-03) lives in
+`packages/core/src/delegation/patch.test.ts`, `apply.test.ts`,
+`apply-service.test.ts`, `graph-engine.apply.test.ts`,
+`reconstruct.apply.test.ts`, `apply-reconstruction.property.test.ts`,
+`resume-apply.test.ts`, `rollback.test.ts`, `rollback.property.test.ts`,
+`packages/tools/src/task-plan-isolation.test.ts`,
+`apps/cli/src/graph-rollback.test.ts`, and the offline `delegation-apply` eval
+on ubuntu and windows; see [delegation-evaluation.md](design/delegation-evaluation.md).
+Stage 6 adds graph events/stream-json/TUI; Stage 7 adds orphan retention/GC,
+live-graph evidence, performance, and the security review.
 
 ## Delegation graph history and resume
 
@@ -136,7 +162,9 @@ or conflicting records set `resumable: false` with `reason: "record_corrupt"` or
 `"record_conflict"`. A torn or malformed trailing line stays resumable; a
 malformed record before later records leaves a sequence gap and fails closed.
 `recordVersion` above 1 is `unsupported`. Old sessions without delegation
-records load unchanged and reconstruct `none`.
+records load unchanged and reconstruct `none`. `graph show` also reports
+post-terminal `apply_rollback_finished` audit facts (`rollbacks` in JSON and a
+`Rollbacks:` block in text) without changing graph or apply status.
 
 `mini-agent graph resume <planId> --session <ref> [--cancel] [--force]` loads
 the current runtime, re-validates the recorded plan (current config must permit
@@ -174,6 +202,27 @@ Refusals exit non-zero with stable codes: `graph_not_resumable`,
 `session_not_durable`, `run_lock_lost`, `session_mismatch`. An
 `isolation_unavailable` refusal includes the specific baseline/worktree reason
 and details for the failing gate.
+
+`mini-agent graph rollback <planId> --session <ref> [--from <nodeId>] [--output-format text|json]`
+reconstructs a terminal graph offline, takes the workspace Run lock for the whole
+attempt, and rolls back active applied nodes in reverse `applySequence` order
+with parent `postFingerprint` checks, validated reverse patches, stage-then-land
+materialization, and `preFingerprint` post-checks. Without `--from` it targets
+all active applied nodes; `--from` targets that effective applied implementer
+and every later active apply (suffix). A durable `0600` manifest and artifacts
+live under `.mini-agent/delegation/<planId>/rollback/<rollbackId>/`
+(`reverse.patch`, `rollback-manifest.json`, `rollback.log`, optional
+`conflict.json`). An interrupted manifest is aligned on the next rollback by
+parent fingerprint: completed rollback is audited and finalized, initial
+fingerprint discards the manifest, any other state refuses with
+`rollback_conflict`. On a reverse conflict the command replays already-reversed
+steps forward; success restores the pre-rollback state, failure preserves the
+current state and all evidence. Session `apply_rollback_finished` records append
+after `graph_finished` with contiguous `graphSeq` and unchanged `graphAttempt`;
+they never change graph/apply state (`applied` remains). Rollback needs no apply
+approval or additional safety checkpoint. Refusals and conflicts exit non-zero with
+stable codes `graph_not_rollbackable`, `nothing_to_rollback`,
+`rollback_conflict`, `graph_lock_held`, `session_mismatch`, and `run_lock_lost`.
 
 ## Output formats
 

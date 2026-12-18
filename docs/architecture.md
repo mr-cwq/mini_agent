@@ -117,8 +117,9 @@ The orchestrator runs plans through `task_plan`.
   all-at-once validation, graph state, the pure admission scheduler, the token
   ledger, the concurrent engine, baseline capture and worktree isolation
   services, the bounded Graph result, durable graph records and the fail-closed
-  recorder, tolerant reconstruction, the seeded resume engine, and implementer
-  preflight. Core never imports tools.
+  recorder, tolerant reconstruction, the seeded resume engine, implementer
+  preflight, patch/apply primitives and evidence, CR-03 apply recovery, and
+  terminal-graph rollback. Core never imports tools.
 - `packages/tools/src/task-plan.ts` adapts the tool: control checks, the Run's
   single graph lease, preflight/baseline capture, and the executor that wraps
   subagent execution (forwarding the engine-resolved worktree execution root).
@@ -184,21 +185,58 @@ The orchestrator runs plans through `task_plan`.
   `attempt-<n+1>` worktrees while leaving old ones untouched. A non-git
   workspace rejects implementers unless configuration opts into serial,
   unisolated execution; `task` implementers stay in the parent workspace.
-- Stage 4 limits: no apply/conflict/rollback, no graph events, stream-json, or
-  TUI panel, no automatic resume on session load, and no orphan GC/retention
-  for preserved worktrees yet.
-- Stage 4 evidence: `baseline.test.ts`, `worktree.test.ts`, and
-  `isolation.property.test.ts` cover IS-01/IS-02 baseline, path, lifecycle, and
-  fingerprint/preserve rules; `isolation.test.ts` and `graph-engine.test.ts`
-  cover provisioning failures and archive/cleanup warnings;
-  `worktree-records.test.ts` and `reconstruct.test.ts` cover IS-03 records,
-  no-start failures, and old sessions; `task-plan-isolation.test.ts`,
-  `task.test.ts`, and `task-plan.test.ts` cover IS-03 confinement and `task`/
-  non-git compatibility; `apps/cli/src/graph-resume.test.ts` and
-  `resume-isolation.test.ts` cover CR-02 resume; offline eval
-  `delegation-isolation` runs on ubuntu and windows. Remaining work: Stage 5
-  apply/conflict/rollback, Stage 6 graph events/stream-json/TUI, Stage 7
-  retention/GC, live-graph evidence, performance, and security review.
+- Completed implementer worktrees land in ordered apply. While an apply is
+  `pending`, the engine generates and validates the result patch, enforces
+  compressed-byte/file caps, skips empty diffs, runs the first drift check, asks
+  for per-node apply approval in `ask`, and obtains one complete parent safety
+  checkpoint per graph attempt in `auto` (incomplete is a conflict; `ask` treats
+  it as advisory). Apply approval uses a `kind: "apply"` preview and
+  plan/node/apply attribution, never reads or writes approval rules, and treats
+  approver session/workspace scopes as `once`; denial records `skipped` and
+  blocks dependents. Passing gates assigns monotonic `applySequence`, writes
+  `apply_started`/`apply_prepared`, runs the cached three-way merge in a private
+  temp index, retains pre/post tree refs, writes immutable `change.patch`,
+  manifest, and log artifacts (`0600`), materializes only differing paths, and
+  verifies the post-fingerprint. Conflicts preserve the worktree, patch,
+  manifest, log, transcript, and `conflictRef`; `applied` and
+  `skipped(empty_patch)` remove the worktree only after evidence is archived.
+  Dependents wait for a successful apply; cancellation skips pending applies but
+  lets a running apply settle. `plan_started.applyMode: "pending"` marks Stage 5
+  plans; old sessions reconstruct applies as `not_applicable`.
+- `apply_recovered` and CR-03 resume resolve interrupted applies against the
+  parent fingerprint: post-fingerprint becomes recovered `applied` and never
+  reapplies; pre-fingerprint becomes recovered `pending` and retries as
+  `applyAttempt + 1` with the validated stored patch and a new `applyId`; an
+  ambiguous parent restores the recorded complete safety checkpoint only through
+  an owner-aware live-lock check, replays already-applied patches in sequence,
+  and retries, or records an `apply_interrupted` conflict when evidence or
+  restore/replay is missing. Owner-aware restore never runs implicitly outside
+  CR-03 recovery.
+- `graph rollback <planId> --session <ref> [--from <nodeId>]` is an offline,
+  lock-held audit action over terminal graphs. It rolls back active applied
+  nodes in reverse `applySequence` order (or a suffix from `--from`) with
+  post-fingerprint checks, validated reverse patches/stage-then-land, and
+  pre-fingerprint post-checks; reverse conflicts replay already-reversed steps
+  forward, restoring the pre-rollback state when possible or preserving state
+  and evidence. A durable manifest and `0600` artifacts make interrupted
+  rollback alignable by parent fingerprint (completed audited, initial
+  discarded, otherwise refused). Post-terminal `apply_rollback_finished` records
+  append after `graph_finished` with contiguous `graphSeq` and unchanged
+  `graphAttempt`, never change graph/apply state, and are exposed by
+  reconstruction and `graph show`. Rollback needs no apply approval or rollback
+  checkpoint.
+- Stage 5 limits: one graph per Run, no automatic conflict resolution, no apply
+  or per-node rollback for `task` or non-git `serial-unisolated` implementers, no
+  graph events/stream-json/TUI yet, and no automatic artifact retention/GC,
+  live-graph evidence, performance limits, or full security review yet.
+- Stage 5 evidence: `patch.test.ts`, `apply.test.ts`, `apply-service.test.ts`,
+  `graph-engine.apply.test.ts`, `reconstruct.apply.test.ts`,
+  `apply-reconstruction.property.test.ts`, `resume-apply.test.ts`,
+  `rollback.test.ts`, `rollback.property.test.ts`,
+  `task-plan-isolation.test.ts`, and `apps/cli/src/graph-rollback.test.ts`
+  cover AP-01..07, F-13..16, and CR-03; the offline `delegation-apply` eval runs
+  on ubuntu and windows. Remaining: Stage 6 graph events/stream-json/TUI,
+  Stage 7 retention/GC, live-graph evidence, performance, and security review.
 
 ## Permissions, checkpoints, and the workspace
 
@@ -246,7 +284,10 @@ through `loadPrompt`, never as scattered string literals.
   packed artifact and running it against a local mock provider.
 - `delegation-graph` covers dependency order and records; `delegation-concurrency`
   observes real read-only overlap, implementer exclusivity, plan-order records,
-  and a graph-budget refusal; `delegation-resume` resumes a committed interrupted
+  and a graph-budget refusal; `delegation-isolation` isolates implementers and
+  archives worktree evidence; `delegation-apply` verifies approval-gated clean
+  apply, dependent observation of landed state, archived apply evidence, and
+  reconstructed apply records; `delegation-resume` resumes a committed interrupted
   session through reconstruction and the seeded engine; `delegation-limits`
   covers `task` outcomes.
 
@@ -296,10 +337,10 @@ with `--live`, are manual, and are not a CI gate. See
 - `packages/core/src/session.ts` and `session-reader.ts` — persistence and resume
 - `packages/core/src/compaction.ts` — context budgeting
 - `packages/tools/src/delegation.ts` — subagent execution
-- `packages/core/src/delegation/` — protocol, validation, graph engine, durable records/recorder, reconstruction, resume
+- `packages/core/src/delegation/` — protocol, validation, graph engine, durable records/recorder, reconstruction, resume, apply/recovery, and rollback
 - `packages/core/src/run-lock.ts` — workspace Run lock ownership and verification
 - `packages/tools/src/task-plan.ts` — the `task_plan` tool adapter
-- `apps/cli/src/graph-command.ts` — offline `graph list`/`show` and `graph resume`
+- `apps/cli/src/graph-command.ts` — offline `graph list`/`show`, `graph resume`, and `graph rollback`
 - `apps/cli/src/runtime.ts` — runtime assembly and Run recording
 - `apps/cli/src/interactive-session.ts` — TUI commands and session state
 

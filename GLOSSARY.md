@@ -157,6 +157,17 @@ Rolling back every applied node from the end of the apply sequence down to a
 chosen applied node; later applied nodes reverse with it.
 _Avoid_: partial rollback, selective rollback
 
+**Reverse patch**:
+A validated patch from an apply's post tree back to its pre tree, generated
+and staged in the same way as the original change patch.
+_Avoid_: undo diff, revert patch
+
+**Rollback manifest**:
+The durable per-rollback step ledger and artifact layout under
+`.mini-agent/delegation/<planId>/rollback/<rollbackId>/` used to align an
+interrupted rollback by parent fingerprint.
+_Avoid_: undo log, rollback journal
+
 **Blocked node**:
 A node that cannot start because an upstream node failed, was cancelled,
 exhausted its budget, or failed to apply.

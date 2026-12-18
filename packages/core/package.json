@@ -1,6 +1,6 @@
 {
   "name": "@mini-agent/core",
-  "version": "0.2.0-alpha.1",
+  "version": "0.2.0-beta.1",
   "type": "module",
   "description": "Agent loop, context, permissions, tool registry, and orchestration for mini-agent.",
   "license": "MIT",
