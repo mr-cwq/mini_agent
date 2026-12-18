@@ -210,6 +210,7 @@ export const taskPlanTool: ReadOnlyTool = {
         ...(runtime.recordSink !== undefined
           ? { recordSink: runtime.recordSink }
           : {}),
+        emit: delegation.emit,
       });
 
       return { content: JSON.stringify(result), isError: false };
@@ -290,6 +291,7 @@ async function rejectAndRecord(
     planId,
     stage,
     projection.allErrors,
+    delegation.emit,
   );
   const envelope: RejectionEnvelope = recorded
     ? projection.envelope

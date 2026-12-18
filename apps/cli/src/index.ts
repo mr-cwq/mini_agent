@@ -3,13 +3,10 @@ import { createRequire } from "node:module";
 import process from "node:process";
 import { createInterface } from "node:readline/promises";
 import {
-  type AgentEvent,
-  type AgentRunResult,
   type Approver,
   acquireRunLock,
   CheckpointManager,
   ConfigError,
-  countInProgress,
   describeApprovalAttribution,
   describeApprovalPreview,
   errorMessage,
@@ -21,15 +18,12 @@ import {
   registerGraphCommands,
 } from "./graph-command.js";
 import { parsePermissionMode } from "./options.js";
+import { createRenderer, OUTPUT_FORMATS, type OutputFormat } from "./render.js";
 import { createRunSession, loadRuntime } from "./runtime.js";
 import { startTui } from "./tui.js";
 
 const require = createRequire(import.meta.url);
 const pkg = require("../package.json") as { version: string };
-
-const OUTPUT_FORMATS = ["text", "json", "stream-json"] as const;
-
-type OutputFormat = (typeof OUTPUT_FORMATS)[number];
 
 interface CliOptions {
   print?: string;
@@ -41,16 +35,6 @@ interface CliOptions {
   resume?: string;
   force?: boolean;
   maxSteps?: number;
-}
-
-interface Renderer {
-  event(event: AgentEvent): void;
-  finish(
-    result: AgentRunResult,
-    sessionId?: string,
-    sessionPath?: string,
-  ): void;
-  error(error: unknown): void;
 }
 
 const program = new Command()
@@ -190,137 +174,6 @@ async function main(): Promise<void> {
   }
 }
 
-function createRenderer(format: OutputFormat): Renderer {
-  if (format === "stream-json") {
-    return {
-      event(event) {
-        process.stdout.write(`${JSON.stringify(event)}\n`);
-      },
-      finish(result, sessionId, sessionPath) {
-        process.stdout.write(
-          `${JSON.stringify({
-            type: "result",
-            reason: result.reason,
-            usage: result.usage,
-            sessionId,
-            sessionPath,
-          })}\n`,
-        );
-      },
-      error(error) {
-        process.stdout.write(
-          `${JSON.stringify({ type: "error", message: errorMessage(error) })}\n`,
-        );
-      },
-    };
-  }
-
-  if (format === "json") {
-    let text = "";
-    return {
-      event(event) {
-        if (event.type === "text_delta") {
-          text += event.text;
-        }
-      },
-      finish(result, sessionId, sessionPath) {
-        process.stdout.write(
-          `${JSON.stringify(
-            {
-              text,
-              reason: result.reason,
-              usage: result.usage,
-              sessionId,
-              sessionPath,
-            },
-            null,
-            2,
-          )}\n`,
-        );
-      },
-      error(error) {
-        process.stdout.write(
-          `${JSON.stringify({ error: errorMessage(error) }, null, 2)}\n`,
-        );
-      },
-    };
-  }
-
-  return {
-    event(event) {
-      switch (event.type) {
-        case "text_delta": {
-          process.stdout.write(event.text);
-          break;
-        }
-        case "tool_call_start": {
-          process.stderr.write(`\n[tool] ${event.name}\n`);
-          break;
-        }
-        case "tool_result": {
-          const status = event.isError ? "error" : "ok";
-          const detail = firstLine(event.content);
-          process.stderr.write(
-            `[tool] ${event.name}: ${status}${detail ? ` — ${detail}` : ""}\n`,
-          );
-          break;
-        }
-        case "approval_resolved": {
-          const scope =
-            event.resolution.outcome === "allowed"
-              ? ` (${event.resolution.scope})`
-              : "";
-          process.stderr.write(
-            `[approval] ${event.resolution.outcome}${scope}\n`,
-          );
-          break;
-        }
-        case "todo_updated": {
-          const inProgress = countInProgress(event.todos);
-          process.stderr.write(
-            `[todo] ${event.todos.length} item(s) · ${inProgress} in progress\n`,
-          );
-          break;
-        }
-        case "checkpoint_created": {
-          const outcome = event.outcome;
-          process.stderr.write(
-            outcome.complete
-              ? `[checkpoint] ${outcome.checkpointId ?? "created"}\n`
-              : `[checkpoint] incomplete — ${outcome.reason ?? "unknown reason"}\n`,
-          );
-          break;
-        }
-        case "error": {
-          process.stderr.write(`\n[error] ${errorMessage(event.error)}\n`);
-          break;
-        }
-        case "done": {
-          process.stdout.write("\n");
-          break;
-        }
-        default: {
-          break;
-        }
-      }
-    },
-    finish(result, sessionId, sessionPath) {
-      const session =
-        sessionId !== undefined
-          ? ` · session=${sessionId}${sessionPath ? ` (${sessionPath})` : ""}`
-          : sessionPath
-            ? ` · session=${sessionPath}`
-            : "";
-      process.stderr.write(
-        `[done] ${result.reason} · tokens in=${result.usage.inputTokens} out=${result.usage.outputTokens}${session}\n`,
-      );
-    },
-    error(error) {
-      process.stderr.write(`[error] ${errorMessage(error)}\n`);
-    },
-  };
-}
-
 async function restoreCommand(
   checkpointId: string,
   options: { dryRun?: boolean; force?: boolean },
@@ -434,11 +287,6 @@ function parsePositiveInteger(value: string): number {
     throw new ConfigError(`Expected a positive integer, received "${value}".`);
   }
   return parsed;
-}
-
-function firstLine(value: string): string {
-  const line = value.split(/\r?\n/, 1)[0] ?? "";
-  return line.length > 120 ? `${line.slice(0, 117)}...` : line;
 }
 
 program.parseAsync().catch((error) => {

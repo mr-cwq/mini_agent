@@ -1,6 +1,10 @@
 import type { ApprovalRequest, ApprovalResolution } from "./approval.js";
 import type { CheckpointOutcome } from "./checkpoint.js";
 import type { CompactionSummary } from "./compaction.js";
+import type {
+  GraphLifecycleEvent,
+  GraphResultEvent,
+} from "./delegation/graph-events.js";
 import type { SubagentType } from "./subagent.js";
 import type { Message, TodoItem, Usage } from "./types.js";
 
@@ -59,5 +63,9 @@ export type AgentEvent =
       message: string;
     }
   | CompactionEvent
+  | GraphLifecycleEvent
+  | GraphResultEvent
   | { type: "error"; error: Error }
   | { type: "done"; reason: DoneReason };
+
+export type { GraphLifecycleEvent, GraphResultEvent };

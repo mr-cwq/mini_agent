@@ -1,6 +1,7 @@
 import { readFile, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import type { NonGitImplementerPolicy } from "../config.js";
+import type { AgentEvent } from "../events.js";
 import { type RunLockGuard, RunLockLostError } from "../run-lock.js";
 import type { ApplyRetrySource } from "./apply.js";
 import {
@@ -104,6 +105,8 @@ export interface ResumeGraphOptions {
   lock?: RunLockGuard;
   /** Observes the diagnostic Graph report once finalization commits. */
   onGraphReport?: (report: GraphReport) => void;
+  /** Public event sink for resumed graph lifecycle events and the result. */
+  emit?: (event: AgentEvent) => void;
 }
 
 /** Implementer nodes that still need an attempt when the graph resumes. */
@@ -775,6 +778,7 @@ export async function resumeGraph(
     ...(options.onGraphReport !== undefined
       ? { onGraphReport: options.onGraphReport }
       : {}),
+    ...(options.emit !== undefined ? { emit: options.emit } : {}),
     resume: {
       priorGraphAttempt: graph.graphAttempt,
       resumeAction: cancel ? "cancel" : "continue",

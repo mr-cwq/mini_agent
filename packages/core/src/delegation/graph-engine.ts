@@ -48,6 +48,7 @@ import {
   type DependencyDigestNode,
   projectDependencyDigest,
 } from "./dependency-digest.js";
+import { graphNodeMetadata, projectGraphRecordEvent } from "./graph-events.js";
 import { buildGraphReport, type GraphReport } from "./graph-report.js";
 import {
   boundNodeEnvelope,
@@ -98,11 +99,13 @@ import type {
   ApplyMode,
   ApplyRecoveredBody,
   GraphBaselineFacts,
+  GraphRecord,
   GraphRecordBody,
   GraphRecordSink,
   GraphResumedFields,
   IsolationMode,
   LiveGraphStatus,
+  NodeBudgetFact,
   NodeWorktreeFacts,
   RecordedNodeStatus,
 } from "./records.js";
@@ -269,6 +272,8 @@ export interface RunGraphOptions {
   lock?: RunLockGuard;
   /** Observes the diagnostic Graph report once finalization commits. */
   onGraphReport?: (report: GraphReport) => void;
+  /** Public event sink for graph lifecycle events and the terminal payload. */
+  emit?: (event: AgentEvent) => void;
 }
 
 /** A child's terminal instant and facts, stamped before the batch applies it. */
@@ -392,6 +397,26 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       : {}),
     ...(options.recordSink ? { sink: options.recordSink } : {}),
   });
+  const eventSink = options.emit ?? options.applyRuntime?.emit;
+  const planNodes = graphNodeMetadata(plan.nodes);
+  const emitAgentEvent = (event: AgentEvent): void => {
+    if (!eventSink) {
+      return;
+    }
+    try {
+      eventSink(event);
+    } catch {
+      // Observation cannot undo committed graph facts.
+    }
+  };
+  const recordGraph = async (body: GraphRecordBody): Promise<GraphRecord> => {
+    const record = await recorder.record(body);
+    const event = projectGraphRecordEvent(record, { nodes: planNodes });
+    if (event !== undefined) {
+      emitAgentEvent(event);
+    }
+    return record;
+  };
   // The engine owns a linked signal so a non-durable append can cancel
   // in-flight children without aborting the parent Run's signal.
   const runController = new AbortController();
@@ -626,6 +651,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     detail: {
       blockedBy?: readonly string[];
       reason?: string;
+      budget?: NodeBudgetFact;
       warnings?: readonly string[];
     } = {},
   ): Promise<void> => {
@@ -649,7 +675,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       ? boundNodeEnvelope(nodeFacts.envelope)
       : undefined;
     attemptedAttempts.add(attemptKey(nodeId, state.attemptOf(nodeId)));
-    await recorder.record({
+    await recordGraph({
       type: "node_finished",
       nodeId,
       attempt: state.attemptOf(nodeId),
@@ -672,6 +698,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         ? { blockedBy: [...detail.blockedBy] }
         : {}),
       ...(detail.reason !== undefined ? { reason: detail.reason } : {}),
+      ...(detail.budget !== undefined ? { budget: { ...detail.budget } } : {}),
       ...(warnings !== undefined ? { warnings } : {}),
     });
   };
@@ -679,7 +706,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
   const recordApplyFinished = async (
     body: Extract<GraphRecordBody, { type: "apply_finished" }>,
   ): Promise<void> => {
-    await recorder.record(body);
+    await recordGraph(body);
     recordedApplyTerminals.add(body.nodeId);
     applyResultFacts.set(body.nodeId, {
       error: body.error,
@@ -694,6 +721,19 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         isolationWarnings.push(warning);
       }
     }
+  };
+
+  const recordNodeReady = async (nodeId: string): Promise<void> => {
+    const node = nodesById.get(nodeId);
+    if (!node) {
+      throw new Error(`Accepted plan lost node "${nodeId}".`);
+    }
+    await recordGraph({
+      type: "node_ready",
+      nodeId,
+      attempt: state.attemptOf(nodeId),
+      dependencyIds: [...node.dependsOn],
+    });
   };
 
   const recordBlockedNodes = async (
@@ -744,6 +784,15 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     // same dimension and there is no blocked cascade.
     const finishedAt = clock.nowIso();
     const error = graphBudgetError(dimension);
+    const budget: NodeBudgetFact = {
+      kind: dimension,
+      limit:
+        dimension === "tokens" ? graphBudget.maxTokens : graphBudget.timeMs,
+      observed:
+        dimension === "tokens"
+          ? usage.totalTokens
+          : Math.max(0, Math.round(clock.monotonicMs() - startedMono)),
+    };
     for (const { id, reason } of state.markUnstartedBudgetExceeded(dimension)) {
       facts.set(id, {
         usage: emptyUsage(),
@@ -754,7 +803,10 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         envelope: null,
         error,
       });
-      await recordFinished(id, "budget_exceeded", finishedAt, { reason });
+      await recordFinished(id, "budget_exceeded", finishedAt, {
+        reason,
+        budget,
+      });
     }
   };
 
@@ -836,15 +888,26 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
 
       const blocked = state.finishNode(entry.id, outcome);
       let reason: string | undefined;
+      let budget: NodeBudgetFact | undefined;
       if (outcome === "budget_exceeded") {
         const dimension = nodeFacts.error?.details?.dimension;
         if (dimension === "tokens" || dimension === "time") {
           reason = `node_${dimension}`;
+          budget = {
+            kind: dimension,
+            limit:
+              dimension === "tokens"
+                ? nodeAllowance.maxTokens
+                : nodeAllowance.timeoutMs,
+            observed:
+              dimension === "tokens" ? nodeFacts.usage.totalTokens : durationMs,
+          };
         }
       }
       const nodeWarnings = settlement.isolationFinish?.warnings;
       await recordFinished(entry.id, outcome, finishedAt, {
         ...(reason !== undefined ? { reason } : {}),
+        ...(budget !== undefined ? { budget } : {}),
         ...(nodeWarnings !== undefined ? { warnings: nodeWarnings } : {}),
       });
       await recordBlockedNodes(blocked, finishedAt);
@@ -989,7 +1052,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       const nodeStartedMono = clock.monotonicMs();
       state.startNode(node.id);
       try {
-        await recorder.record({
+        await recordGraph({
           type: "node_started",
           nodeId: node.id,
           attempt,
@@ -1200,10 +1263,10 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       return undefined;
     }
     cancelRecorded = true;
-    const write = recorder.record({
+    const write = recordGraph({
       type: "cancel_requested",
       source: "parent_run",
-    });
+    }).then(() => undefined);
     write.catch(() => undefined);
     return write;
   };
@@ -1213,7 +1276,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       return;
     }
     cancelRecorded = true;
-    await recorder.record({
+    await recordGraph({
       type: "cancel_requested",
       source: "parent_run",
     });
@@ -1324,7 +1387,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     };
     const attributedTo =
       describeApprovalAttribution(request) ?? `apply ${pending.applyId}`;
-    const emit = runtime?.emit;
+    const emit = runtime?.emit ?? eventSink;
     const approver = runtime?.approver;
     const recordResolution = (resolution: ApprovalResolution): void => {
       emit?.({ type: "approval_resolved", resolution });
@@ -1850,7 +1913,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
     state.startApply(nodeId);
     const startedAt = clock.nowIso();
     const startedMono = clock.monotonicMs();
-    await recorder.record({
+    await recordGraph({
       type: "apply_started",
       nodeId,
       attempt,
@@ -1895,7 +1958,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
           fingerprint: pending.worktree.baselineFingerprint,
         },
         onPrepared: async (prepared) => {
-          await recorder.record({
+          await recordGraph({
             type: "apply_prepared",
             nodeId,
             attempt,
@@ -2320,16 +2383,17 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       throw lockLostError();
     }
     if (resume) {
-      await recorder.record({
+      await recordGraph({
         type: "graph_resumed",
         priorGraphAttempt: resume.priorGraphAttempt,
         resumeAction: resume.resumeAction,
         ...(resume.warnings !== undefined && resume.warnings.length > 0
           ? { warnings: [...resume.warnings] }
           : {}),
+        nodes: planNodes,
       });
       for (const recovery of resume.applyRecoveries ?? []) {
-        await recorder.record(recovery.record);
+        await recordGraph(recovery.record);
         recordedApplyTerminals.add(recovery.nodeId);
         if (recovery.status !== "pending") {
           const previous = applyResultFacts.get(recovery.nodeId);
@@ -2364,7 +2428,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         await runResumePendingApplies(resume.pendingApplies);
       }
     } else {
-      await recorder.record({
+      await recordGraph({
         type: "plan_started",
         protocolVersion: PROTOCOL_VERSION,
         permissionMode: options.permissionMode,
@@ -2407,7 +2471,9 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         if (exhaustion === null) {
           // Readiness is a fact, not an admission: every eligible pending node
           // becomes ready, and admission follows plan position among them.
-          state.refreshReadiness();
+          for (const nodeId of state.refreshReadiness()) {
+            await recordNodeReady(nodeId);
+          }
           const decision = decideAdmission(admissionSnapshot());
           if (decision.type === "admit") {
             await admitBatch(decision.nodeIds);
@@ -2492,7 +2558,7 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
       indexWarning !== undefined ? [indexWarning, ...warnings] : warnings,
       transcriptIndexPath,
     );
-    await recorder.record({
+    await recordGraph({
       type: "graph_finished",
       status: liveStatus(status),
       ...(status === "cancelled" ? { reason: "graph_cancelled" } : {}),
@@ -2524,14 +2590,23 @@ export async function runGraph(options: RunGraphOptions): Promise<GraphResult> {
         }
       }
     }
-    options.onGraphReport?.(
-      buildLiveReport({
-        status,
-        usage,
-        timings: { startedAt, finishedAt, durationMs },
-        warnings: result.warnings ?? [],
-      }),
-    );
+    const report = buildLiveReport({
+      status,
+      usage,
+      timings: { startedAt, finishedAt, durationMs },
+      warnings: result.warnings ?? [],
+    });
+    try {
+      options.onGraphReport?.(report);
+    } catch {
+      // Report observers cannot suppress the terminal graph_result payload.
+    }
+    emitAgentEvent({
+      type: "graph_result",
+      planId: plan.planId,
+      result,
+      report,
+    });
 
     return result;
   } catch (error) {

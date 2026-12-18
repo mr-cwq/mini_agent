@@ -241,6 +241,9 @@ export const delegationConcurrencyScenario: EvalScenario = {
       records.map((record) => record.type),
       [
         "plan_started",
+        "node_ready",
+        "node_ready",
+        "node_ready",
         "node_started",
         "node_started",
         "node_finished",
@@ -252,20 +255,20 @@ export const delegationConcurrencyScenario: EvalScenario = {
     );
     assert.deepEqual(
       records.map((record) => record.graphSeq),
-      [1, 2, 3, 4, 5, 6, 7, 8],
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     );
     const scanFinishes = records
-      .slice(3, 5)
+      .slice(6, 8)
       .map((record) => (record.type === "node_finished" ? record.nodeId : ""));
     assert.deepEqual(new Set(scanFinishes), new Set(["scan-a", "scan-b"]));
-    assert.equal(records[5]?.type, "node_started");
+    assert.equal(records[8]?.type, "node_started");
     assert.equal(
-      records[5]?.type === "node_started" ? records[5].nodeId : "",
+      records[8]?.type === "node_started" ? records[8].nodeId : "",
       "change",
     );
-    assert.equal(records[6]?.type, "node_finished");
+    assert.equal(records[9]?.type, "node_finished");
     assert.equal(
-      records[6]?.type === "node_finished" ? records[6].nodeId : "",
+      records[9]?.type === "node_finished" ? records[9].nodeId : "",
       "change",
     );
     assert.equal(records[0]?.type, "plan_started");

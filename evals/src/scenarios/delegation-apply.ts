@@ -224,11 +224,13 @@ export const delegationApplyScenario: EvalScenario = {
       records.map((record) => record.type),
       [
         "plan_started",
+        "node_ready",
         "node_started",
         "node_finished",
         "apply_started",
         "apply_prepared",
         "apply_finished",
+        "node_ready",
         "node_started",
         "node_finished",
         "graph_finished",
@@ -391,11 +393,13 @@ export const delegationApplyScenario: EvalScenario = {
     expectRecordTypes(sessionRecords.records, [
       "session_start",
       "plan_started",
+      "node_ready",
       "node_started",
       "node_finished",
       "apply_started",
       "apply_prepared",
       "apply_finished",
+      "node_ready",
       "node_started",
       "node_finished",
       "graph_finished",
@@ -407,7 +411,7 @@ export const delegationApplyScenario: EvalScenario = {
     });
     assert.equal(reconstructed.status, "completed");
     assert.equal(reconstructed.resumable, false);
-    assert.equal(reconstructed.nextGraphSeq, 10);
+    assert.equal(reconstructed.nextGraphSeq, 12);
     const rebuiltChange = reconstructed.nodes?.[0];
     const rebuiltVerify = reconstructed.nodes?.[1];
     assert.ok(rebuiltChange && rebuiltVerify);

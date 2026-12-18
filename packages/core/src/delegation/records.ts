@@ -55,6 +55,9 @@ export interface NodeWorktreeFacts {
 /** Graph statuses a live finalizer may record. */
 export type LiveGraphStatus = "completed" | "partial" | "failed" | "cancelled";
 
+/** Whether a node ran read-only or as an isolated implementer. */
+export type NodeKind = "read-only" | "implementer";
+
 /** Node statuses a record may carry; `interrupted` is derived, never live. */
 export type RecordedNodeStatus =
   "completed" | "failed" | "blocked" | "cancelled" | "budget_exceeded";
@@ -94,6 +97,20 @@ export interface GraphResumedFields {
   warnings?: string[];
 }
 
+/** Prompt-free plan node metadata carried additively by `graph_resumed`. */
+export interface GraphResumedNode {
+  id: string;
+  type: SubagentType;
+  dependsOn: string[];
+}
+
+/** Bounded budget fact reported when a node exhausts tokens or time. */
+export interface NodeBudgetFact {
+  kind: "tokens" | "time";
+  limit: number;
+  observed: number;
+}
+
 // Records stay additive across stages: Stage 1 carried the engine's live
 // facts, Stage 3 adds resume attempts and cancellation intent, Stage 4 adds
 // worktree facts, and later stages add apply facts without changing
@@ -128,11 +145,18 @@ export type GraphRecordBody =
       errors: RejectionIssue[];
     }
   | {
+      /** Additive dependency fact; older readers ignore it but keep its seq. */
+      type: "node_ready";
+      nodeId: string;
+      attempt: number;
+      dependencyIds: string[];
+    }
+  | {
       type: "node_started";
       nodeId: string;
       attempt: number;
       subagentType: SubagentType;
-      kind: "read-only" | "implementer";
+      kind: NodeKind;
       /** True only when this attempt retries a previously started node. */
       resumed: boolean;
       startedAt: string;
@@ -165,6 +189,8 @@ export type GraphRecordBody =
       blockedBy?: string[];
       /** State-machine reason, e.g. `upstream_failed` or `graph_cancelled`. */
       reason?: string;
+      /** Bounded node or graph budget fact when this status is budget_exceeded. */
+      budget?: NodeBudgetFact;
       /** Bounded warnings recorded while finishing the node. */
       warnings?: string[];
     }
@@ -270,6 +296,8 @@ export type GraphRecordBody =
     }
   | ({
       type: "graph_resumed";
+      /** Prompt-free plan node metadata for graph_resumed events. */
+      nodes?: GraphResumedNode[];
     } & GraphResumedFields)
   | {
       type: "cancel_requested";

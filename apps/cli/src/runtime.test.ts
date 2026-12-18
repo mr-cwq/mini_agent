@@ -182,6 +182,7 @@ function delegationRecords(
   const types = new Set([
     "plan_started",
     "plan_rejected",
+    "node_ready",
     "node_started",
     "node_finished",
     "graph_finished",
@@ -641,11 +642,14 @@ describe("createRunSession", () => {
     const delegation = delegationRecords(records);
     expect(delegation.map((record) => record.type)).toEqual([
       "plan_started",
+      "node_ready",
       "node_started",
       "node_finished",
       "graph_finished",
     ]);
-    expect(delegation.map((record) => record.graphSeq)).toEqual([1, 2, 3, 4]);
+    expect(delegation.map((record) => record.graphSeq)).toEqual([
+      1, 2, 3, 4, 5,
+    ]);
 
     const planId = delegation[0]?.planId;
     expect(planId).toMatch(/^plan_[0-9A-HJKMNP-TV-Z]{26}$/);

@@ -188,14 +188,53 @@ describe("GraphRecorder", () => {
     ).toThrow();
   });
 
-  it("keeps runs without a sink as a no-op", async () => {
+  it("stamps and returns records even without a sink", async () => {
     const recorder = new GraphRecorder({
       planId: PLAN_ID,
       clock: stepClock(),
     });
 
-    await expect(
-      recorder.record({ type: "cancel_requested", source: "parent_run" }),
-    ).resolves.toBeUndefined();
+    const first = await recorder.record({
+      type: "cancel_requested",
+      source: "parent_run",
+    });
+    const second = await recorder.record({
+      type: "graph_resumed",
+      priorGraphAttempt: 1,
+      resumeAction: "continue",
+    });
+
+    expect(first).toMatchObject({
+      type: "cancel_requested",
+      recordVersion: 1,
+      planId: PLAN_ID,
+      graphAttempt: 1,
+      graphSeq: 1,
+      at: "2026-12-16T00:00:00.000Z",
+      source: "parent_run",
+    });
+    expect(second).toMatchObject({
+      type: "graph_resumed",
+      graphSeq: 2,
+      at: "2026-12-16T00:00:01.000Z",
+      priorGraphAttempt: 1,
+      resumeAction: "continue",
+    });
+  });
+
+  it("returns the same stamped record committed to the sink", async () => {
+    const { records, sink } = collectingSink();
+    const recorder = new GraphRecorder({
+      planId: PLAN_ID,
+      clock: stepClock(),
+      sink,
+    });
+
+    const returned = await recorder.record({
+      type: "cancel_requested",
+      source: "user",
+    });
+
+    expect(records).toEqual([returned]);
   });
 });

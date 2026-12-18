@@ -3,6 +3,8 @@ import {
   type DelegationLease,
   DelegationScheduler,
 } from "../delegation-scheduler.js";
+import type { AgentEvent } from "../events.js";
+import { projectGraphRecordEvent } from "./graph-events.js";
 import type { RejectionIssue } from "./protocol.js";
 import { GraphRecorder } from "./recorder.js";
 import type { GraphRecordSink, PlanRejectionStage } from "./records.js";
@@ -81,26 +83,38 @@ export class DelegationRuntime {
   }
 
   /**
-   * Writes the one record a rejected plan gets. Rejections start no work, so
-   * the append stays best-effort: returns false when a durable record was
-   * expected but the append failed, so the caller can warn.
+   * Writes the one record a rejected plan gets and emits its `graph_rejected`
+   * event (graphSeq 1) after the append commits. Rejections start no work, so
+   * a failed append stays best-effort: returns false so the caller can warn.
+   * Without a sink the in-memory sequencer still stamps and emits the event.
    */
   async recordPlanRejection(
     planId: string,
     stage: PlanRejectionStage,
     errors: RejectionIssue[],
+    emit?: (event: AgentEvent) => void,
   ): Promise<boolean> {
-    if (!this.recordSink) {
-      return true;
-    }
-
     const recorder = new GraphRecorder({
       planId,
       clock: { nowIso: () => new Date().toISOString() },
-      sink: this.recordSink,
+      ...(this.recordSink ? { sink: this.recordSink } : {}),
     });
     try {
-      await recorder.record({ type: "plan_rejected", stage, errors });
+      const record = await recorder.record({
+        type: "plan_rejected",
+        stage,
+        errors,
+      });
+      if (emit) {
+        const event = projectGraphRecordEvent(record);
+        if (event !== undefined) {
+          try {
+            emit(event);
+          } catch {
+            // Observers cannot undo a committed rejection fact.
+          }
+        }
+      }
       return true;
     } catch {
       return false;
