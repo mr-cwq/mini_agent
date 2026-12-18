@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -14,6 +13,7 @@ import {
 } from "@mini-agent/core";
 import { createBuiltinTools } from "@mini-agent/tools";
 import { expectRecordTypes, readSessionRecords } from "../assertions.ts";
+import { fileText, git } from "../git.ts";
 import { graphResult } from "../graph-view.ts";
 import { scriptedProvider, textTurn, toolTurn } from "../provider.ts";
 import type { EvalScenario } from "../scenario.ts";
@@ -23,22 +23,6 @@ const PROMPT = "Update the greeting.";
 const GREETING = 'export const greeting = "hello from the worktree";\n';
 const DIRTY_APP = 'export const app = "dirty baseline";\n';
 const UNTRACKED = "untracked baseline\n";
-
-function git(cwd: string, args: string[]): string {
-  return execFileSync("git", ["-C", cwd, ...args], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true,
-  }).trimEnd();
-}
-
-function normalize(text: string): string {
-  return text.replaceAll("\r\n", "\n");
-}
-
-async function fileText(filePath: string): Promise<string> {
-  return normalize(await readFile(filePath, "utf8"));
-}
 
 /**
  * Stage 5 conformance: runs one implementer in a real git fixture workspace

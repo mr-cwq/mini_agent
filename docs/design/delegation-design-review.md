@@ -1,6 +1,6 @@
 # Delegation Engine design review
 
-- Status: accepted. Stage 0 design gate (#62); Stage 1 outcome (#76), Stage 2 outcome (#88), Stage 3 outcome (#97), and Stage 4 design recorded below.
+- Status: accepted. Stage 0 design gate (#62); Stage 1 outcome (#76), Stage 2 outcome (#88), Stage 3 outcome (#97), Stage 4 outcome (#107), and Stage 5 outcome (#116) recorded below.
 - Date: 2026-12-16. Parent spec: #54.
 - Scope: the v0.2.0 Delegation Engine design set.
 - Decision: Stage 1 may start. No open finding blocks protocol/sequential
@@ -184,6 +184,34 @@ the apply/rollback boundary decisions are in [ADR-0020](../adr/0020-apply-and-ro
 - Rollback is a terminal-graph audit action: `graph rollback <planId> --session <ref> [--from <nodeId>]` does reverse suffix stage-then-land, forward restoration on reverse conflict, durable rollback manifests, and post-terminal `apply_rollback_finished` records that never change graph/apply status.
 - Decisions confirmed in grilling rounds 1–3: full Stage 5 scope including CR-03, rollback, offline eval, and `0.2.0-beta.1`; no Stage 6/7 work in this stage.
 
+## Stage 5 outcome (2026-12-18)
+
+- Implemented #112–#115; #116 is this conformance gate. The slices cover
+  patch primitives/validation/caps, apply evidence artifacts and private tree
+  refs, engine-owned ordered apply with approval/safety-checkpoint gates and
+  dependent gating, additive apply records and offline reconstruction with CR-03
+  recovery, and terminal-graph suffix rollback with forward restoration,
+  durable manifests, and post-terminal audit records.
+- Conformance: AP-01..07, F-13..16, and CR-03 are covered by real-git core,
+  tools, and CLI suites that run on ubuntu and windows. Seeded properties cover
+  apply reconstruction and rollback audit/target selection. The offline
+  `delegation-apply` eval runs on ubuntu and windows in the CI matrix and
+  verifies an approval-gated clean apply, dependent observation of landed
+  state, archived apply evidence, and reconstructed apply records. See
+  [delegation-evaluation.md](./delegation-evaluation.md) and
+  [delegation-threat-model.md](./delegation-threat-model.md).
+- Version: the fixed packages move from `0.2.0-alpha.1` to `0.2.0-beta.1` with
+  release notes, absorbing the Stage 3, Stage 4, and Stage 5 changesets; nothing
+  is published to a registry.
+- Boundary: rollback is an explicit terminal-graph audit action, never automatic
+  conflict resolution; apply/rollback evidence, private tree refs, and preserved
+  worktrees accumulate until Stage 7 retention/GC. No graph events,
+  stream-json, or TUI panel yet; live-graph evidence, performance limits, and
+  the full security review remain Stage 7.
+- Decision: Stage 5 accepted; Stage 6 may start. No other Stage 5
+  implementation issue remains open; parent #54 stays open for the v0.2.0
+  release.
+
 ## Gate decision
 
 Stage 0 is accepted. Stage 1 implemented the `task_plan` protocol, all-at-once
@@ -194,7 +222,8 @@ Stage 3 added durable records, reconstruction, explicit resume, and verified Run
 locks, and is accepted under the Stage 3 outcome above. Stage 4 added worktree
 baseline capture, engine-owned isolated execution, additive worktree evidence,
 resume attempt worktrees, and cross-platform conformance, and is accepted under
-the Stage 4 outcome above. Stage 5 design is confirmed under the Stage 5 design
-section above; implementation issues are created from its ticket map. The
-deferred items above are stage-specific and do not change the Stage 1, Stage 2,
-Stage 3, or Stage 4 contracts.
+the Stage 4 outcome above. Stage 5 added ordered apply, conflict/drift evidence,
+CR-03 apply recovery, terminal-graph rollback, and post-terminal audit records,
+and is accepted under the Stage 5 outcome above. The deferred items above are
+stage-specific and do not change the Stage 1, Stage 2, Stage 3, Stage 4, or
+Stage 5 contracts.
