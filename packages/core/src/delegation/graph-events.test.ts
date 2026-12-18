@@ -572,6 +572,7 @@ describe("graph lifecycle events", () => {
     });
 
     expect(result.status).toBe("partial");
+    expect(result).not.toHaveProperty("transcriptIndexPath");
     expect(events.map((event) => event.type)).toEqual([
       "graph_started",
       "node_ready",

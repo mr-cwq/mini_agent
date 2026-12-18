@@ -222,7 +222,7 @@ function nodeOf(graph: GraphPanelGraphState, index: number): GraphPanelNode {
 }
 
 describe("graph panel reducer", () => {
-  it("renders plan-order node metadata before nodes start and updates on lifecycle events", () => {
+  it("EV-06 renders plan-order node metadata before nodes start and updates on lifecycle events", () => {
     let state = reduceGraphPanel(createGraphPanelState(), startedEvent());
     const graph = graphOf(state);
     expect(graph.status).toBe("running");
@@ -343,7 +343,7 @@ describe("graph panel reducer", () => {
     expect(buildLine).toContain("applyFiles=3");
   });
 
-  it("computes live elapsed from event timestamps and freezes on graph_result", () => {
+  it("EV-06 computes live elapsed from event timestamps and freezes on graph_result", () => {
     let state = reduceGraphPanel(createGraphPanelState(), startedEvent());
     const graph = graphOf(state);
     expect(graphPanelElapsedMs(graph, Date.parse(START) + 2_000)).toBe(2_000);
@@ -399,7 +399,7 @@ describe("graph panel reducer", () => {
     expect(frame).toContain("example warning");
   });
 
-  it("seeds an interrupted reconstruction and continues the attempt on graph_resumed", () => {
+  it("EV-06 seeds an interrupted reconstruction and continues the attempt on graph_resumed", () => {
     let state = seedGraphPanelFromReconstruction(
       createGraphPanelState(),
       interruptedReconstruction(),
@@ -454,7 +454,7 @@ describe("graph panel reducer", () => {
     expect(state.graphs[PLAN_ID]?.nodes[1]?.status).toBe("ready");
   });
 
-  it("shows an interrupted banner with the resume hint", () => {
+  it("EV-06 shows an interrupted banner with the resume hint", () => {
     const frame = render(
       <GraphInterruptedBanner
         graphs={[
@@ -476,7 +476,7 @@ describe("graph panel reducer", () => {
     expect(nonResumable ?? "").not.toContain("/graph resume");
   });
 
-  it("handles rejection and cancellation events", () => {
+  it("EV-06 handles rejection and cancellation events", () => {
     let state = reduceGraphPanel(createGraphPanelState(), startedEvent());
     state = reduceGraphPanel(state, {
       type: "graph_cancel_requested",
@@ -511,7 +511,7 @@ describe("graph panel reducer", () => {
     expect(frame).toContain("plan_empty: Plan has no nodes.");
   });
 
-  it("formats durations compactly", () => {
+  it("EV-06 formats durations compactly", () => {
     expect(formatDurationMs(undefined)).toBe("-");
     expect(formatDurationMs(250)).toBe("250ms");
     expect(formatDurationMs(1_500)).toBe("1.5s");

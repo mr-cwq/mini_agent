@@ -559,6 +559,70 @@ describe("task_plan tool", () => {
     expect(controlEvents).toEqual([]);
   });
 
+  it("PS-01 exposes only the bounded Graph result to the parent without an automatic synthesis call", async () => {
+    const parent = new FakeProvider([
+      {
+        toolCalls: [
+          {
+            id: "call_plan",
+            name: "task_plan",
+            arguments: planArguments([SUMMARIZE, SCAN]),
+          },
+        ],
+      },
+      { text: "parent done" },
+    ]);
+    const subagent = new FakeProvider([
+      submitTurn("scanned"),
+      submitTurn("summarized"),
+    ]);
+    const test = harness(parent, subagent);
+    const events: AgentEvent[] = [];
+    const result = await runAgent("delegate", {
+      ...options(test),
+      onEvent: (event) => events.push(event),
+    });
+
+    expect(result.reason).toBe("completed");
+    // One parent plan turn, one parent summary turn, and one turn per node:
+    // no automatic synthesis model call is added.
+    expect(parent.requests).toHaveLength(2);
+    expect(subagent.requests).toHaveLength(2);
+    const toolResult = toolResultFor(result.messages, "call_plan");
+    expect(toolResult?.isError).toBe(false);
+    const graph = JSON.parse(toolResult?.content ?? "{}") as {
+      planId: string;
+      nodes: Array<{
+        id: string;
+        transcriptPath: string | null;
+        envelope: { summary?: string } | null;
+      }>;
+    };
+    expect(graph).not.toHaveProperty("report");
+    expect(graph.nodes.map((node) => node.id)).toEqual(["summarize", "scan"]);
+    for (const node of graph.nodes) {
+      expect(node.envelope).not.toBeNull();
+      expect(node.transcriptPath).toBe(
+        `.mini-agent/subagents/session_1/${graph.planId}/${node.id}/attempt-1.jsonl`,
+      );
+    }
+    // The parent model sees only the task_plan tool result; the diagnostic
+    // report stays on the observer event and never becomes a second payload.
+    const followUp = JSON.stringify(parent.requests[1]?.messages ?? []);
+    expect(followUp).toContain(graph.planId);
+    expect(followUp).toContain("transcriptPath");
+    expect(followUp).not.toContain("reportVersion");
+    expect(followUp).not.toContain('"report":');
+    const graphResult = events.find((event) => event.type === "graph_result");
+    expect(graphResult).toMatchObject({
+      type: "graph_result",
+      planId: graph.planId,
+    });
+    if (graphResult?.type === "graph_result") {
+      expect(graphResult.report.reportVersion).toBe(1);
+    }
+  });
+
   it("EV-01 emits graph_result after graph_finished and before each tool_result", async () => {
     const parent = new FakeProvider([
       {

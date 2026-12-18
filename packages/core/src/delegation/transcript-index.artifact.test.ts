@@ -1,6 +1,7 @@
 import {
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   stat,
@@ -28,6 +29,7 @@ import {
   buildTranscriptIndexFromReconstructed,
   type TranscriptIndex,
   transcriptIndexArtifactPath,
+  writeTranscriptIndexArtifact,
 } from "./transcript-index.js";
 
 const PLAN_ID = "plan_0123456789ABCDEFGHJKMNPQRS";
@@ -229,6 +231,38 @@ describe("Transcript index artifact", () => {
       const planDir = path.dirname(artifact);
       expect((await stat(planDir)).mode & 0o777).toBe(0o700);
       expect((await stat(artifact)).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it("TI-02 atomically replaces an existing private artifact across platforms", async () => {
+    const first: TranscriptIndex = {
+      indexVersion: 1,
+      planId: PLAN_ID,
+      graphAttempt: 1,
+      graphStatus: "completed",
+      entries: [],
+    };
+    const second: TranscriptIndex = {
+      ...first,
+      graphAttempt: 2,
+      graphStatus: "cancelled",
+    };
+    const artifact = artifactPath();
+
+    await writeTranscriptIndexArtifact(workspace, first);
+    expect(JSON.parse(await readFile(artifact, "utf8"))).toEqual(first);
+    // Replacing an existing target proves Windows writable atomic replacement
+    // through the shared private writer as well as the POSIX rename path.
+    await writeTranscriptIndexArtifact(workspace, second);
+    expect(JSON.parse(await readFile(artifact, "utf8"))).toEqual(second);
+    expect(await readdir(path.dirname(artifact))).toEqual([
+      "transcript-index.json",
+    ]);
+    const info = await stat(artifact);
+    expect(info.isFile()).toBe(true);
+    if (process.platform !== "win32") {
+      expect((await stat(path.dirname(artifact))).mode & 0o777).toBe(0o700);
+      expect(info.mode & 0o777).toBe(0o600);
     }
   });
 
