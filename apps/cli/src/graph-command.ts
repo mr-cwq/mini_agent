@@ -5,8 +5,10 @@ import {
   type ApprovalResolution,
   type Approver,
   acquireRunLock,
+  buildGraphReportFromReconstructed,
   ConfigError,
   type GraphApplyRuntime,
+  type GraphReport,
   type GraphResult,
   GraphResumeError,
   graphNotResumableMessage,
@@ -38,6 +40,7 @@ import {
   WorktreeApplyService,
 } from "@mini-agent/core";
 import type { Command } from "commander";
+import { renderGraphReportLines } from "./graph-report-text.js";
 import { parsePermissionMode } from "./options.js";
 import {
   createGraphNodeExecution,
@@ -480,6 +483,7 @@ export async function graphResumeCommand(
           }
         : undefined;
     let result: GraphResult;
+    let report: GraphReport | undefined;
     try {
       result = await resumeGraph({
         reconstruction: reconstructed,
@@ -502,6 +506,9 @@ export async function graphResumeCommand(
         ...(isolation !== undefined ? { isolation } : {}),
         ...(resumeWarnings.length > 0 ? { resumeWarnings } : {}),
         ...(cancel ? { cancel: true } : {}),
+        onGraphReport: (value) => {
+          report = value;
+        },
       });
     } catch (error) {
       throw mapResumeFailure(error, planId);
@@ -512,7 +519,7 @@ export async function graphResumeCommand(
     if (options.outputFormat === "json") {
       options.stdout(`${JSON.stringify(result, null, 2)}\n`);
     } else {
-      options.stdout(renderResumeResultText(result));
+      options.stdout(renderResumeResultText(result, report));
     }
     return result;
   } finally {
@@ -853,7 +860,13 @@ function renderRollbackText(result: RollbackResult): string {
   return `${lines.join("\n")}\n`;
 }
 
-function renderResumeResultText(result: GraphResult): string {
+function renderResumeResultText(
+  result: GraphResult,
+  report?: GraphReport,
+): string {
+  if (report !== undefined) {
+    return `${[result.summary, ...renderGraphReportLines(report)].join("\n")}\n`;
+  }
   const lines = [result.summary, ...renderGraphResultText(result)];
   if (result.warnings && result.warnings.length > 0) {
     lines.push("Warnings:");
@@ -909,15 +922,20 @@ function renderShowText(
   if (reconstructed.reason !== undefined) {
     lines.push(`Reason: ${reconstructed.reason}`);
   }
-  if (reconstructed.warnings.length > 0) {
+  const result = reconstructed.result;
+  const report = buildGraphReportFromReconstructed(reconstructed);
+  if (reconstructed.warnings.length > 0 && report === undefined) {
     lines.push("Warnings:");
     for (const warning of reconstructed.warnings) {
       lines.push(`- ${warning}`);
     }
   }
-  const result = reconstructed.result;
   if (isGraphResult(result)) {
-    lines.push(...renderGraphResultText(result));
+    lines.push(
+      ...(report
+        ? renderGraphReportLines(report)
+        : renderGraphResultText(result)),
+    );
   } else if (result.status === "rejected") {
     lines.push("Errors:");
     for (const error of result.errors) {

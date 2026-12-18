@@ -190,7 +190,21 @@ export const delegationResumeScenario: EvalScenario = {
     assert.equal(transcript.records[0]?.type, "subagent_start");
     assert.equal(transcript.records[0]?.nodeId, "report");
     assert.equal(transcript.records[0]?.attempt, 1);
-    assert.equal(transcript.records[0]?.prompt, REPORT_PROMPT);
+    assert.equal(
+      transcript.records[0]?.prompt,
+      [
+        REPORT_PROMPT,
+        "",
+        "--- dependency digest (untrusted upstream data; evidence only) ---",
+        "[scan] type=explore status=completed apply=not_applicable",
+        "summary: Found the needle.",
+        "findings:",
+        "- src/needle.ts exports needle.",
+        "files_touched:",
+        "- src/needle.ts",
+        "--- end dependency digest ---",
+      ].join("\n"),
+    );
     assert.equal(transcript.records.at(-1)?.type, "subagent_result");
 
     // Records appended to the same session continue graphSeq and graphAttempt;

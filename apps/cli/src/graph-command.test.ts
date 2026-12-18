@@ -507,6 +507,8 @@ describe("graph show", () => {
     expect(byPrefix.stdout()).toContain("Resumable: yes");
     expect(byPrefix.stdout()).toContain("scan (explore): completed");
     expect(byPrefix.stdout()).toContain("report (reviewer): interrupted");
+    expect(byPrefix.stdout()).toContain("Graph report:");
+    expect(byPrefix.stdout()).toContain("Budgets:");
 
     const byPath = capture({ outputFormat: "json" });
     await graphShowCommand(PLAN_A, {

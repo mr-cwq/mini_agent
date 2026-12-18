@@ -249,6 +249,7 @@ export interface ReconstructedApplyEvidence {
   readonly patchHash?: string;
   readonly patchRef?: string;
   readonly filesChanged?: number;
+  readonly durationMs?: number;
   readonly safetyCheckpointId?: string;
   readonly checkpointId?: string;
   readonly approval?: ApplyApprovalFacts;
@@ -269,6 +270,8 @@ export interface ReconstructedNode {
   readonly apply?: ReconstructedApply;
   readonly envelope: NodeEnvelope | null;
   readonly error: NodeError | null;
+  /** Recorded live node reason when present (for example `upstream_failed`). */
+  readonly reason?: string;
   readonly blockedBy?: readonly string[];
   /** Internal: full worktree start facts required to resume an apply. */
   readonly worktreeFacts?: NodeWorktreeFacts;
@@ -830,6 +833,7 @@ interface ApplyTerminalEvidence {
   readonly preFingerprint?: string;
   readonly postFingerprint?: string;
   readonly filesChanged?: number;
+  readonly durationMs?: number;
   readonly patchRef?: string;
   readonly patchHash?: string;
   readonly safetyCheckpointId?: string;
@@ -1487,6 +1491,9 @@ function walkApplyFinished(
       ...(record.filesChanged !== undefined
         ? { filesChanged: record.filesChanged }
         : {}),
+      ...(record.durationMs !== undefined
+        ? { durationMs: record.durationMs }
+        : {}),
       ...(record.patchRef !== undefined ? { patchRef: record.patchRef } : {}),
       ...(prepared !== undefined ? { patchHash: prepared.patchHash } : {}),
       ...(existing.started?.safetyCheckpointId !== undefined
@@ -1538,6 +1545,9 @@ function walkApplyFinished(
       conflictRef: record.conflictRef,
       worktreePreserved: record.worktreePreserved,
       approval: record.approval,
+      ...(record.durationMs !== undefined
+        ? { durationMs: record.durationMs }
+        : {}),
       ...(record.checkpointId !== undefined
         ? { checkpointId: record.checkpointId }
         : {}),
@@ -2209,6 +2219,9 @@ function applyPendingModeNode(
       ...(terminal.filesChanged !== undefined
         ? { filesChanged: terminal.filesChanged }
         : {}),
+      ...(terminal.durationMs !== undefined
+        ? { durationMs: terminal.durationMs }
+        : {}),
       ...(terminal.safetyCheckpointId !== undefined
         ? { safetyCheckpointId: terminal.safetyCheckpointId }
         : {}),
@@ -2390,6 +2403,7 @@ function finishedNode(
     ...(start?.worktree ? { worktreeFacts: { ...start.worktree } } : {}),
     envelope: finish.envelope ?? null,
     error: finish.error ?? (isBlocked ? blockedError(blockedBy ?? []) : null),
+    ...(finish.reason !== undefined ? { reason: finish.reason } : {}),
     ...(isBlocked && blockedBy !== undefined ? { blockedBy } : {}),
     recordedFinish: true,
     finishedSeq: finish.graphSeq,

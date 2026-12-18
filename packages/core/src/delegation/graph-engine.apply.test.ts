@@ -23,6 +23,7 @@ import {
   type GraphClock,
   runGraph,
 } from "./graph-engine.js";
+import type { GraphReport } from "./graph-report.js";
 import { type AcceptedPlan, createAcceptedPlan } from "./graph-state.js";
 import type {
   DelegationExecutionFacts,
@@ -529,6 +530,71 @@ describe("graph engine ordered apply", () => {
         nodes: { completed: 2 },
         apply: { applied: 1, not_applicable: 1 },
       },
+    });
+  });
+
+  it("produces a live Graph report with apply facts, budgets, usage, and timings", async () => {
+    const plan = planOf([
+      { id: "change", type: "implementer" },
+      { id: "review", type: "reviewer", dependsOn: ["change"] },
+    ]);
+    const { executor } = executorOf({
+      change: () => completed("changed"),
+      review: () => completed("reviewed"),
+    });
+    const { isolation } = fakeIsolation();
+    const apply = fakeApply();
+    const checkpoint = checkpointFixture({
+      checkpointId: "parent_cp",
+      complete: true,
+      fileCount: 1,
+      bytes: 2,
+    });
+    const runtime = runtimeWith({ checkpoint: checkpoint.checkpoint });
+    const reports: GraphReport[] = [];
+
+    const result = await runGraph(
+      baseRun(plan, executor, {
+        isolation,
+        apply: apply.service,
+        applyRuntime: runtime.runtime,
+        onGraphReport: (report) => reports.push(report),
+      }),
+    );
+
+    expect(result.status).toBe("completed");
+    expect(reports).toHaveLength(1);
+    const report = reports[0];
+    expect(report).toMatchObject({
+      reportVersion: 1,
+      planId: PLAN_ID,
+      graphAttempt: 1,
+      status: "completed",
+      counts: result.counts,
+      usage: result.usage,
+      timings: result.timings,
+      budgets: { tokens: 500_000, timeMs: 1_800_000 },
+      warnings: [],
+    });
+    expect(report?.nodes.map((node) => node.id)).toEqual(["change", "review"]);
+    expect(report?.nodes[0]).toMatchObject({
+      id: "change",
+      type: "implementer",
+      status: "completed",
+      error: null,
+      apply: {
+        status: "applied",
+        filesChanged: 1,
+        durationMs: expect.any(Number),
+      },
+      usage: USAGE,
+      timings: result.nodes[0]?.timings,
+    });
+    expect(report?.nodes[1]).toMatchObject({
+      id: "review",
+      type: "reviewer",
+      status: "completed",
+      apply: { status: "not_applicable" },
     });
   });
 

@@ -683,6 +683,7 @@ describe("graph resume", () => {
     expect(run.stdout()).toContain(`Plan ${PLAN_ID}: cancelled`);
     expect(run.stdout()).toContain("report (reviewer): interrupted");
     expect(run.stdout()).toContain("extra (explore): cancelled");
+    expect(run.stdout()).toContain("Graph report:");
 
     const lines = await readJsonl(filePath);
     expect(lines.map((line) => line.type)).toEqual([

@@ -418,7 +418,11 @@ export const delegationApplyScenario: EvalScenario = {
     assert.equal(rebuiltChange.transcriptPath, archivePath);
     assert.equal(rebuiltChange.worktree?.path, worktreePath);
     assert.equal(rebuiltChange.worktree?.status, "removed");
-    assert.deepEqual(rebuiltChange.applyEvidence, {
+    const { durationMs: applyDurationMs, ...applyEvidence } =
+      rebuiltChange.applyEvidence ?? {};
+    assert.equal(typeof applyDurationMs, "number");
+    assert.ok((applyDurationMs ?? -1) >= 0);
+    assert.deepEqual(applyEvidence, {
       applyAttempt: 1,
       applyId: applyStarted.applyId,
       applySequence: 1,

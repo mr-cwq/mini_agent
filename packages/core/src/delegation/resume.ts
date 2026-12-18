@@ -20,6 +20,7 @@ import {
   type GraphResumeSeedNode,
   runGraph,
 } from "./graph-engine.js";
+import type { GraphReport } from "./graph-report.js";
 import type { GraphResult } from "./graph-result.js";
 import { createAcceptedPlan, type SeedNodeStatus } from "./graph-state.js";
 import {
@@ -101,6 +102,8 @@ export interface ResumeGraphOptions {
   cancel?: boolean;
   /** Workspace Run lock verified before the attempt, each admission, and finalization. */
   lock?: RunLockGuard;
+  /** Observes the diagnostic Graph report once finalization commits. */
+  onGraphReport?: (report: GraphReport) => void;
 }
 
 /** Implementer nodes that still need an attempt when the graph resumes. */
@@ -642,9 +645,16 @@ export async function resumeGraph(
             : {}),
         }
       : {}),
+    ...(node.applyEvidence?.durationMs !== undefined
+      ? { applyDurationMs: node.applyEvidence.durationMs }
+      : {}),
+    ...(node.applyEvidence?.filesChanged !== undefined
+      ? { applyFilesChanged: node.applyEvidence.filesChanged }
+      : {}),
     finishedRecorded: node.recordedFinish === true,
     envelope: node.envelope,
     error: node.error,
+    ...(node.reason !== undefined ? { reason: node.reason } : {}),
     ...(node.blockedBy !== undefined ? { blockedBy: node.blockedBy } : {}),
   }));
 
@@ -759,6 +769,9 @@ export async function resumeGraph(
       ? { nodeAllowance: options.nodeAllowance }
       : {}),
     ...(options.lock !== undefined ? { lock: options.lock } : {}),
+    ...(options.onGraphReport !== undefined
+      ? { onGraphReport: options.onGraphReport }
+      : {}),
     resume: {
       priorGraphAttempt: graph.graphAttempt,
       resumeAction: cancel ? "cancel" : "continue",
