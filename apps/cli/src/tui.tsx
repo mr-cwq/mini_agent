@@ -15,7 +15,16 @@ import {
 } from "@mini-agent/core";
 import { Box, render, Static, Text, useApp, useInput } from "ink";
 import type React from "react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  createGraphPanelState,
+  GraphInterruptedBanner,
+  type GraphInterruptedBannerInfo,
+  GraphPanel,
+  type GraphPanelState,
+  reduceGraphPanel,
+  seedGraphPanelFromReconstruction,
+} from "./graph-panel.js";
 import {
   createInteractiveSession,
   type InteractiveSession,
@@ -129,6 +138,13 @@ export function App({
   const [historyIndex, setHistoryIndex] = useState<number | null>(null);
   const [todos, setTodos] = useState<TodoItem[]>([]);
   const [approval, setApproval] = useState<ApprovalRequest | null>(null);
+  const [graphPanelState, setGraphPanelState] = useState<GraphPanelState>(() =>
+    createGraphPanelState(),
+  );
+  const [graphPanelVisible, setGraphPanelVisible] = useState(true);
+  const [interruptedGraphs, setInterruptedGraphs] = useState<
+    GraphInterruptedBannerInfo[]
+  >([]);
 
   const nextId = useRef(entries.length + 1);
   const approvalResolver = useRef<
@@ -140,12 +156,57 @@ export function App({
 
   useEffect(() => session.subscribe(setSnapshot), [session]);
 
-  const append = (kind: TranscriptEntry["kind"], text: string): void => {
-    setEntries((previous) => [
-      ...previous,
-      { id: nextId.current++, kind, text },
-    ]);
-  };
+  const append = useCallback(
+    (kind: TranscriptEntry["kind"], text: string): void => {
+      setEntries((previous) => [
+        ...previous,
+        { id: nextId.current++, kind, text },
+      ]);
+    },
+    [],
+  );
+
+  const refreshGraphScan = useCallback(
+    async (expectedSessionId?: string): Promise<void> => {
+      try {
+        const scan = await session.scanGraphs();
+        if (
+          expectedSessionId !== undefined &&
+          session.snapshot().sessionId !== expectedSessionId
+        ) {
+          return;
+        }
+        for (const warning of scan.warnings) {
+          append("system", `graph scan warning: ${warning}`);
+        }
+        const interrupted = scan.graphs.filter(
+          (graph) => graph.status === "interrupted",
+        );
+        setInterruptedGraphs(
+          interrupted.map((graph) => ({
+            planId: graph.planId,
+            resumable: graph.resumable,
+            resumeAction: graph.resumeAction,
+          })),
+        );
+        const first = interrupted[0];
+        if (first !== undefined) {
+          setGraphPanelState((previous) =>
+            previous.activePlanId === undefined
+              ? seedGraphPanelFromReconstruction(previous, first)
+              : previous,
+          );
+        }
+      } catch (error) {
+        append("system", `graph scan warning: ${errorMessage(error)}`);
+      }
+    },
+    [session, append],
+  );
+
+  useEffect(() => {
+    void refreshGraphScan(snapshot.sessionId);
+  }, [refreshGraphScan, snapshot.sessionId]);
 
   const appendAssistant = (text: string): void => {
     setEntries((previous) => {
@@ -158,6 +219,7 @@ export function App({
   };
 
   const handleEvent = (event: AgentEvent): void => {
+    setGraphPanelState((previous) => reduceGraphPanel(previous, event));
     switch (event.type) {
       case "text_delta": {
         appendAssistant(event.text);
@@ -265,7 +327,11 @@ export function App({
           setApproval(request);
         }),
     };
-    let finishRun: (() => void) | undefined;
+    let finishOperation: (() => void) | undefined;
+    runDone.current = new Promise<void>((resolve) => {
+      finishOperation = resolve;
+    });
+    abortRef.current = controller;
 
     try {
       const result = await session.submit(prompt, {
@@ -274,11 +340,15 @@ export function App({
         onEvent: handleEvent,
         onSystemMessage: (text) => append("system", text),
         onRunStart: () => {
-          runDone.current = new Promise<void>((resolve) => {
-            finishRun = resolve;
-          });
-          abortRef.current = controller;
           append("user", prompt);
+        },
+        onGraphReconstruction: (graph) => {
+          setGraphPanelState((previous) =>
+            seedGraphPanelFromReconstruction(previous, graph),
+          );
+          setInterruptedGraphs((previous) =>
+            previous.filter((entry) => entry.planId !== graph.planId),
+          );
         },
       });
 
@@ -293,11 +363,15 @@ export function App({
         for (const message of result.messages) {
           append("system", message);
         }
+        await refreshGraphScan();
+      } else if (result.kind === "run") {
+        await refreshGraphScan();
       }
     } catch (error) {
       append("system", `run failed: ${errorMessage(error)}`);
+      await refreshGraphScan();
     } finally {
-      finishRun?.();
+      finishOperation?.();
       runDone.current = null;
       abortRef.current = null;
       if (approvalResolver.current) {
@@ -332,7 +406,15 @@ export function App({
     }
 
     if (approval) {
-      if ((key.ctrl && inputCharacter === "c") || key.escape || key.return) {
+      if (key.ctrl && inputCharacter === "c") {
+        if (session.snapshot().resumingGraph) {
+          cancelRun();
+        } else {
+          resolveApproval({ scope: "deny" });
+        }
+        return;
+      }
+      if (key.escape || key.return) {
         resolveApproval({ scope: "deny" });
         return;
       }
@@ -345,6 +427,10 @@ export function App({
 
     const current = session.snapshot();
 
+    if (key.ctrl && inputCharacter === "g") {
+      setGraphPanelVisible((visible) => !visible);
+      return;
+    }
     if (key.ctrl && inputCharacter === "c") {
       if (current.running) {
         cancelRun();
@@ -387,6 +473,10 @@ export function App({
     <Box flexDirection="column">
       <Transcript entries={entries} />
       {todos.length > 0 ? <TodoPanel todos={todos} /> : null}
+      {interruptedGraphs.length > 0 ? (
+        <GraphInterruptedBanner graphs={interruptedGraphs} />
+      ) : null}
+      {graphPanelVisible ? <GraphPanel state={graphPanelState} /> : null}
       {approval ? <ApprovalDialog request={approval} /> : null}
       <Box>
         <Text color={snapshot.running ? "yellow" : "green"}>

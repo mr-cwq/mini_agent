@@ -230,16 +230,17 @@ The orchestrator runs plans through `task_plan`.
   or per-node rollback for `task` or non-git `serial-unisolated` implementers,
   and no automatic artifact retention/GC, live-graph evidence, performance
   limits, or full security review yet. Stage 6 adds graph lifecycle events,
-  stream-json observability, Graph report, and Transcript index; the TUI panel
-  and `/graph` commands follow in Stage 6.
+  stream-json observability, Graph report, Transcript index, the TUI graph
+  panel, and `/graph` commands.
 - Stage 5 evidence: `patch.test.ts`, `apply.test.ts`, `apply-service.test.ts`,
   `graph-engine.apply.test.ts`, `reconstruct.apply.test.ts`,
   `apply-reconstruction.property.test.ts`, `resume-apply.test.ts`,
   `rollback.test.ts`, `rollback.property.test.ts`,
   `task-plan-isolation.test.ts`, and `apps/cli/src/graph-rollback.test.ts`
   cover AP-01..07, F-13..16, and CR-03; the offline `delegation-apply` eval runs
-  on ubuntu and windows. Remaining: Stage 6 graph events/stream-json/TUI,
-  Stage 7 retention/GC, live-graph evidence, performance, and security review.
+  on ubuntu and windows. Remaining: Stage 6 observability eval/conformance
+  gate, Stage 7 retention/GC, live-graph evidence, performance, and security
+  review.
 
 ## Permissions, checkpoints, and the workspace
 
@@ -344,8 +345,10 @@ with `--live`, are manual, and are not a CI gate. See
 - `packages/core/src/run-lock.ts` — workspace Run lock ownership and verification
 - `packages/tools/src/task-plan.ts` — the `task_plan` tool adapter
 - `apps/cli/src/graph-command.ts` — offline `graph list`/`show`, `graph resume`, and `graph rollback`
+- `apps/cli/src/graph-resume-core.ts` — shared CLI/TUI resume lock, validation, seed, and event core
+- `apps/cli/src/graph-panel.tsx` — pure graph-event reducer, TUI panel, and interrupted banner
 - `apps/cli/src/runtime.ts` — runtime assembly and Run recording
-- `apps/cli/src/interactive-session.ts` — TUI commands and session state
+- `apps/cli/src/interactive-session.ts` — TUI commands, `/graph` session commands, and session state
 
 ## ADR index
 

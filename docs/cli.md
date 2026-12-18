@@ -303,10 +303,15 @@ current session context.
 ## Interactive TUI
 
 - Type a prompt and press Enter to submit.
-- `Ctrl+C` cancels the active Run; it also denies an open approval dialog.
+- `Ctrl+C` cancels the active Run; during `/graph resume` it cancels the graph
+  and denies an open approval dialog; in other approval dialogs it denies the
+  request.
 - `Ctrl+D` exits.
-- While idle, `/help`, `/model`, `/permissions`, `/resume`, and `/compact` are
-  available. Unknown slash commands show help instead of running as a prompt.
+- `Ctrl+G` toggles the graph panel; it is ignored while an approval dialog is
+  open.
+- While idle, `/help`, `/model`, `/permissions`, `/resume`, `/compact`, and
+  `/graph` are available. Unknown slash commands show help instead of running
+  as a prompt.
 - The status bar shows the active profile, permission mode, token usage,
   optional cost, and session id.
 - The approval dialog shows the prepared file preview or command and defaults to
@@ -314,16 +319,34 @@ current session context.
 
 Slash commands and their effects:
 
-| Command        | Effect                                                            |
-| -------------- | ----------------------------------------------------------------- |
-| `/help`        | Show command help.                                                |
-| `/model`       | List profiles; `/model <name>` switches the orchestrator profile. |
-| `/permissions` | Show the mode; `/permissions <mode>` switches it.                 |
-| `/resume`      | List recent sessions; `/resume <id                                | path>` loads one. |
-| `/compact`     | Compact the current session context immediately.                  |
+| Command        | Effect                                                                     |
+| -------------- | -------------------------------------------------------------------------- |
+| `/help`        | Show command help.                                                         |
+| `/model`       | List profiles; `/model <name>` switches the orchestrator profile.          |
+| `/permissions` | Show the mode; `/permissions <mode>` switches it.                          |
+| `/resume`      | List recent sessions; `/resume <id                                         | path>` loads one. |
+| `/compact`     | Compact the current session context immediately.                           |
+| `/graph`       | Show graph help; `list`, `show <planId>`, or `resume <planId> [--cancel]`. |
 
 Commands run only while idle. `/model` and `/permissions` affect later Runs;
 roles stay fixed. `/compact` records a `compaction` event in the session.
+
+The graph panel sits above the input and below the transcript and todos. Its
+header shows the short plan id, attempt, status, live elapsed time from event
+timestamps, tokens/budget, and counts. Plan-order rows show the dependency
+marker, node type, status, apply badge, duration, tokens, reason/error code, and
+a truncated transcript pointer. It freezes on `graph_result` and shows the
+Graph report summary. On TUI start and after runs or resumes, resumable
+interrupted graphs in the active session show a banner with the
+`/graph resume <planId>` hint; scan failures only warn as system lines.
+
+`/graph list` and `/graph show <planId>` read only the active persisted session
+and never mutate session state. `/graph resume <planId> [--cancel]` runs on the
+active session, holds the workspace Run lock, reuses the CLI resume validation,
+seed, apply, cancellation, and error-code semantics, routes approvals through
+the approval dialog, blocks concurrent input/commands, and aborts on `Ctrl+C`
+with graph cancellation. TUI resume has no `--session` selector, transcript
+viewer, or TUI rollback.
 
 ## Restore
 

@@ -26,6 +26,11 @@ const SLASH_COMMANDS = [
     usage: "/compact",
     description: "Compact the current session context.",
   },
+  {
+    name: "graph",
+    usage: "/graph [help|list|show <planId>|resume <planId> [--cancel]]",
+    description: "Inspect or resume delegated graphs in the active session.",
+  },
 ] as const;
 
 export type SlashCommandName = (typeof SLASH_COMMANDS)[number]["name"];
@@ -97,6 +102,76 @@ export const SLASH_HELP = [
     (command) => `  ${command.usage.padEnd(22)}${command.description}`,
   ),
 ].join("\n");
+
+export const GRAPH_HELP = [
+  "Graph commands:",
+  "  /graph                                      Show this help.",
+  "  /graph list                                 List graphs in the active session.",
+  "  /graph show <planId>                        Show one graph from the active session.",
+  "  /graph resume <planId> [--cancel]           Resume or cancel an interrupted graph.",
+].join("\n");
+
+export type GraphSlashCommand =
+  | { action: "help" }
+  | { action: "list" }
+  | { action: "show"; planId: string }
+  | { action: "resume"; planId: string; cancel: boolean }
+  | { action: "invalid"; message: string };
+
+/** Parses the arguments after `/graph` into one bounded command action. */
+export function parseGraphSlashCommand(
+  args: readonly string[],
+): GraphSlashCommand {
+  const [subcommandToken, ...rest] = args;
+  if (subcommandToken === undefined) {
+    return { action: "help" };
+  }
+  const subcommand = subcommandToken.toLowerCase();
+  if (subcommand === "help") {
+    return rest.length === 0
+      ? { action: "help" }
+      : invalidGraphUsage(`/graph ${args.join(" ")}`);
+  }
+  if (subcommand === "list") {
+    return rest.length === 0
+      ? { action: "list" }
+      : invalidGraphUsage(`/graph ${args.join(" ")}`);
+  }
+  if (subcommand === "show") {
+    if (rest.length !== 1 || (rest[0]?.startsWith("-") ?? true)) {
+      return invalidGraphUsage(`/graph ${args.join(" ")}`);
+    }
+    return { action: "show", planId: rest[0] as string };
+  }
+  if (subcommand === "resume") {
+    const planIds: string[] = [];
+    let cancel = false;
+    for (const token of rest) {
+      if (token === "--cancel") {
+        cancel = true;
+      } else if (token.startsWith("-")) {
+        return invalidGraphUsage(`/graph ${args.join(" ")}`);
+      } else {
+        planIds.push(token);
+      }
+    }
+    if (planIds.length !== 1) {
+      return invalidGraphUsage(`/graph ${args.join(" ")}`);
+    }
+    return { action: "resume", planId: planIds[0] as string, cancel };
+  }
+  return {
+    action: "invalid",
+    message: `Unknown /graph subcommand "${subcommandToken}".\n${GRAPH_HELP}`,
+  };
+}
+
+function invalidGraphUsage(raw: string): GraphSlashCommand {
+  return {
+    action: "invalid",
+    message: `Invalid graph command "${raw}".\n${GRAPH_HELP}`,
+  };
+}
 
 const MODEL_PROFILES_PREFIX = "Model profiles:";
 const RECENT_SESSIONS_PREFIX = "Recent sessions:";

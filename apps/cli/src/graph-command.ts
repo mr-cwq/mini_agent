@@ -3,23 +3,17 @@ import path from "node:path";
 import process from "node:process";
 import {
   type AgentEvent,
-  type ApprovalResolution,
   type Approver,
   acquireRunLock,
   buildGraphReportFromReconstructed,
   buildTranscriptIndexFromReconstructed,
   ConfigError,
-  type GraphApplyRuntime,
   type GraphReport,
   type GraphResult,
-  GraphResumeError,
-  graphNotResumableMessage,
   inspectRunLock,
-  isReconstructedGraphResult,
   listSessionPaths,
   type PermissionMode,
   planIdsInRecords,
-  RECORD_SCHEMA_UNSUPPORTED,
   type ReconstructedGraph,
   type ReconstructedRollback,
   type ReconstructionStatus,
@@ -33,28 +27,31 @@ import {
   RunLockLostError,
   reconstructGraph,
   resolveSessionPath,
-  resumeGraph,
   SessionMismatchError,
-  SessionNotDurableError,
   SessionStore,
   scanDelegationRecords,
   type TranscriptIndex,
-  validatePlan,
-  validateResumeIsolation,
-  WorktreeApplyService,
 } from "@mini-agent/core";
 import type { Command } from "commander";
 import { renderGraphEventStderrText } from "./graph-event-text.js";
-import { renderGraphReportLines } from "./graph-report-text.js";
-import { parsePermissionMode } from "./options.js";
 import {
-  createGraphNodeExecution,
-  createResumeIsolation,
-  loadRuntime,
-  type Runtime,
-  type RuntimeOptions,
-} from "./runtime.js";
-import { renderTranscriptIndexLines } from "./transcript-index-text.js";
+  GraphResumeCommandError,
+  resumeSessionGraph,
+} from "./graph-resume-core.js";
+import {
+  type GraphLiveRunHint,
+  renderGraphLiveRunLine,
+  renderGraphResumeResultText,
+  renderGraphShowText,
+} from "./graph-show-text.js";
+import { parsePermissionMode } from "./options.js";
+import { loadRuntime, type Runtime, type RuntimeOptions } from "./runtime.js";
+
+export {
+  GraphResumeCommandError,
+  type GraphResumeFailureCode,
+} from "./graph-resume-core.js";
+export type { GraphLiveRunHint } from "./graph-show-text.js";
 
 export type GraphOutputFormat = "text" | "json";
 export type GraphResumeOutputFormat = GraphOutputFormat | "stream-json";
@@ -106,15 +103,6 @@ export interface GraphListOutput {
   liveRun?: true;
 }
 
-export type GraphResumeFailureCode =
-  | "graph_not_resumable"
-  | "record_schema_unsupported"
-  | "graph_lock_held"
-  | "isolation_unavailable"
-  | "session_not_durable"
-  | "run_lock_lost"
-  | "session_mismatch";
-
 export type GraphRollbackFailureCode =
   RollbackFailureCode | "graph_lock_held" | "session_mismatch";
 
@@ -162,32 +150,6 @@ export interface GraphRollbackCommandOptions extends GraphCommandIO {
   clock?: { nowIso(): string };
 }
 
-/** A stable, non-zero refusal from `graph resume`. */
-export class GraphResumeCommandError extends Error {
-  readonly code: GraphResumeFailureCode;
-  readonly planId: string;
-  readonly reason?: string;
-  readonly details?: Record<string, unknown>;
-
-  constructor(
-    code: GraphResumeFailureCode,
-    planId: string,
-    message: string,
-    options: { reason?: string; details?: Record<string, unknown> } = {},
-  ) {
-    super(message);
-    this.name = "GraphResumeCommandError";
-    this.code = code;
-    this.planId = planId;
-    if (options.reason !== undefined) {
-      this.reason = options.reason;
-    }
-    if (options.details !== undefined) {
-      this.details = options.details;
-    }
-  }
-}
-
 export interface GraphResumeCommandOptions extends GraphResumeCommandIO {
   session: string;
   cancel?: boolean;
@@ -201,10 +163,7 @@ export interface GraphResumeCommandOptions extends GraphResumeCommandIO {
   loadRuntime?: (options: RuntimeOptions) => Promise<Runtime>;
 }
 
-interface LiveRunHint {
-  live: boolean;
-  pid?: number;
-}
+type LiveRunHint = GraphLiveRunHint;
 
 /**
  * Shows one reconstructed graph. Offline: no provider, no config, and no Run
@@ -249,7 +208,7 @@ export async function graphShowCommand(
     return;
   }
 
-  options.stdout(renderShowText(reconstructed, liveRun));
+  options.stdout(renderGraphShowText(reconstructed, liveRun));
 }
 
 /**
@@ -316,7 +275,7 @@ export async function graphListCommand(
     options.stdout(`${lines.join("\n")}\n`);
   }
   if (liveRun.live) {
-    options.stdout(liveRunLine(liveRun));
+    options.stdout(renderGraphLiveRunLine(liveRun));
   }
 }
 
@@ -367,196 +326,39 @@ export async function graphResumeCommand(
     throw new ConfigError("Graph resume requires a persisted session.");
   }
 
-  let lock: RunLock | undefined;
-  try {
-    try {
-      lock = await acquireRunLock(runtime.cwd);
-    } catch (error) {
-      if (error instanceof RunLockError) {
-        throw new GraphResumeCommandError(
-          "graph_lock_held",
-          planId,
-          error.message,
-        );
-      }
-      throw error;
-    }
-    if (lock.warning) {
-      options.stderr?.(`[warning] ${lock.warning}\n`);
-    }
-
-    const content = await readFile(store.path, "utf8");
-    const scan = scanDelegationRecords(content);
-    const reconstructed = reconstructGraph(scan.records, planId, {
-      warnings: scan.warnings,
-    });
-    if (reconstructed.status === "unsupported") {
-      throw new GraphResumeCommandError(
-        RECORD_SCHEMA_UNSUPPORTED,
-        planId,
-        graphNotResumableMessage(reconstructed),
-      );
-    }
-    if (
-      reconstructed.status !== "interrupted" ||
-      !reconstructed.resumable ||
-      reconstructed.plan === undefined
-    ) {
-      throw new GraphResumeCommandError(
-        "graph_not_resumable",
-        planId,
-        graphNotResumableMessage(reconstructed),
-      );
-    }
-    const plan = reconstructed.plan;
-    const cancel =
-      options.cancel === true || reconstructed.resumeAction === "cancel";
-    let resumeWarnings: readonly string[] = [];
-    let isolation: ReturnType<typeof createResumeIsolation> | undefined;
-    if (!cancel) {
-      const validation = validatePlan(
-        {
-          protocolVersion: 1,
-          nodes: plan.nodes.map((node) => ({
-            id: node.id,
-            type: node.type,
-            prompt: node.prompt,
-            dependsOn: [...node.dependsOn],
-          })),
-        },
-        { permissionMode: plan.permissionMode },
-      );
-      if (!validation.ok) {
-        throw new GraphResumeCommandError(
-          "graph_not_resumable",
-          planId,
-          `Delegation graph ${planId} cannot be resumed: ${validation.errors.map((error) => error.message).join("; ")}`,
-        );
-      }
-      if (
-        runtime.config.permissions === "plan" &&
-        plan.nodes.some((node) => node.type === "implementer")
-      ) {
-        throw new GraphResumeCommandError(
-          "graph_not_resumable",
-          planId,
-          `Delegation graph ${planId} cannot be resumed: implementer nodes are not allowed in plan mode.`,
-        );
-      }
-      const isolationValidation = await validateResumeIsolation({
-        reconstruction: reconstructed,
-        workspaceRoot: runtime.cwd,
-        policy: runtime.config.delegation.nonGitImplementers,
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-      if (!isolationValidation.ok) {
-        throw new GraphResumeCommandError(
-          "isolation_unavailable",
-          planId,
-          isolationValidation.message,
-          {
-            reason: isolationValidation.reason,
-            ...(isolationValidation.details !== undefined
-              ? { details: isolationValidation.details }
-              : {}),
-          },
-        );
-      }
-      resumeWarnings = isolationValidation.warnings;
-      for (const warning of resumeWarnings) {
-        options.stderr?.(`[warning] ${warning}\n`);
-      }
-      if (plan.isolationMode === "worktree" && isolationValidation.required) {
-        isolation = createResumeIsolation(runtime);
-      }
-    }
-    for (const warning of reconstructed.warnings) {
-      options.stderr?.(`[warning] ${warning}\n`);
-    }
-
-    const nodeExecution = createGraphNodeExecution(runtime, {
-      ...(options.approver ? { approver: options.approver } : {}),
-    });
-    const apply =
-      plan.applyMode === "pending"
-        ? new WorktreeApplyService({
-            maxPatchBytes: runtime.config.delegation.applyMaxPatchBytes,
-            maxPatchFiles: runtime.config.delegation.applyMaxPatchFiles,
-          })
-        : undefined;
-    const taskCallId = plan.taskCallId ?? "graph_resume";
-    const approvalWrites: Promise<void>[] = [];
-    const emit =
-      options.outputFormat === "stream-json"
+  const emit =
+    options.outputFormat === "stream-json"
+      ? (event: AgentEvent): void => {
+          options.stdout(`${JSON.stringify(event)}\n`);
+        }
+      : options.outputFormat === "text"
         ? (event: AgentEvent): void => {
-            options.stdout(`${JSON.stringify(event)}\n`);
-          }
-        : options.outputFormat === "text"
-          ? (event: AgentEvent): void => {
-              const text = renderGraphEventStderrText(event);
-              if (text !== "") {
-                options.stderr?.(text);
-              }
+            const text = renderGraphEventStderrText(event);
+            if (text !== "") {
+              options.stderr?.(text);
             }
-          : undefined;
-    const applyRuntime: GraphApplyRuntime | undefined =
-      apply !== undefined
-        ? {
-            ...(options.approver ? { approver: options.approver } : {}),
-            checkpoint: runtime.checkpoints,
-            taskCallId,
-            ...(emit !== undefined ? { emit } : {}),
-            onApprovalResolved: (resolution: ApprovalResolution) => {
-              approvalWrites.push(
-                store.recordApproval(resolution).catch(() => undefined),
-              );
-            },
           }
         : undefined;
-    let result: GraphResult;
-    let report: GraphReport | undefined;
-    try {
-      result = await resumeGraph({
-        reconstruction: reconstructed,
-        executor: nodeExecution.executor,
-        gate: nodeExecution.gate,
-        signal: options.signal ?? new AbortController().signal,
-        sessionId: store.id,
-        nodeAllowance: {
-          maxTokens: runtime.config.subagents.maxTokens,
-          timeoutMs: runtime.config.subagents.timeoutMs,
-        },
-        recordSink: async (record) => {
-          await store.recordDelegation(record);
-        },
-        lock,
-        ...(apply !== undefined ? { apply } : {}),
-        ...(applyRuntime !== undefined ? { applyRuntime } : {}),
-        workspaceRoot: runtime.cwd,
-        taskCallId,
-        ...(isolation !== undefined ? { isolation } : {}),
-        ...(resumeWarnings.length > 0 ? { resumeWarnings } : {}),
-        ...(cancel ? { cancel: true } : {}),
-        onGraphReport: (value) => {
-          report = value;
-        },
-        ...(emit !== undefined ? { emit } : {}),
-      });
-    } catch (error) {
-      throw mapResumeFailure(error, planId);
-    } finally {
-      await Promise.allSettled(approvalWrites);
-    }
 
-    if (options.outputFormat === "json") {
-      options.stdout(`${JSON.stringify(result, null, 2)}\n`);
-    } else if (options.outputFormat === "text") {
-      options.stdout(renderResumeResultText(result, report));
-    }
-    return result;
-  } finally {
-    await lock?.release();
+  const { result, report } = await resumeSessionGraph({
+    runtime,
+    store,
+    planId,
+    ...(options.cancel ? { cancel: true } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.approver ? { approver: options.approver } : {}),
+    ...(emit !== undefined ? { emit } : {}),
+    onWarning: (warning) => {
+      options.stderr?.(`[warning] ${warning}\n`);
+    },
+  });
+
+  if (options.outputFormat === "json") {
+    options.stdout(`${JSON.stringify(result, null, 2)}\n`);
+  } else if (options.outputFormat === "text") {
+    options.stdout(renderGraphResumeResultText(result, report));
   }
+  return result;
 }
 
 /**
@@ -837,29 +639,6 @@ function cliResumeGlobals(command: Command): {
   };
 }
 
-function mapResumeFailure(error: unknown, planId: string): unknown {
-  if (error instanceof GraphResumeError) {
-    return new GraphResumeCommandError(
-      error.code === RECORD_SCHEMA_UNSUPPORTED
-        ? "record_schema_unsupported"
-        : "graph_not_resumable",
-      planId,
-      error.message,
-    );
-  }
-  if (error instanceof SessionNotDurableError) {
-    return new GraphResumeCommandError(
-      "session_not_durable",
-      planId,
-      error.message,
-    );
-  }
-  if (error instanceof RunLockLostError) {
-    return new GraphResumeCommandError("run_lock_lost", planId, error.message);
-  }
-  return error;
-}
-
 function renderRollbackText(result: RollbackResult): string {
   const lines = [
     `Rollback ${result.rollbackId} for ${result.planId}: ${result.status}${result.aligned === true ? " (aligned)" : ""}`,
@@ -895,23 +674,6 @@ function renderRollbackText(result: RollbackResult): string {
     lines.push(line);
   }
   if (result.warnings !== undefined && result.warnings.length > 0) {
-    lines.push("Warnings:");
-    for (const warning of result.warnings) {
-      lines.push(`- ${warning}`);
-    }
-  }
-  return `${lines.join("\n")}\n`;
-}
-
-function renderResumeResultText(
-  result: GraphResult,
-  report?: GraphReport,
-): string {
-  if (report !== undefined) {
-    return `${[result.summary, ...renderGraphReportLines(report)].join("\n")}\n`;
-  }
-  const lines = [result.summary, ...renderGraphResultText(result)];
-  if (result.warnings && result.warnings.length > 0) {
     lines.push("Warnings:");
     for (const warning of result.warnings) {
       lines.push(`- ${warning}`);
@@ -960,100 +722,6 @@ async function liveRunHint(cwd: string): Promise<LiveRunHint> {
     live: inspection.live,
     ...(inspection.pid !== undefined ? { pid: inspection.pid } : {}),
   };
-}
-
-function liveRunLine(liveRun: LiveRunHint): string {
-  const pid = liveRun.pid !== undefined ? ` (pid ${liveRun.pid})` : "";
-  return `Live run: active${pid}; status is reconstructed from records only.\n`;
-}
-
-function renderShowText(
-  reconstructed: ReconstructedGraph,
-  liveRun: LiveRunHint,
-): string {
-  const lines = [
-    `Plan ${reconstructed.planId}: ${reconstructed.status}`,
-    `Attempt: ${reconstructed.graphAttempt}`,
-    `Resumable: ${reconstructed.resumable ? "yes" : "no"} (${reconstructed.resumeAction})`,
-  ];
-  if (reconstructed.reason !== undefined) {
-    lines.push(`Reason: ${reconstructed.reason}`);
-  }
-  const result = reconstructed.result;
-  const report = buildGraphReportFromReconstructed(reconstructed);
-  const transcriptIndex = buildTranscriptIndexFromReconstructed(reconstructed);
-  if (reconstructed.warnings.length > 0 && report === undefined) {
-    lines.push("Warnings:");
-    for (const warning of reconstructed.warnings) {
-      lines.push(`- ${warning}`);
-    }
-  }
-  if (isReconstructedGraphResult(result)) {
-    lines.push(result.summary);
-    lines.push(
-      ...(report
-        ? renderGraphReportLines(report)
-        : renderGraphResultText(result)),
-    );
-  } else if (result.status === "rejected") {
-    lines.push("Errors:");
-    for (const error of result.errors) {
-      lines.push(`- ${error.code}: ${error.message}`);
-    }
-  } else if (result.status === "unsupported") {
-    lines.push(
-      `Record schema: recordVersion ${result.recordVersion} (unsupported)`,
-    );
-  } else if (result.status === "none") {
-    lines.push("No records found for this plan.");
-  }
-  if (
-    reconstructed.rollbacks !== undefined &&
-    reconstructed.rollbacks.length > 0
-  ) {
-    lines.push("Rollbacks:");
-    for (const rollback of reconstructed.rollbacks) {
-      let line = `  - ${rollback.nodeId} apply=${rollback.applyId} rollback=${rollback.rollbackId} status=${rollback.status} range=${rollback.applySequenceRange[0]}-${rollback.applySequenceRange[1]} reason=${rollback.reason}`;
-      if (rollback.conflictRef !== undefined && rollback.conflictRef !== null) {
-        line += ` conflict=${rollback.conflictRef}`;
-      }
-      lines.push(line);
-    }
-  }
-  if (transcriptIndex !== undefined) {
-    lines.push(...renderTranscriptIndexLines(transcriptIndex));
-  }
-  if (liveRun.live) {
-    lines.push(liveRunLine(liveRun).trimEnd());
-  }
-  return `${lines.join("\n")}\n`;
-}
-
-function renderGraphResultText(result: GraphResult): string[] {
-  const lines = [
-    `Tokens: input=${result.usage.inputTokens} output=${result.usage.outputTokens} total=${result.usage.totalTokens}`,
-    `Timings: started=${result.timings.startedAt} finished=${result.timings.finishedAt} durationMs=${result.timings.durationMs}`,
-    `Counts: completed=${result.counts.nodes.completed} failed=${result.counts.nodes.failed} blocked=${result.counts.nodes.blocked} cancelled=${result.counts.nodes.cancelled} budget_exceeded=${result.counts.nodes.budget_exceeded} interrupted=${result.counts.nodes.interrupted}`,
-    "Nodes:",
-  ];
-  for (const node of result.nodes) {
-    let line = `  - ${node.id} (${node.type}): ${node.status}`;
-    if (node.apply.status !== "not_applicable") {
-      line += `; apply=${node.apply.status}`;
-    }
-    line += `; tokens=${node.usage.totalTokens}`;
-    if (node.timings.durationMs !== null) {
-      line += `; durationMs=${node.timings.durationMs}`;
-    }
-    if (node.blockedBy !== undefined && node.blockedBy.length > 0) {
-      line += `; blockedBy=${node.blockedBy.join(",")}`;
-    }
-    if (node.error !== null) {
-      line += `; error=${node.error.code}`;
-    }
-    lines.push(line);
-  }
-  return lines;
 }
 
 function compareText(left: string, right: string): number {
