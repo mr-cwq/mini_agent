@@ -1,9 +1,14 @@
 import {
   type LLMProvider,
+  MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH,
   type Message,
   ProviderError,
+  type ProviderErrorCategory,
   type ProviderEvent,
   type ProviderRequest,
+  providerErrorCategoryFromStatus,
+  sanitizeProviderErrorText,
+  sanitizeProviderErrorUrl,
   type ToolDefinition,
   type Usage,
 } from "@mini-agent/core";
@@ -51,10 +56,18 @@ type OpenAIMessage =
     }
   | { role: "tool"; tool_call_id: string; content: string };
 
+const REQUEST_ID_HEADERS = [
+  "x-request-id",
+  "request-id",
+  "x-ms-request-id",
+  "openai-request-id",
+] as const;
+
 export class OpenAICompatibleProvider implements LLMProvider {
   readonly name: string;
   private readonly endpoint: string;
   private readonly headers: Record<string, string>;
+  private readonly knownSecrets: readonly string[];
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: OpenAICompatibleProviderOptions) {
@@ -65,6 +78,10 @@ export class OpenAICompatibleProvider implements LLMProvider {
       authorization: `Bearer ${options.apiKey}`,
       ...options.headers,
     };
+    this.knownSecrets = [
+      options.apiKey,
+      ...Object.values(options.headers ?? {}),
+    ].filter((value): value is string => value.length > 0);
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
@@ -78,30 +95,70 @@ export class OpenAICompatibleProvider implements LLMProvider {
         signal: request.signal,
       });
     } catch (error) {
-      if (isAbortError(error)) {
+      if (request.signal?.aborted || isAbortError(error)) {
         throw error;
       }
       throw new ProviderError(
-        `Request to ${this.endpoint} failed: ${messageOf(error)}`,
-        { retryable: true, cause: error },
+        `Request to ${sanitizeProviderErrorUrl(this.endpoint)} failed: ${messageOf(error)}`,
+        {
+          category: isTimeoutError(error) ? "timeout" : "network",
+          retryable: true,
+          cause: error,
+          provider: this.name,
+          model: request.model,
+          attempt: 1,
+          knownSecrets: this.knownSecrets,
+        },
       );
     }
 
     if (!response.ok) {
-      const details = truncate(await safeReadText(response), 2_000);
+      let rawBody = "";
+      try {
+        rawBody = await response.text();
+      } catch (error) {
+        if (request.signal?.aborted || isAbortError(error)) {
+          throw error;
+        }
+      }
+      const category = providerErrorCategoryFromStatus(
+        response.status,
+        rawBody,
+      );
+      const requestId = extractRequestId(response.headers);
+      const metadata = [
+        `category: ${category}`,
+        ...(requestId === undefined
+          ? []
+          : [
+              `requestId: ${boundRequestIdForMessage(requestId, this.knownSecrets)}`,
+            ]),
+      ];
+      const statusLabel = String(response.status);
       throw new ProviderError(
-        `Provider returned ${response.status} ${response.statusText}: ${details}`,
+        `Provider returned HTTP ${statusLabel} (${metadata.join(", ")}).`,
         {
+          category,
           status: response.status,
           retryable: response.status === 429 || response.status >= 500,
           retryAfterMs: parseRetryAfter(response.headers.get("retry-after")),
+          provider: this.name,
+          model: request.model,
+          ...(requestId === undefined ? {} : { requestId }),
+          attempt: 1,
+          knownSecrets: this.knownSecrets,
         },
       );
     }
 
     if (!response.body) {
       throw new ProviderError("Provider returned an empty response body.", {
+        category: "protocol",
         retryable: true,
+        provider: this.name,
+        model: request.model,
+        attempt: 1,
+        knownSecrets: this.knownSecrets,
       });
     }
 
@@ -168,12 +225,20 @@ export class OpenAICompatibleProvider implements LLMProvider {
         }
       }
     } catch (error) {
-      if (isAbortError(error)) {
+      if (request.signal?.aborted || isAbortError(error)) {
         throw error;
       }
+      const category: ProviderErrorCategory = isTimeoutError(error)
+        ? "timeout"
+        : "network";
       throw new ProviderError(`Provider stream failed: ${messageOf(error)}`, {
+        category,
         retryable: false,
         cause: error,
+        provider: this.name,
+        model: request.model,
+        attempt: 1,
+        knownSecrets: this.knownSecrets,
       });
     } finally {
       await reader.cancel().catch(() => undefined);
@@ -338,12 +403,25 @@ function normalizeUsage(
   };
 }
 
-async function safeReadText(response: Response): Promise<string> {
-  try {
-    return await response.text();
-  } catch {
-    return "";
+function extractRequestId(headers: Headers): string | undefined {
+  for (const name of REQUEST_ID_HEADERS) {
+    const value = headers.get(name)?.trim();
+    if (value) {
+      return value;
+    }
   }
+  return undefined;
+}
+
+function boundRequestIdForMessage(
+  requestId: string,
+  knownSecrets: readonly string[],
+): string {
+  const sanitized = sanitizeProviderErrorText(requestId, { knownSecrets });
+  if (sanitized.length <= MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH) {
+    return sanitized;
+  }
+  return `${sanitized.slice(0, MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH - 1)}…`;
 }
 
 function parseRetryAfter(value: string | null): number | undefined {
@@ -368,10 +446,10 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error && error.name === "TimeoutError";
 }
 
-function truncate(value: string, limit: number): string {
-  return value.length <= limit ? value : `${value.slice(0, limit)}…`;
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

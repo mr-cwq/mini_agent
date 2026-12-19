@@ -2,8 +2,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   type LLMProvider,
   ProviderError,
+  type ProviderErrorCategory,
   type ProviderEvent,
   type ProviderRequest,
+  providerErrorCategoryFromStatus,
   type Usage,
 } from "@mini-agent/core";
 
@@ -13,16 +15,27 @@ export interface FakeToolCall {
   arguments: unknown;
 }
 
+export interface FakeProviderError {
+  message: string;
+  category?: ProviderErrorCategory;
+  retryable?: boolean;
+  status?: number;
+  retryAfterMs?: number;
+  provider?: string;
+  connection?: string;
+  model?: string;
+  requestId?: string;
+  attempt?: number;
+  detail?: string;
+  knownSecrets?: readonly string[];
+  cause?: unknown;
+}
+
 export interface FakeTurn {
   text?: string;
   toolCalls?: FakeToolCall[];
   usage?: Usage;
-  error?: {
-    message: string;
-    retryable?: boolean;
-    status?: number;
-    retryAfterMs?: number;
-  };
+  error?: FakeProviderError;
   delayMs?: number;
 }
 
@@ -57,14 +70,33 @@ export class FakeProvider implements LLMProvider {
     }
 
     if (turn.error) {
-      throw new ProviderError(turn.error.message, {
-        retryable: turn.error.retryable ?? false,
-        ...(turn.error.status !== undefined
-          ? { status: turn.error.status }
+      const error = turn.error;
+      const category =
+        error.category ??
+        (error.status !== undefined
+          ? providerErrorCategoryFromStatus(error.status, error.message)
+          : undefined);
+      throw new ProviderError(error.message, {
+        ...(category !== undefined ? { category } : {}),
+        retryable: error.retryable ?? false,
+        ...(error.status !== undefined ? { status: error.status } : {}),
+        ...(error.retryAfterMs !== undefined
+          ? { retryAfterMs: error.retryAfterMs }
           : {}),
-        ...(turn.error.retryAfterMs !== undefined
-          ? { retryAfterMs: turn.error.retryAfterMs }
+        provider: error.provider ?? this.name,
+        ...(error.connection !== undefined
+          ? { connection: error.connection }
           : {}),
+        model: error.model ?? request.model,
+        ...(error.requestId !== undefined
+          ? { requestId: error.requestId }
+          : {}),
+        ...(error.attempt !== undefined ? { attempt: error.attempt } : {}),
+        ...(error.detail !== undefined ? { detail: error.detail } : {}),
+        ...(error.knownSecrets !== undefined
+          ? { knownSecrets: error.knownSecrets }
+          : {}),
+        ...(error.cause !== undefined ? { cause: error.cause } : {}),
       });
     }
 
