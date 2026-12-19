@@ -7,7 +7,9 @@ import {
   ApprovalRuleStore,
   CheckpointManager,
   Compaction,
+  createEmptyCapabilityDescriptor,
   createPermissionPolicy,
+  createProviderIdentity,
   DEFAULT_APPLY_MAX_PATCH_BYTES,
   DEFAULT_APPLY_MAX_PATCH_FILES,
   type LLMProvider,
@@ -18,11 +20,15 @@ import {
   type ProviderRequest,
   SessionStore,
 } from "@mini-agent/core";
-import { FakeProvider } from "@mini-agent/providers";
+import {
+  FakeProvider,
+  OPENAI_COMPATIBLE_CAPABILITIES,
+} from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createRunSession,
   loadRuntime,
+  providerIdentityForRuntime,
   type Runtime,
   type RunView,
 } from "./runtime.js";
@@ -353,6 +359,44 @@ describe("createRunSession", () => {
     });
     expect(records[5]).toMatchObject({ reason: "completed" });
     expect(records.some((record) => record.type === "session_end")).toBe(false);
+  });
+
+  it("writes provider identity on each run_start and recomputes it after a profile change", async () => {
+    const store = await createStore();
+    const runtime = await createRuntime(
+      new FakeProvider([{ text: "first" }]),
+      store,
+    );
+
+    await runOnce(runtime, "one");
+
+    runtime.profileName = "cheap";
+    runtime.profile = { ...profile, model: "switched-model" };
+    runtime.provider = new FakeProvider([{ text: "second" }]);
+
+    await runOnce(runtime, "two");
+
+    const records = await readRecords(store.path);
+    const runStarts = records.filter((record) => record.type === "run_start");
+    expect(runStarts).toHaveLength(2);
+    expect(runStarts[0]).toMatchObject({
+      profile: "main",
+      model: profile.model,
+      provider: providerIdentityForRuntime(
+        new FakeProvider([]),
+        "main",
+        profile.model,
+      ),
+    });
+    expect(runStarts[1]).toMatchObject({
+      profile: "cheap",
+      model: "switched-model",
+      provider: providerIdentityForRuntime(
+        new FakeProvider([]),
+        "cheap",
+        "switched-model",
+      ),
+    });
   });
 
   it("persists compaction events in the session", async () => {
@@ -816,6 +860,132 @@ describe("loadRuntime with resume", () => {
       }
     }
   }
+
+  it("writes formatVersion 2 and provider identity for new sessions and runs", async () => {
+    await configureWorkspace(profile.model);
+
+    await withTestKey(async () => {
+      const runtime = await loadRuntime({
+        cwd: workspace,
+        persistSession: true,
+      });
+      const store = runtime.sessionStore;
+      expect(store).toBeDefined();
+      if (store === undefined) {
+        throw new Error("expected persisted session");
+      }
+
+      const provider = new FakeProvider([{ text: "ok" }]);
+      runtime.provider = provider;
+      await runOnce(runtime, "hello");
+
+      const records = await readRecords(store.path);
+      expect(records[0]).toMatchObject({
+        type: "session_start",
+        formatVersion: 2,
+        provider: createProviderIdentity({
+          connection: "main",
+          adapter: "openai-compatible",
+          model: profile.model,
+          capabilities: OPENAI_COMPATIBLE_CAPABILITIES,
+        }),
+      });
+      const runStart = records.find((record) => record.type === "run_start");
+      expect(runStart).toMatchObject({
+        profile: "main",
+        model: profile.model,
+        provider: providerIdentityForRuntime(provider, "main", profile.model),
+      });
+    });
+  });
+
+  it("requires force when the persisted provider identity differs", async () => {
+    await configureWorkspace(profile.model);
+    const expectedIdentity = createProviderIdentity({
+      connection: "main",
+      adapter: "openai-compatible",
+      model: profile.model,
+      capabilities: OPENAI_COMPATIBLE_CAPABILITIES,
+    });
+    const store = await SessionStore.create(
+      path.join(workspace, ".mini-agent", "sessions"),
+      {
+        model: profile.model,
+        profile: "main",
+        permissionMode: "ask",
+        workspaceRoot: workspace,
+        cwd: workspace,
+        provider: createProviderIdentity({
+          connection: "main",
+          adapter: "openai-compatible",
+          model: profile.model,
+          capabilities: createEmptyCapabilityDescriptor(),
+        }),
+      },
+    );
+    await store.recordMessage(textMessage("user", "prior prompt"));
+
+    await withTestKey(async () => {
+      await expect(
+        loadRuntime({
+          cwd: workspace,
+          persistSession: true,
+          resume: store.id,
+        }),
+      ).rejects.toThrow(/provider capability fingerprint/);
+
+      const forced = await loadRuntime({
+        cwd: workspace,
+        persistSession: true,
+        resume: store.id,
+        force: true,
+      });
+
+      expect(forced.sessionStore?.id).toBe(store.id);
+      const warnings = forced.warnings.join("\n");
+      expect(warnings).toMatch(/despite mismatch/i);
+      expect(warnings).toMatch(/provider capability fingerprint/);
+      expect(warnings).toContain(expectedIdentity.capabilityFingerprint);
+    });
+  });
+
+  it("rejects a future session format version even with force", async () => {
+    await configureWorkspace(profile.model);
+    const sessionDirectory = path.join(workspace, ".mini-agent", "sessions");
+    await mkdir(sessionDirectory, { recursive: true });
+    const filePath = path.join(sessionDirectory, "future-v3.jsonl");
+    const lines = [
+      JSON.stringify({
+        type: "session_start",
+        formatVersion: 3,
+        id: "future-v3-id",
+        createdAt: "2026-12-16T00:00:00.000Z",
+        model: profile.model,
+        profile: "main",
+        permissionMode: "ask",
+        workspaceRoot: workspace,
+        cwd: workspace,
+      }),
+      JSON.stringify({
+        type: "message",
+        message: textMessage("user", "must not be read"),
+      }),
+    ];
+    await writeFile(filePath, `${lines.join("\n")}\n`, "utf8");
+
+    await withTestKey(async () => {
+      for (const force of [false, true]) {
+        await expect(
+          loadRuntime({
+            cwd: workspace,
+            persistSession: true,
+            resume: "future-v3-id",
+            ...(force ? { force: true } : {}),
+          }),
+        ).rejects.toThrow(/unsupported session format version 3/i);
+      }
+    });
+  });
 
   it("loads prior messages and appends a run to the same session", async () => {
     await configureWorkspace(profile.model);

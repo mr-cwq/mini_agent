@@ -27,6 +27,7 @@ import {
 import {
   createGraphNodeExecution,
   createResumeIsolation,
+  providerIdentityForRuntime,
   type Runtime,
 } from "./runtime.js";
 
@@ -107,6 +108,11 @@ export async function resumeSessionGraph(
         workspaceRoot: runtime.cwd,
         model: runtime.profile.model,
         profile: runtime.profileName,
+        provider: providerIdentityForRuntime(
+          runtime.provider,
+          runtime.profileName,
+          runtime.profile.model,
+        ),
       });
     } catch (error) {
       if (error instanceof SessionMismatchError) {

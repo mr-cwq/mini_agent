@@ -20,6 +20,11 @@ export const MAX_MESSAGE_PROVIDER_METADATA_BYTES = 256 * 1024;
 export const MAX_PROVIDER_METADATA_ADAPTER_LENGTH = 256;
 export const MAX_PROVIDER_METADATA_MODEL_LENGTH = 1024;
 
+/** Bounded provider identity fields persisted with sessions. */
+export const MAX_PROVIDER_IDENTITY_CONNECTION_LENGTH = 256;
+export const MAX_PROVIDER_IDENTITY_ADAPTER_LENGTH = 256;
+export const MAX_PROVIDER_IDENTITY_MODEL_LENGTH = 1024;
+
 /** Reasoning text/summary cap per message (1 MiB). */
 export const MAX_REASONING_MESSAGE_BYTES = 1024 * 1024;
 
@@ -48,6 +53,12 @@ export const PROVIDER_METADATA_LIMITS = Object.freeze({
   maxMessageBytes: MAX_MESSAGE_PROVIDER_METADATA_BYTES,
   maxAdapterLength: MAX_PROVIDER_METADATA_ADAPTER_LENGTH,
   maxModelLength: MAX_PROVIDER_METADATA_MODEL_LENGTH,
+} as const);
+
+export const PROVIDER_IDENTITY_LIMITS = Object.freeze({
+  maxConnectionLength: MAX_PROVIDER_IDENTITY_CONNECTION_LENGTH,
+  maxAdapterLength: MAX_PROVIDER_IDENTITY_ADAPTER_LENGTH,
+  maxModelLength: MAX_PROVIDER_IDENTITY_MODEL_LENGTH,
 } as const);
 
 export const REASONING_LIMITS = Object.freeze({

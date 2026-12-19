@@ -7,6 +7,7 @@ import {
   ConfigError,
   capabilityDescriptorSchema,
   computeCapabilityFingerprint,
+  createProviderIdentity,
   isCapabilityFingerprint,
   isCapabilitySupported,
   missingCapabilities,
@@ -1103,6 +1104,94 @@ describe("computeCapabilityFingerprint", () => {
           ...baseCapabilities,
           extras: { unnamespaced: true },
         },
+      }),
+    ).toThrow(ConfigError);
+  });
+});
+
+describe("createProviderIdentity", () => {
+  const baseCapabilities = capabilities({ streaming: true, tools: true });
+
+  it("computes the fingerprint from adapter, model, and capabilities", () => {
+    const identity = createProviderIdentity({
+      connection: "main",
+      adapter: "openai-compatible",
+      model: "gpt-test",
+      capabilities: baseCapabilities,
+    });
+
+    expect(identity).toEqual({
+      connection: "main",
+      adapter: "openai-compatible",
+      model: "gpt-test",
+      capabilityFingerprint: computeCapabilityFingerprint({
+        adapter: "openai-compatible",
+        model: "gpt-test",
+        capabilities: baseCapabilities,
+      }),
+    });
+    expect(
+      CAPABILITY_FINGERPRINT_PATTERN.test(identity.capabilityFingerprint),
+    ).toBe(true);
+  });
+
+  it("keeps the fingerprint stable across connections and changes it by model", () => {
+    const base = createProviderIdentity({
+      connection: "main",
+      adapter: "openai-compatible",
+      model: "gpt-test",
+      capabilities: baseCapabilities,
+    });
+    const otherConnection = createProviderIdentity({
+      connection: "backup",
+      adapter: "openai-compatible",
+      model: "gpt-test",
+      capabilities: baseCapabilities,
+    });
+    const otherModel = createProviderIdentity({
+      connection: "main",
+      adapter: "openai-compatible",
+      model: "gpt-other",
+      capabilities: baseCapabilities,
+    });
+
+    expect(otherConnection).toEqual({ ...base, connection: "backup" });
+    expect(otherModel.capabilityFingerprint).not.toBe(
+      base.capabilityFingerprint,
+    );
+  });
+
+  it("rejects blank or invalid identity fields", () => {
+    expect(() =>
+      createProviderIdentity({
+        connection: "  ",
+        adapter: "openai-compatible",
+        model: "gpt-test",
+        capabilities: baseCapabilities,
+      }),
+    ).toThrow(ConfigError);
+    expect(() =>
+      createProviderIdentity({
+        connection: "main",
+        adapter: "",
+        model: "gpt-test",
+        capabilities: baseCapabilities,
+      }),
+    ).toThrow(ConfigError);
+    expect(() =>
+      createProviderIdentity({
+        connection: "main",
+        adapter: "openai-compatible",
+        model: " ",
+        capabilities: baseCapabilities,
+      }),
+    ).toThrow(ConfigError);
+    expect(() =>
+      createProviderIdentity({
+        connection: "bad\nconnection",
+        adapter: "openai-compatible",
+        model: "gpt-test",
+        capabilities: baseCapabilities,
       }),
     ).toThrow(ConfigError);
   });

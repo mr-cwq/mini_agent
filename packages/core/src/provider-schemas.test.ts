@@ -7,6 +7,8 @@ import {
   MAX_MEDIA_ITEM_BYTES,
   MAX_MESSAGE_MEDIA_BYTES,
   MAX_MESSAGE_PROVIDER_METADATA_BYTES,
+  MAX_PROVIDER_IDENTITY_CONNECTION_LENGTH,
+  MAX_PROVIDER_IDENTITY_MODEL_LENGTH,
   MAX_PROVIDER_METADATA_ENTRY_BYTES,
   MAX_REASONING_MESSAGE_BYTES,
 } from "./limits.js";
@@ -16,6 +18,7 @@ import {
   mediaSourceSchema,
   messageSchema,
   parsePersistedMessage,
+  providerIdentitySchema,
   providerMetadataEntrySchema,
   providerMetadataSchema,
   selectProviderMetadata,
@@ -969,5 +972,60 @@ describe("citation schemas", () => {
       role: "assistant",
       parts: [{ type: "text", text: "legacy" }],
     });
+  });
+});
+
+describe("providerIdentitySchema", () => {
+  const valid = {
+    connection: "main",
+    adapter: "openai-compatible",
+    model: "gpt-test",
+    capabilityFingerprint: `cf1-${"a".repeat(64)}`,
+  };
+
+  it("accepts a valid identity and ignores unknown additive fields", () => {
+    expect(providerIdentitySchema.parse(valid)).toEqual(valid);
+    expect(
+      providerIdentitySchema.parse({ ...valid, futureField: "ignored" }),
+    ).toEqual(valid);
+  });
+
+  it.each([
+    { label: "connection", patch: { connection: "" } },
+    { label: "blank connection", patch: { connection: "   " } },
+    { label: "control-character connection", patch: { connection: "bad\nx" } },
+    {
+      label: "oversize connection",
+      patch: {
+        connection: "x".repeat(MAX_PROVIDER_IDENTITY_CONNECTION_LENGTH + 1),
+      },
+    },
+    { label: "missing adapter", patch: { adapter: undefined } },
+    {
+      label: "oversize model",
+      patch: { model: "x".repeat(MAX_PROVIDER_IDENTITY_MODEL_LENGTH + 1) },
+    },
+    {
+      label: "uppercase fingerprint",
+      patch: { capabilityFingerprint: `cf1-${"A".repeat(64)}` },
+    },
+    { label: "short fingerprint", patch: { capabilityFingerprint: "cf1-abc" } },
+    {
+      label: "wrong fingerprint prefix",
+      patch: { capabilityFingerprint: `cf2-${"a".repeat(64)}` },
+    },
+    {
+      label: "missing fingerprint",
+      patch: { capabilityFingerprint: undefined },
+    },
+    { label: "non-string model", patch: { model: 42 } },
+  ])("rejects $label", ({ patch }) => {
+    const candidate: Record<string, unknown> = { ...valid, ...patch };
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) {
+        delete candidate[key];
+      }
+    }
+    expect(providerIdentitySchema.safeParse(candidate).success).toBe(false);
   });
 });

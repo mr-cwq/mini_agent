@@ -1,5 +1,6 @@
 import {
   boundRawFinishReason,
+  type CapabilityDescriptor,
   createEmptyCapabilityDescriptor,
   type LLMProvider,
   MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH,
@@ -71,7 +72,7 @@ const REQUEST_ID_HEADERS = [
 
 // The Stage 1 legacy adapter supports only basic text/tool streaming. Anything
 // newer fails preflight instead of being silently dropped; Stage 4 expands it.
-const OPENAI_COMPATIBLE_REQUEST_CAPABILITIES = (() => {
+export const OPENAI_COMPATIBLE_CAPABILITIES: CapabilityDescriptor = (() => {
   const capabilities = createEmptyCapabilityDescriptor();
   capabilities.streaming = true;
   capabilities.tools = true;
@@ -82,6 +83,7 @@ const OPENAI_COMPATIBLE_REQUEST_CAPABILITIES = (() => {
 
 export class OpenAICompatibleProvider implements LLMProvider {
   readonly name: string;
+  readonly capabilities: CapabilityDescriptor = OPENAI_COMPATIBLE_CAPABILITIES;
   private readonly endpoint: string;
   private readonly headers: Record<string, string>;
   private readonly knownSecrets: readonly string[];
@@ -105,7 +107,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
   async *stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
     preflightProviderRequest(request, {
       adapter: "openai-compatible",
-      capabilities: OPENAI_COMPATIBLE_REQUEST_CAPABILITIES,
+      capabilities: this.capabilities,
       validateProviderOptions: (options) =>
         Object.keys(options).length === 0
           ? undefined
