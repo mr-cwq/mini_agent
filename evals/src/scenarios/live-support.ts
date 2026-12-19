@@ -69,7 +69,7 @@ export async function runLiveAgent(
   }
 }
 
-function sanitizeLiveError(error: unknown): Error {
+export function sanitizeLiveError(error: unknown): Error {
   if (error instanceof ProviderError) {
     const status = error.status === undefined ? "" : ` (HTTP ${error.status})`;
     return new Error(
