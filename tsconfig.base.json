@@ -17,6 +17,9 @@
     "paths": {
       "@mini-agent/core": ["./packages/core/src/index.ts"],
       "@mini-agent/providers": ["./packages/providers/src/index.ts"],
+      "@mini-agent/providers/testing": [
+        "./packages/providers/src/testing/index.ts"
+      ],
       "@mini-agent/tools": ["./packages/tools/src/index.ts"]
     }
   }
