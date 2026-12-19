@@ -87,11 +87,12 @@ unless compact uses the same adapter/model.
 `reasoning_end` (never assistant text), existing `tool_call_delta`/`tool_call_end`
 with stable index/id order, `usage`, `done` with finish reason `stop|tool_calls|
 length|content_filter|cancelled|incomplete|error` + bounded `rawFinishReason`
-+ optional metadata. Malformed/truncated streams map to `incomplete` or protocol
-error; adapter contract fixes duplicate/unknown tool-index policy. `Usage` adds
-optional cache read/write, reasoning tokens, raw details; cost uses profile
-pricing; estimation fallback is labeled `estimated`; failed-attempt reported
-usage counts toward budgets.
+
+- optional metadata. Malformed/truncated streams map to `incomplete` or protocol
+  error; adapter contract fixes duplicate/unknown tool-index policy. `Usage` adds
+  optional cache read/write, reasoning tokens, raw details; cost uses profile
+  pricing; estimation fallback is labeled `estimated`; failed-attempt reported
+  usage counts toward budgets.
 
 **Errors and redaction.** `ProviderError`: stable `category`, `retryable`,
 `status`, `retryAfterMs`, `provider`, `connection`, `model`, bounded

@@ -7,17 +7,17 @@
 
 ## Test layers
 
-| Layer | Scope | Runs |
-| --- | --- | --- |
-| Contract harness | Adapter-independent suite for 4 built-ins + custom test adapter: request mapping, SSE/JSON framing (fragmentation, CRLF, UTF-8, comments, terminal), text/tools/structured/ reasoning/multimodal/caching/citations/usage/errors/retryability/cancellation/malformed/oversize/hung | Offline CI |
-| Config/registry/credentials | Canonical schema, adapter schemas, legacy normalize/migrate, env precedence, keychain + fake, reserved headers, URL rules, unknown-key rejection | Offline CI, Windows+Linux |
-| Resilience/fault | Headers/idle/total timeouts, pre-output retry only, `Retry-After` clamp, jitter, concurrency/rate abort, breaker transitions, cancellation, deterministic test faults | Offline CI |
-| Gateway/routing | Capability/modality/context/cost/budget/health filters, ordered pre-output fallback, no post-output switch, stickiness, metadata strip, attempt trace + usage/cost, resume validation | Offline CI |
-| CLI/diagnostics | `provider list/check/models/auth/embed/batch` text/JSON, exit codes, offline no-network, `--live` explicit, redaction, batch download safety | Offline CI + mock; live manual |
-| Security | PT1–PT15, secret scan, injection, redirect/SSRF/header/URL, parser bounds, metadata corruption, batch paths | Offline CI |
-| Performance/memory | Large streams, many chunks/tool calls, concurrent calls, batch manifest/download bounds, bounded memory/queues, no timeout cascade | Offline CI |
-| Evals | Offline structured/multimodal/fallback/routing/attempt-trace/custom-adapter/session compatibility; live per adapter | Offline CI; live manual gated |
-| Packed artifact | Built CLI includes provider module; offline `provider list/check`; mock-server headless run; no workspace-package resolution at install | CI packed smoke |
+| Layer                       | Scope                                                                                                                                                                                                                                                                             | Runs                           |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| Contract harness            | Adapter-independent suite for 4 built-ins + custom test adapter: request mapping, SSE/JSON framing (fragmentation, CRLF, UTF-8, comments, terminal), text/tools/structured/ reasoning/multimodal/caching/citations/usage/errors/retryability/cancellation/malformed/oversize/hung | Offline CI                     |
+| Config/registry/credentials | Canonical schema, adapter schemas, legacy normalize/migrate, env precedence, keychain + fake, reserved headers, URL rules, unknown-key rejection                                                                                                                                  | Offline CI, Windows+Linux      |
+| Resilience/fault            | Headers/idle/total timeouts, pre-output retry only, `Retry-After` clamp, jitter, concurrency/rate abort, breaker transitions, cancellation, deterministic test faults                                                                                                             | Offline CI                     |
+| Gateway/routing             | Capability/modality/context/cost/budget/health filters, ordered pre-output fallback, no post-output switch, stickiness, metadata strip, attempt trace + usage/cost, resume validation                                                                                             | Offline CI                     |
+| CLI/diagnostics             | `provider list/check/models/auth/embed/batch` text/JSON, exit codes, offline no-network, `--live` explicit, redaction, batch download safety                                                                                                                                      | Offline CI + mock; live manual |
+| Security                    | PT1–PT15, secret scan, injection, redirect/SSRF/header/URL, parser bounds, metadata corruption, batch paths                                                                                                                                                                       | Offline CI                     |
+| Performance/memory          | Large streams, many chunks/tool calls, concurrent calls, batch manifest/download bounds, bounded memory/queues, no timeout cascade                                                                                                                                                | Offline CI                     |
+| Evals                       | Offline structured/multimodal/fallback/routing/attempt-trace/custom-adapter/session compatibility; live per adapter                                                                                                                                                               | Offline CI; live manual gated  |
+| Packed artifact             | Built CLI includes provider module; offline `provider list/check`; mock-server headless run; no workspace-package resolution at install                                                                                                                                           | CI packed smoke                |
 
 ## Adapter capability matrix
 
@@ -25,20 +25,20 @@
 `unsupported_capability`; `E` estimated count labeled `estimated`; `P`
 provider-specific endpoint/variant.
 
-| Capability | openai-compatible | anthropic | openai-responses | google-gemini |
-| --- | --- | --- | --- | --- |
-| Streaming text/tools | ✓ | ✓ | ✓ | ✓ |
-| Structured output (JSON Schema) | ✓ (adapter strictness) | ✓ | ✓ | ✓ |
-| Reasoning + opaque round-trip | ✓ when vendor exposes | ✓ thinking+signature | ✓ reasoning items | ✓ thought signature |
-| Image / document / audio | ✓ / P / P | ✓ / ✓ / — | ✓ / ✓ / ✓ | ✓ / ✓ / ✓ |
-| Citations | P | ✓ | ✓ | ✓ |
-| Prompt caching | P | ✓ explicit breakpoints | ✓ auto | ✓ context cache |
-| Embeddings | ✓ `/embeddings` | — | ✓ `/embeddings` | ✓ embedContent/batchEmbedContents |
-| Batch | ✓ when endpoint supports | ✓ | ✓ | ✓ |
-| Model listing | ✓ `/models` | ✓ | ✓ `/models` | ✓ models |
-| Token counting | P (else E) | ✓ count_tokens | ✓ | ✓ countTokens |
-| Usage detail | ✓ cache/reasoning when reported | ✓ cache tokens | ✓ reasoning/cache | ✓ cache/thought |
-| Health/live probe | ✓ | ✓ | ✓ | ✓ |
+| Capability                      | openai-compatible               | anthropic              | openai-responses  | google-gemini                     |
+| ------------------------------- | ------------------------------- | ---------------------- | ----------------- | --------------------------------- |
+| Streaming text/tools            | ✓                               | ✓                      | ✓                 | ✓                                 |
+| Structured output (JSON Schema) | ✓ (adapter strictness)          | ✓                      | ✓                 | ✓                                 |
+| Reasoning + opaque round-trip   | ✓ when vendor exposes           | ✓ thinking+signature   | ✓ reasoning items | ✓ thought signature               |
+| Image / document / audio        | ✓ / P / P                       | ✓ / ✓ / —              | ✓ / ✓ / ✓         | ✓ / ✓ / ✓                         |
+| Citations                       | P                               | ✓                      | ✓                 | ✓                                 |
+| Prompt caching                  | P                               | ✓ explicit breakpoints | ✓ auto            | ✓ context cache                   |
+| Embeddings                      | ✓ `/embeddings`                 | —                      | ✓ `/embeddings`   | ✓ embedContent/batchEmbedContents |
+| Batch                           | ✓ when endpoint supports        | ✓                      | ✓                 | ✓                                 |
+| Model listing                   | ✓ `/models`                     | ✓                      | ✓ `/models`       | ✓ models                          |
+| Token counting                  | P (else E)                      | ✓ count_tokens         | ✓                 | ✓ countTokens                     |
+| Usage detail                    | ✓ cache/reasoning when reported | ✓ cache tokens         | ✓ reasoning/cache | ✓ cache/thought                   |
+| Health/live probe               | ✓                               | ✓                      | ✓                 | ✓                                 |
 
 All adapters also run shared error, cancellation, resilience, security, and CLI
 suites plus adapter-specific protocol edge cases.
