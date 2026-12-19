@@ -3,6 +3,7 @@ import {
   type ApprovalDecision,
   type ApprovalRequest,
   type Approver,
+  computeUsageCost,
   describeApprovalAttribution,
   describeApprovalPreview,
   describeMediaPart,
@@ -634,10 +635,7 @@ export function StatusBar({
   pricing?: ModelProfile["pricing"];
 }): React.ReactElement {
   const cost = pricing
-    ? ` · ${(
-        (usage.inputTokens / 1_000_000) * pricing.inputPerMillion +
-          (usage.outputTokens / 1_000_000) * pricing.outputPerMillion
-      ).toFixed(4)} ${pricing.currency}`
+    ? ` · ${(computeUsageCost(usage, pricing).totalMicros / 1_000_000).toFixed(4)} ${pricing.currency}`
     : "";
 
   return (

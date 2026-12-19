@@ -1,3 +1,4 @@
+import { addUsage } from "@mini-agent/core";
 import { loadFixture } from "./fixture.ts";
 import type { ScenarioRegistry, ScenarioUsage } from "./scenario.ts";
 
@@ -45,13 +46,7 @@ export async function runScenarios(
         fixturePath: fixture.fixturePath,
         update: options.update,
         reportUsage(next) {
-          usage = usage
-            ? {
-                inputTokens: usage.inputTokens + next.inputTokens,
-                outputTokens: usage.outputTokens + next.outputTokens,
-                totalTokens: usage.totalTokens + next.totalTokens,
-              }
-            : { ...next };
+          usage = usage ? addUsage(usage, next) : { ...next };
         },
       });
     } catch (thrown) {

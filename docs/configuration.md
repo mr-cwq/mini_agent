@@ -78,7 +78,7 @@ A record of named **model profiles**. Every profile uses the
 | `contextWindow`   | integer | 128000 when compacting | The model's hard context limit, in tokens.            |
 | `temperature`     | number  | provider default       | 0 to 2.                                               |
 | `maxOutputTokens` | integer | provider default       | Output token cap per response.                        |
-| `pricing`         | object  | none                   | Optional status-bar cost display.                     |
+| `pricing`         | object  | none                   | Optional cost display: `inputPerMillion`, `outputPerMillion`, optional `cacheReadPerMillion` and `cacheWritePerMillion` (currency per million tokens), and `currency`. |
 
 The API key itself is never read from JSON. `apiKeyEnv` names the environment
 variable; a missing variable fails startup with a clear error.

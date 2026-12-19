@@ -87,6 +87,43 @@ describe("eval scenario runner", () => {
     expect(selected.map((result) => result.name)).toEqual(["real-model"]);
   });
 
+  it("sums detailed scenario usage and propagates estimated source", async () => {
+    const registry = new ScenarioRegistry().register({
+      name: "reports-details",
+      fixture: "smoke",
+      run({ reportUsage }) {
+        reportUsage({
+          inputTokens: 10,
+          outputTokens: 5,
+          totalTokens: 15,
+          cacheReadInputTokens: 4,
+          source: "provider",
+        });
+        reportUsage({
+          inputTokens: 2,
+          outputTokens: 1,
+          totalTokens: 3,
+          reasoningTokens: 7,
+          source: "estimated",
+        });
+      },
+    });
+
+    const results = await runScenarios(registry, {
+      live: false,
+      update: false,
+    });
+
+    expect(results[0]?.usage).toEqual({
+      inputTokens: 12,
+      outputTokens: 6,
+      totalTokens: 18,
+      cacheReadInputTokens: 4,
+      reasoningTokens: 7,
+      source: "estimated",
+    });
+  });
+
   it("rejects an unknown scenario name", async () => {
     const registry = new ScenarioRegistry().register({
       name: "offline",

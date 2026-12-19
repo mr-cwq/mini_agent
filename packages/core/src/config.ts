@@ -21,6 +21,16 @@ import {
   DEFAULT_SUBAGENT_TIMEOUT_MS,
 } from "./subagent.js";
 
+export const pricingSchema = z.object({
+  inputPerMillion: z.number().nonnegative(),
+  outputPerMillion: z.number().nonnegative(),
+  cacheReadPerMillion: z.number().nonnegative().optional(),
+  cacheWritePerMillion: z.number().nonnegative().optional(),
+  currency: z.string().min(1),
+});
+
+export type Pricing = z.infer<typeof pricingSchema>;
+
 export const modelProfileSchema = z.object({
   provider: z.literal("openai-compatible").default("openai-compatible"),
   baseURL: z.string().url(),
@@ -30,13 +40,7 @@ export const modelProfileSchema = z.object({
   contextWindow: z.number().int().positive().optional(),
   temperature: z.number().min(0).max(2).optional(),
   maxOutputTokens: z.number().int().positive().optional(),
-  pricing: z
-    .object({
-      inputPerMillion: z.number().nonnegative(),
-      outputPerMillion: z.number().nonnegative(),
-      currency: z.string().min(1),
-    })
-    .optional(),
+  pricing: pricingSchema.optional(),
 });
 
 export type ModelProfile = z.infer<typeof modelProfileSchema>;

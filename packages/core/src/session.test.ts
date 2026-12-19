@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { GraphRecord } from "./delegation/records.js";
 import { listRecentSessions, SessionStore } from "./session.js";
-import type { Message } from "./types.js";
+import type { Message, Usage } from "./types.js";
 
 let workspace: string;
 let sessions: string;
@@ -362,6 +362,196 @@ describe("SessionStore.load", () => {
       totalTokens: 6,
     });
     expect(loaded.warnings.join("\n")).toMatch(/malformed/i);
+  });
+
+  it("round-trips extended usage details and source through session records", async () => {
+    const store = await createStore();
+    const providerUsage: Usage = {
+      inputTokens: 100,
+      outputTokens: 40,
+      totalTokens: 140,
+      cacheReadInputTokens: 60,
+      cacheWriteInputTokens: 10,
+      reasoningTokens: 15,
+      source: "provider",
+    };
+    const partialUsage: Usage = {
+      inputTokens: 5,
+      outputTokens: 2,
+      totalTokens: 7,
+      cacheReadInputTokens: 3,
+    };
+
+    await store.recordUsage(providerUsage);
+    await store.recordUsage(partialUsage);
+
+    const records = await readRecords(store.path);
+    expect(records.filter((record) => record.type === "usage")).toEqual([
+      { type: "usage", usage: providerUsage },
+      { type: "usage", usage: partialUsage },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, store.id);
+
+    expect(loaded.usage).toEqual({
+      inputTokens: 105,
+      outputTokens: 42,
+      totalTokens: 147,
+      cacheReadInputTokens: 63,
+      cacheWriteInputTokens: 10,
+      reasoningTokens: 15,
+      source: "provider",
+    });
+    expect(loaded.warnings).toEqual([]);
+  });
+
+  it("propagates estimated source when summing session usage records", async () => {
+    const store = await createStore();
+
+    await store.recordUsage({
+      inputTokens: 4,
+      outputTokens: 2,
+      totalTokens: 6,
+      source: "estimated",
+    });
+    await store.recordUsage({
+      inputTokens: 1,
+      outputTokens: 3,
+      totalTokens: 4,
+    });
+
+    const loaded = await SessionStore.load(sessions, store.id);
+
+    expect(loaded.usage).toEqual({
+      inputTokens: 5,
+      outputTokens: 5,
+      totalTokens: 10,
+      source: "estimated",
+    });
+    expect(loaded.warnings).toEqual([]);
+  });
+
+  it("loads base-only legacy usage without inventing detail fields or warning on unknown fields", async () => {
+    const filePath = await writeSession("legacy-usage.jsonl", [
+      sessionStart("legacy-usage-id"),
+      {
+        type: "usage",
+        usage: {
+          inputTokens: 4,
+          outputTokens: 2,
+          totalTokens: 6,
+          futureDetail: { cached: 99 },
+        },
+      },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath);
+
+    expect(loaded.usage).toEqual({
+      inputTokens: 4,
+      outputTokens: 2,
+      totalTokens: 6,
+    });
+    expect("source" in loaded.usage).toBe(false);
+    expect("cacheReadInputTokens" in loaded.usage).toBe(false);
+    expect("cacheWriteInputTokens" in loaded.usage).toBe(false);
+    expect("reasoningTokens" in loaded.usage).toBe(false);
+    expect(loaded.warnings).toEqual([]);
+  });
+
+  it.each<{ label: string; usage: unknown }>([
+    {
+      label: "negative cache read tokens",
+      usage: {
+        inputTokens: 4,
+        outputTokens: 2,
+        totalTokens: 6,
+        cacheReadInputTokens: -1,
+      },
+    },
+    {
+      label: "fractional cache write tokens",
+      usage: {
+        inputTokens: 4,
+        outputTokens: 2,
+        totalTokens: 6,
+        cacheWriteInputTokens: 1.5,
+      },
+    },
+    {
+      label: "string cache read tokens",
+      usage: {
+        inputTokens: 4,
+        outputTokens: 2,
+        totalTokens: 6,
+        cacheReadInputTokens: "5",
+      },
+    },
+    {
+      label: "null reasoning tokens",
+      usage: {
+        inputTokens: 4,
+        outputTokens: 2,
+        totalTokens: 6,
+        reasoningTokens: null,
+      },
+    },
+    {
+      label: "unsafe reasoning tokens",
+      usage: {
+        inputTokens: 4,
+        outputTokens: 2,
+        totalTokens: 6,
+        reasoningTokens: 9_007_199_254_740_992,
+      },
+    },
+    {
+      label: "invalid usage source",
+      usage: {
+        inputTokens: 4,
+        outputTokens: 2,
+        totalTokens: 6,
+        source: "provider-ish",
+      },
+    },
+    {
+      label: "fractional base tokens",
+      usage: { inputTokens: 4.5, outputTokens: 2, totalTokens: 6.5 },
+    },
+    {
+      label: "negative base tokens",
+      usage: { inputTokens: 4, outputTokens: -2, totalTokens: 2 },
+    },
+    {
+      label: "unsafe base tokens",
+      usage: {
+        inputTokens: 9_007_199_254_740_992,
+        outputTokens: 2,
+        totalTokens: 9_007_199_254_740_994,
+      },
+    },
+  ])("fails closed on usage records with $label", async ({ usage }) => {
+    const filePath = await writeSession("malformed-usage.jsonl", [
+      sessionStart("malformed-usage-id"),
+      { type: "usage", usage },
+      {
+        type: "usage",
+        usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
+      },
+      { type: "message", message: textMessage("user", "still readable") },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath);
+
+    expect(loaded.usage).toEqual({
+      inputTokens: 1,
+      outputTokens: 2,
+      totalTokens: 3,
+    });
+    expect(loaded.messages).toEqual([textMessage("user", "still readable")]);
+    expect(loaded.warnings).toEqual([
+      "Skipped malformed usage record at line 2.",
+    ]);
   });
 
   it("loads an old session without delegation records and without warnings", async () => {
