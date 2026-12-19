@@ -52,6 +52,7 @@ import {
 } from "./records.js";
 import { projectRejection, type RejectionEnvelope } from "./rejection.js";
 import type { TranscriptIndexAttempt } from "./transcript-index.js";
+import { validatePlan } from "./validate.js";
 
 /** Stable statuses reconstruction can derive from durable records. */
 export type ReconstructionStatus =
@@ -1037,6 +1038,14 @@ function walkActiveRecords(
           `Delegation graph ${planStarted.planId} has an illegal graph_resumed ordering.`,
         );
       }
+      if (
+        record.nodes !== undefined &&
+        !resumedNodesMatchPlan(record.nodes, plan.nodes)
+      ) {
+        return fail(
+          `Delegation graph ${planStarted.planId} has graph_resumed nodes that do not match the accepted plan.`,
+        );
+      }
       state.graphAttempt = record.graphAttempt;
       state.attemptStartedAt = record.at;
       state.attemptLastAt = record.at;
@@ -1182,6 +1191,27 @@ function walkActiveRecords(
   }
 
   return { ok: true, state };
+}
+
+function resumedNodesMatchPlan(
+  nodes: readonly GraphResumedNode[],
+  planNodes: readonly PlanStartedNode[],
+): boolean {
+  return (
+    nodes.length === planNodes.length &&
+    nodes.every((node, index) => {
+      const expected = planNodes[index];
+      return (
+        expected !== undefined &&
+        node.id === expected.id &&
+        node.type === expected.type &&
+        node.dependsOn.length === expected.dependsOn.length &&
+        node.dependsOn.every((dependency, dependencyIndex) => {
+          return dependency === expected.dependsOn[dependencyIndex];
+        })
+      );
+    })
+  );
 }
 
 function applyStart(
@@ -2954,9 +2984,12 @@ function toReconstructedPlan(
 function validatePlanRecord(
   record: Extract<GraphRecord, { type: "plan_started" }>,
 ): string | undefined {
-  const nodeError = validatePlanNodes(record.nodes);
-  if (nodeError !== undefined) {
-    return nodeError;
+  const validation = validatePlan({
+    protocolVersion: record.protocolVersion,
+    nodes: record.nodes,
+  });
+  if (!validation.ok) {
+    return validation.errors[0]?.message ?? "plan violates protocol limits.";
   }
   if (record.isolationMode === "worktree" && record.baseline === undefined) {
     return "worktree plan is missing baseline facts";
@@ -2970,55 +3003,6 @@ function validatePlanRecord(
     return "pending apply mode requires a worktree plan with an implementer";
   }
   return undefined;
-}
-
-function validatePlanNodes(
-  nodes: readonly PlanStartedNode[],
-): string | undefined {
-  if (nodes.length === 0) {
-    return "plan has no nodes";
-  }
-  const ids = new Set<string>();
-  for (const node of nodes) {
-    if (ids.has(node.id)) {
-      return `duplicate node id "${node.id}"`;
-    }
-    ids.add(node.id);
-  }
-  for (const node of nodes) {
-    for (const dependencyId of node.dependsOn) {
-      if (dependencyId === node.id) {
-        return `node "${node.id}" depends on itself`;
-      }
-      if (!ids.has(dependencyId)) {
-        return `node "${node.id}" has unknown dependency "${dependencyId}"`;
-      }
-    }
-  }
-  return hasCycle(nodes) ? "plan dependencies contain a cycle" : undefined;
-}
-
-function hasCycle(nodes: readonly PlanStartedNode[]): boolean {
-  const byId = new Map(nodes.map((node) => [node.id, node]));
-  const state = new Map<string, "visiting" | "done">();
-  const visit = (id: string): boolean => {
-    const status = state.get(id);
-    if (status === "visiting") {
-      return true;
-    }
-    if (status === "done") {
-      return false;
-    }
-    state.set(id, "visiting");
-    for (const dependencyId of byId.get(id)?.dependsOn ?? []) {
-      if (visit(dependencyId)) {
-        return true;
-      }
-    }
-    state.set(id, "done");
-    return false;
-  };
-  return nodes.some((node) => visit(node.id));
 }
 
 function maxGraphAttempt(records: readonly ScannedDelegationRecord[]): number {
@@ -3386,7 +3370,10 @@ function parseNodeFinished(
   }
   if (
     raw.transcriptPath !== undefined &&
-    typeof raw.transcriptPath !== "string"
+    (typeof raw.transcriptPath !== "string" ||
+      !isSafeRelativePosixPath(raw.transcriptPath, {
+        maxLength: MAX_TRANSCRIPT_PATH_LENGTH,
+      }))
   ) {
     return undefined;
   }
