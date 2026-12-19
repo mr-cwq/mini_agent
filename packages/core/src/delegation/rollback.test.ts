@@ -1,4 +1,13 @@
-import { readdir, readFile, rm, stat } from "node:fs/promises";
+import {
+  lstat,
+  mkdtemp,
+  readdir,
+  readFile,
+  readlink,
+  rm,
+  stat,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { writePrivateArtifactFile } from "./apply-artifacts.js";
@@ -6,10 +15,12 @@ import { materializeTreeChange } from "./apply-materialize.js";
 import { applyArtifactPaths, applyTreeRefName } from "./apply-paths.js";
 import { captureBaseline, computeBaselineTreeFingerprint } from "./baseline.js";
 import {
+  addTrackedSymlink,
   buildGitTree,
   createGitRepo,
   git,
   gitAvailable,
+  initGitRepoAt,
   pathExists,
   writeFiles,
 } from "./git-test-support.js";
@@ -247,13 +258,21 @@ interface AppliedFixture {
 }
 
 async function createAppliedFixture(
-  options: { includeFinish?: boolean; alphaPostFingerprint?: string } = {},
+  options: {
+    includeFinish?: boolean;
+    alphaPostFingerprint?: string;
+    workspaceRoot?: string;
+  } = {},
 ): Promise<AppliedFixture> {
-  const workspace = await createGitRepo("mini-agent-rollback-", [
-    { path: "a.txt", content: "base a\n" },
-    { path: "b.txt", content: "base b\n" },
-  ]);
-  root = workspace;
+  const workspace =
+    options.workspaceRoot ??
+    (await createGitRepo("mini-agent-rollback-", [
+      { path: "a.txt", content: "base a\n" },
+      { path: "b.txt", content: "base b\n" },
+    ]));
+  if (options.workspaceRoot === undefined) {
+    root = workspace;
+  }
   const baseline = await captureBaseline({ workspaceRoot: workspace });
   const base = { tree: baseline.tree, fingerprint: baseline.fingerprint };
   const oneTree = await buildGitTree(workspace, base.tree, [
@@ -464,6 +483,129 @@ describe.skipIf(!gitAvailable)("graph rollback execution", () => {
       ),
     ).toEqual([]);
   });
+
+  it("rolls back applied changes when the workspace path contains spaces", async () => {
+    const base = await mkdtemp(
+      path.join(tmpdir(), "mini-agent-rollback-spaces-"),
+    );
+    root = base;
+    const workspace = path.join(base, "repo with spaces");
+    await initGitRepoAt(workspace, [
+      { path: "a.txt", content: "base a\n" },
+      { path: "b.txt", content: "base b\n" },
+    ]);
+    const fixture = await createAppliedFixture({ workspaceRoot: workspace });
+
+    const result = await rollbackGraph(rollbackOptions(fixture));
+
+    expect(result.status).toBe("rolled_back");
+    expect(result.steps.map((step) => step.nodeId)).toEqual(["beta", "alpha"]);
+    expect(
+      (await readFile(path.join(workspace, "a.txt"), "utf8")).replaceAll(
+        "\r\n",
+        "\n",
+      ),
+    ).toBe("base a\n");
+    expect(
+      (await readFile(path.join(workspace, "b.txt"), "utf8")).replaceAll(
+        "\r\n",
+        "\n",
+      ),
+    ).toBe("base b\n");
+    expect(await pathExists(path.join(workspace, "alpha.txt"))).toBe(false);
+    expect(await pathExists(path.join(workspace, "beta.txt"))).toBe(false);
+    expect(
+      await pathExists(path.join(workspace, ...result.manifestRef.split("/"))),
+    ).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "rolls back applied Linux executable mode and relative symlink changes",
+    async () => {
+      const workspace = await createGitRepo("mini-agent-rollback-linux-", [
+        { path: "script.sh", content: "#!/bin/sh\necho hi\n" },
+        { path: "target.txt", content: "target\n" },
+        { path: "other.txt", content: "other\n" },
+      ]);
+      root = workspace;
+      await addTrackedSymlink(workspace, "link", "target.txt", {
+        commitMessage: "tracked symlink",
+      });
+      git(workspace, ["checkout", "HEAD", "--", "link"]);
+      const baseline = await captureBaseline({
+        workspaceRoot: workspace,
+        platform: "linux",
+      });
+      const base = { tree: baseline.tree, fingerprint: baseline.fingerprint };
+      const scriptOid = git(workspace, ["rev-parse", "HEAD:script.sh"]);
+      const linkOid = git(workspace, ["hash-object", "-w", "--stdin"], {
+        input: "other.txt",
+      });
+      const postTree = await buildGitTree(workspace, base.tree, [
+        { type: "set", path: "script.sh", mode: "100755", oid: scriptOid },
+        { type: "set", path: "link", mode: "120000", oid: linkOid },
+      ]);
+      const post = {
+        tree: postTree,
+        fingerprint: computeBaselineTreeFingerprint(baseline, postTree),
+      };
+      await materializeTreeChange({
+        workspaceRoot: workspace,
+        fromTree: base.tree,
+        toTree: post.tree,
+        platform: "linux",
+      });
+      const alpha: PlanStartedNode = {
+        id: "alpha",
+        type: "implementer",
+        dependsOn: [],
+        prompt: "Change mode and link.",
+      };
+      const records = new Records()
+        .planStarted([alpha], base)
+        .nodeStarted("alpha", base)
+        .nodeFinished("alpha")
+        .apply({
+          nodeId: "alpha",
+          applyId: APPLY_ID_A,
+          applySequence: 1,
+          pre: base,
+          post,
+        })
+        .graphFinished([{ id: "alpha", applyStatus: "applied" }]);
+      const scan = scanDelegationRecords(records.jsonl());
+      expect(scan.warnings).toEqual([]);
+      const reconstructed = reconstructGraph(scan.records, PLAN_ID, {
+        warnings: scan.warnings,
+      });
+
+      const result = await rollbackGraph(
+        rollbackOptions(
+          {
+            workspace,
+            records,
+            reconstructed,
+            trees: { base, one: post, two: post },
+          },
+          { platform: "linux" },
+        ),
+      );
+
+      expect(result.status).toBe("rolled_back");
+      expect(result.steps.map((step) => step.nodeId)).toEqual(["alpha"]);
+      expect(
+        (await lstat(path.join(workspace, "script.sh"))).mode & 0o111,
+      ).toBe(0);
+      expect((await lstat(path.join(workspace, "link"))).isSymbolicLink()).toBe(
+        true,
+      );
+      expect(await readlink(path.join(workspace, "link"))).toBe("target.txt");
+      expect(
+        (await captureBaseline({ workspaceRoot: workspace, platform: "linux" }))
+          .tree,
+      ).toBe(base.tree);
+    },
+  );
 
   it("rolls back only the selected suffix with --from", async () => {
     const fixture = await createAppliedFixture();

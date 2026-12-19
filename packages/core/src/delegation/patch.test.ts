@@ -586,6 +586,20 @@ describe.skipIf(!gitAvailable)("worktree and rollback patches", () => {
       }),
       { reason: "unsupported_symlink", cause: "symlink_unsupported" },
     );
+
+    const trackedBlob = git(root, ["rev-parse", "HEAD:a.txt"]);
+    const modePost = await buildGitTree(root, preTree, [
+      { type: "set", path: "a.txt", mode: "100755", oid: trackedBlob },
+    ]);
+    await expectPatchError(
+      generateRollbackPatches({
+        workspaceRoot: root,
+        preTree,
+        postTree: modePost,
+        platform: "win32",
+      }),
+      { reason: "unsupported_file_mode", cause: "file_mode_unobservable" },
+    );
   });
 
   it.skipIf(process.platform === "win32")(
