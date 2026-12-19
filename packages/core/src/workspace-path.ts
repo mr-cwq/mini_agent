@@ -40,7 +40,9 @@ export async function resolveInsideWorkspace(
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       throw error;
     }
-    resolved = await realpathNearestExisting(candidate);
+    resolved = await realpathNearestExisting(path.dirname(candidate), [
+      path.basename(candidate),
+    ]);
   }
 
   assertInside(root, resolved, inputPath);
@@ -73,8 +75,11 @@ function assertInside(
   );
 }
 
-async function realpathNearestExisting(target: string): Promise<string> {
-  const remainder: string[] = [];
+async function realpathNearestExisting(
+  target: string,
+  initialRemainder: readonly string[] = [],
+): Promise<string> {
+  const remainder = [...initialRemainder];
   let current = target;
 
   while (true) {
