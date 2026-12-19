@@ -44,6 +44,7 @@ jobs:
           pnpm typecheck
           pnpm test
           pnpm build
+          pnpm test:crash
           pnpm eval
           pnpm smoke:packed
 
