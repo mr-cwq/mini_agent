@@ -51,6 +51,26 @@ export async function resolveInsideWorkspace(
   return resolved;
 }
 
+/**
+ * Infers the workspace root from a path inside `.mini-agent/`, used when a
+ * session/transcript file is opened without an explicit workspace root.
+ */
+export function inferWorkspaceRootFromPath(
+  filePath: string,
+): string | undefined {
+  let current = path.dirname(path.resolve(filePath));
+  while (true) {
+    if (path.basename(current) === ".mini-agent") {
+      return path.dirname(current);
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return undefined;
+    }
+    current = parent;
+  }
+}
+
 export function isInsideWorkspace(
   workspaceRoot: string,
   candidate: string,

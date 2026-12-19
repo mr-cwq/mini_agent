@@ -279,6 +279,20 @@ describe("Compaction", () => {
     expect(result.usage).toEqual(usage);
   });
 
+  it("labels estimated summary usage when the provider reports none", async () => {
+    const provider = new FakeProvider([{ text: summaryJson }]);
+    const compaction = makeCompaction(provider, { keepMessages: 2 });
+
+    const result = await compaction.compact({
+      messages: manyMessages(4),
+    });
+
+    expect(result.usage.source).toBe("estimated");
+    expect(result.usage.inputTokens).toBeGreaterThan(0);
+    expect(result.usage.outputTokens).toBeGreaterThan(0);
+    expect(result.usage.totalTokens).toBeGreaterThan(0);
+  });
+
   it("injects the summary into the system prompt", () => {
     const composed = composeCompactedSystem("base instructions", summary);
 

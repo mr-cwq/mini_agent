@@ -3,7 +3,8 @@ import {
   type CompactionSummary,
   compactionSummarySchema,
 } from "./compaction.js";
-import type { ContentPart, Message, Usage } from "./types.js";
+import { parsePersistedMessage, parseUsageValue } from "./provider-schemas.js";
+import type { Message, Usage } from "./types.js";
 import { addUsage, emptyUsage } from "./usage.js";
 import { sameFilesystemPath } from "./workspace-path.js";
 
@@ -139,16 +140,19 @@ export async function readSessionFile(
       }
       case "message": {
         messageCount += 1;
-        const message = parseMessage(record.message);
-        if (message) {
-          messages.push(message);
+        const parsed = parsePersistedMessage(record.message);
+        if (parsed.ok && parsed.message !== undefined) {
+          messages.push(parsed.message);
+          for (const skipped of parsed.skippedPartTypes) {
+            warnings.push(unknownPartWarning(skipped, lineNumber));
+          }
         } else {
           warnings.push(`Skipped malformed message at line ${lineNumber}.`);
         }
         break;
       }
       case "compaction": {
-        const parsed = parseCompaction(record);
+        const parsed = parseCompaction(record, warnings, lineNumber);
         if (parsed) {
           // The latest valid compaction supersedes earlier ones.
           compaction = { ...parsed, messageIndex: messages.length };
@@ -160,7 +164,7 @@ export async function readSessionFile(
         break;
       }
       case "usage": {
-        const parsedUsage = parseUsage(record.usage);
+        const parsedUsage = parseUsageValue(record.usage);
         if (parsedUsage) {
           usage = addUsage(usage, parsedUsage);
         } else {
@@ -297,75 +301,14 @@ function stringOrUndefined(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-function parseMessage(value: unknown): Message | undefined {
-  if (!isRecord(value)) {
-    return undefined;
-  }
-
-  const role = value.role;
-  if (role !== "user" && role !== "assistant" && role !== "tool") {
-    return undefined;
-  }
-  if (!Array.isArray(value.parts)) {
-    return undefined;
-  }
-
-  const parts: ContentPart[] = [];
-  for (const part of value.parts) {
-    if (!isRecord(part)) {
-      return undefined;
-    }
-    switch (part.type) {
-      case "text": {
-        if (typeof part.text !== "string") {
-          return undefined;
-        }
-        parts.push({ type: "text", text: part.text });
-        break;
-      }
-      case "tool_call": {
-        if (
-          typeof part.id !== "string" ||
-          typeof part.name !== "string" ||
-          typeof part.arguments !== "string"
-        ) {
-          return undefined;
-        }
-        parts.push({
-          type: "tool_call",
-          id: part.id,
-          name: part.name,
-          arguments: part.arguments,
-        });
-        break;
-      }
-      case "tool_result": {
-        if (
-          typeof part.toolCallId !== "string" ||
-          typeof part.content !== "string" ||
-          typeof part.isError !== "boolean"
-        ) {
-          return undefined;
-        }
-        parts.push({
-          type: "tool_result",
-          toolCallId: part.toolCallId,
-          content: part.content,
-          isError: part.isError,
-        });
-        break;
-      }
-      default: {
-        break;
-      }
-    }
-  }
-
-  return { role, parts };
+function unknownPartWarning(type: string, lineNumber: number): string {
+  return `Skipped unknown content part type ${JSON.stringify(type)} in message at line ${lineNumber}.`;
 }
 
 function parseCompaction(
   value: Record<string, unknown>,
+  warnings: string[],
+  lineNumber: number,
 ): { summary: CompactionSummary; keptMessages: Message[] } | undefined {
   const summary = compactionSummarySchema.safeParse(value.summary);
   if (
@@ -377,32 +320,20 @@ function parseCompaction(
   }
 
   const keptMessages: Message[] = [];
+  const pendingWarnings: string[] = [];
   for (const entry of value.keptMessages) {
-    const message = parseMessage(entry);
-    if (!message) {
+    const parsed = parsePersistedMessage(entry);
+    if (!parsed.ok || parsed.message === undefined) {
       return undefined;
     }
-    keptMessages.push(message);
+    keptMessages.push(parsed.message);
+    for (const skipped of parsed.skippedPartTypes) {
+      pendingWarnings.push(unknownPartWarning(skipped, lineNumber));
+    }
   }
 
+  warnings.push(...pendingWarnings);
   return { summary: summary.data, keptMessages };
-}
-
-function parseUsage(value: unknown): Usage | undefined {
-  if (!isRecord(value)) {
-    return undefined;
-  }
-
-  const { inputTokens, outputTokens, totalTokens } = value;
-  if (
-    typeof inputTokens !== "number" ||
-    typeof outputTokens !== "number" ||
-    typeof totalTokens !== "number"
-  ) {
-    return undefined;
-  }
-
-  return { inputTokens, outputTokens, totalTokens };
 }
 
 /**

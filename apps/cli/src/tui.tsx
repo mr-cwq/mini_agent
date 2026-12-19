@@ -3,9 +3,12 @@ import {
   type ApprovalDecision,
   type ApprovalRequest,
   type Approver,
+  computeUsageCost,
   describeApprovalAttribution,
   describeApprovalPreview,
+  describeMediaPart,
   errorMessage,
+  isMediaContentPart,
   type LLMProvider,
   type Message,
   type ModelProfile,
@@ -46,10 +49,17 @@ export function transcriptEntriesFromMessages(
 
   for (const message of messages) {
     if (message.role === "user") {
-      const text = message.parts
-        .filter((part) => part.type === "text")
-        .map((part) => part.text)
-        .join("");
+      let text = "";
+      for (const part of message.parts) {
+        if (part.type === "text") {
+          text += part.text;
+        } else if (isMediaContentPart(part)) {
+          if (text !== "" && !text.endsWith("\n")) {
+            text += "\n";
+          }
+          text += describeMediaPart(part);
+        }
+      }
       if (text !== "") {
         entries.push({ id: id++, kind: "user", text });
       }
@@ -62,6 +72,12 @@ export function transcriptEntriesFromMessages(
           entries.push({ id: id++, kind: "assistant", text: part.text });
         } else if (part.type === "tool_call") {
           entries.push({ id: id++, kind: "tool", text: `▸ ${part.name}` });
+        } else if (isMediaContentPart(part)) {
+          entries.push({
+            id: id++,
+            kind: "assistant",
+            text: describeMediaPart(part),
+          });
         }
       }
       continue;
@@ -70,11 +86,17 @@ export function transcriptEntriesFromMessages(
     for (const part of message.parts) {
       if (part.type === "tool_result") {
         const detail = firstLine(part.content);
+        const attachmentDetails = (part.attachments ?? []).map(
+          describeMediaPart,
+        );
+        const details = [detail, ...attachmentDetails].filter(
+          (value) => value !== "",
+        );
         entries.push({
           id: id++,
           kind: "tool",
           text: `↳ ${part.isError ? "error" : "ok"}${
-            detail ? ` — ${detail}` : ""
+            details.length > 0 ? ` — ${details.join(" · ")}` : ""
           }`,
         });
       }
@@ -612,12 +634,7 @@ export function StatusBar({
   status: string;
   pricing?: ModelProfile["pricing"];
 }): React.ReactElement {
-  const cost = pricing
-    ? ` · ${(
-        (usage.inputTokens / 1_000_000) * pricing.inputPerMillion +
-          (usage.outputTokens / 1_000_000) * pricing.outputPerMillion
-      ).toFixed(4)} ${pricing.currency}`
-    : "";
+  const cost = formatUsageCost(usage, pricing);
 
   return (
     <Box justifyContent="space-between">
@@ -630,6 +647,21 @@ export function StatusBar({
       </Text>
     </Box>
   );
+}
+
+function formatUsageCost(
+  usage: Usage,
+  pricing: ModelProfile["pricing"],
+): string {
+  if (!pricing) {
+    return "";
+  }
+  try {
+    const cost = computeUsageCost(usage, pricing);
+    return ` · ${(cost.totalMicros / 1_000_000).toFixed(4)} ${cost.currency}`;
+  } catch {
+    return "";
+  }
 }
 
 function todoIcon(status: TodoItem["status"]): string {

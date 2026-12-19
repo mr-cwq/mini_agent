@@ -1,9 +1,16 @@
 import {
+  createEmptyCapabilityDescriptor,
   type LLMProvider,
+  MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH,
   type Message,
   ProviderError,
+  type ProviderErrorCategory,
   type ProviderEvent,
   type ProviderRequest,
+  preflightProviderRequest,
+  providerErrorCategoryFromStatus,
+  sanitizeProviderErrorText,
+  sanitizeProviderErrorUrl,
   type ToolDefinition,
   type Usage,
 } from "@mini-agent/core";
@@ -32,6 +39,8 @@ interface ChatCompletionChunk {
     prompt_tokens?: number;
     completion_tokens?: number;
     total_tokens?: number;
+    prompt_tokens_details?: { cached_tokens?: number } | null;
+    completion_tokens_details?: { reasoning_tokens?: number } | null;
   } | null;
 }
 
@@ -51,10 +60,29 @@ type OpenAIMessage =
     }
   | { role: "tool"; tool_call_id: string; content: string };
 
+const REQUEST_ID_HEADERS = [
+  "x-request-id",
+  "request-id",
+  "x-ms-request-id",
+  "openai-request-id",
+] as const;
+
+// The Stage 1 legacy adapter supports only basic text/tool streaming. Anything
+// newer fails preflight instead of being silently dropped; Stage 4 expands it.
+const OPENAI_COMPATIBLE_REQUEST_CAPABILITIES = (() => {
+  const capabilities = createEmptyCapabilityDescriptor();
+  capabilities.streaming = true;
+  capabilities.tools = true;
+  capabilities.inputModalities.text = true;
+  capabilities.tokenCounting.estimated = true;
+  return capabilities;
+})();
+
 export class OpenAICompatibleProvider implements LLMProvider {
   readonly name: string;
   private readonly endpoint: string;
   private readonly headers: Record<string, string>;
+  private readonly knownSecrets: readonly string[];
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: OpenAICompatibleProviderOptions) {
@@ -65,10 +93,23 @@ export class OpenAICompatibleProvider implements LLMProvider {
       authorization: `Bearer ${options.apiKey}`,
       ...options.headers,
     };
+    this.knownSecrets = [
+      options.apiKey,
+      ...Object.values(options.headers ?? {}),
+    ].filter((value): value is string => value.length > 0);
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
   async *stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
+    preflightProviderRequest(request, {
+      adapter: "openai-compatible",
+      capabilities: OPENAI_COMPATIBLE_REQUEST_CAPABILITIES,
+      validateProviderOptions: (options) =>
+        Object.keys(options).length === 0
+          ? undefined
+          : "The legacy openai-compatible adapter supports no providerOptions yet.",
+    });
+
     let response: Response;
     try {
       response = await this.fetchImpl(this.endpoint, {
@@ -78,30 +119,70 @@ export class OpenAICompatibleProvider implements LLMProvider {
         signal: request.signal,
       });
     } catch (error) {
-      if (isAbortError(error)) {
+      if (request.signal?.aborted || isAbortError(error)) {
         throw error;
       }
       throw new ProviderError(
-        `Request to ${this.endpoint} failed: ${messageOf(error)}`,
-        { retryable: true, cause: error },
+        `Request to ${sanitizeProviderErrorUrl(this.endpoint)} failed: ${messageOf(error)}`,
+        {
+          category: isTimeoutError(error) ? "timeout" : "network",
+          retryable: true,
+          cause: error,
+          provider: this.name,
+          model: request.model,
+          attempt: 1,
+          knownSecrets: this.knownSecrets,
+        },
       );
     }
 
     if (!response.ok) {
-      const details = truncate(await safeReadText(response), 2_000);
+      let rawBody = "";
+      try {
+        rawBody = await response.text();
+      } catch (error) {
+        if (request.signal?.aborted || isAbortError(error)) {
+          throw error;
+        }
+      }
+      const category = providerErrorCategoryFromStatus(
+        response.status,
+        rawBody,
+      );
+      const requestId = extractRequestId(response.headers);
+      const metadata = [
+        `category: ${category}`,
+        ...(requestId === undefined
+          ? []
+          : [
+              `requestId: ${boundRequestIdForMessage(requestId, this.knownSecrets)}`,
+            ]),
+      ];
+      const statusLabel = String(response.status);
       throw new ProviderError(
-        `Provider returned ${response.status} ${response.statusText}: ${details}`,
+        `Provider returned HTTP ${statusLabel} (${metadata.join(", ")}).`,
         {
+          category,
           status: response.status,
           retryable: response.status === 429 || response.status >= 500,
           retryAfterMs: parseRetryAfter(response.headers.get("retry-after")),
+          provider: this.name,
+          model: request.model,
+          ...(requestId === undefined ? {} : { requestId }),
+          attempt: 1,
+          knownSecrets: this.knownSecrets,
         },
       );
     }
 
     if (!response.body) {
       throw new ProviderError("Provider returned an empty response body.", {
+        category: "protocol",
         retryable: true,
+        provider: this.name,
+        model: request.model,
+        attempt: 1,
+        knownSecrets: this.knownSecrets,
       });
     }
 
@@ -168,12 +249,20 @@ export class OpenAICompatibleProvider implements LLMProvider {
         }
       }
     } catch (error) {
-      if (isAbortError(error)) {
+      if (request.signal?.aborted || isAbortError(error)) {
         throw error;
       }
+      const category: ProviderErrorCategory = isTimeoutError(error)
+        ? "timeout"
+        : "network";
       throw new ProviderError(`Provider stream failed: ${messageOf(error)}`, {
+        category,
         retryable: false,
         cause: error,
+        provider: this.name,
+        model: request.model,
+        attempt: 1,
+        knownSecrets: this.knownSecrets,
       });
     } finally {
       await reader.cancel().catch(() => undefined);
@@ -331,19 +420,43 @@ function normalizeUsage(
 ): Usage {
   const inputTokens = usage.prompt_tokens ?? 0;
   const outputTokens = usage.completion_tokens ?? 0;
+  const cacheReadInputTokens = usage.prompt_tokens_details?.cached_tokens;
+  const reasoningTokens = usage.completion_tokens_details?.reasoning_tokens;
   return {
     inputTokens,
     outputTokens,
     totalTokens: usage.total_tokens ?? inputTokens + outputTokens,
+    ...(isNonNegativeSafeInteger(cacheReadInputTokens)
+      ? { cacheReadInputTokens }
+      : {}),
+    ...(isNonNegativeSafeInteger(reasoningTokens) ? { reasoningTokens } : {}),
+    source: "provider",
   };
 }
 
-async function safeReadText(response: Response): Promise<string> {
-  try {
-    return await response.text();
-  } catch {
-    return "";
+function isNonNegativeSafeInteger(value: number | undefined): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function extractRequestId(headers: Headers): string | undefined {
+  for (const name of REQUEST_ID_HEADERS) {
+    const value = headers.get(name)?.trim();
+    if (value) {
+      return value;
+    }
   }
+  return undefined;
+}
+
+function boundRequestIdForMessage(
+  requestId: string,
+  knownSecrets: readonly string[],
+): string {
+  const sanitized = sanitizeProviderErrorText(requestId, { knownSecrets });
+  if (sanitized.length <= MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH) {
+    return sanitized;
+  }
+  return `${sanitized.slice(0, MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH - 1)}…`;
 }
 
 function parseRetryAfter(value: string | null): number | undefined {
@@ -368,10 +481,10 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error && error.name === "TimeoutError";
 }
 
-function truncate(value: string, limit: number): string {
-  return value.length <= limit ? value : `${value.slice(0, limit)}…`;
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

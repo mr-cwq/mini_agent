@@ -1,5 +1,6 @@
 import {
   FakeProvider,
+  type FakeProviderError,
   type FakeToolCall,
   type FakeTurn,
 } from "@mini-agent/providers";
@@ -37,16 +38,13 @@ export function toolCallsTurn(
 
 export function errorTurn(
   message: string,
-  options: { retryable?: boolean; status?: number; retryAfterMs?: number } = {},
+  options: Omit<FakeProviderError, "message"> = {},
 ): FakeTurn {
   return {
     error: {
+      ...options,
       message,
       retryable: options.retryable ?? false,
-      ...(options.status !== undefined ? { status: options.status } : {}),
-      ...(options.retryAfterMs !== undefined
-        ? { retryAfterMs: options.retryAfterMs }
-        : {}),
     },
   };
 }

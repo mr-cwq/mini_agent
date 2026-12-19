@@ -82,6 +82,56 @@ describe("StatusBar", () => {
     expect(frame).toContain("0.0020 USD");
     expect(frame).toContain("session abcdef12");
   });
+
+  it("includes cache token costs using micro-unit pricing", () => {
+    const frame = render(
+      <StatusBar
+        profileName="main"
+        mode="ask"
+        usage={{
+          inputTokens: 1_000,
+          outputTokens: 500,
+          totalTokens: 2_001_500,
+          cacheReadInputTokens: 1_000_000,
+          cacheWriteInputTokens: 1_000_000,
+        }}
+        status="ready"
+        pricing={{
+          inputPerMillion: 1,
+          outputPerMillion: 2,
+          cacheReadPerMillion: 0.1,
+          cacheWritePerMillion: 0.2,
+          currency: "USD",
+        }}
+      />,
+    ).lastFrame();
+
+    expect(frame).toContain("main · ask · in 1000 out 500");
+    expect(frame).toContain("0.3020 USD");
+  });
+
+  it("omits cost instead of crashing when usage cannot be costed", () => {
+    const frame = render(
+      <StatusBar
+        profileName="main"
+        mode="ask"
+        usage={{
+          inputTokens: -1,
+          outputTokens: 5,
+          totalTokens: 4,
+        }}
+        status="ready"
+        pricing={{
+          inputPerMillion: 1,
+          outputPerMillion: 2,
+          currency: "USD",
+        }}
+      />,
+    ).lastFrame();
+
+    expect(frame).toContain("main · ask · in -1 out 5");
+    expect(frame).not.toContain("USD");
+  });
 });
 
 describe("Transcript", () => {

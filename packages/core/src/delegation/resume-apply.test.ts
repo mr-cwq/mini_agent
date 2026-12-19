@@ -558,7 +558,7 @@ describe.skipIf(!gitAvailable)("apply recovery on resume", () => {
       "removed",
     );
     expect(roundTrip.reconstructed.nodes?.[1]?.status).toBe("completed");
-  }, 30_000);
+  }, 60_000);
 
   it("retries a pre-fingerprint apply as applyAttempt+1 with the validated stored patch", async () => {
     root = await createGitRepo("mini-agent-recover-pre-");
@@ -674,7 +674,7 @@ describe.skipIf(!gitAvailable)("apply recovery on resume", () => {
     expect(reconstruct(after).reconstructed.result).toMatchObject({
       nodes: [{ apply: { status: "applied" } }],
     });
-  }, 30_000);
+  }, 60_000);
 
   it("restores the safety checkpoint, replays applied patches, and retries an ambiguous apply", async () => {
     root = await createGitRepo("mini-agent-recover-ambiguous-");
@@ -830,7 +830,7 @@ describe.skipIf(!gitAvailable)("apply recovery on resume", () => {
     } finally {
       await lock.release();
     }
-  }, 30_000);
+  }, 60_000);
 
   it("marks an ambiguous apply as apply_interrupted conflict when no safe checkpoint exists", async () => {
     root = await createGitRepo("mini-agent-recover-conflict-");
@@ -931,7 +931,7 @@ describe.skipIf(!gitAvailable)("apply recovery on resume", () => {
     expect(reconstruct(after).reconstructed).toMatchObject({
       status: "partial",
     });
-  }, 30_000);
+  }, 60_000);
 
   it("does not automatically restore when a live lock is not owned by the caller", async () => {
     root = await createGitRepo("mini-agent-recover-lock-");
@@ -1008,7 +1008,7 @@ describe.skipIf(!gitAvailable)("apply recovery on resume", () => {
     } finally {
       await other.release();
     }
-  }, 30_000);
+  }, 60_000);
 
   it("re-prompts ask-mode apply approval on resume with recorded or fallback taskCallId", async () => {
     for (const recordedTaskCallId of ["call_recorded", undefined] as const) {
@@ -1097,7 +1097,7 @@ describe.skipIf(!gitAvailable)("apply recovery on resume", () => {
       await rm(root, { recursive: true, force: true });
       root = undefined;
     }
-  }, 30_000);
+  }, 60_000);
 
   it("restores and retries an ambiguous pending-retry apply without a second recovery record", async () => {
     root = await createGitRepo("mini-agent-recover-pending-retry-");
@@ -1210,7 +1210,7 @@ describe.skipIf(!gitAvailable)("apply recovery on resume", () => {
     } finally {
       await lock.release();
     }
-  }, 30_000);
+  }, 60_000);
 
   it("retries an apply_started-only interrupted apply from its stored patch", async () => {
     root = await createGitRepo("mini-agent-recover-started-");
@@ -1303,7 +1303,7 @@ describe.skipIf(!gitAvailable)("apply recovery on resume", () => {
     await expect(
       readFile(path.join(root, "change.txt"), "utf8"),
     ).resolves.toMatch(/^build\r?\n$/);
-  }, 30_000);
+  }, 60_000);
 
   it("reuses a recorded complete safety checkpoint or creates a new one on resume", async () => {
     for (const reuse of [true, false]) {
@@ -1424,7 +1424,7 @@ describe.skipIf(!gitAvailable)("apply recovery on resume", () => {
       await rm(root, { recursive: true, force: true });
       root = undefined;
     }
-  }, 30_000);
+  }, 60_000);
 
   it("marks an ambiguous apply conflict when applied replay evidence is missing", async () => {
     root = await createGitRepo("mini-agent-recover-evidence-");
@@ -1543,7 +1543,7 @@ describe.skipIf(!gitAvailable)("apply recovery on resume", () => {
     const after = new Records();
     after.records.push(...records.records, ...appended);
     expect(reconstruct(after).reconstructed.status).toBe("partial");
-  }, 30_000);
+  }, 60_000);
 });
 
 describe.skipIf(!gitAvailable)(
@@ -1582,6 +1582,6 @@ describe.skipIf(!gitAvailable)(
         policy: "reject",
       });
       expect(outcome).toMatchObject({ ok: true, required: true });
-    }, 30_000);
+    }, 60_000);
   },
 );

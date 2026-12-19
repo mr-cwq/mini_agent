@@ -68,17 +68,17 @@ validation produces a readable error that names the offending path.
 A record of named **model profiles**. Every profile uses the
 `openai-compatible` provider.
 
-| Key               | Type    | Default                | Meaning                                               |
-| ----------------- | ------- | ---------------------- | ----------------------------------------------------- |
-| `provider`        | string  | `openai-compatible`    | The only v1 wire format.                              |
-| `baseURL`         | URL     | required               | API base URL, for example `https://api.deepseek.com`. |
-| `model`           | string  | required               | Model name sent to the provider.                      |
-| `apiKeyEnv`       | string  | `MINI_AGENT_API_KEY`   | Environment variable that holds the API key.          |
-| `headers`         | object  | none                   | Extra HTTP headers.                                   |
-| `contextWindow`   | integer | 128000 when compacting | The model's hard context limit, in tokens.            |
-| `temperature`     | number  | provider default       | 0 to 2.                                               |
-| `maxOutputTokens` | integer | provider default       | Output token cap per response.                        |
-| `pricing`         | object  | none                   | Optional status-bar cost display.                     |
+| Key               | Type    | Default                | Meaning                                                                                                                                                                |
+| ----------------- | ------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provider`        | string  | `openai-compatible`    | The only v1 wire format.                                                                                                                                               |
+| `baseURL`         | URL     | required               | API base URL, for example `https://api.deepseek.com`.                                                                                                                  |
+| `model`           | string  | required               | Model name sent to the provider.                                                                                                                                       |
+| `apiKeyEnv`       | string  | `MINI_AGENT_API_KEY`   | Environment variable that holds the API key.                                                                                                                           |
+| `headers`         | object  | none                   | Extra HTTP headers.                                                                                                                                                    |
+| `contextWindow`   | integer | 128000 when compacting | The model's hard context limit, in tokens.                                                                                                                             |
+| `temperature`     | number  | provider default       | 0 to 2.                                                                                                                                                                |
+| `maxOutputTokens` | integer | provider default       | Output token cap per response.                                                                                                                                         |
+| `pricing`         | object  | none                   | Optional cost display: `inputPerMillion`, `outputPerMillion`, optional `cacheReadPerMillion` and `cacheWritePerMillion` (currency per million tokens), and `currency`. |
 
 The API key itself is never read from JSON. `apiKeyEnv` names the environment
 variable; a missing variable fails startup with a clear error.

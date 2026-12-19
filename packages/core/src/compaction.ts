@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { CompactionError, errorMessage } from "./errors.js";
+import { describeMediaPart } from "./media-artifacts.js";
 import { loadPrompt } from "./prompts.js";
 import type { LLMProvider, ProviderRequest } from "./provider.js";
+import { isMediaContentPart } from "./provider-schemas.js";
 import type { ContentPart, Message, Usage } from "./types.js";
 
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
@@ -300,6 +302,7 @@ function normalizeSummaryUsage(
     inputTokens,
     outputTokens,
     totalTokens: inputTokens + outputTokens,
+    source: "estimated",
   };
 }
 
@@ -328,13 +331,20 @@ function serializeTranscript(messages: Message[]): string {
 }
 
 function serializePart(part: ContentPart): string {
+  if (isMediaContentPart(part)) {
+    return describeMediaPart(part);
+  }
   switch (part.type) {
     case "text":
       return part.text;
     case "tool_call":
       return `[tool_call ${part.name} ${part.arguments}]`;
-    case "tool_result":
-      return `[tool_result ${part.toolCallId}${part.isError ? " error" : ""}] ${part.content}`;
+    case "tool_result": {
+      const attachments = (part.attachments ?? [])
+        .map(describeMediaPart)
+        .join(" ");
+      return `[tool_result ${part.toolCallId}${part.isError ? " error" : ""}] ${part.content}${attachments === "" ? "" : ` ${attachments}`}`;
+    }
   }
 }
 
