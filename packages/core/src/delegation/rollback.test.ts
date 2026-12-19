@@ -3,11 +3,12 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { writePrivateArtifactFile } from "./apply-artifacts.js";
 import { materializeTreeChange } from "./apply-materialize.js";
-import { applyArtifactPaths } from "./apply-paths.js";
+import { applyArtifactPaths, applyTreeRefName } from "./apply-paths.js";
 import { captureBaseline, computeBaselineTreeFingerprint } from "./baseline.js";
 import {
   buildGitTree,
   createGitRepo,
+  git,
   gitAvailable,
   pathExists,
   writeFiles,
@@ -292,6 +293,22 @@ async function createAppliedFixture(
     options.alphaPostFingerprint === undefined
       ? one
       : { tree: one.tree, fingerprint: options.alphaPostFingerprint };
+  git(workspace, [
+    "update-ref",
+    applyTreeRefName(PLAN_ID, 1, "pre"),
+    base.tree,
+  ]);
+  git(workspace, [
+    "update-ref",
+    applyTreeRefName(PLAN_ID, 1, "post"),
+    alphaPost.tree,
+  ]);
+  git(workspace, ["update-ref", applyTreeRefName(PLAN_ID, 2, "pre"), one.tree]);
+  git(workspace, [
+    "update-ref",
+    applyTreeRefName(PLAN_ID, 2, "post"),
+    two.tree,
+  ]);
   const records = new Records()
     .planStarted([alpha, beta], base)
     .nodeStarted("alpha", base)
@@ -737,6 +754,80 @@ describe.skipIf(!gitAvailable)("graph rollback execution", () => {
     expect(await pathExists(path.join(fixture.workspace, "beta.txt"))).toBe(
       false,
     );
+  });
+
+  it("refuses with rollback_evidence_missing when private tree refs were purged", async () => {
+    const fixture = await createAppliedFixture();
+    git(fixture.workspace, [
+      "update-ref",
+      "-d",
+      applyTreeRefName(PLAN_ID, 2, "post"),
+    ]);
+    const appended: GraphRecord[] = [];
+    let caught: unknown;
+    try {
+      await rollbackGraph(
+        rollbackOptions(fixture, {
+          recordSink: async (record) => {
+            appended.push(record);
+          },
+        }),
+      );
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toMatchObject({
+      code: "graph_not_rollbackable",
+      reason: "rollback_evidence_missing",
+      details: {
+        nodeId: "beta",
+        applySequence: 2,
+        kind: "post",
+        ref: applyTreeRefName(PLAN_ID, 2, "post"),
+      },
+    });
+    expect(appended).toEqual([]);
+    expect(
+      await readFile(path.join(fixture.workspace, "b.txt"), "utf8"),
+    ).toMatch(/^beta\r?\n$/);
+    expect(
+      await pathExists(
+        path.join(
+          fixture.workspace,
+          ".mini-agent",
+          "delegation",
+          PLAN_ID,
+          "rollback",
+        ),
+      ),
+    ).toBe(false);
+  });
+
+  it("refuses with rollback_evidence_mismatch when a private tree ref is altered", async () => {
+    const fixture = await createAppliedFixture();
+    git(fixture.workspace, [
+      "update-ref",
+      applyTreeRefName(PLAN_ID, 1, "pre"),
+      fixture.trees.two.tree,
+    ]);
+
+    await expect(rollbackGraph(rollbackOptions(fixture))).rejects.toMatchObject(
+      {
+        code: "graph_not_rollbackable",
+        reason: "rollback_evidence_mismatch",
+        details: {
+          nodeId: "alpha",
+          applySequence: 1,
+          kind: "pre",
+          expectedTree: fixture.trees.base.tree,
+          actualTree: fixture.trees.two.tree,
+        },
+      },
+    );
+    expect(
+      await readFile(path.join(fixture.workspace, "b.txt"), "utf8"),
+    ).toMatch(/^beta\r?\n$/);
   });
 
   it("stops with run_lock_lost before touching the workspace or manifest", async () => {

@@ -39,10 +39,21 @@ export function renderGraphGcText(
   lines.push(
     `Totals: plans=${totals.plans} eligible=${totals.eligiblePlans} archiveFiles=${totals.archiveFiles} archiveBytes=${totals.archiveBytes} worktrees=${totals.worktrees} worktreeBytes=${totals.worktreeBytes} privateRefs=${totals.privateRefs} bytes=${totals.bytes}`,
   );
+  if (report.deleted !== undefined) {
+    lines.push(
+      `Deleted: plans=${report.deleted.plans.length} archiveDirectories=${report.deleted.archiveDirectories.length} privateRefs=${report.deleted.privateRefs.length}`,
+    );
+  }
   if (report.warnings.length > 0) {
     lines.push("Warnings:");
     for (const warning of report.warnings) {
       lines.push(`- ${warning}`);
+    }
+  }
+  if (report.errors !== undefined && report.errors.length > 0) {
+    lines.push("Errors:");
+    for (const error of report.errors) {
+      lines.push(`- ${error}`);
     }
   }
   if (liveRun?.live) {

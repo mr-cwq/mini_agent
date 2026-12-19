@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
+  applyTreeRefName,
   captureBaseline,
   computeBaselineTreeFingerprint,
   type GraphRecord,
@@ -20,6 +21,7 @@ import {
   graphRollbackCommand,
   graphShowCommand,
 } from "./graph-command.js";
+import { graphGcCommand } from "./graph-gc-command.js";
 
 const PLAN_ID = "plan_0123456789ABCDEFGHJKMNPQRS";
 const USAGE: Usage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
@@ -154,6 +156,10 @@ async function createFixture(
     tree: twoTree,
     fingerprint: computeBaselineTreeFingerprint(baseline, twoTree),
   };
+  git(repo, ["update-ref", applyTreeRefName(PLAN_ID, 1, "pre"), base.tree]);
+  git(repo, ["update-ref", applyTreeRefName(PLAN_ID, 1, "post"), one.tree]);
+  git(repo, ["update-ref", applyTreeRefName(PLAN_ID, 2, "pre"), one.tree]);
+  git(repo, ["update-ref", applyTreeRefName(PLAN_ID, 2, "post"), two.tree]);
   execFileSync(
     "git",
     ["-C", repo, "restore", "--source", two.tree, "--worktree", "--", "."],
@@ -496,6 +502,83 @@ describe.skipIf(!gitAvailable())("graph rollback CLI", () => {
         session: fixture.sessionId,
       }),
     ).rejects.toMatchObject({ code: "nothing_to_rollback" });
+  });
+
+  it("refuses rollback with rollback_evidence_missing after private tree refs are removed", async () => {
+    const fixture = await createFixture();
+    git(workspace, ["update-ref", "-d", applyTreeRefName(PLAN_ID, 1, "pre")]);
+    const output = io("json");
+    let caught: unknown;
+    try {
+      await graphRollbackCommand(PLAN_ID, {
+        ...output.options,
+        session: fixture.sessionId,
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(GraphRollbackCommandError);
+    expect(caught).toMatchObject({
+      code: "graph_not_rollbackable",
+      reason: "rollback_evidence_missing",
+      details: { nodeId: "alpha", applySequence: 1, kind: "pre" },
+    });
+    expect(output.stdout).toEqual([]);
+    expect(await readFile(path.join(workspace, "b.txt"), "utf8")).toMatch(
+      /^beta\r?\n$/,
+    );
+    await expect(
+      readFile(path.join(workspace, ".mini-agent", "run.lock"), "utf8"),
+    ).rejects.toThrow();
+  });
+
+  it("refuses rollback with rollback_evidence_missing after graph gc purge", async () => {
+    const fixture = await createFixture();
+    await writeRepoFile(
+      workspace,
+      `.mini-agent/delegation/${PLAN_ID}/transcript-index.json`,
+      "{}\n",
+    );
+    const gc = await graphGcCommand({
+      cwd: workspace,
+      sessionDir: sessionsDir,
+      outputFormat: "json",
+      stdout: () => undefined,
+      stderr: () => undefined,
+      planId: PLAN_ID,
+      apply: true,
+    });
+    expect(gc).toMatchObject({
+      applied: true,
+      deleted: {
+        plans: [PLAN_ID],
+        archiveDirectories: [`.mini-agent/delegation/${PLAN_ID}`],
+        privateRefs: [
+          `refs/mini-agent/delegation/${PLAN_ID}/apply-1/post`,
+          `refs/mini-agent/delegation/${PLAN_ID}/apply-1/pre`,
+          `refs/mini-agent/delegation/${PLAN_ID}/apply-2/post`,
+          `refs/mini-agent/delegation/${PLAN_ID}/apply-2/pre`,
+        ],
+      },
+    });
+
+    const output = io("json");
+    await expect(
+      graphRollbackCommand(PLAN_ID, {
+        ...output.options,
+        session: fixture.sessionId,
+      }),
+    ).rejects.toMatchObject({
+      code: "graph_not_rollbackable",
+      reason: "rollback_evidence_missing",
+    });
+    expect(output.stdout).toEqual([]);
+    expect(await readFile(path.join(workspace, "b.txt"), "utf8")).toMatch(
+      /^beta\r?\n$/,
+    );
+    await expect(
+      readFile(path.join(workspace, ".mini-agent", "run.lock"), "utf8"),
+    ).rejects.toThrow();
   });
 
   it("supports --from suffix targeting with text output", async () => {

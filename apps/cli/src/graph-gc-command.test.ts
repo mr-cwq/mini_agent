@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   lstat,
   mkdir,
@@ -8,11 +9,17 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { ConfigError, type GraphGcReport, type Usage } from "@mini-agent/core";
+import {
+  ConfigError,
+  type GraphGcReport,
+  type RunLock,
+  type Usage,
+} from "@mini-agent/core";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { registerGraphCommands } from "./graph-command.js";
 import {
+  GraphGcCommandError,
   type GraphGcCommandIO,
   graphGcCommand,
   parseGraphGcOutputFormat,
@@ -178,6 +185,33 @@ function capture(overrides: Partial<GraphGcCommandIO> = {}): {
 async function pathExists(target: string): Promise<boolean> {
   try {
     await lstat(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function git(args: readonly string[]): string {
+  return execFileSync("git", ["-C", workspace, ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  }).trimEnd();
+}
+
+async function initGitRepo(): Promise<string> {
+  git(["init", "-q"]);
+  git(["config", "user.email", "test@example.com"]);
+  git(["config", "user.name", "Test User"]);
+  await writeArtifact("README.md", "# test\n");
+  git(["add", "-A"]);
+  git(["commit", "-qm", "initial"]);
+  return git(["rev-parse", "HEAD"]);
+}
+
+function hasRef(ref: string): boolean {
+  try {
+    git(["show-ref", "--verify", "--quiet", ref]);
     return true;
   } catch {
     return false;
@@ -453,6 +487,237 @@ describe("graph gc command", () => {
       "--session",
       "--plan",
       "--older-than",
+      "--apply",
     ]);
+  });
+});
+
+describe("graph gc --apply", () => {
+  it("acquires the Run lock, deletes selected archives and private refs, and releases the lock", async () => {
+    const head = await initGitRepo();
+    const sessionPath = await writeSession(
+      sessionsDir,
+      "one.jsonl",
+      "session-one",
+      completedRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const archive = `.mini-agent/delegation/${PLAN_A}`;
+    await writeArtifact(`${archive}/transcript-index.json`, "{}\n");
+    const ref = `refs/mini-agent/delegation/${PLAN_A}/baseline`;
+    git(["update-ref", ref, head]);
+    const sessionBefore = await readFile(sessionPath, "utf8");
+    const output = capture();
+
+    const returned = await graphGcCommand({
+      ...output.io,
+      planId: PLAN_A,
+      apply: true,
+    });
+
+    const parsed = JSON.parse(output.stdout()) as GraphGcReport;
+    expect(parsed).toEqual(returned);
+    expect(parsed).toMatchObject({
+      gcVersion: 1,
+      applied: true,
+      filters: { planId: PLAN_A },
+      deleted: {
+        plans: [PLAN_A],
+        archiveDirectories: [archive],
+        privateRefs: [ref],
+      },
+    });
+    expect(parsed.errors).toBeUndefined();
+    expect(await pathExists(path.join(workspace, ...archive.split("/")))).toBe(
+      false,
+    );
+    expect(hasRef(ref)).toBe(false);
+    expect(await readFile(sessionPath, "utf8")).toBe(sessionBefore);
+    expect(
+      await pathExists(path.join(workspace, ".mini-agent", "run.lock")),
+    ).toBe(false);
+  });
+
+  it("renders applied results in text output", async () => {
+    await writeSession(
+      sessionsDir,
+      "one.jsonl",
+      "session-one",
+      completedRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    await writeArtifact(
+      `.mini-agent/delegation/${PLAN_A}/transcript-index.json`,
+      "{}\n",
+    );
+    const output = capture({ outputFormat: "text" });
+
+    await graphGcCommand({ ...output.io, planId: PLAN_A, apply: true });
+
+    expect(output.stdout()).toContain(
+      "Delegation Graph GC: applied (gcVersion=1)",
+    );
+    expect(output.stdout()).toContain(
+      "Deleted: plans=1 archiveDirectories=1 privateRefs=0",
+    );
+    expect(output.stdout()).not.toContain("Errors:");
+  });
+
+  it("requires an explicit selector for --apply and does not acquire the lock", async () => {
+    await writeSession(
+      sessionsDir,
+      "one.jsonl",
+      "session-one",
+      completedRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const archive = await writeArtifact(
+      `.mini-agent/delegation/${PLAN_A}/transcript-index.json`,
+      "{}\n",
+    );
+
+    await expect(
+      graphGcCommand({ ...capture().io, apply: true }),
+    ).rejects.toThrow(ConfigError);
+    await expect(
+      graphGcCommand({
+        ...capture().io,
+        apply: true,
+        olderThanDays: "-1",
+      }),
+    ).rejects.toThrow(ConfigError);
+    expect(await pathExists(archive)).toBe(true);
+    expect(
+      await pathExists(path.join(workspace, ".mini-agent", "run.lock")),
+    ).toBe(false);
+  });
+
+  it("refuses a live Run lock without deleting artifacts", async () => {
+    await writeSession(
+      sessionsDir,
+      "one.jsonl",
+      "session-one",
+      completedRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const archive = await writeArtifact(
+      `.mini-agent/delegation/${PLAN_A}/transcript-index.json`,
+      "{}\n",
+    );
+    const lockPath = path.join(workspace, ".mini-agent", "run.lock");
+    const lockBody = `${JSON.stringify({
+      pid: process.pid,
+      startedAt: at("2026-01-01T00:00:00Z"),
+      token: "held",
+    })}\n`;
+    await writeFile(lockPath, lockBody, "utf8");
+
+    await expect(
+      graphGcCommand({ ...capture().io, planId: PLAN_A, apply: true }),
+    ).rejects.toMatchObject({
+      name: "GraphGcCommandError",
+      code: "graph_lock_held",
+    });
+    expect(await readFile(lockPath, "utf8")).toBe(lockBody);
+    expect(await pathExists(archive)).toBe(true);
+  });
+
+  it("stops deletion on Run lock loss, emits the partial report, and exits non-zero", async () => {
+    const head = await initGitRepo();
+    await writeSession(
+      sessionsDir,
+      "one.jsonl",
+      "session-one",
+      completedRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const archive = `.mini-agent/delegation/${PLAN_A}`;
+    await writeArtifact(`${archive}/transcript-index.json`, "{}\n");
+    const ref = `refs/mini-agent/delegation/${PLAN_A}/baseline`;
+    git(["update-ref", ref, head]);
+
+    let checks = 0;
+    let released = false;
+    const lock: RunLock = {
+      async verify() {
+        checks += 1;
+        return checks <= 2;
+      },
+      async release() {
+        released = true;
+      },
+    };
+    const output = capture({ outputFormat: "text" });
+    let caught: unknown;
+    try {
+      await graphGcCommand({
+        ...output.io,
+        planId: PLAN_A,
+        apply: true,
+        acquireLock: async () => lock,
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(GraphGcCommandError);
+    expect(caught).toMatchObject({ code: "run_lock_lost" });
+    expect(released).toBe(true);
+    expect(output.stdout()).toContain("Delegation Graph GC: applied");
+    expect(output.stdout()).toContain(
+      "Deleted: plans=1 archiveDirectories=1 privateRefs=0",
+    );
+    expect(output.stdout()).toContain(
+      "- The workspace Run lock was lost during Graph GC.",
+    );
+    expect(await pathExists(path.join(workspace, ...archive.split("/")))).toBe(
+      false,
+    );
+    expect(hasRef(ref)).toBe(true);
+  });
+
+  it("applies --older-than only to eligible plans older than the cutoff", async () => {
+    await writeSession(
+      sessionsDir,
+      "old.jsonl",
+      "session-old",
+      completedRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    await writeSession(
+      sessionsDir,
+      "recent.jsonl",
+      "session-recent",
+      completedRecords(PLAN_B, "2026-01-09T00:00:00Z"),
+    );
+    const archiveA = `.mini-agent/delegation/${PLAN_A}`;
+    const archiveB = `.mini-agent/delegation/${PLAN_B}`;
+    await writeArtifact(`${archiveA}/transcript-index.json`, "{}\n");
+    await writeArtifact(`${archiveB}/transcript-index.json`, "{}\n");
+    const output = capture();
+
+    const report = await graphGcCommand({
+      ...output.io,
+      apply: true,
+      olderThanDays: "2",
+      now: "2026-01-10T00:00:00Z",
+    });
+
+    expect(report).toMatchObject({
+      applied: true,
+      filters: {
+        olderThanDays: 2,
+        cutoff: at("2026-01-08T00:00:00Z"),
+      },
+      deleted: {
+        plans: [PLAN_A],
+        archiveDirectories: [archiveA],
+        privateRefs: [],
+      },
+    });
+    expect(await pathExists(path.join(workspace, ...archiveA.split("/")))).toBe(
+      false,
+    );
+    expect(await pathExists(path.join(workspace, ...archiveB.split("/")))).toBe(
+      true,
+    );
+    expect(report.plans.find((plan) => plan.planId === PLAN_B)).toMatchObject({
+      eligible: false,
+      reasons: ["newer_than_cutoff"],
+    });
   });
 });

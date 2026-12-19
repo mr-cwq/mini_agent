@@ -30,7 +30,7 @@ export const GRAPH_GC_VERSION = 1;
 const MS_PER_DAY = 86_400_000;
 const MAX_GC_PATH_LENGTH = 4096;
 const MAX_OLDER_THAN_DAYS = 100_000_000;
-const PRIVATE_DELEGATION_REF_PREFIX = "refs/mini-agent/delegation/";
+export const PRIVATE_DELEGATION_REF_PREFIX = "refs/mini-agent/delegation/";
 
 const TERMINAL_GC_STATUSES: ReadonlySet<ReconstructionStatus> = new Set([
   "completed",
@@ -115,14 +115,35 @@ export interface GraphGcTotals {
   bytes: number;
 }
 
+export interface GraphGcDeleted {
+  plans: string[];
+  archiveDirectories: string[];
+  privateRefs: string[];
+}
+
 export interface GraphGcReport {
   gcVersion: typeof GRAPH_GC_VERSION;
-  applied: false;
+  applied: boolean;
   filters: GraphGcFilters;
   plans: GraphGcPlanInventory[];
   totals: GraphGcTotals;
   warnings: string[];
+  errors?: string[];
+  deleted?: GraphGcDeleted;
   liveRun?: true;
+}
+
+export interface GraphGcPathResolution {
+  readonly status: "ok" | "missing" | "unsafe";
+  readonly absolute: string;
+  readonly isDirectory?: boolean;
+  readonly isFile?: boolean;
+  readonly message?: string;
+}
+
+export interface GraphGcPrivateRefListing {
+  readonly refs: readonly string[];
+  readonly warning?: string;
 }
 
 export interface GraphGcInspectOptions {
@@ -874,6 +895,72 @@ async function collectOrphanWarnings(
     if (planId === undefined || planId === "" || !knownPlanIds.has(planId)) {
       warnings.push(`Unrecorded orphan private ref: ${ref}; not deleted.`);
     }
+  }
+}
+
+/** Resolves a workspace-relative Graph GC path without following symlinks. */
+export async function resolveGraphGcPath(
+  workspaceRoot: string,
+  relativePosix: string,
+): Promise<GraphGcPathResolution> {
+  const resolved = await resolveSafePath(workspaceRoot, relativePosix);
+  if (resolved.status === "ok") {
+    return {
+      status: "ok",
+      absolute: resolved.absolute,
+      isDirectory: resolved.stats.isDirectory(),
+      isFile: resolved.stats.isFile(),
+    };
+  }
+  if (resolved.status === "unsafe") {
+    return {
+      status: "unsafe",
+      absolute: resolved.absolute,
+      message: resolved.message,
+    };
+  }
+  return { status: "missing", absolute: resolved.absolute };
+}
+
+/** Lists safe private refs under one plan's namespace for Graph GC deletion. */
+export async function listGraphGcPlanPrivateRefs(
+  workspaceRoot: string,
+  planId: string,
+): Promise<GraphGcPrivateRefListing> {
+  assertSafePlanId(planId);
+  const prefix = `${PRIVATE_DELEGATION_REF_PREFIX}${planId}/`;
+  try {
+    const output = await runGit(
+      ["for-each-ref", "--format=%(refname)", prefix],
+      {
+        cwd: workspaceRoot,
+        env: { GIT_OPTIONAL_LOCKS: "0" },
+      },
+    );
+    const refs = output
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(
+        (line) => line.startsWith(prefix) && isSafePrivateDelegationRef(line),
+      )
+      .sort(compareText);
+    return { refs };
+  } catch (error) {
+    if (error instanceof GitCommandError) {
+      if (error.spawnCode === "ENOENT") {
+        return {
+          refs: [],
+          warning: "Git is unavailable; private refs were not inspected.",
+        };
+      }
+      if (/not a git repository/i.test(error.stderr)) {
+        return { refs: [] };
+      }
+    }
+    return {
+      refs: [],
+      warning: `Could not inspect private delegation refs for ${planId}: ${errorMessage(error)}`,
+    };
   }
 }
 

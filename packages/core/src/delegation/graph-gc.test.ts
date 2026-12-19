@@ -12,7 +12,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ConfigError } from "../errors.js";
+import { applyTreeRefName } from "./apply-paths.js";
 import { buildGraphGcReport, parseGraphGcOlderThan } from "./graph-gc.js";
+import { applyGraphGc } from "./graph-gc-delete.js";
 
 const PLAN_A = "plan_0123456789ABCDEFGHJKMNPQRS";
 const PLAN_B = "plan_0123456789ABCDEFGHJKMNPQRT";
@@ -309,6 +311,15 @@ async function initGitRepo(): Promise<string> {
 async function pathExists(target: string): Promise<boolean> {
   try {
     await lstat(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function hasRef(ref: string): boolean {
+  try {
+    git(workspace, ["show-ref", "--verify", "--quiet", ref]);
     return true;
   } catch {
     return false;
@@ -1005,5 +1016,292 @@ describe("buildGraphGcReport", () => {
     });
     expect(unreadable.plans).toEqual([]);
     expect(unreadable.warnings[0]).toMatch(/Could not read session/);
+  });
+});
+
+describe("applyGraphGc", () => {
+  function allowLock(): { verify(): Promise<boolean> } {
+    return { verify: async () => true };
+  }
+
+  it("deletes selected archives and private refs while preserving sessions, worktrees, and other plans", async () => {
+    const head = await initGitRepo();
+    const sessionPath = await writeSession(
+      "one.jsonl",
+      "session-one",
+      worktreePlanRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const otherSession = await writeSession(
+      "two.jsonl",
+      "session-two",
+      completedReadOnly(PLAN_B, "2026-01-01T00:00:00Z"),
+    );
+    const archiveA = `.mini-agent/delegation/${PLAN_A}`;
+    const archiveB = `.mini-agent/delegation/${PLAN_B}`;
+    const worktreeA = `.mini-agent/worktrees/${PLAN_A}/node-impl/attempt-1`;
+    await writeArtifact(`${archiveA}/transcript-index.json`, "{}\n");
+    await writeArtifact(
+      `${archiveA}/node-impl/attempt-1/transcript.jsonl`,
+      "transcript",
+    );
+    await writeArtifact(`${archiveB}/transcript-index.json`, "{}\n");
+    await writeArtifact(`${worktreeA}/src/file.txt`, "worktree");
+    await writeArtifact(
+      `.mini-agent/worktrees/${PLAN_ORPHAN}/node-x/attempt-1/file.txt`,
+      "orphan",
+    );
+    const refsA = [
+      `refs/mini-agent/delegation/${PLAN_A}/baseline`,
+      `refs/mini-agent/delegation/${PLAN_A}/node-impl/attempt-1/baseline`,
+      applyTreeRefName(PLAN_A, 1, "pre"),
+    ];
+    const refB = `refs/mini-agent/delegation/${PLAN_B}/baseline`;
+    const refOrphan = `refs/mini-agent/delegation/${PLAN_ORPHAN}/baseline`;
+    for (const ref of [...refsA, refB, refOrphan]) {
+      git(workspace, ["update-ref", ref, head]);
+    }
+    const sessionBefore = await readFile(sessionPath, "utf8");
+
+    const result = await applyGraphGc({
+      workspaceRoot: workspace,
+      sessionPaths: [sessionPath, otherSession],
+      planId: PLAN_A,
+      lock: allowLock(),
+    });
+
+    expect(result.failure).toBeUndefined();
+    expect(result.report).toMatchObject({
+      applied: true,
+      filters: { planId: PLAN_A },
+      deleted: {
+        plans: [PLAN_A],
+        archiveDirectories: [archiveA],
+        privateRefs: [...refsA].sort(),
+      },
+    });
+    expect(result.report.errors).toBeUndefined();
+    expect(await pathExists(path.join(workspace, ...archiveA.split("/")))).toBe(
+      false,
+    );
+    for (const ref of refsA) {
+      expect(hasRef(ref)).toBe(false);
+    }
+    expect(await readFile(sessionPath, "utf8")).toBe(sessionBefore);
+    expect(await pathExists(path.join(workspace, ...archiveB.split("/")))).toBe(
+      true,
+    );
+    expect(hasRef(refB)).toBe(true);
+    expect(hasRef(refOrphan)).toBe(true);
+    expect(
+      await pathExists(path.join(workspace, ...worktreeA.split("/"))),
+    ).toBe(true);
+    expect(
+      await pathExists(
+        path.join(
+          workspace,
+          ".mini-agent",
+          "worktrees",
+          PLAN_ORPHAN,
+          "node-x",
+          "attempt-1",
+          "file.txt",
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  it("requires an explicit selector, skips ineligible plans, and is idempotent", async () => {
+    const sessionPath = await writeSession(
+      "one.jsonl",
+      "session-one",
+      completedReadOnly(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const interruptedPath = await writeSession("two.jsonl", "session-two", [
+      planStarted(PLAN_B, "2026-01-01T00:00:00Z"),
+    ]);
+    const archiveA = `.mini-agent/delegation/${PLAN_A}`;
+    const archiveB = `.mini-agent/delegation/${PLAN_B}`;
+    await writeArtifact(`${archiveA}/transcript-index.json`, "{}\n");
+    await writeArtifact(`${archiveB}/transcript-index.json`, "{}\n");
+
+    await expect(
+      applyGraphGc({
+        workspaceRoot: workspace,
+        sessionPaths: [sessionPath],
+        lock: allowLock(),
+      }),
+    ).rejects.toThrow(ConfigError);
+    expect(await pathExists(path.join(workspace, ...archiveA.split("/")))).toBe(
+      true,
+    );
+
+    const ineligible = await applyGraphGc({
+      workspaceRoot: workspace,
+      sessionPaths: [interruptedPath],
+      planId: PLAN_B,
+      lock: allowLock(),
+    });
+    expect(ineligible.failure).toBeUndefined();
+    expect(ineligible.report).toMatchObject({
+      applied: true,
+      deleted: { plans: [], archiveDirectories: [], privateRefs: [] },
+    });
+    expect(ineligible.report.plans[0]?.eligible).toBe(false);
+    expect(await pathExists(path.join(workspace, ...archiveB.split("/")))).toBe(
+      true,
+    );
+
+    const first = await applyGraphGc({
+      workspaceRoot: workspace,
+      sessionPaths: [sessionPath],
+      planId: PLAN_A,
+      lock: allowLock(),
+    });
+    expect(first.report.deleted?.archiveDirectories).toEqual([archiveA]);
+    const second = await applyGraphGc({
+      workspaceRoot: workspace,
+      sessionPaths: [sessionPath],
+      planId: PLAN_A,
+      lock: allowLock(),
+    });
+    expect(second.failure).toBeUndefined();
+    expect(second.report).toMatchObject({
+      applied: true,
+      deleted: { plans: [], archiveDirectories: [], privateRefs: [] },
+    });
+    expect(second.report.errors).toBeUndefined();
+    expect(second.report.plans[0]?.archive.exists).toBe(false);
+  });
+
+  it("stops all further deletion on Run lock loss with run_lock_lost", async () => {
+    const head = await initGitRepo();
+    const sessionPath = await writeSession(
+      "one.jsonl",
+      "session-one",
+      worktreePlanRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const otherPath = await writeSession(
+      "two.jsonl",
+      "session-two",
+      completedReadOnly(PLAN_B, "2026-01-01T00:00:00Z"),
+    );
+    const archiveA = `.mini-agent/delegation/${PLAN_A}`;
+    const archiveB = `.mini-agent/delegation/${PLAN_B}`;
+    await writeArtifact(`${archiveA}/transcript-index.json`, "{}\n");
+    await writeArtifact(`${archiveB}/transcript-index.json`, "{}\n");
+    const refsA = [
+      `refs/mini-agent/delegation/${PLAN_A}/baseline`,
+      `refs/mini-agent/delegation/${PLAN_A}/node-impl/attempt-1/baseline`,
+    ];
+    for (const ref of refsA) {
+      git(workspace, ["update-ref", ref, head]);
+    }
+    let checks = 0;
+    const result = await applyGraphGc({
+      workspaceRoot: workspace,
+      sessionPaths: [sessionPath, otherPath],
+      olderThanDays: 0,
+      now: "2030-01-01T00:00:00Z",
+      lock: {
+        async verify() {
+          checks += 1;
+          return checks <= 2;
+        },
+      },
+    });
+
+    expect(checks).toBe(3);
+    expect(result.failure).toEqual({
+      code: "run_lock_lost",
+      message: "The workspace Run lock was lost during Graph GC.",
+    });
+    expect(result.report).toMatchObject({
+      applied: true,
+      deleted: {
+        plans: [PLAN_A],
+        archiveDirectories: [archiveA],
+        privateRefs: [],
+      },
+      errors: ["The workspace Run lock was lost during Graph GC."],
+    });
+    expect(await pathExists(path.join(workspace, ...archiveA.split("/")))).toBe(
+      false,
+    );
+    for (const ref of refsA) {
+      expect(hasRef(ref)).toBe(true);
+    }
+    expect(await pathExists(path.join(workspace, ...archiveB.split("/")))).toBe(
+      true,
+    );
+  });
+
+  it("collects per-item failures, continues, and is retryable", async () => {
+    const sessionPath = await writeSession(
+      "one.jsonl",
+      "session-one",
+      completedReadOnly(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const otherPath = await writeSession(
+      "two.jsonl",
+      "session-two",
+      completedReadOnly(PLAN_B, "2026-01-01T00:00:00Z"),
+    );
+    const archiveA = `.mini-agent/delegation/${PLAN_A}`;
+    const archiveB = `.mini-agent/delegation/${PLAN_B}`;
+    await writeArtifact(`${archiveA}/transcript-index.json`, "{}\n");
+    await writeArtifact(`${archiveB}/transcript-index.json`, "{}\n");
+
+    const failed = await applyGraphGc({
+      workspaceRoot: workspace,
+      sessionPaths: [sessionPath, otherPath],
+      olderThanDays: 0,
+      now: "2030-01-01T00:00:00Z",
+      lock: allowLock(),
+      removeDirectory: async (absolutePath) => {
+        if (absolutePath.includes(PLAN_A)) {
+          throw new Error("injected unlink failure");
+        }
+        await rm(absolutePath, { recursive: true, force: true });
+      },
+    });
+
+    expect(failed.failure).toEqual({
+      code: "gc_incomplete",
+      message: "Graph GC completed with 1 error(s); see report.errors.",
+    });
+    expect(failed.report.applied).toBe(true);
+    expect(failed.report.deleted).toEqual({
+      plans: [PLAN_B],
+      archiveDirectories: [archiveB],
+      privateRefs: [],
+    });
+    expect(failed.report.errors).toHaveLength(1);
+    expect(failed.report.errors?.[0]).toContain(
+      `Failed to remove archive directory ${archiveA} for plan ${PLAN_A}`,
+    );
+    expect(failed.report.errors?.[0]).toContain("injected unlink failure");
+    expect(await pathExists(path.join(workspace, ...archiveA.split("/")))).toBe(
+      true,
+    );
+    expect(await pathExists(path.join(workspace, ...archiveB.split("/")))).toBe(
+      false,
+    );
+
+    const retry = await applyGraphGc({
+      workspaceRoot: workspace,
+      sessionPaths: [sessionPath, otherPath],
+      olderThanDays: 0,
+      now: "2030-01-01T00:00:00Z",
+      lock: allowLock(),
+    });
+    expect(retry.failure).toBeUndefined();
+    expect(retry.report.deleted).toEqual({
+      plans: [PLAN_A],
+      archiveDirectories: [archiveA],
+      privateRefs: [],
+    });
+    expect(await pathExists(path.join(workspace, ...archiveA.split("/")))).toBe(
+      false,
+    );
   });
 });

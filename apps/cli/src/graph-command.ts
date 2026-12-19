@@ -49,6 +49,10 @@ import { parsePermissionMode } from "./options.js";
 import { loadRuntime, type Runtime, type RuntimeOptions } from "./runtime.js";
 
 export {
+  GraphGcCommandError,
+  type GraphGcCommandFailureCode,
+} from "./graph-gc-command.js";
+export {
   GraphResumeCommandError,
   type GraphResumeFailureCode,
 } from "./graph-resume-core.js";
