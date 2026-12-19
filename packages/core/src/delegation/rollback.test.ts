@@ -519,6 +519,7 @@ describe.skipIf(!gitAvailable)("graph rollback execution", () => {
     ).toBe(true);
   });
 
+  // POSIX boundary: Windows lacks Unix file modes and unrestricted symlink creation.
   it.skipIf(process.platform === "win32")(
     "rolls back applied Linux executable mode and relative symlink changes",
     async () => {

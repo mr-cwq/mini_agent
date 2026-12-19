@@ -94,6 +94,9 @@ export async function applyGraphGc(
   const baseReport = await buildGraphGcReport({
     workspaceRoot,
     sessionPaths: options.sessionPaths,
+    ...(options.orphanSessionPaths !== undefined
+      ? { orphanSessionPaths: options.orphanSessionPaths }
+      : {}),
     ...(options.session !== undefined ? { session: options.session } : {}),
     ...(options.planId !== undefined ? { planId: options.planId } : {}),
     ...(options.olderThanDays !== undefined

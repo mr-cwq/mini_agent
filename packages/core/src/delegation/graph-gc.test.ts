@@ -451,12 +451,15 @@ describe("buildGraphGcReport", () => {
         exists: true,
         retained: true,
         bytes: Buffer.byteLength("hello"),
+        warning: `Preserved worktree ${worktree} is retained by default; pass --include-worktrees with --apply to discard it.`,
       },
     ]);
     expect(plan.rollbacks).toEqual([]);
     expect(plan.rollbackAudit).toEqual([]);
     expect(plan.bytes).toBe(plan.archive.bytes + Buffer.byteLength("hello"));
-    expect(plan.warnings).toEqual([]);
+    expect(plan.warnings).toEqual([
+      `Preserved worktree ${worktree} is retained by default; pass --include-worktrees with --apply to discard it.`,
+    ]);
     expect(report.totals).toEqual({
       plans: 1,
       eligiblePlans: 1,

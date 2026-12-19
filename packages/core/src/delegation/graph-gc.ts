@@ -157,6 +157,11 @@ export interface GraphGcPrivateRefListing {
 export interface GraphGcInspectOptions {
   readonly workspaceRoot: string;
   readonly sessionPaths: readonly string[];
+  /**
+   * Additional session files used only to distinguish recorded plans from
+   * unrecorded orphans when `sessionPaths` is narrowed by `--session`.
+   */
+  readonly orphanSessionPaths?: readonly string[];
   readonly session?: string;
   readonly planId?: string;
   readonly olderThanDays?: number;
@@ -261,13 +266,14 @@ export function parseGraphGcOlderThan(value: string | number): number {
 }
 
 function validateOlderThanDays(value: number, source: string): number {
-  if (
-    !Number.isSafeInteger(value) ||
-    value < 0 ||
-    value > MAX_OLDER_THAN_DAYS
-  ) {
+  if (!Number.isSafeInteger(value) || value < 0) {
     throw new ConfigError(
       `Invalid --older-than value "${source}": expected a non-negative integer number of days.`,
+    );
+  }
+  if (value > MAX_OLDER_THAN_DAYS) {
+    throw new ConfigError(
+      `Invalid --older-than value "${source}": maximum supported value is ${MAX_OLDER_THAN_DAYS} days.`,
     );
   }
   return value;
@@ -349,6 +355,22 @@ export async function buildGraphGcReport(
         scan,
         lastRecordAt: lastDurableRecordAt(scan.scan.records, planId),
       });
+    }
+  }
+  const selectedSessionSet = new Set(sessionPaths);
+  for (const sessionPath of new Set(options.orphanSessionPaths ?? [])) {
+    if (selectedSessionSet.has(sessionPath)) {
+      continue;
+    }
+    try {
+      const content = await readFile(sessionPath, "utf8");
+      const scan = scanDelegationRecords(content);
+      for (const planId of planIdsInRecords(scan.records)) {
+        knownPlanIds.add(planId);
+      }
+    } catch {
+      // Unreadable extra sessions are not part of the selected scope; their
+      // plan ids simply stay unknown for orphan classification.
     }
   }
 
@@ -565,6 +587,19 @@ async function inspectPlan(input: {
   }
 
   const eligible = reasons.length === 0 && graph.status !== "none";
+  if (eligible && !includeWorktrees) {
+    worktrees = worktrees.map((worktree) => {
+      if (!worktree.exists) {
+        return worktree;
+      }
+      const warning =
+        worktree.dirty === true
+          ? `Preserved worktree ${worktree.path} contains uncommitted changes and is retained by default; pass --include-worktrees with --apply to discard it.`
+          : `Preserved worktree ${worktree.path} is retained by default; pass --include-worktrees with --apply to discard it.`;
+      addWarning(warning);
+      return { ...worktree, retained: true, warning };
+    });
+  }
   if (includeWorktrees && eligible) {
     worktrees = worktrees.map((worktree) => {
       if (!worktree.exists) {

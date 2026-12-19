@@ -222,6 +222,7 @@ describe("graph-security.secret-redaction", () => {
     ).resolves.toBe("UNTRACKED_SECRET=patch-secret-value-999\n");
   }, 30_000);
 
+  // POSIX boundary: Unix file modes are unavailable on Windows.
   it.skipIf(process.platform === "win32")(
     "writes archived transcripts with private POSIX modes",
     async () => {

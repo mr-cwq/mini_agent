@@ -502,6 +502,7 @@ describe("graph-security.gc-deletion", () => {
     ).toBe(false);
   });
 
+  // POSIX boundary: Windows cannot create symlinks without privileges.
   it.skipIf(process.platform === "win32")(
     "refuses symlinked managed roots, archive paths, and worktree paths without touching targets",
     async () => {
@@ -565,6 +566,7 @@ describe("graph-security.gc-deletion", () => {
     },
   );
 
+  // POSIX boundary: Windows cannot create symlinks without privileges.
   it.skipIf(process.platform === "win32")(
     "rejects a symlinked .mini-agent root through realpath canonicalization",
     async () => {
@@ -611,6 +613,7 @@ describe("graph-security.gc-deletion", () => {
     },
   );
 
+  // POSIX boundary: Windows cannot create symlinks without privileges.
   it.skipIf(process.platform === "win32")(
     "does not follow symlinks inside an archive or preserved worktree during deletion",
     async () => {
@@ -822,6 +825,7 @@ describe("graph-security.gc-deletion", () => {
     expect(await readFile(sessionPath, "utf8")).toBe(sessionBefore);
   });
 
+  // POSIX boundary: Windows cannot create symlinks without privileges.
   it.skipIf(process.platform === "win32")(
     "treats a symlinked rollback manifest as ambiguous and preserves its target",
     async () => {

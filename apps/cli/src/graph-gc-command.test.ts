@@ -374,6 +374,10 @@ describe("graph gc command", () => {
       "session-one",
       completedRecords(PLAN_A, "2026-01-01T00:00:00Z"),
     );
+    await writeArtifact(
+      `.mini-agent/delegation/${PLAN_A}/transcript-index.json`,
+      "{}\n",
+    );
     const secondPath = await writeSession(
       sessionsDir,
       "two.jsonl",
@@ -398,6 +402,13 @@ describe("graph gc command", () => {
       planId: PLAN_B,
       sessionPath: secondPath,
     });
+    // A plan recorded in another session is not an unrecorded orphan.
+    expect(
+      singleReport.warnings.some(
+        (warning) =>
+          warning.includes("Unrecorded orphan") && warning.includes(PLAN_A),
+      ),
+    ).toBe(false);
   });
 
   it("applies --plan and --older-than filters and rejects invalid values", async () => {
@@ -450,6 +461,9 @@ describe("graph gc command", () => {
     await expect(
       graphGcCommand({ ...capture().io, olderThanDays: "-1" }),
     ).rejects.toThrow(ConfigError);
+    await expect(
+      graphGcCommand({ ...capture().io, olderThanDays: "100000001" }),
+    ).rejects.toThrow(/maximum supported value is 100000000 days/);
   });
 
   it("reports a live Run lock as a hint without acquiring or changing it", async () => {

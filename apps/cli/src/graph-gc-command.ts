@@ -100,11 +100,15 @@ export async function graphGcCommand(
   const sessionPaths = options.session
     ? [await resolveSessionPath(sessionDirectory, options.session, options.cwd)]
     : await listSessionPaths(sessionDirectory);
+  const orphanSessionPaths = options.session
+    ? await listSessionPaths(sessionDirectory)
+    : undefined;
 
   if (options.apply === true) {
     return applyCommand({
       options,
       sessionPaths,
+      ...(orphanSessionPaths !== undefined ? { orphanSessionPaths } : {}),
       ...(olderThanDays !== undefined ? { olderThanDays } : {}),
     });
   }
@@ -112,6 +116,7 @@ export async function graphGcCommand(
   const report = await buildGraphGcReport({
     workspaceRoot: options.cwd,
     sessionPaths,
+    ...(orphanSessionPaths !== undefined ? { orphanSessionPaths } : {}),
     ...(options.session !== undefined ? { session: options.session } : {}),
     ...(options.planId !== undefined ? { planId: options.planId } : {}),
     ...(olderThanDays !== undefined ? { olderThanDays } : {}),
@@ -130,9 +135,10 @@ export async function graphGcCommand(
 async function applyCommand(input: {
   readonly options: GraphGcCommandOptions;
   readonly sessionPaths: readonly string[];
+  readonly orphanSessionPaths?: readonly string[];
   readonly olderThanDays?: number;
 }): Promise<GraphGcReport> {
-  const { options, sessionPaths, olderThanDays } = input;
+  const { options, sessionPaths, orphanSessionPaths, olderThanDays } = input;
   const acquire = options.acquireLock ?? acquireRunLock;
   let lock: RunLock;
   try {
@@ -152,6 +158,7 @@ async function applyCommand(input: {
     result = await applyGraphGc({
       workspaceRoot: options.cwd,
       sessionPaths,
+      ...(orphanSessionPaths !== undefined ? { orphanSessionPaths } : {}),
       ...(options.session !== undefined ? { session: options.session } : {}),
       ...(options.planId !== undefined ? { planId: options.planId } : {}),
       ...(olderThanDays !== undefined ? { olderThanDays } : {}),

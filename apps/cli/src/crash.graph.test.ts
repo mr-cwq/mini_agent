@@ -818,7 +818,7 @@ describe("real subprocess crash/restart", () => {
       const planId = planIdFrom(watcher.records);
 
       const started = Date.now();
-      let killedAtApplyStart = false;
+      let killedAtApplyPrepared = false;
       for (;;) {
         await watcher.poll();
         if (
@@ -832,7 +832,7 @@ describe("real subprocess crash/restart", () => {
         if (
           watcher.records.some(
             (record) =>
-              record.type === "apply_started" && record.nodeId === "edit",
+              record.type === "apply_prepared" && record.nodeId === "edit",
           )
         ) {
           try {
@@ -840,7 +840,7 @@ describe("real subprocess crash/restart", () => {
           } catch {
             running.child.kill();
           }
-          killedAtApplyStart = true;
+          killedAtApplyPrepared = true;
           break;
         }
         if (
@@ -849,11 +849,11 @@ describe("real subprocess crash/restart", () => {
           throw new Error("Graph finalized before the CLI could be killed.");
         }
         if (Date.now() - started > 30_000) {
-          throw new Error("Timed out waiting for apply_started.");
+          throw new Error("Timed out waiting for apply_prepared.");
         }
         await sleep(2);
       }
-      expect(killedAtApplyStart).toBe(true);
+      expect(killedAtApplyPrepared).toBe(true);
       const killed = await killCli(running);
       expect(killed.code).not.toBe(0);
       activeChild = undefined;
@@ -864,6 +864,12 @@ describe("real subprocess crash/restart", () => {
         watcher.records.some(
           (record) =>
             record.type === "apply_started" && record.nodeId === "edit",
+        ),
+      ).toBe(true);
+      expect(
+        watcher.records.some(
+          (record) =>
+            record.type === "apply_prepared" && record.nodeId === "edit",
         ),
       ).toBe(true);
       expect(

@@ -395,6 +395,14 @@ describe.skipIf(!gitAvailable)(
       expect(result.nodes.map((node) => node.status)).toEqual(
         Array.from({ length: NODE_COUNT }, () => "completed"),
       );
+      expect(
+        result.nodes.every(
+          (node) =>
+            node.status === "completed" &&
+            node.apply.status !== "failed" &&
+            node.error === null,
+        ),
+      ).toBe(true);
       expect(result.nodes.map((node) => node.id)).toEqual(
         Array.from({ length: NODE_COUNT }, (_, index) => `node-${index + 1}`),
       );
@@ -681,6 +689,9 @@ describe.skipIf(!gitAvailable)(
       );
       expect(result.status).toBe("completed");
       expect(result.nodes).toHaveLength(transcriptNodeCount);
+      expect(result.nodes.map((node) => node.status)).toEqual(
+        Array.from({ length: transcriptNodeCount }, () => "completed"),
+      );
       expect(result.truncation?.applied).toBe(true);
       expect(jsonByteLength(result)).toBeLessThanOrEqual(
         MAX_GRAPH_RESULT_BYTES,
