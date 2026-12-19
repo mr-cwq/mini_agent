@@ -8,6 +8,11 @@ export default defineConfig({
       "@mini-agent/core": fileURLToPath(
         new URL("./packages/core/src/index.ts", import.meta.url),
       ),
+      // Subpath alias must precede the root alias because Vite matches string
+      // aliases by prefix.
+      "@mini-agent/providers/testing": fileURLToPath(
+        new URL("./packages/providers/src/testing/index.ts", import.meta.url),
+      ),
       "@mini-agent/providers": fileURLToPath(
         new URL("./packages/providers/src/index.ts", import.meta.url),
       ),

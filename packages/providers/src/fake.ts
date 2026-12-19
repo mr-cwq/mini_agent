@@ -1,9 +1,15 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import {
+  boundRawFinishReason,
+  type CapabilityDescriptor,
+  type Citation,
+  createEmptyCapabilityDescriptor,
+  type FinishReason,
   type LLMProvider,
   ProviderError,
   type ProviderErrorCategory,
   type ProviderEvent,
+  type ProviderMetadata,
   type ProviderRequest,
   providerErrorCategoryFromStatus,
   type Usage,
@@ -31,23 +37,85 @@ export interface FakeProviderError {
   cause?: unknown;
 }
 
-export interface FakeTurn {
+/**
+ * Scripted reasoning for a fake turn.
+ *
+ * When both `deltas` and `text` are provided, `deltas` wins and `text` is
+ * ignored. `reasoning_end` is always emitted whenever a turn scripts reasoning.
+ */
+export interface FakeReasoning {
+  /** Single reasoning delta; ignored when `deltas` is provided. */
   text?: string;
+  /** Ordered reasoning deltas; takes precedence over `text`. */
+  deltas?: readonly string[];
+  /** Optional summary carried by `reasoning_end`. */
+  summary?: string;
+  /** Optional opaque metadata carried by `reasoning_end`. */
+  providerMetadata?: ProviderMetadata;
+}
+
+export interface FakeTurn {
+  /**
+   * Reasoning emitted before text. A string emits one delta when non-empty;
+   * an object emits each delta in order (see {@link FakeReasoning}).
+   */
+  reasoning?: string | FakeReasoning;
+  text?: string;
+  /** Citations emitted after text and before tool calls. */
+  citations?: Citation[];
   toolCalls?: FakeToolCall[];
   usage?: Usage;
+  finishReason?: FinishReason | null;
+  rawFinishReason?: string;
+  providerMetadata?: ProviderMetadata;
   error?: FakeProviderError;
   delayMs?: number;
 }
 
+export interface FakeProviderOptions {
+  /** Adapter name reported by `name` and defaulted into scripted errors. */
+  name?: string;
+  /** Capability descriptor exposed as `capabilities`; defaults to {@link defaultFakeCapabilities}. */
+  capabilities?: CapabilityDescriptor;
+}
+
+/** Sensible default capabilities for the scripted fake provider. */
+export function defaultFakeCapabilities(): CapabilityDescriptor {
+  const capabilities = createEmptyCapabilityDescriptor();
+  capabilities.streaming = true;
+  capabilities.tools = true;
+  capabilities.inputModalities.text = true;
+  capabilities.reasoning.blocks = true;
+  capabilities.reasoning.summaries = true;
+  capabilities.citations = true;
+  capabilities.tokenCounting.estimated = true;
+  capabilities.usageDetails.cacheRead = true;
+  capabilities.usageDetails.cacheWrite = true;
+  capabilities.usageDetails.reasoningTokens = true;
+  return capabilities;
+}
+
 /**
  * A scripted provider for tests. Each call to `stream` consumes the next turn.
+ *
+ * Emission order: delay/abort check -> scripted error -> reasoning deltas and
+ * `reasoning_end` -> text -> citations -> tool call deltas/ends -> usage ->
+ * done. Legacy turns (text/toolCalls/usage/error/delay only) emit the same
+ * events as before.
  */
 export class FakeProvider implements LLMProvider {
-  readonly name = "fake";
+  readonly name: string;
+  readonly capabilities: CapabilityDescriptor;
   readonly requests: ProviderRequest[] = [];
   private index = 0;
 
-  constructor(private readonly turns: FakeTurn[]) {}
+  constructor(
+    private readonly turns: FakeTurn[],
+    options: FakeProviderOptions = {},
+  ) {
+    this.name = options.name ?? "fake";
+    this.capabilities = options.capabilities ?? defaultFakeCapabilities();
+  }
 
   async *stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
     this.requests.push(request);
@@ -100,8 +168,16 @@ export class FakeProvider implements LLMProvider {
       });
     }
 
+    if (turn.reasoning !== undefined) {
+      yield* emitReasoning(turn.reasoning);
+    }
+
     if (turn.text) {
       yield { type: "text_delta", text: turn.text };
+    }
+
+    if (turn.citations !== undefined) {
+      yield { type: "citations", citations: [...turn.citations] };
     }
 
     for (const [index, call] of (turn.toolCalls ?? []).entries()) {
@@ -130,9 +206,54 @@ export class FakeProvider implements LLMProvider {
       yield { type: "usage", usage: turn.usage };
     }
 
+    const finishReason: FinishReason | null =
+      turn.finishReason !== undefined
+        ? turn.finishReason
+        : turn.toolCalls?.length
+          ? "tool_calls"
+          : "stop";
+    const boundedRawFinishReason =
+      turn.rawFinishReason === undefined
+        ? undefined
+        : boundRawFinishReason(turn.rawFinishReason);
+
     yield {
       type: "done",
-      finishReason: turn.toolCalls?.length ? "tool_calls" : "stop",
+      finishReason,
+      ...(boundedRawFinishReason !== undefined
+        ? { rawFinishReason: boundedRawFinishReason }
+        : {}),
+      ...(turn.providerMetadata !== undefined
+        ? { providerMetadata: turn.providerMetadata }
+        : {}),
     };
   }
+}
+
+function* emitReasoning(
+  reasoning: string | FakeReasoning,
+): Generator<ProviderEvent> {
+  if (typeof reasoning === "string") {
+    if (reasoning !== "") {
+      yield { type: "reasoning_delta", text: reasoning };
+    }
+    yield { type: "reasoning_end" };
+    return;
+  }
+
+  const deltas =
+    reasoning.deltas ??
+    (reasoning.text !== undefined && reasoning.text !== ""
+      ? [reasoning.text]
+      : []);
+  for (const delta of deltas) {
+    yield { type: "reasoning_delta", text: delta };
+  }
+  yield {
+    type: "reasoning_end",
+    ...(reasoning.summary !== undefined ? { summary: reasoning.summary } : {}),
+    ...(reasoning.providerMetadata !== undefined
+      ? { providerMetadata: reasoning.providerMetadata }
+      : {}),
+  };
 }
