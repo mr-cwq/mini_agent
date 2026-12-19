@@ -1,4 +1,4 @@
-import { realpath, rm } from "node:fs/promises";
+import { lstat, realpath, rm } from "node:fs/promises";
 import { ConfigError } from "../errors.js";
 import type { RunLockGuard } from "../run-lock.js";
 import { removeBaselineRef } from "./baseline.js";
@@ -8,6 +8,7 @@ import {
   type GraphGcInspectOptions,
   type GraphGcPlanInventory,
   type GraphGcReport,
+  type GraphGcWorktreeInventory,
   listGraphGcPlanPrivateRefs,
   PRIVATE_DELEGATION_REF_PREFIX,
   resolveGraphGcPath,
@@ -16,7 +17,13 @@ import { errorMessage } from "./isolation-fs.js";
 import {
   assertSafePlanId,
   isSafePrivateDelegationRef,
+  worktreeRelativePath,
 } from "./isolation-paths.js";
+import {
+  type ManagedWorktreePath,
+  type RemoveWorktreeOptions,
+  removeManagedWorktreePath,
+} from "./worktree.js";
 
 export type GraphGcApplyFailureCode = "run_lock_lost" | "gc_incomplete";
 
@@ -40,15 +47,26 @@ export interface ApplyGraphGcOptions extends GraphGcInspectOptions {
     workspaceRoot: string,
     refName: string,
   ) => Promise<void>;
+  /** Test seam for managed preserved-worktree removal. */
+  readonly removeWorktree?: (
+    worktree: ManagedWorktreePath,
+    options?: RemoveWorktreeOptions,
+  ) => Promise<void>;
+  /** Bounded cleanup retry overrides for preserved-worktree removal. */
+  readonly worktreeCleanupRetries?: number;
+  readonly worktreeCleanupRetryDelayMs?: number;
 }
 
 const LOCK_LOST_MESSAGE = "The workspace Run lock was lost during Graph GC.";
 
+type DeletedKind = "archiveDirectories" | "privateRefs" | "worktrees";
+
 /**
  * Applies Graph GC deletions for eligible plans selected by `--plan` or
- * `--older-than`. Session files are never written, preserved worktrees are
- * retained, and each item is best-effort and idempotent. The caller must hold
- * the workspace Run lock; lock loss stops all further deletion.
+ * `--older-than`. Session files are never written; preserved worktrees are
+ * retained unless `includeWorktrees` is set, and each item is best-effort and
+ * idempotent. The caller must hold the workspace Run lock; lock loss stops all
+ * further deletion.
  */
 export async function applyGraphGc(
   options: ApplyGraphGcOptions,
@@ -58,6 +76,7 @@ export async function applyGraphGc(
       "graph gc --apply requires --plan <planId> or --older-than <days>.",
     );
   }
+  const includeWorktrees = options.includeWorktrees === true;
   let workspaceRoot: string;
   try {
     workspaceRoot = await realpath(options.workspaceRoot);
@@ -75,6 +94,7 @@ export async function applyGraphGc(
     ...(options.olderThanDays !== undefined
       ? { olderThanDays: options.olderThanDays }
       : {}),
+    ...(includeWorktrees ? { includeWorktrees: true } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
   });
 
@@ -87,11 +107,24 @@ export async function applyGraphGc(
     options.removeRef ??
     ((root: string, refName: string): Promise<void> =>
       removeBaselineRef(root, refName));
+  const removeWorktree =
+    options.removeWorktree ??
+    ((worktree: ManagedWorktreePath, cleanupOptions?: RemoveWorktreeOptions) =>
+      removeManagedWorktreePath(worktree, cleanupOptions));
+  const cleanupOptions: RemoveWorktreeOptions = {
+    ...(options.worktreeCleanupRetries !== undefined
+      ? { retries: options.worktreeCleanupRetries }
+      : {}),
+    ...(options.worktreeCleanupRetryDelayMs !== undefined
+      ? { retryDelayMs: options.worktreeCleanupRetryDelayMs }
+      : {}),
+  };
 
   const deleted: GraphGcDeleted = {
     plans: [],
     archiveDirectories: [],
     privateRefs: [],
+    ...(includeWorktrees ? { worktrees: [] } : {}),
   };
   const errors: string[] = [];
   let lockLost = false;
@@ -114,11 +147,16 @@ export async function applyGraphGc(
   };
   const recordDeleted = (
     planId: string,
-    kind: "archiveDirectories" | "privateRefs",
+    kind: DeletedKind,
     value: string,
   ): void => {
     if (!deleted.plans.includes(planId)) {
       deleted.plans.push(planId);
+    }
+    if (kind === "worktrees") {
+      deleted.worktrees ??= [];
+      deleted.worktrees.push(value);
+      return;
     }
     deleted[kind].push(value);
   };
@@ -134,9 +172,12 @@ export async function applyGraphGc(
     const stopped = await applyPlan({
       workspaceRoot,
       plan,
+      includeWorktrees,
       errors,
       removeDirectory,
       removeRef,
+      removeWorktree,
+      cleanupOptions,
       verifyLock,
       noteLockLost,
       recordDeleted,
@@ -167,14 +208,20 @@ export async function applyGraphGc(
 async function applyPlan(input: {
   readonly workspaceRoot: string;
   readonly plan: GraphGcPlanInventory;
+  readonly includeWorktrees: boolean;
   readonly errors: string[];
   readonly removeDirectory: (absolutePath: string) => Promise<void>;
   readonly removeRef: (root: string, refName: string) => Promise<void>;
+  readonly removeWorktree: (
+    worktree: ManagedWorktreePath,
+    options?: RemoveWorktreeOptions,
+  ) => Promise<void>;
+  readonly cleanupOptions: RemoveWorktreeOptions;
   readonly verifyLock: () => Promise<boolean>;
   readonly noteLockLost: () => void;
   readonly recordDeleted: (
     planId: string,
-    kind: "archiveDirectories" | "privateRefs",
+    kind: DeletedKind,
     value: string,
   ) => void;
 }): Promise<boolean> {
@@ -187,6 +234,70 @@ async function applyPlan(input: {
       `Skipped unsafe plan id ${JSON.stringify(planId)}: ${errorMessage(error)}`,
     );
     return false;
+  }
+
+  if (input.includeWorktrees) {
+    for (const worktree of plan.worktrees) {
+      if (!worktree.exists) {
+        continue;
+      }
+      if (!(await input.verifyLock())) {
+        input.noteLockLost();
+        return true;
+      }
+      let relative: string;
+      try {
+        relative = worktreeRelativePath(
+          planId,
+          worktree.nodeId,
+          worktree.attempt,
+        );
+      } catch (error) {
+        errors.push(
+          `Skipped preserved worktree ${worktree.path} for plan ${planId}: ${errorMessage(error)}`,
+        );
+        continue;
+      }
+      if (relative !== worktree.path) {
+        errors.push(
+          `Skipped preserved worktree ${worktree.path} for plan ${planId}: path does not match identity-derived managed path ${relative}.`,
+        );
+        continue;
+      }
+      const resolved = await resolveGraphGcPath(workspaceRoot, relative);
+      if (resolved.status === "missing") {
+        continue;
+      }
+      if (resolved.status === "unsafe" || resolved.isDirectory !== true) {
+        errors.push(
+          `Failed to remove preserved worktree ${relative} for plan ${planId}: path is unsafe or not a directory.`,
+        );
+        continue;
+      }
+      try {
+        await input.removeWorktree(
+          {
+            workspaceRoot,
+            planId,
+            nodeId: worktree.nodeId,
+            attempt: worktree.attempt,
+            path: resolved.absolute,
+            relativePath: relative,
+          },
+          input.cleanupOptions,
+        );
+        markWorktreeRemoved(worktree);
+        input.recordDeleted(planId, "worktrees", relative);
+      } catch (error) {
+        if (!(await pathExists(resolved.absolute))) {
+          markWorktreeRemoved(worktree);
+          input.recordDeleted(planId, "worktrees", relative);
+        }
+        errors.push(
+          `Failed to remove preserved worktree ${relative} for plan ${planId}: ${errorMessage(error)}`,
+        );
+      }
+    }
   }
 
   if (plan.archive.exists) {
@@ -252,6 +363,21 @@ async function applyPlan(input: {
     }
   }
   return false;
+}
+
+function markWorktreeRemoved(worktree: GraphGcWorktreeInventory): void {
+  worktree.retained = false;
+  worktree.removed = true;
+  delete worktree.reclaimable;
+}
+
+async function pathExists(target: string): Promise<boolean> {
+  try {
+    await lstat(target);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function deleteManagedArchive(input: {

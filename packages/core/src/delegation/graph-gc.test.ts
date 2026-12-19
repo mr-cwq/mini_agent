@@ -15,10 +15,13 @@ import { ConfigError } from "../errors.js";
 import { applyTreeRefName } from "./apply-paths.js";
 import { buildGraphGcReport, parseGraphGcOlderThan } from "./graph-gc.js";
 import { applyGraphGc } from "./graph-gc-delete.js";
+import { removeManagedWorktreePath } from "./worktree.js";
 
 const PLAN_A = "plan_0123456789ABCDEFGHJKMNPQRS";
 const PLAN_B = "plan_0123456789ABCDEFGHJKMNPQRT";
 const PLAN_C = "plan_0123456789ABCDEFGHJKMNPQRV";
+const PLAN_D = "plan_0123456789ABCDEFGHJKMNPQRX";
+const PLAN_E = "plan_0123456789ABCDEFGHJKMNPQRY";
 const PLAN_ORPHAN = "plan_0123456789ABCDEFGHJKMNPQRW";
 const USAGE = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
 const BASELINE = {
@@ -61,6 +64,7 @@ function planStarted(
   options: {
     nodes?: unknown[];
     isolationMode?: "none" | "worktree" | "serial-unisolated";
+    applyMode?: "pending" | "not_applicable";
     baseline?: { tree: string; fingerprint: string };
   } = {},
 ) {
@@ -70,6 +74,9 @@ function planStarted(
     protocolVersion: 1,
     permissionMode: "ask",
     isolationMode: options.isolationMode ?? "none",
+    ...(options.applyMode !== undefined
+      ? { applyMode: options.applyMode }
+      : {}),
     ...(options.baseline !== undefined ? { baseline: options.baseline } : {}),
     budgets: { tokens: 500_000, timeMs: 1_800_000 },
     nodes: options.nodes ?? [
@@ -87,6 +94,8 @@ function nodeStarted(
     subagentType?: "explore" | "reviewer" | "implementer";
     kind?: "read-only" | "implementer";
     attempt?: number;
+    graphAttempt?: number;
+    resumed?: boolean;
     worktree?: {
       path: string;
       nodeBaselineTree: string;
@@ -94,14 +103,15 @@ function nodeStarted(
     };
   } = {},
 ) {
+  const attempt = options.attempt ?? 1;
   return {
-    ...base(planId, seq, timestamp),
+    ...base(planId, seq, timestamp, options.graphAttempt ?? 1),
     type: "node_started",
     nodeId,
-    attempt: options.attempt ?? 1,
+    attempt,
     subagentType: options.subagentType ?? "explore",
     kind: options.kind ?? "read-only",
-    resumed: false,
+    resumed: options.resumed ?? attempt > 1,
     startedAt: at(timestamp),
     ...(options.worktree !== undefined ? { worktree: options.worktree } : {}),
   };
@@ -115,12 +125,14 @@ function nodeFinished(
   timestamp: string,
   options: {
     attempt?: number;
+    graphAttempt?: number;
     transcriptPath?: string;
     worktreePreserved?: boolean;
+    applyStatus?: string;
   } = {},
 ) {
   return {
-    ...base(planId, seq, timestamp),
+    ...base(planId, seq, timestamp, options.graphAttempt ?? 1),
     type: "node_finished",
     nodeId,
     attempt: options.attempt ?? 1,
@@ -134,6 +146,9 @@ function nodeFinished(
       : {}),
     ...(options.worktreePreserved !== undefined
       ? { worktreePreserved: options.worktreePreserved }
+      : {}),
+    ...(options.applyStatus !== undefined
+      ? { applyStatus: options.applyStatus }
       : {}),
     ...(status === "completed"
       ? { envelope: { status: "completed", summary: `done ${nodeId}` } }
@@ -182,13 +197,14 @@ function graphFinished(
   status: "completed" | "failed" | "partial" | "cancelled",
   nodeCounts: Parameters<typeof counts>[0],
   applyCounts: Parameters<typeof counts>[1] = { not_applicable: 1 },
+  options: { graphAttempt?: number } = {},
 ) {
   const nodeCount =
     (nodeCounts.completed ?? 0) +
     (nodeCounts.failed ?? 0) +
     (nodeCounts.cancelled ?? 0);
   return {
-    ...base(planId, seq, timestamp),
+    ...base(planId, seq, timestamp, options.graphAttempt ?? 1),
     type: "graph_finished",
     status,
     counts: counts(nodeCounts, applyCounts),
@@ -1302,6 +1318,551 @@ describe("applyGraphGc", () => {
     });
     expect(await pathExists(path.join(workspace, ...archiveA.split("/")))).toBe(
       false,
+    );
+  });
+});
+
+function worktreeFactsFor(
+  planId: string,
+  nodeId = "impl",
+  attempt = 1,
+): {
+  path: string;
+  nodeBaselineTree: string;
+  baselineFingerprint: string;
+} {
+  return {
+    path: `.mini-agent/worktrees/${planId}/node-${nodeId}/attempt-${attempt}`,
+    nodeBaselineTree: BASELINE.tree,
+    baselineFingerprint: BASELINE.fingerprint,
+  };
+}
+
+async function createRealWorktree(relativePosix: string): Promise<string> {
+  const absolute = path.join(workspace, ...relativePosix.split("/"));
+  await mkdir(path.dirname(absolute), { recursive: true });
+  const head = git(workspace, ["rev-parse", "HEAD"]);
+  git(workspace, ["worktree", "add", "--detach", absolute, head]);
+  return absolute;
+}
+
+function worktreeTerminalRecords(
+  planId: string,
+  date: string,
+  status: "failed" | "cancelled",
+): unknown[] {
+  return [
+    planStarted(planId, date, {
+      isolationMode: "worktree",
+      baseline: BASELINE,
+      nodes: [
+        { id: "impl", type: "implementer", dependsOn: [], prompt: "Do it." },
+      ],
+    }),
+    nodeStarted(planId, 2, "impl", date, {
+      subagentType: "implementer",
+      kind: "implementer",
+      worktree: worktreeFactsFor(planId, "impl", 1),
+    }),
+    nodeFinished(planId, 3, "impl", status, date, {
+      worktreePreserved: true,
+    }),
+    graphFinished(
+      planId,
+      4,
+      date,
+      status,
+      status === "failed" ? { failed: 1 } : { cancelled: 1 },
+      { not_applicable: 1 },
+    ),
+  ];
+}
+
+function worktreeConflictRecords(planId: string, date: string): unknown[] {
+  return [
+    planStarted(planId, date, {
+      isolationMode: "worktree",
+      applyMode: "pending",
+      baseline: BASELINE,
+      nodes: [
+        { id: "impl", type: "implementer", dependsOn: [], prompt: "Do it." },
+      ],
+    }),
+    nodeStarted(planId, 2, "impl", date, {
+      subagentType: "implementer",
+      kind: "implementer",
+      worktree: worktreeFactsFor(planId, "impl", 1),
+    }),
+    nodeFinished(planId, 3, "impl", "completed", date, {
+      worktreePreserved: true,
+      applyStatus: "pending",
+    }),
+    {
+      ...base(planId, 4, date),
+      type: "apply_finished",
+      nodeId: "impl",
+      attempt: 1,
+      applyAttempt: 1,
+      applyId: APPLY_ID,
+      status: "conflict",
+      reason: "apply_conflict",
+      error: { code: "apply_conflict", message: "conflict" },
+      conflictRef: `.mini-agent/delegation/${planId}/node-impl/attempt-1/apply-1/conflict.json`,
+      approval: { required: false },
+      worktreePreserved: true,
+    },
+    graphFinished(
+      planId,
+      5,
+      date,
+      "partial",
+      { completed: 1 },
+      { conflict: 1 },
+    ),
+  ];
+}
+
+function worktreeResumedRecords(planId: string, date: string): unknown[] {
+  return [
+    planStarted(planId, date, {
+      isolationMode: "worktree",
+      baseline: BASELINE,
+      nodes: [
+        { id: "impl", type: "implementer", dependsOn: [], prompt: "Do it." },
+      ],
+    }),
+    nodeStarted(planId, 2, "impl", date, {
+      subagentType: "implementer",
+      kind: "implementer",
+      attempt: 1,
+      worktree: worktreeFactsFor(planId, "impl", 1),
+    }),
+    {
+      ...base(planId, 3, date, 2),
+      type: "graph_resumed",
+      priorGraphAttempt: 1,
+      resumeAction: "continue",
+    },
+    nodeStarted(planId, 4, "impl", date, {
+      subagentType: "implementer",
+      kind: "implementer",
+      attempt: 2,
+      graphAttempt: 2,
+      worktree: worktreeFactsFor(planId, "impl", 2),
+    }),
+    nodeFinished(planId, 5, "impl", "completed", date, {
+      attempt: 2,
+      graphAttempt: 2,
+      worktreePreserved: true,
+    }),
+    graphFinished(
+      planId,
+      6,
+      date,
+      "completed",
+      { completed: 1 },
+      { not_applicable: 1 },
+      { graphAttempt: 2 },
+    ),
+  ];
+}
+
+describe("graph gc --include-worktrees", () => {
+  function allowLock(): { verify(): Promise<boolean> } {
+    return { verify: async () => true };
+  }
+
+  it("dry-run reports reclaimable worktrees and dirty state without mutation", async () => {
+    await initGitRepo();
+    const sessionPath = await writeSession(
+      "one.jsonl",
+      "session-one",
+      worktreePlanRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const worktree = `.mini-agent/worktrees/${PLAN_A}/node-impl/attempt-1`;
+    const absolute = await createRealWorktree(worktree);
+    await writeArtifact(`${worktree}/.mini-agent/state.txt`, "agent state");
+    const archive = await writeArtifact(
+      `.mini-agent/delegation/${PLAN_A}/transcript-index.json`,
+      "{}\n",
+    );
+    const sessionBefore = await readFile(sessionPath, "utf8");
+
+    const defaultReport = await buildGraphGcReport({
+      workspaceRoot: workspace,
+      sessionPaths: [sessionPath],
+    });
+    expect(defaultReport.plans[0]?.worktrees[0]).toMatchObject({
+      path: worktree,
+      exists: true,
+      retained: true,
+    });
+    expect(defaultReport.plans[0]?.worktrees[0]?.reclaimable).toBeUndefined();
+    expect(defaultReport.plans[0]?.worktrees[0]?.dirty).toBeUndefined();
+
+    const agentStateOnly = await buildGraphGcReport({
+      workspaceRoot: workspace,
+      sessionPaths: [sessionPath],
+      includeWorktrees: true,
+    });
+    expect(agentStateOnly.filters.includeWorktrees).toBe(true);
+    expect(agentStateOnly.plans[0]?.worktrees[0]).toMatchObject({
+      path: worktree,
+      exists: true,
+      retained: true,
+      reclaimable: true,
+      dirty: false,
+    });
+    expect(agentStateOnly.plans[0]?.worktrees[0]?.warning).toContain(
+      "may contain unapplied changes",
+    );
+    expect(
+      agentStateOnly.plans[0]?.warnings.some((warning) =>
+        warning.includes("may contain unapplied changes"),
+      ),
+    ).toBe(true);
+
+    await writeFile(path.join(absolute, "src-change.txt"), "change\n", "utf8");
+    const dirty = await buildGraphGcReport({
+      workspaceRoot: workspace,
+      sessionPaths: [sessionPath],
+      includeWorktrees: true,
+    });
+    expect(dirty.plans[0]?.worktrees[0]).toMatchObject({
+      path: worktree,
+      exists: true,
+      retained: true,
+      reclaimable: true,
+      dirty: true,
+    });
+    expect(dirty.plans[0]?.worktrees[0]?.warning).toContain(
+      "uncommitted changes",
+    );
+    expect(
+      dirty.plans[0]?.warnings.some((warning) =>
+        warning.includes("uncommitted changes"),
+      ),
+    ).toBe(true);
+    expect(await pathExists(path.join(absolute, "src-change.txt"))).toBe(true);
+    expect(await pathExists(archive)).toBe(true);
+    expect(await readFile(sessionPath, "utf8")).toBe(sessionBefore);
+  });
+
+  it("deletes managed preserved worktrees, prunes admin entries, and is idempotent", async () => {
+    const head = await initGitRepo();
+    const sessionPath = await writeSession(
+      "one.jsonl",
+      "session-one",
+      worktreePlanRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const worktree = `.mini-agent/worktrees/${PLAN_A}/node-impl/attempt-1`;
+    const absolute = await createRealWorktree(worktree);
+    await writeArtifact(`${worktree}/src/file.txt`, "worktree change");
+    const archive = `.mini-agent/delegation/${PLAN_A}`;
+    await writeArtifact(`${archive}/transcript-index.json`, "{}\n");
+    const refsA = [
+      `refs/mini-agent/delegation/${PLAN_A}/baseline`,
+      `refs/mini-agent/delegation/${PLAN_A}/node-impl/attempt-1/baseline`,
+    ];
+    for (const ref of refsA) {
+      git(workspace, ["update-ref", ref, head]);
+    }
+    const unknownWorktree = `.mini-agent/worktrees/${PLAN_A}/node-unknown/attempt-1`;
+    await writeArtifact(`${unknownWorktree}/file.txt`, "unknown directory");
+    const sessionBefore = await readFile(sessionPath, "utf8");
+
+    const result = await applyGraphGc({
+      workspaceRoot: workspace,
+      sessionPaths: [sessionPath],
+      planId: PLAN_A,
+      includeWorktrees: true,
+      lock: allowLock(),
+    });
+
+    expect(result.failure).toBeUndefined();
+    expect(result.report).toMatchObject({
+      applied: true,
+      filters: { planId: PLAN_A, includeWorktrees: true },
+      deleted: {
+        plans: [PLAN_A],
+        archiveDirectories: [archive],
+        worktrees: [worktree],
+        privateRefs: [`refs/mini-agent/delegation/${PLAN_A}/baseline`],
+      },
+    });
+    expect(result.report.errors).toBeUndefined();
+    expect(result.report.plans[0]?.worktrees[0]).toMatchObject({
+      nodeId: "impl",
+      attempt: 1,
+      path: worktree,
+      exists: true,
+      retained: false,
+      removed: true,
+    });
+    expect(result.report.plans[0]?.worktrees[0]?.reclaimable).toBeUndefined();
+    expect(await pathExists(absolute)).toBe(false);
+    expect(
+      await pathExists(
+        path.join(workspace, ".mini-agent", "worktrees", PLAN_A, "node-impl"),
+      ),
+    ).toBe(false);
+    expect(git(workspace, ["worktree", "list", "--porcelain"])).not.toContain(
+      "attempt-1",
+    );
+    expect(await pathExists(path.join(workspace, ...archive.split("/")))).toBe(
+      false,
+    );
+    expect(
+      await pathExists(
+        path.join(workspace, ...unknownWorktree.split("/"), "file.txt"),
+      ),
+    ).toBe(true);
+    expect(await readFile(sessionPath, "utf8")).toBe(sessionBefore);
+    for (const ref of refsA) {
+      expect(hasRef(ref)).toBe(false);
+    }
+
+    const second = await applyGraphGc({
+      workspaceRoot: workspace,
+      sessionPaths: [sessionPath],
+      planId: PLAN_A,
+      includeWorktrees: true,
+      lock: allowLock(),
+    });
+    expect(second.failure).toBeUndefined();
+    expect(second.report.deleted).toEqual({
+      plans: [],
+      archiveDirectories: [],
+      privateRefs: [],
+      worktrees: [],
+    });
+  });
+
+  it("deletes preserved worktrees for failed, cancelled, conflict, and resumed-attempt graphs", async () => {
+    await initGitRepo();
+    const sessionPath = await writeSession("all.jsonl", "session-all", [
+      ...worktreePlanRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+      ...worktreeTerminalRecords(PLAN_B, "2026-01-01T00:00:00Z", "failed"),
+      ...worktreeTerminalRecords(PLAN_C, "2026-01-01T00:00:00Z", "cancelled"),
+      ...worktreeConflictRecords(PLAN_D, "2026-01-01T00:00:00Z"),
+      ...worktreeResumedRecords(PLAN_E, "2026-01-01T00:00:00Z"),
+    ]);
+    const expected = [
+      `.mini-agent/worktrees/${PLAN_A}/node-impl/attempt-1`,
+      `.mini-agent/worktrees/${PLAN_B}/node-impl/attempt-1`,
+      `.mini-agent/worktrees/${PLAN_C}/node-impl/attempt-1`,
+      `.mini-agent/worktrees/${PLAN_D}/node-impl/attempt-1`,
+      `.mini-agent/worktrees/${PLAN_E}/node-impl/attempt-1`,
+      `.mini-agent/worktrees/${PLAN_E}/node-impl/attempt-2`,
+    ];
+    for (const relative of expected) {
+      await createRealWorktree(relative);
+      await writeArtifact(`${relative}/src/worktree.txt`, relative);
+    }
+
+    const report = await buildGraphGcReport({
+      workspaceRoot: workspace,
+      sessionPaths: [sessionPath],
+      includeWorktrees: true,
+    });
+    expect(report.plans).toHaveLength(5);
+    for (const plan of report.plans) {
+      expect(plan.eligible, plan.planId).toBe(true);
+      expect(plan.worktrees.every((worktree) => worktree.reclaimable)).toBe(
+        true,
+      );
+    }
+    expect(
+      report.plans
+        .flatMap((plan) => plan.worktrees.map((worktree) => worktree.path))
+        .sort(),
+    ).toEqual([...expected].sort());
+
+    const result = await applyGraphGc({
+      workspaceRoot: workspace,
+      sessionPaths: [sessionPath],
+      olderThanDays: 0,
+      now: "2030-01-01T00:00:00Z",
+      includeWorktrees: true,
+      lock: allowLock(),
+    });
+    expect(result.failure).toBeUndefined();
+    expect(result.report.errors).toBeUndefined();
+    expect(result.report.deleted?.worktrees).toEqual(expected);
+    expect(result.report.deleted?.plans).toEqual([
+      PLAN_A,
+      PLAN_B,
+      PLAN_C,
+      PLAN_D,
+      PLAN_E,
+    ]);
+    for (const relative of expected) {
+      expect(
+        await pathExists(path.join(workspace, ...relative.split("/"))),
+      ).toBe(false);
+    }
+    expect(git(workspace, ["worktree", "list", "--porcelain"])).not.toContain(
+      "attempt-",
+    );
+  });
+
+  it("continues past a failed worktree removal, reports errors, and retries idempotently", async () => {
+    await initGitRepo();
+    const sessionA = await writeSession(
+      "a.jsonl",
+      "session-a",
+      worktreePlanRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const sessionB = await writeSession(
+      "b.jsonl",
+      "session-b",
+      worktreePlanRecords(PLAN_B, "2026-01-01T00:00:00Z"),
+    );
+    const worktreeA = `.mini-agent/worktrees/${PLAN_A}/node-impl/attempt-1`;
+    const worktreeB = `.mini-agent/worktrees/${PLAN_B}/node-impl/attempt-1`;
+    await createRealWorktree(worktreeA);
+    await createRealWorktree(worktreeB);
+    const archiveA = `.mini-agent/delegation/${PLAN_A}`;
+    const archiveB = `.mini-agent/delegation/${PLAN_B}`;
+    await writeArtifact(`${archiveA}/transcript-index.json`, "{}\n");
+    await writeArtifact(`${archiveB}/transcript-index.json`, "{}\n");
+
+    const failed = await applyGraphGc({
+      workspaceRoot: workspace,
+      sessionPaths: [sessionA, sessionB],
+      olderThanDays: 0,
+      now: "2030-01-01T00:00:00Z",
+      includeWorktrees: true,
+      lock: allowLock(),
+      removeWorktree: async (worktree, options) => {
+        if (worktree.planId === PLAN_A) {
+          throw new Error("injected worktree removal failure");
+        }
+        await removeManagedWorktreePath(worktree, options);
+      },
+    });
+
+    expect(failed.failure).toEqual({
+      code: "gc_incomplete",
+      message: "Graph GC completed with 1 error(s); see report.errors.",
+    });
+    expect(failed.report.errors).toHaveLength(1);
+    expect(failed.report.errors?.[0]).toContain(
+      `Failed to remove preserved worktree ${worktreeA} for plan ${PLAN_A}`,
+    );
+    expect(failed.report.errors?.[0]).toContain(
+      "injected worktree removal failure",
+    );
+    expect(failed.report.deleted?.worktrees).toEqual([worktreeB]);
+    expect(failed.report.deleted?.archiveDirectories).toEqual([
+      archiveA,
+      archiveB,
+    ]);
+    expect(
+      await pathExists(path.join(workspace, ...worktreeA.split("/"))),
+    ).toBe(true);
+    expect(
+      await pathExists(path.join(workspace, ...worktreeB.split("/"))),
+    ).toBe(false);
+    expect(await pathExists(path.join(workspace, ...archiveA.split("/")))).toBe(
+      false,
+    );
+
+    const retry = await applyGraphGc({
+      workspaceRoot: workspace,
+      sessionPaths: [sessionA, sessionB],
+      olderThanDays: 0,
+      now: "2030-01-01T00:00:00Z",
+      includeWorktrees: true,
+      lock: allowLock(),
+    });
+    expect(retry.failure).toBeUndefined();
+    expect(retry.report.deleted?.worktrees).toEqual([worktreeA]);
+    expect(
+      await pathExists(path.join(workspace, ...worktreeA.split("/"))),
+    ).toBe(false);
+  });
+
+  it("stops before deleting a preserved worktree on Run lock loss", async () => {
+    const head = await initGitRepo();
+    const sessionPath = await writeSession(
+      "one.jsonl",
+      "session-one",
+      worktreePlanRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const worktree = `.mini-agent/worktrees/${PLAN_A}/node-impl/attempt-1`;
+    const absolute = await createRealWorktree(worktree);
+    const archive = `.mini-agent/delegation/${PLAN_A}`;
+    await writeArtifact(`${archive}/transcript-index.json`, "{}\n");
+    const ref = `refs/mini-agent/delegation/${PLAN_A}/baseline`;
+    git(workspace, ["update-ref", ref, head]);
+
+    const result = await applyGraphGc({
+      workspaceRoot: workspace,
+      sessionPaths: [sessionPath],
+      planId: PLAN_A,
+      includeWorktrees: true,
+      lock: { verify: async () => false },
+    });
+
+    expect(result.failure?.code).toBe("run_lock_lost");
+    expect(result.report.deleted).toEqual({
+      plans: [],
+      archiveDirectories: [],
+      privateRefs: [],
+      worktrees: [],
+    });
+    expect(result.report.errors).toEqual([
+      "The workspace Run lock was lost during Graph GC.",
+    ]);
+    expect(await pathExists(absolute)).toBe(true);
+    expect(await pathExists(path.join(workspace, ...archive.split("/")))).toBe(
+      true,
+    );
+    expect(hasRef(ref)).toBe(true);
+  });
+
+  it("never removes symlinked worktree paths and preserves their targets", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    await initGitRepo();
+    const sessionPath = await writeSession(
+      "one.jsonl",
+      "session-one",
+      worktreePlanRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const target = path.join(workspace, "worktree-target");
+    await mkdir(target, { recursive: true });
+    await writeFile(path.join(target, "keep.txt"), "keep\n", "utf8");
+    const parent = path.join(
+      workspace,
+      ".mini-agent",
+      "worktrees",
+      PLAN_A,
+      "node-impl",
+    );
+    await mkdir(parent, { recursive: true });
+    const worktreeLink = path.join(parent, "attempt-1");
+    await symlink(target, worktreeLink);
+
+    const result = await applyGraphGc({
+      workspaceRoot: workspace,
+      sessionPaths: [sessionPath],
+      planId: PLAN_A,
+      includeWorktrees: true,
+      lock: allowLock(),
+    });
+
+    expect(result.failure).toBeUndefined();
+    expect(result.report.deleted?.plans).toEqual([]);
+    expect(result.report.plans[0]).toMatchObject({
+      eligible: false,
+      reasons: expect.arrayContaining(["unsafe_worktree_path"]),
+    });
+    expect(await lstat(worktreeLink)).toMatchObject({});
+    expect(await readFile(path.join(target, "keep.txt"), "utf8")).toBe(
+      "keep\n",
     );
   });
 });

@@ -56,6 +56,8 @@ export interface GraphGcCommandOptions extends GraphGcCommandIO {
   olderThanDays?: string | number;
   /** Apply deletions instead of the default read-only dry-run. */
   apply?: boolean;
+  /** With `--apply`, also delete managed preserved worktrees. */
+  includeWorktrees?: boolean;
   /** Test seam for deterministic `--older-than` cutoffs. */
   now?: Date | string;
   /** Test seam for acquiring the workspace Run lock on `--apply`. */
@@ -113,6 +115,7 @@ export async function graphGcCommand(
     ...(options.session !== undefined ? { session: options.session } : {}),
     ...(options.planId !== undefined ? { planId: options.planId } : {}),
     ...(olderThanDays !== undefined ? { olderThanDays } : {}),
+    ...(options.includeWorktrees === true ? { includeWorktrees: true } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
   });
   const liveRun = await liveRunHint(options.cwd);
@@ -152,6 +155,7 @@ async function applyCommand(input: {
       ...(options.session !== undefined ? { session: options.session } : {}),
       ...(options.planId !== undefined ? { planId: options.planId } : {}),
       ...(olderThanDays !== undefined ? { olderThanDays } : {}),
+      ...(options.includeWorktrees === true ? { includeWorktrees: true } : {}),
       ...(options.now !== undefined ? { now: options.now } : {}),
       lock,
     });
@@ -200,6 +204,10 @@ export function registerGraphGcCommand(graph: Command): void {
       "--apply",
       "delete selected eligible plans' archives and private refs (dry-run by default)",
     )
+    .option(
+      "--include-worktrees",
+      "with --apply, also delete managed preserved worktrees (discards unapplied changes)",
+    )
     .action(
       async (
         commandOptions: {
@@ -207,6 +215,7 @@ export function registerGraphGcCommand(graph: Command): void {
           plan?: string;
           olderThan?: string;
           apply?: boolean;
+          includeWorktrees?: boolean;
         },
         command: Command,
       ): Promise<void> => {
@@ -232,6 +241,9 @@ export function registerGraphGcCommand(graph: Command): void {
             ? { olderThanDays: commandOptions.olderThan }
             : {}),
           ...(commandOptions.apply ? { apply: true } : {}),
+          ...(commandOptions.includeWorktrees
+            ? { includeWorktrees: true }
+            : {}),
         });
       },
     );

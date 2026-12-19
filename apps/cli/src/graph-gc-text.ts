@@ -25,6 +25,9 @@ export function renderGraphGcText(
   if (report.filters.cutoff !== undefined) {
     filterParts.push(`cutoff=${report.filters.cutoff}`);
   }
+  if (report.filters.includeWorktrees === true) {
+    filterParts.push("includeWorktrees=yes");
+  }
   if (filterParts.length > 0) {
     lines.push(`Filters: ${filterParts.join(" ")}`);
   }
@@ -40,8 +43,12 @@ export function renderGraphGcText(
     `Totals: plans=${totals.plans} eligible=${totals.eligiblePlans} archiveFiles=${totals.archiveFiles} archiveBytes=${totals.archiveBytes} worktrees=${totals.worktrees} worktreeBytes=${totals.worktreeBytes} privateRefs=${totals.privateRefs} bytes=${totals.bytes}`,
   );
   if (report.deleted !== undefined) {
+    const worktrees =
+      report.deleted.worktrees !== undefined
+        ? ` worktrees=${report.deleted.worktrees.length}`
+        : "";
     lines.push(
-      `Deleted: plans=${report.deleted.plans.length} archiveDirectories=${report.deleted.archiveDirectories.length} privateRefs=${report.deleted.privateRefs.length}`,
+      `Deleted: plans=${report.deleted.plans.length} archiveDirectories=${report.deleted.archiveDirectories.length} privateRefs=${report.deleted.privateRefs.length}${worktrees}`,
     );
   }
   if (report.warnings.length > 0) {
@@ -75,13 +82,35 @@ function renderPlanLines(plan: GraphGcPlanInventory): string[] {
   for (const ref of plan.privateRefs) {
     lines.push(`    - ${ref}`);
   }
-  lines.push(`  Worktrees: ${plan.worktrees.length} retained`);
+  const retainedCount = plan.worktrees.filter(
+    (worktree) => worktree.retained,
+  ).length;
+  const reclaimableCount = plan.worktrees.filter(
+    (worktree) => worktree.reclaimable === true,
+  ).length;
+  const removedCount = plan.worktrees.filter(
+    (worktree) => worktree.removed === true,
+  ).length;
+  lines.push(
+    `  Worktrees: ${plan.worktrees.length} total, retained=${retainedCount}, reclaimable=${reclaimableCount}, removed=${removedCount}`,
+  );
   for (const worktree of plan.worktrees) {
     const warning =
       worktree.warning !== undefined ? ` warning=${worktree.warning}` : "";
-    lines.push(
-      `    - node=${worktree.nodeId} attempt=${worktree.attempt} path=${worktree.path} exists=${worktree.exists ? "yes" : "no"} retained=yes bytes=${worktree.bytes ?? 0}${warning}`,
-    );
+    const flags = [
+      `node=${worktree.nodeId}`,
+      `attempt=${worktree.attempt}`,
+      `path=${worktree.path}`,
+      `exists=${worktree.exists ? "yes" : "no"}`,
+      `retained=${worktree.retained ? "yes" : "no"}`,
+      ...(worktree.reclaimable === true ? ["reclaimable=yes"] : []),
+      ...(worktree.removed === true ? ["removed=yes"] : []),
+      ...(worktree.dirty !== undefined
+        ? [`dirty=${worktree.dirty ? "yes" : "no"}`]
+        : []),
+      `bytes=${worktree.bytes ?? 0}`,
+    ];
+    lines.push(`    - ${flags.join(" ")}${warning}`);
   }
   lines.push(`  Rollbacks: ${plan.rollbacks.length}`);
   for (const rollback of plan.rollbacks) {

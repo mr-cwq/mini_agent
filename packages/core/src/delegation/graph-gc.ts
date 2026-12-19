@@ -44,6 +44,7 @@ export interface GraphGcFilters {
   planId?: string;
   olderThanDays?: number;
   cutoff?: string;
+  includeWorktrees?: boolean;
 }
 
 export interface GraphGcArtifactFile {
@@ -70,7 +71,10 @@ export interface GraphGcWorktreeInventory {
   attempt: number;
   path: string;
   exists: boolean;
-  retained: true;
+  retained: boolean;
+  reclaimable?: true;
+  removed?: true;
+  dirty?: boolean;
   bytes?: number;
   warning?: string;
 }
@@ -119,6 +123,7 @@ export interface GraphGcDeleted {
   plans: string[];
   archiveDirectories: string[];
   privateRefs: string[];
+  worktrees?: string[];
 }
 
 export interface GraphGcReport {
@@ -152,6 +157,7 @@ export interface GraphGcInspectOptions {
   readonly session?: string;
   readonly planId?: string;
   readonly olderThanDays?: number;
+  readonly includeWorktrees?: boolean;
   readonly now?: Date | string;
 }
 
@@ -382,6 +388,7 @@ export async function buildGraphGcReport(
         allRefs: refInventory.refs,
         olderThanDays,
         cutoffMs,
+        includeWorktrees: options.includeWorktrees === true,
       }),
     );
   }
@@ -400,6 +407,7 @@ export async function buildGraphGcReport(
     ...(options.planId !== undefined ? { planId: options.planId } : {}),
     ...(olderThanDays !== undefined ? { olderThanDays } : {}),
     ...(cutoff !== undefined ? { cutoff } : {}),
+    ...(options.includeWorktrees === true ? { includeWorktrees: true } : {}),
   };
 
   return {
@@ -418,8 +426,15 @@ async function inspectPlan(input: {
   readonly allRefs: readonly string[];
   readonly olderThanDays: number | undefined;
   readonly cutoffMs: number | undefined;
+  readonly includeWorktrees: boolean;
 }): Promise<GraphGcPlanInventory> {
-  const { workspaceRoot, reconstruction, olderThanDays, cutoffMs } = input;
+  const {
+    workspaceRoot,
+    reconstruction,
+    olderThanDays,
+    cutoffMs,
+    includeWorktrees,
+  } = input;
   const { planId, graph } = reconstruction;
   const reasons: string[] = [];
   const planWarnings: string[] = [];
@@ -518,7 +533,12 @@ async function inspectPlan(input: {
     }
     privateRefs.sort(compareText);
 
-    const worktreeResult = await inspectWorktrees(workspaceRoot, planId, graph);
+    const worktreeResult = await inspectWorktrees(
+      workspaceRoot,
+      planId,
+      graph,
+      includeWorktrees,
+    );
     worktrees = worktreeResult.worktrees;
     for (const reason of worktreeResult.reasons) {
       addReason(reason);
@@ -541,12 +561,25 @@ async function inspectPlan(input: {
     rollbackAudit = [...(graph.rollbacks ?? [])];
   }
 
+  const eligible = reasons.length === 0 && graph.status !== "none";
+  if (includeWorktrees && eligible) {
+    worktrees = worktrees.map((worktree) => {
+      if (!worktree.exists) {
+        return worktree;
+      }
+      const warning =
+        worktree.dirty === true
+          ? `Preserved worktree ${worktree.path} contains uncommitted changes that will be discarded by --include-worktrees.`
+          : `Preserved worktree ${worktree.path} may contain unapplied changes that will be discarded by --include-worktrees.`;
+      addWarning(warning);
+      return { ...worktree, reclaimable: true, warning };
+    });
+  }
   const worktreeBytes = worktrees.reduce(
     (sum, worktree) => sum + (worktree.bytes ?? 0),
     0,
   );
   const bytes = archive.bytes + worktreeBytes;
-  const eligible = reasons.length === 0 && graph.status !== "none";
 
   return {
     planId,
@@ -571,6 +604,7 @@ async function inspectWorktrees(
   workspaceRoot: string,
   planId: string,
   graph: ReconstructedGraph,
+  includeWorktrees: boolean,
 ): Promise<{
   worktrees: GraphGcWorktreeInventory[];
   reasons: string[];
@@ -638,16 +672,60 @@ async function inspectWorktrees(
       }
       continue;
     }
+    const dirty = includeWorktrees
+      ? await detectWorktreeDirty(resolved.absolute)
+      : undefined;
     worktrees.push({
       nodeId: identity.nodeId,
       attempt: identity.attempt,
       path: relative,
       exists: true,
       retained: true,
+      ...(dirty !== undefined ? { dirty } : {}),
       bytes: tree.bytes,
     });
   }
   return { worktrees, reasons, warnings };
+}
+
+/**
+ * Best-effort dirty check for an existing managed worktree. Agent state under
+ * `.mini-agent/` is ignored because it is never captured or applied.
+ */
+async function detectWorktreeDirty(
+  absolutePath: string,
+): Promise<boolean | undefined> {
+  try {
+    const output = await runGit(
+      [
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--ignore-submodules=all",
+      ],
+      {
+        cwd: absolutePath,
+        env: { GIT_OPTIONAL_LOCKS: "0" },
+      },
+    );
+    return output.split(/\r?\n/).some((line) => {
+      if (line.trim() === "") {
+        return false;
+      }
+      const pathPart = line.slice(3);
+      const unquoted =
+        pathPart.startsWith('"') && pathPart.endsWith('"')
+          ? pathPart.slice(1, -1)
+          : pathPart;
+      return (
+        unquoted !== ".mini-agent" &&
+        !unquoted.startsWith(".mini-agent/") &&
+        !unquoted.includes(" -> .mini-agent/")
+      );
+    });
+  } catch {
+    return undefined;
+  }
 }
 
 function worktreeIdentities(graph: ReconstructedGraph): WorktreeIdentity[] {

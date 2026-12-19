@@ -28,6 +28,10 @@ import {
 const PLAN_A = "plan_0123456789ABCDEFGHJKMNPQRS";
 const PLAN_B = "plan_0123456789ABCDEFGHJKMNPQRT";
 const USAGE: Usage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
+const BASELINE = {
+  tree: "b".repeat(40),
+  fingerprint: `bl1-${"c".repeat(64)}`,
+};
 
 let workspace: string;
 let sessionsDir: string;
@@ -88,6 +92,85 @@ function completedRecords(planId: string, timestamp: string): unknown[] {
       finishedAt: at(timestamp),
       durationMs: 0,
       envelope: { status: "completed", summary: "done" },
+    },
+    {
+      ...base(planId, 4, timestamp),
+      type: "graph_finished",
+      status: "completed",
+      counts: {
+        total: 1,
+        nodes: {
+          pending: 0,
+          ready: 0,
+          running: 0,
+          completed: 1,
+          failed: 0,
+          blocked: 0,
+          cancelled: 0,
+          budget_exceeded: 0,
+          interrupted: 0,
+        },
+        apply: {
+          not_applicable: 1,
+          pending: 0,
+          running: 0,
+          applied: 0,
+          conflict: 0,
+          failed: 0,
+          skipped: 0,
+        },
+      },
+      usage: USAGE,
+      startedAt: at(timestamp),
+      finishedAt: at(timestamp),
+      durationMs: 0,
+      summary: `Plan ${planId}: completed`,
+    },
+  ];
+}
+
+function worktreeRecords(planId: string, timestamp: string): unknown[] {
+  const worktree = {
+    path: `.mini-agent/worktrees/${planId}/node-impl/attempt-1`,
+    nodeBaselineTree: BASELINE.tree,
+    baselineFingerprint: BASELINE.fingerprint,
+  };
+  return [
+    {
+      ...base(planId, 1, timestamp),
+      type: "plan_started",
+      protocolVersion: 1,
+      permissionMode: "ask",
+      isolationMode: "worktree",
+      baseline: BASELINE,
+      budgets: { tokens: 500_000, timeMs: 1_800_000 },
+      nodes: [
+        { id: "impl", type: "implementer", dependsOn: [], prompt: "Do it." },
+      ],
+    },
+    {
+      ...base(planId, 2, timestamp),
+      type: "node_started",
+      nodeId: "impl",
+      attempt: 1,
+      subagentType: "implementer",
+      kind: "implementer",
+      resumed: false,
+      startedAt: at(timestamp),
+      worktree,
+    },
+    {
+      ...base(planId, 3, timestamp),
+      type: "node_finished",
+      nodeId: "impl",
+      attempt: 1,
+      status: "completed",
+      usage: USAGE,
+      startedAt: at(timestamp),
+      finishedAt: at(timestamp),
+      durationMs: 0,
+      envelope: { status: "completed", summary: "done" },
+      worktreePreserved: true,
     },
     {
       ...base(planId, 4, timestamp),
@@ -216,6 +299,14 @@ function hasRef(ref: string): boolean {
   } catch {
     return false;
   }
+}
+
+async function createRealWorktree(relativePosix: string): Promise<string> {
+  const absolute = path.join(workspace, ...relativePosix.split("/"));
+  await mkdir(path.dirname(absolute), { recursive: true });
+  const head = git(["rev-parse", "HEAD"]);
+  git(["worktree", "add", "--detach", absolute, head]);
+  return absolute;
 }
 
 describe("graph gc command", () => {
@@ -488,6 +579,7 @@ describe("graph gc command", () => {
       "--plan",
       "--older-than",
       "--apply",
+      "--include-worktrees",
     ]);
   });
 });
@@ -719,5 +811,209 @@ describe("graph gc --apply", () => {
       eligible: false,
       reasons: ["newer_than_cutoff"],
     });
+  });
+});
+
+describe("graph gc --include-worktrees", () => {
+  it("supports --include-worktrees in dry-run without acquiring the lock or mutating worktrees", async () => {
+    await initGitRepo();
+    await writeSession(
+      sessionsDir,
+      "one.jsonl",
+      "session-one",
+      worktreeRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const worktree = `.mini-agent/worktrees/${PLAN_A}/node-impl/attempt-1`;
+    const absolute = await createRealWorktree(worktree);
+    let acquired = false;
+    let released = false;
+
+    const report = await graphGcCommand({
+      ...capture().io,
+      planId: PLAN_A,
+      includeWorktrees: true,
+      acquireLock: async () => {
+        acquired = true;
+        return {
+          verify: async () => true,
+          release: async () => {
+            released = true;
+          },
+        };
+      },
+    });
+    expect(report.applied).toBe(false);
+    expect(report.filters.includeWorktrees).toBe(true);
+    expect(report.plans[0]?.worktrees[0]).toMatchObject({
+      path: worktree,
+      exists: true,
+      retained: true,
+      reclaimable: true,
+    });
+    expect(acquired).toBe(false);
+    expect(released).toBe(false);
+    expect(await pathExists(absolute)).toBe(true);
+    expect(
+      await pathExists(path.join(workspace, ".mini-agent", "run.lock")),
+    ).toBe(false);
+  });
+
+  it("reports reclaimable worktrees in dry-run without deleting them", async () => {
+    await initGitRepo();
+    await writeSession(
+      sessionsDir,
+      "one.jsonl",
+      "session-one",
+      worktreeRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const worktree = `.mini-agent/worktrees/${PLAN_A}/node-impl/attempt-1`;
+    const absolute = await createRealWorktree(worktree);
+    await writeArtifact(`${worktree}/src/change.txt`, "discarded\n");
+    await writeArtifact(
+      `.mini-agent/delegation/${PLAN_A}/transcript-index.json`,
+      "{}\n",
+    );
+    const output = capture({ outputFormat: "text" });
+
+    const report = await graphGcCommand({
+      ...output.io,
+      planId: PLAN_A,
+      includeWorktrees: true,
+    });
+
+    expect(report).toMatchObject({
+      gcVersion: 1,
+      applied: false,
+      filters: { planId: PLAN_A, includeWorktrees: true },
+      plans: [
+        {
+          planId: PLAN_A,
+          eligible: true,
+          worktrees: [
+            {
+              path: worktree,
+              exists: true,
+              retained: true,
+              reclaimable: true,
+              dirty: true,
+            },
+          ],
+        },
+      ],
+    });
+    expect(output.stdout()).toContain("includeWorktrees=yes");
+    expect(output.stdout()).toContain(
+      "Worktrees: 1 total, retained=1, reclaimable=1, removed=0",
+    );
+    expect(output.stdout()).toContain("reclaimable=yes");
+    expect(output.stdout()).toContain("dirty=yes");
+    expect(await pathExists(absolute)).toBe(true);
+    expect(await pathExists(path.join(absolute, "src", "change.txt"))).toBe(
+      true,
+    );
+    expect(
+      await pathExists(path.join(workspace, ".mini-agent", "run.lock")),
+    ).toBe(false);
+  });
+
+  it("deletes managed preserved worktrees with --apply --include-worktrees", async () => {
+    await initGitRepo();
+    const sessionPath = await writeSession(
+      sessionsDir,
+      "one.jsonl",
+      "session-one",
+      worktreeRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const worktree = `.mini-agent/worktrees/${PLAN_A}/node-impl/attempt-1`;
+    const absolute = await createRealWorktree(worktree);
+    await writeArtifact(`${worktree}/src/change.txt`, "discarded\n");
+    const archive = `.mini-agent/delegation/${PLAN_A}`;
+    await writeArtifact(`${archive}/transcript-index.json`, "{}\n");
+    const ref = `refs/mini-agent/delegation/${PLAN_A}/baseline`;
+    git(["update-ref", ref, git(["rev-parse", "HEAD"])]);
+    const sessionBefore = await readFile(sessionPath, "utf8");
+    const output = capture();
+
+    const returned = await graphGcCommand({
+      ...output.io,
+      planId: PLAN_A,
+      apply: true,
+      includeWorktrees: true,
+    });
+
+    const parsed = JSON.parse(output.stdout()) as GraphGcReport;
+    expect(parsed).toEqual(returned);
+    expect(parsed).toMatchObject({
+      gcVersion: 1,
+      applied: true,
+      filters: { planId: PLAN_A, includeWorktrees: true },
+      deleted: {
+        plans: [PLAN_A],
+        archiveDirectories: [archive],
+        privateRefs: [ref],
+        worktrees: [worktree],
+      },
+      plans: [
+        {
+          planId: PLAN_A,
+          worktrees: [
+            {
+              path: worktree,
+              retained: false,
+              removed: true,
+            },
+          ],
+        },
+      ],
+    });
+    expect(parsed.errors).toBeUndefined();
+    expect(await pathExists(absolute)).toBe(false);
+    expect(
+      await pathExists(
+        path.join(workspace, ".mini-agent", "worktrees", PLAN_A),
+      ),
+    ).toBe(false);
+    expect(git(["worktree", "list", "--porcelain"])).not.toContain("attempt-1");
+    expect(await pathExists(path.join(workspace, ...archive.split("/")))).toBe(
+      false,
+    );
+    expect(hasRef(ref)).toBe(false);
+    expect(await readFile(sessionPath, "utf8")).toBe(sessionBefore);
+    expect(
+      await pathExists(path.join(workspace, ".mini-agent", "run.lock")),
+    ).toBe(false);
+  });
+
+  it("renders applied worktree deletion counts in text output", async () => {
+    await initGitRepo();
+    await writeSession(
+      sessionsDir,
+      "one.jsonl",
+      "session-one",
+      worktreeRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const worktree = `.mini-agent/worktrees/${PLAN_A}/node-impl/attempt-1`;
+    await createRealWorktree(worktree);
+    await writeArtifact(
+      `.mini-agent/delegation/${PLAN_A}/transcript-index.json`,
+      "{}\n",
+    );
+    const output = capture({ outputFormat: "text" });
+
+    await graphGcCommand({
+      ...output.io,
+      planId: PLAN_A,
+      apply: true,
+      includeWorktrees: true,
+    });
+
+    expect(output.stdout()).toContain("includeWorktrees=yes");
+    expect(output.stdout()).toContain(
+      "Worktrees: 1 total, retained=0, reclaimable=0, removed=1",
+    );
+    expect(output.stdout()).toContain("removed=yes");
+    expect(output.stdout()).toContain(
+      "Deleted: plans=1 archiveDirectories=1 privateRefs=0 worktrees=1",
+    );
   });
 });
