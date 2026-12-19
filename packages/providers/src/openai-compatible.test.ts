@@ -621,4 +621,28 @@ describe("OpenAICompatibleProvider", () => {
       source: "provider",
     });
   });
+
+  it("treats a non-string finish reason as incomplete instead of crashing", async () => {
+    const chunks = [
+      {
+        choices: [{ delta: { content: "ok" }, finish_reason: 42 }],
+      },
+    ];
+    const fetchImpl: typeof fetch = async () =>
+      new Response(streamFrom(sseBody(chunks)), { status: 200 });
+    const provider = new OpenAICompatibleProvider({
+      baseURL: "https://api.example.com/v1",
+      apiKey: "test-key",
+      fetchImpl,
+    });
+
+    const events: unknown[] = [];
+    for await (const event of provider.stream(baseRequest())) {
+      events.push(event);
+    }
+    expect(events.at(-1)).toEqual({
+      type: "done",
+      finishReason: null,
+    });
+  });
 });

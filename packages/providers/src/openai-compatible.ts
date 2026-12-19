@@ -235,9 +235,11 @@ export class OpenAICompatibleProvider implements LLMProvider {
           }
 
           const reason = chunk.choices?.find(
-            (choice) => choice.finish_reason,
+            (choice) =>
+              typeof choice.finish_reason === "string" &&
+              choice.finish_reason !== "",
           )?.finish_reason;
-          if (reason) {
+          if (typeof reason === "string") {
             rawFinishReason = reason;
           }
 

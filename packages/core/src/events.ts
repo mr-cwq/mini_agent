@@ -93,10 +93,11 @@ export function boundRawFinishReason(
   if (trimmed === "") {
     return undefined;
   }
-  if (trimmed.length <= MAX_RAW_FINISH_REASON_LENGTH) {
+  const characters = Array.from(trimmed);
+  if (characters.length <= MAX_RAW_FINISH_REASON_LENGTH) {
     return trimmed;
   }
-  return `${trimmed.slice(0, MAX_RAW_FINISH_REASON_LENGTH - 1)}…`;
+  return `${characters.slice(0, MAX_RAW_FINISH_REASON_LENGTH - 1).join("")}…`;
 }
 
 export interface CompactionEvent {

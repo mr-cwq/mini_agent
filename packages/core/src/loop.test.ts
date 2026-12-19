@@ -394,6 +394,48 @@ describe("runAgent", () => {
     expect(events.some((event) => event.type === "text_delta")).toBe(true);
   });
 
+  it("strips foreign metadata and foreign reasoning before provider requests", async () => {
+    const foreign = {
+      adapter: "other-adapter",
+      model: "other-model",
+      data: { signature: "foreign" },
+    };
+    const provider = new ScriptedProvider([
+      {
+        events: [
+          { type: "text_delta", text: "ok" },
+          { type: "done", finishReason: "stop" },
+        ],
+      },
+    ]);
+    const initialMessages: Message[] = [
+      {
+        role: "assistant",
+        parts: [
+          {
+            type: "reasoning",
+            text: "foreign thinking",
+            providerMetadata: [foreign],
+          },
+          { type: "text", text: "portable", providerMetadata: [foreign] },
+        ],
+        providerMetadata: [foreign],
+      },
+      { role: "user", parts: [{ type: "text", text: "next" }] },
+    ];
+
+    await runAgent("go", makeOptions(provider, [], { initialMessages }));
+
+    expect(provider.requests[0]?.messages).toEqual([
+      {
+        role: "assistant",
+        parts: [{ type: "text", text: "portable" }],
+      },
+      { role: "user", parts: [{ type: "text", text: "next" }] },
+      { role: "user", parts: [{ type: "text", text: "go" }] },
+    ]);
+  });
+
   it("treats reasoning events as semantic output and does not retry", async () => {
     const provider = new ScriptedProvider([
       {
@@ -978,6 +1020,28 @@ describe("runAgent", () => {
       expect(result.messages.at(-1)).toEqual({
         role: "assistant",
         parts: [{ type: "text", text: "", citations: [first] }],
+      });
+    });
+
+    it("attaches citations to the latest text block when reasoning interleaves", async () => {
+      const provider = new ScriptedProvider([
+        { type: "text_delta", text: "first" },
+        { type: "reasoning_delta", text: "thinking" },
+        { type: "reasoning_end" },
+        { type: "text_delta", text: "second" },
+        { type: "citations", citations: [second] },
+        { type: "done", finishReason: "stop" },
+      ]);
+
+      const result = await runAgent("go", makeOptions(provider, []));
+
+      expect(result.messages.at(-1)).toEqual({
+        role: "assistant",
+        parts: [
+          { type: "text", text: "first" },
+          { type: "reasoning", text: "thinking" },
+          { type: "text", text: "second", citations: [second] },
+        ],
       });
     });
 

@@ -44,6 +44,8 @@ export interface TranscriptEntry {
   id: number;
   kind: "user" | "assistant" | "tool" | "system" | "subagent";
   text: string;
+  /** Raw assistant body when citation summary lines are appended to `text`. */
+  assistantBody?: string;
   /** Bounded plain-text citation summaries displayed with assistant text. */
   citationLines?: string[];
 }
@@ -185,6 +187,9 @@ function composeAssistantEntryText(body: string, lines: string[]): string {
 }
 
 function assistantEntryBody(entry: TranscriptEntry): string {
+  if (entry.assistantBody !== undefined) {
+    return entry.assistantBody;
+  }
   const lines = entry.citationLines ?? [];
   if (lines.length === 0) {
     return entry.text;
@@ -214,7 +219,9 @@ export function appendAssistantText(
       {
         ...last,
         text: composeAssistantEntryText(body, lines),
-        ...(lines.length > 0 ? { citationLines: lines } : {}),
+        ...(lines.length > 0
+          ? { assistantBody: body, citationLines: lines }
+          : {}),
       },
     ];
   }
@@ -245,6 +252,7 @@ export function appendCitationEntries(
       {
         ...last,
         text: composeAssistantEntryText(body, next),
+        assistantBody: body,
         citationLines: next,
       },
     ];
@@ -255,6 +263,7 @@ export function appendCitationEntries(
       id: allocateId(),
       kind: "assistant",
       text: composeAssistantEntryText("", lines),
+      assistantBody: "",
       citationLines: lines,
     },
   ];
@@ -296,7 +305,9 @@ export function transcriptEntriesFromMessages(
               id: id++,
               kind: "assistant",
               text: composeAssistantEntryText(part.text, lines),
-              ...(lines.length > 0 ? { citationLines: lines } : {}),
+              ...(lines.length > 0
+                ? { assistantBody: part.text, citationLines: lines }
+                : {}),
             });
           }
         } else if (part.type === "reasoning") {

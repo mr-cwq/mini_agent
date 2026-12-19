@@ -1057,7 +1057,7 @@ export function selectProviderMetadata(
   metadata: readonly ProviderMetadataEntry[] | undefined,
   target: ProviderMetadataTarget,
 ): ProviderMetadata | undefined {
-  if (metadata === undefined) {
+  if (metadata === undefined || metadata.length === 0) {
     return undefined;
   }
   const matching = metadata.filter(
@@ -1149,6 +1149,40 @@ export function stripForeignProviderMetadataFromMessages(
   return messages.map((message) =>
     stripForeignProviderMetadata(message, target),
   );
+}
+
+/**
+ * Projects conversation messages for a provider adapter/model request: strips
+ * foreign metadata and drops reasoning blocks whose metadata belonged only to
+ * another adapter/model. Portable text and tool content remains.
+ */
+export function projectMessagesForProvider(
+  messages: readonly Message[],
+  target: ProviderMetadataTarget,
+): Message[] {
+  const projected: Message[] = [];
+  for (const message of messages) {
+    const stripped = stripForeignProviderMetadata(message, target);
+    const parts = stripped.parts.filter((part, index) => {
+      if (part.type !== "reasoning") {
+        return true;
+      }
+      const original = message.parts[index];
+      return (
+        original?.providerMetadata === undefined ||
+        part.providerMetadata !== undefined
+      );
+    });
+    if (parts.length === 0 && message.parts.length > 0) {
+      continue;
+    }
+    projected.push(
+      parts.length === stripped.parts.length
+        ? stripped
+        : { ...stripped, parts },
+    );
+  }
+  return projected;
 }
 
 const usageTokenSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);

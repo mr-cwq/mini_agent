@@ -26,6 +26,7 @@ import type { ProviderRequest } from "./provider.js";
 import {
   isMediaContentPart,
   normalizeCitations,
+  projectMessagesForProvider,
   providerMetadataSchema,
 } from "./provider-schemas.js";
 import {
@@ -366,7 +367,10 @@ async function streamOnce(
 
   const request: ProviderRequest = {
     model: options.execution.model,
-    messages: [...messages],
+    messages: projectMessagesForProvider(messages, {
+      adapter: options.execution.provider.name,
+      model: options.execution.model,
+    }),
     tools: toolDefinitions,
     system,
     temperature: options.execution.temperature,
@@ -444,9 +448,9 @@ async function streamOnce(
         });
         if (normalized.length > 0) {
           citations.push(...normalized);
-          const target = parts.find(
-            (part): part is TextPart => part.type === "text",
-          );
+          const target =
+            activeText ??
+            parts.findLast((part): part is TextPart => part.type === "text");
           if (target !== undefined) {
             target.citations = [...(target.citations ?? []), ...normalized];
           } else {

@@ -594,6 +594,9 @@ describe("content schemas", () => {
     expect(
       selectProviderMetadata(undefined, { adapter: "a", model: "m1" }),
     ).toBeUndefined();
+    expect(selectProviderMetadata([], { adapter: "a", model: "m1" })).toBe(
+      undefined,
+    );
   });
 
   it("strips foreign metadata from messages and parts without touching content", () => {
