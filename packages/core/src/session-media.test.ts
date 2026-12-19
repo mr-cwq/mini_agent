@@ -286,7 +286,7 @@ describe("SessionStore media persistence", () => {
           role: "user",
           parts: [
             { type: "text", text: "hello" },
-            { type: "reasoning", text: "future" },
+            { type: "future_part", text: "future" },
             imageMessage("known-media").parts[1],
           ],
         },
@@ -319,7 +319,7 @@ describe("SessionStore media persistence", () => {
       "image",
     ]);
     const warnings = loaded.warnings.join("\n");
-    expect(warnings).toMatch(/unknown content part type "reasoning"/i);
+    expect(warnings).toMatch(/unknown content part type "future_part"/i);
     expect(warnings).toMatch(/malformed message/i);
   });
 });

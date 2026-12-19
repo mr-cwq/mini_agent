@@ -1,10 +1,19 @@
 import { z } from "zod";
 import {
+  MAX_CITATION_QUOTE_LENGTH,
+  MAX_CITATION_TITLE_LENGTH,
+  MAX_CITATION_URL_LENGTH,
+  MAX_CITATIONS_PER_MESSAGE,
   MAX_MEDIA_FILE_ID_LENGTH,
   MAX_MEDIA_ITEM_BYTES,
   MAX_MEDIA_TYPE_LENGTH,
   MAX_MEDIA_URL_LENGTH,
   MAX_MESSAGE_MEDIA_BYTES,
+  MAX_MESSAGE_PROVIDER_METADATA_BYTES,
+  MAX_PROVIDER_METADATA_ADAPTER_LENGTH,
+  MAX_PROVIDER_METADATA_ENTRY_BYTES,
+  MAX_PROVIDER_METADATA_MODEL_LENGTH,
+  MAX_REASONING_MESSAGE_BYTES,
 } from "./limits.js";
 import type { JsonSchema, Usage } from "./types.js";
 
@@ -29,6 +38,86 @@ export const jsonObjectSchema: z.ZodType<JsonObject> = z.record(
   z.string(),
   jsonValueSchema,
 );
+
+/**
+ * Cycle-safe validation for a plain JSON value. Returns a reason when the
+ * value is not JSON-serializable, contains non-plain objects, or references an
+ * ancestor. Reading this never evaluates values as code.
+ */
+export function findInvalidJsonValue(
+  value: unknown,
+  path = "",
+  ancestors = new Set<object>(),
+): string | undefined {
+  if (value === null) {
+    return undefined;
+  }
+  switch (typeof value) {
+    case "string":
+    case "boolean":
+      return undefined;
+    case "number":
+      return Number.isFinite(value)
+        ? undefined
+        : `${path || "value"} must be a finite number`;
+    case "object": {
+      if (Object.getOwnPropertySymbols(value).length > 0) {
+        return `${path || "value"} has a symbol key, which is not valid JSON`;
+      }
+      if (ancestors.has(value)) {
+        return `${path || "value"} contains a cyclic reference`;
+      }
+      if (Array.isArray(value)) {
+        ancestors.add(value);
+        for (let index = 0; index < value.length; index += 1) {
+          const error = findInvalidJsonValue(
+            value[index],
+            `${path}[${index}]`,
+            ancestors,
+          );
+          if (error !== undefined) {
+            ancestors.delete(value);
+            return error;
+          }
+        }
+        ancestors.delete(value);
+        return undefined;
+      }
+      if (!isPlainRecord(value)) {
+        return `${path || "value"} is not a plain JSON object`;
+      }
+      ancestors.add(value);
+      for (const key of Object.keys(value)) {
+        const child = value[key];
+        if (child === undefined) {
+          ancestors.delete(value);
+          return `${path ? `${path}.` : ""}${key} is undefined`;
+        }
+        const error = findInvalidJsonValue(
+          child,
+          path ? `${path}.${key}` : key,
+          ancestors,
+        );
+        if (error !== undefined) {
+          ancestors.delete(value);
+          return error;
+        }
+      }
+      ancestors.delete(value);
+      return undefined;
+    }
+    default:
+      return `${path || "value"} is not valid JSON (${typeof value})`;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
 
 /**
  * Adapter-keyed provider options. Each entry is a JSON object. During
@@ -448,12 +537,104 @@ export type UrlMediaSource = z.infer<typeof urlMediaSourceSchema>;
 export type FileIdMediaSource = z.infer<typeof fileIdMediaSourceSchema>;
 export type MediaSource = z.infer<typeof mediaSourceSchema>;
 
+function metadataIdentifierSchema(max: number, label: string) {
+  return z
+    .string()
+    .min(1)
+    .max(max)
+    .refine(
+      (value) => !hasControlCharacters(value),
+      `${label} must not contain control characters`,
+    );
+}
+
+const providerMetadataDataSchema = z.custom<JsonValue>(
+  (value) => findInvalidJsonValue(value) === undefined,
+  { message: "provider metadata data must be valid JSON" },
+);
+
+/**
+ * Opaque adapter state bound to one adapter and model pair. Entries are
+ * validated JSON, never interpreted, and fail closed beyond the per-entry cap.
+ */
+export const providerMetadataEntrySchema = z
+  .strictObject({
+    adapter: metadataIdentifierSchema(
+      MAX_PROVIDER_METADATA_ADAPTER_LENGTH,
+      "adapter",
+    ),
+    model: metadataIdentifierSchema(
+      MAX_PROVIDER_METADATA_MODEL_LENGTH,
+      "model",
+    ),
+    data: providerMetadataDataSchema,
+  })
+  .superRefine((entry, ctx) => {
+    if (
+      providerMetadataEntryByteLength(entry) > MAX_PROVIDER_METADATA_ENTRY_BYTES
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["data"],
+        message: `provider metadata entry exceeds ${MAX_PROVIDER_METADATA_ENTRY_BYTES} bytes`,
+      });
+    }
+  });
+
+export type ProviderMetadataEntry = z.infer<typeof providerMetadataEntrySchema>;
+
+/** Serialized UTF-8 byte length of one provider metadata entry. */
+export function providerMetadataEntryByteLength(
+  entry: ProviderMetadataEntry,
+): number {
+  try {
+    const serialized = JSON.stringify(entry);
+    return serialized === undefined
+      ? Number.POSITIVE_INFINITY
+      : Buffer.byteLength(serialized, "utf8");
+  } catch {
+    // Cyclic or otherwise unserializable data fails closed as oversized.
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+/** Serialized UTF-8 byte length of a metadata array (sum of its entries). */
+export function providerMetadataByteLength(
+  metadata: readonly ProviderMetadataEntry[] | undefined,
+): number {
+  if (metadata === undefined) {
+    return 0;
+  }
+  return metadata.reduce(
+    (total, entry) => total + providerMetadataEntryByteLength(entry),
+    0,
+  );
+}
+
+/** Opaque provider metadata allowed on messages and content parts. */
+export const providerMetadataSchema = z
+  .array(providerMetadataEntrySchema)
+  .superRefine((metadata, ctx) => {
+    if (
+      providerMetadataByteLength(metadata) > MAX_MESSAGE_PROVIDER_METADATA_BYTES
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: [],
+        message: `message provider metadata exceeds ${MAX_MESSAGE_PROVIDER_METADATA_BYTES} bytes`,
+      });
+    }
+  });
+
+export type ProviderMetadata = z.infer<typeof providerMetadataSchema>;
+
 function mediaPartSchema<TType extends "image" | "document" | "audio">(
   type: TType,
 ) {
   return z.object({
     type: z.literal(type),
     source: mediaSourceSchema,
+    providerMetadata: providerMetadataSchema.optional(),
   });
 }
 
@@ -467,9 +648,114 @@ export const mediaContentPartSchema = z.union([
   audioPartSchema,
 ]);
 
+function hasNonPrintableCitationCharacters(value: string): boolean {
+  for (const character of value) {
+    const codePoint = character.codePointAt(0) ?? 0;
+    if (
+      codePoint <= 0x1f ||
+      (codePoint >= 0x7f && codePoint <= 0x9f) ||
+      (codePoint >= 0xd800 && codePoint <= 0xdfff) ||
+      codePoint === 0x2028 ||
+      codePoint === 0x2029
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function boundedCitationStringSchema(max: number, label: string) {
+  return z
+    .string()
+    .min(1)
+    .max(max)
+    .refine(
+      (value) => !hasNonPrintableCitationCharacters(value),
+      `${label} must contain printable characters without terminal control characters`,
+    );
+}
+
+const citationOffsetSchema = z
+  .number()
+  .int()
+  .min(0)
+  .max(Number.MAX_SAFE_INTEGER);
+
+/**
+ * Normalized model citation. Offsets are Unicode code-point offsets into the
+ * assembled assistant text; absent offsets describe source-level citations.
+ * URLs are untrusted data and are sanitized before terminal display.
+ */
+export const citationSchema = z
+  .object({
+    url: boundedCitationStringSchema(
+      MAX_CITATION_URL_LENGTH,
+      "citation url",
+    ).optional(),
+    title: boundedCitationStringSchema(
+      MAX_CITATION_TITLE_LENGTH,
+      "citation title",
+    ).optional(),
+    quote: boundedCitationStringSchema(
+      MAX_CITATION_QUOTE_LENGTH,
+      "citation quote",
+    ).optional(),
+    startIndex: citationOffsetSchema.optional(),
+    endIndex: citationOffsetSchema.optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (
+      value.startIndex !== undefined &&
+      value.endIndex !== undefined &&
+      value.startIndex > value.endIndex
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: "citation startIndex must not exceed endIndex",
+        path: ["endIndex"],
+      });
+    }
+  });
+
+export type Citation = z.infer<typeof citationSchema>;
+
+/**
+ * Parses untrusted citation lists for provider/agent event normalization:
+ * malformed entries are dropped, order is preserved, and at most `limit`
+ * valid citations are kept.
+ */
+export function normalizeCitations(
+  value: unknown,
+  options: { limit?: number } = {},
+): Citation[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const limit = Math.min(
+    options.limit ?? MAX_CITATIONS_PER_MESSAGE,
+    MAX_CITATIONS_PER_MESSAGE,
+  );
+  if (limit <= 0) {
+    return [];
+  }
+  const citations: Citation[] = [];
+  for (const entry of value) {
+    if (citations.length >= limit) {
+      break;
+    }
+    const parsed = citationSchema.safeParse(entry);
+    if (parsed.success) {
+      citations.push(stripUndefined(parsed.data));
+    }
+  }
+  return citations;
+}
+
 export const textPartSchema = z.object({
   type: z.literal("text"),
   text: z.string(),
+  citations: z.array(citationSchema).max(MAX_CITATIONS_PER_MESSAGE).optional(),
+  providerMetadata: providerMetadataSchema.optional(),
 });
 
 export const toolCallPartSchema = z.object({
@@ -477,6 +763,7 @@ export const toolCallPartSchema = z.object({
   id: z.string(),
   name: z.string(),
   arguments: z.string(),
+  providerMetadata: providerMetadataSchema.optional(),
 });
 
 export const toolResultPartSchema = z.object({
@@ -485,7 +772,36 @@ export const toolResultPartSchema = z.object({
   content: z.string(),
   isError: z.boolean(),
   attachments: z.array(mediaContentPartSchema).optional(),
+  providerMetadata: providerMetadataSchema.optional(),
 });
+
+/** Serialized UTF-8 byte length of one reasoning part's text and summary. */
+export function reasoningPartByteLength(part: {
+  text?: string;
+  summary?: string;
+}): number {
+  return (
+    Buffer.byteLength(part.text ?? "", "utf8") +
+    Buffer.byteLength(part.summary ?? "", "utf8")
+  );
+}
+
+export const reasoningPartSchema = z
+  .object({
+    type: z.literal("reasoning"),
+    text: z.string().optional(),
+    summary: z.string().optional(),
+    providerMetadata: providerMetadataSchema.optional(),
+  })
+  .superRefine((part, ctx) => {
+    if (reasoningPartByteLength(part) > MAX_REASONING_MESSAGE_BYTES) {
+      ctx.addIssue({
+        code: "custom",
+        message: `reasoning exceeds ${MAX_REASONING_MESSAGE_BYTES} bytes`,
+        path: ["text"],
+      });
+    }
+  });
 
 export type ImagePart = z.infer<typeof imagePartSchema>;
 export type DocumentPart = z.infer<typeof documentPartSchema>;
@@ -494,6 +810,7 @@ export type MediaContentPart = z.infer<typeof mediaContentPartSchema>;
 export type TextPart = z.infer<typeof textPartSchema>;
 export type ToolCallPart = z.infer<typeof toolCallPartSchema>;
 export type ToolResultPart = z.infer<typeof toolResultPartSchema>;
+export type ReasoningPart = z.infer<typeof reasoningPartSchema>;
 
 /**
  * Table-driven part parsers. Adding a part type extends this table plus the
@@ -506,6 +823,7 @@ export const CONTENT_PART_SCHEMAS = {
   image: imagePartSchema,
   document: documentPartSchema,
   audio: audioPartSchema,
+  reasoning: reasoningPartSchema,
 } as const;
 
 export type KnownContentPartType = keyof typeof CONTENT_PART_SCHEMAS;
@@ -517,6 +835,7 @@ export const contentPartSchema = z.union([
   imagePartSchema,
   documentPartSchema,
   audioPartSchema,
+  reasoningPartSchema,
 ]);
 
 export type ContentPart = z.infer<typeof contentPartSchema>;
@@ -528,6 +847,7 @@ export const messageSchema = z
   .object({
     role: roleSchema,
     parts: z.array(contentPartSchema),
+    providerMetadata: providerMetadataSchema.optional(),
   })
   .superRefine((value, ctx) => {
     const total = messageMediaBytes(value);
@@ -538,9 +858,77 @@ export const messageSchema = z
         path: ["parts"],
       });
     }
+    if (messageReasoningBytes(value) > MAX_REASONING_MESSAGE_BYTES) {
+      ctx.addIssue({
+        code: "custom",
+        message: `message reasoning exceeds ${MAX_REASONING_MESSAGE_BYTES} bytes`,
+        path: ["parts"],
+      });
+    }
+    if (
+      messageProviderMetadataByteLength(value) >
+      MAX_MESSAGE_PROVIDER_METADATA_BYTES
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: `message provider metadata exceeds ${MAX_MESSAGE_PROVIDER_METADATA_BYTES} bytes`,
+        path: ["providerMetadata"],
+      });
+    }
+    const citations = messageCitationCount(value);
+    if (citations > MAX_CITATIONS_PER_MESSAGE) {
+      ctx.addIssue({
+        code: "custom",
+        message: `message citations exceed ${MAX_CITATIONS_PER_MESSAGE}`,
+        path: ["parts"],
+      });
+    }
   });
 
 export type Message = z.infer<typeof messageSchema>;
+
+/** Total UTF-8 bytes of reasoning text/summary across a message's parts. */
+export function messageReasoningBytes(message: Pick<Message, "parts">): number {
+  return message.parts.reduce(
+    (total, part) =>
+      total + (part.type === "reasoning" ? reasoningPartByteLength(part) : 0),
+    0,
+  );
+}
+
+/** Total citations carried by text parts of the given message. */
+export function messageCitationCount(message: Pick<Message, "parts">): number {
+  return message.parts.reduce(
+    (total, part) =>
+      part.type === "text" && part.citations !== undefined
+        ? total + part.citations.length
+        : total,
+    0,
+  );
+}
+
+function partProviderMetadataByteLength(part: ContentPart): number {
+  let total = providerMetadataByteLength(part.providerMetadata);
+  if (part.type === "tool_result" && part.attachments !== undefined) {
+    for (const attachment of part.attachments) {
+      total += providerMetadataByteLength(attachment.providerMetadata);
+    }
+  }
+  return total;
+}
+
+/** Total serialized provider metadata bytes across a message and its parts. */
+export function messageProviderMetadataByteLength(
+  message: Pick<Message, "parts" | "providerMetadata">,
+): number {
+  return (
+    providerMetadataByteLength(message.providerMetadata) +
+    message.parts.reduce(
+      (total, part) => total + partProviderMetadataByteLength(part),
+      0,
+    )
+  );
+}
 
 export function isMediaContentPart(
   part: ContentPart | { type?: unknown },
@@ -628,7 +1016,13 @@ export function parsePersistedMessage(value: unknown): ParsedPersistedMessage {
     parts.push(parsed.data as ContentPart);
   }
 
-  const checked = messageSchema.safeParse({ role: value.role, parts });
+  const checked = messageSchema.safeParse({
+    role: value.role,
+    parts,
+    ...(value.providerMetadata !== undefined
+      ? { providerMetadata: value.providerMetadata }
+      : {}),
+  });
   if (!checked.success) {
     return { ok: false, skippedPartTypes };
   }
@@ -641,6 +1035,155 @@ export function parsePersistedMessage(value: unknown): ParsedPersistedMessage {
 
 /** Alias for callers that read message records out of sessions/transcripts. */
 export const parseMessageValue = parsePersistedMessage;
+
+/** Adapter/model pair that opaque metadata is bound to; connection is ignored. */
+export interface ProviderMetadataTarget {
+  adapter: string;
+  model: string;
+  /**
+   * Accepted for caller convenience and deliberately ignored: metadata is
+   * adapter/model scoped, never connection scoped.
+   */
+  connection?: string;
+}
+
+/**
+ * Selects the metadata entries that may be sent to the target adapter and
+ * model. Foreign adapter or model entries are dropped; matching keeps order.
+ * Returns the original array when nothing is stripped and `undefined` when no
+ * entries remain.
+ */
+export function selectProviderMetadata(
+  metadata: readonly ProviderMetadataEntry[] | undefined,
+  target: ProviderMetadataTarget,
+): ProviderMetadata | undefined {
+  if (metadata === undefined || metadata.length === 0) {
+    return undefined;
+  }
+  const matching = metadata.filter(
+    (entry) => entry.adapter === target.adapter && entry.model === target.model,
+  );
+  if (matching.length === metadata.length) {
+    return metadata as ProviderMetadata;
+  }
+  return matching.length > 0 ? matching : undefined;
+}
+
+/** Alias for selecting metadata bound to one adapter/model target. */
+export function bindProviderMetadata(
+  metadata: readonly ProviderMetadataEntry[] | undefined,
+  target: ProviderMetadataTarget,
+): ProviderMetadata | undefined {
+  return selectProviderMetadata(metadata, target);
+}
+
+function stripPartProviderMetadata(
+  part: ContentPart,
+  target: ProviderMetadataTarget,
+): ContentPart {
+  let next = part;
+  if (next.providerMetadata !== undefined) {
+    const selected = selectProviderMetadata(next.providerMetadata, target);
+    if (selected !== next.providerMetadata) {
+      if (selected === undefined) {
+        const { providerMetadata: _removed, ...rest } = next;
+        next = rest as ContentPart;
+      } else {
+        next = { ...next, providerMetadata: selected } as ContentPart;
+      }
+    }
+  }
+  if (next.type === "tool_result" && next.attachments !== undefined) {
+    const currentAttachments = next.attachments;
+    const attachments = currentAttachments.map((attachment) =>
+      stripPartProviderMetadata(attachment, target),
+    ) as MediaContentPart[];
+    const changed = attachments.some(
+      (attachment, index) => attachment !== currentAttachments[index],
+    );
+    if (changed) {
+      next = { ...next, attachments };
+    }
+  }
+  return next;
+}
+
+/**
+ * Returns a copy of the message with every provider metadata entry not bound
+ * to the target adapter and model removed from the message and its parts.
+ * Text, reasoning, and tool content remain untouched.
+ */
+export function stripForeignProviderMetadata(
+  message: Message,
+  target: ProviderMetadataTarget,
+): Message {
+  let result = message;
+  if (message.providerMetadata !== undefined) {
+    const selected = selectProviderMetadata(message.providerMetadata, target);
+    if (selected !== message.providerMetadata) {
+      if (selected === undefined) {
+        const { providerMetadata: _removed, ...rest } = result;
+        result = rest as Message;
+      } else {
+        result = { ...result, providerMetadata: selected };
+      }
+    }
+  }
+  const parts = result.parts.map((part) =>
+    stripPartProviderMetadata(part, target),
+  );
+  const partsChanged = parts.some(
+    (part, index) => part !== result.parts[index],
+  );
+  if (partsChanged) {
+    result = { ...result, parts };
+  }
+  return result;
+}
+
+/** Applies {@link stripForeignProviderMetadata} to every message in order. */
+export function stripForeignProviderMetadataFromMessages(
+  messages: readonly Message[],
+  target: ProviderMetadataTarget,
+): Message[] {
+  return messages.map((message) =>
+    stripForeignProviderMetadata(message, target),
+  );
+}
+
+/**
+ * Projects conversation messages for a provider adapter/model request: strips
+ * foreign metadata and drops reasoning blocks whose metadata belonged only to
+ * another adapter/model. Portable text and tool content remains.
+ */
+export function projectMessagesForProvider(
+  messages: readonly Message[],
+  target: ProviderMetadataTarget,
+): Message[] {
+  const projected: Message[] = [];
+  for (const message of messages) {
+    const stripped = stripForeignProviderMetadata(message, target);
+    const parts = stripped.parts.filter((part, index) => {
+      if (part.type !== "reasoning") {
+        return true;
+      }
+      const original = message.parts[index];
+      return (
+        original?.providerMetadata === undefined ||
+        part.providerMetadata !== undefined
+      );
+    });
+    if (parts.length === 0 && message.parts.length > 0) {
+      continue;
+    }
+    projected.push(
+      parts.length === stripped.parts.length
+        ? stripped
+        : { ...stripped, parts },
+    );
+  }
+  return projected;
+}
 
 const usageTokenSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 

@@ -14,6 +14,26 @@ export const MAX_PROVIDER_ERROR_TEXT_LENGTH = 2_000;
 export const MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH = 128;
 export const MAX_PROVIDER_ERROR_METADATA_LENGTH = 256;
 
+/** Opaque provider metadata caps (64 KiB/entry, 256 KiB/message). */
+export const MAX_PROVIDER_METADATA_ENTRY_BYTES = 64 * 1024;
+export const MAX_MESSAGE_PROVIDER_METADATA_BYTES = 256 * 1024;
+export const MAX_PROVIDER_METADATA_ADAPTER_LENGTH = 256;
+export const MAX_PROVIDER_METADATA_MODEL_LENGTH = 1024;
+
+/** Reasoning text/summary cap per message (1 MiB). */
+export const MAX_REASONING_MESSAGE_BYTES = 1024 * 1024;
+
+/** Bounded raw finish reason carried by provider `done` events. */
+export const MAX_RAW_FINISH_REASON_LENGTH = 256;
+
+/** Citation field and per-message bounds. */
+export const MAX_CITATIONS_PER_MESSAGE = 256;
+export const MAX_CITATION_URL_LENGTH = 4_096;
+export const MAX_CITATION_TITLE_LENGTH = 1_024;
+export const MAX_CITATION_QUOTE_LENGTH = 4_096;
+/** Bound for one plain-text citation summary rendered in the terminal UI. */
+export const MAX_CITATION_DISPLAY_LENGTH = 500;
+
 /** The one limits module for persisted/external content caps. */
 export const MEDIA_LIMITS = Object.freeze({
   maxMediaItemBytes: MAX_MEDIA_ITEM_BYTES,
@@ -21,4 +41,23 @@ export const MEDIA_LIMITS = Object.freeze({
   maxMediaTypeLength: MAX_MEDIA_TYPE_LENGTH,
   maxMediaUrlLength: MAX_MEDIA_URL_LENGTH,
   maxMediaFileIdLength: MAX_MEDIA_FILE_ID_LENGTH,
+} as const);
+
+export const PROVIDER_METADATA_LIMITS = Object.freeze({
+  maxEntryBytes: MAX_PROVIDER_METADATA_ENTRY_BYTES,
+  maxMessageBytes: MAX_MESSAGE_PROVIDER_METADATA_BYTES,
+  maxAdapterLength: MAX_PROVIDER_METADATA_ADAPTER_LENGTH,
+  maxModelLength: MAX_PROVIDER_METADATA_MODEL_LENGTH,
+} as const);
+
+export const REASONING_LIMITS = Object.freeze({
+  maxMessageBytes: MAX_REASONING_MESSAGE_BYTES,
+} as const);
+
+export const CITATION_LIMITS = Object.freeze({
+  maxCitationsPerMessage: MAX_CITATIONS_PER_MESSAGE,
+  maxCitationUrlLength: MAX_CITATION_URL_LENGTH,
+  maxCitationTitleLength: MAX_CITATION_TITLE_LENGTH,
+  maxCitationQuoteLength: MAX_CITATION_QUOTE_LENGTH,
+  maxCitationDisplayLength: MAX_CITATION_DISPLAY_LENGTH,
 } as const);

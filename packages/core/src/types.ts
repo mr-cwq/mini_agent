@@ -1,6 +1,7 @@
 export type {
   ArtifactMediaSource,
   AudioPart,
+  Citation,
   ContentPart,
   DocumentPart,
   FileIdMediaSource,
@@ -9,6 +10,10 @@ export type {
   MediaContentPart,
   MediaSource,
   Message,
+  ProviderMetadata,
+  ProviderMetadataEntry,
+  ProviderMetadataTarget,
+  ReasoningPart,
   Role,
   TextPart,
   ToolCallPart,

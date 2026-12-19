@@ -8,6 +8,7 @@ import {
   type CapabilityOverrides,
   capabilityDescriptorSchema,
   capabilityOverridesSchema,
+  findInvalidJsonValue,
   type GenerationOptions,
   type JsonObject,
   type ProviderOptions,
@@ -381,7 +382,7 @@ function validateOwnProviderOptions(
     return;
   }
 
-  const jsonError = findInvalidJsonObject(value);
+  const jsonError = findInvalidJsonValue(value);
   if (jsonError !== undefined) {
     issues.push({
       path,
@@ -419,79 +420,6 @@ function validateOwnProviderOptions(
       message: errorMessage(error),
       code: "invalid_provider_options",
     });
-  }
-}
-
-function findInvalidJsonObject(
-  value: Record<string, unknown>,
-): string | undefined {
-  return findInvalidJsonValue(value, "", new Set<object>());
-}
-
-function findInvalidJsonValue(
-  value: unknown,
-  path: string,
-  ancestors: Set<object>,
-): string | undefined {
-  if (value === null) {
-    return undefined;
-  }
-  switch (typeof value) {
-    case "string":
-    case "boolean":
-      return undefined;
-    case "number":
-      return Number.isFinite(value)
-        ? undefined
-        : `${path || "value"} must be a finite number`;
-    case "object": {
-      if (Object.getOwnPropertySymbols(value).length > 0) {
-        return `${path || "value"} has a symbol key, which is not valid JSON`;
-      }
-      if (ancestors.has(value)) {
-        return `${path || "value"} contains a cyclic reference`;
-      }
-      if (Array.isArray(value)) {
-        ancestors.add(value);
-        for (let index = 0; index < value.length; index += 1) {
-          const error = findInvalidJsonValue(
-            value[index],
-            `${path}[${index}]`,
-            ancestors,
-          );
-          if (error !== undefined) {
-            ancestors.delete(value);
-            return error;
-          }
-        }
-        ancestors.delete(value);
-        return undefined;
-      }
-      if (!isPlainRecord(value)) {
-        return `${path || "value"} is not a plain JSON object`;
-      }
-      ancestors.add(value);
-      for (const key of Object.keys(value)) {
-        const child = value[key];
-        if (child === undefined) {
-          ancestors.delete(value);
-          return `${path ? `${path}.` : ""}${key} is undefined`;
-        }
-        const error = findInvalidJsonValue(
-          child,
-          path ? `${path}.${key}` : key,
-          ancestors,
-        );
-        if (error !== undefined) {
-          ancestors.delete(value);
-          return error;
-        }
-      }
-      ancestors.delete(value);
-      return undefined;
-    }
-    default:
-      return `${path || "value"} is not valid JSON (${typeof value})`;
   }
 }
 

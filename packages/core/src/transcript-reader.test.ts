@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { MAX_PROVIDER_METADATA_ENTRY_BYTES } from "./limits.js";
 import {
   graphNodeTranscriptPath,
   readSubagentTranscript,
@@ -285,7 +286,7 @@ describe("shared transcript reader", () => {
           role: "assistant",
           parts: [
             { type: "text", text: "hi" },
-            { type: "reasoning", text: "future" },
+            { type: "future_part", text: "future" },
           ],
         },
       }),
@@ -302,7 +303,111 @@ describe("shared transcript reader", () => {
     ]);
     const warnings = read.warnings.join("\n");
     expect(warnings).toMatch(/malformed transcript record/i);
-    expect(warnings).toMatch(/unknown content part type "reasoning"/i);
+    expect(warnings).toMatch(/unknown content part type "future_part"/i);
     expect(warnings.match(/future_record/g)).toHaveLength(1);
+  });
+
+  it("round-trips reasoning parts and provider metadata through transcripts", async () => {
+    const transcript = await SubagentTranscript.create({
+      workspaceRoot: workspace,
+      sessionId: "session_reasoning",
+      toolCallId: "call_reasoning",
+      subagentType: "explore",
+      prompt: "think",
+    });
+    const message: Message = {
+      role: "assistant",
+      parts: [
+        {
+          type: "reasoning",
+          text: "plan",
+          summary: "brief",
+          providerMetadata: [
+            { adapter: "anthropic", model: "claude-test", data: { sig: "s" } },
+          ],
+        },
+        {
+          type: "text",
+          text: "answer",
+          providerMetadata: [
+            { adapter: "anthropic", model: "claude-test", data: { kind: "t" } },
+          ],
+        },
+      ],
+      providerMetadata: [
+        { adapter: "anthropic", model: "claude-test", data: { turn: 1 } },
+      ],
+    };
+    await transcript.recordMessage(message);
+    await transcript.flush();
+
+    const raw = await readFile(transcript.path, "utf8");
+    expect(raw).toContain('"type":"reasoning"');
+    expect(raw).toContain('"providerMetadata"');
+
+    const read = await readTranscriptFile(transcript.path);
+    expect(read.messages).toEqual([message]);
+    expect(read.warnings).toEqual([]);
+  });
+
+  it("skips transcript messages with corrupt or oversize metadata", async () => {
+    const filePath = graphNodeTranscriptPath(workspace, "session_bad_meta", {
+      planId: "plan_bad_meta",
+      nodeId: "node-a",
+      attempt: 1,
+    });
+    await mkdir(path.dirname(filePath), { recursive: true });
+    const keep: Message = {
+      role: "assistant",
+      parts: [{ type: "text", text: "keep" }],
+    };
+    await writeFile(
+      filePath,
+      `${[
+        JSON.stringify({
+          type: "subagent_start",
+          subagentType: "explore",
+          sessionId: "session_bad_meta",
+          prompt: "bad metadata",
+          startedAt: "2026-01-01T00:00:00.000Z",
+        }),
+        JSON.stringify({ type: "message", message: keep }),
+        JSON.stringify({
+          type: "message",
+          message: {
+            role: "assistant",
+            parts: [{ type: "text", text: "bad" }],
+            providerMetadata: "not-an-array",
+          },
+        }),
+        JSON.stringify({
+          type: "message",
+          message: {
+            role: "assistant",
+            parts: [
+              {
+                type: "reasoning",
+                text: "thinking",
+                providerMetadata: [
+                  {
+                    adapter: "a",
+                    model: "m",
+                    data: "x".repeat(MAX_PROVIDER_METADATA_ENTRY_BYTES),
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      ].join("\n")}\n`,
+      "utf8",
+    );
+
+    const read = await readTranscriptFile(filePath);
+    expect(read.messages).toEqual([keep]);
+    const malformed = read.warnings.filter((warning) =>
+      /malformed transcript message/i.test(warning),
+    );
+    expect(malformed).toHaveLength(2);
   });
 });

@@ -1,12 +1,28 @@
 import { describe, expect, it } from "vitest";
-import { MAX_MEDIA_ITEM_BYTES, MAX_MESSAGE_MEDIA_BYTES } from "./limits.js";
 import {
+  MAX_CITATION_QUOTE_LENGTH,
+  MAX_CITATION_TITLE_LENGTH,
+  MAX_CITATION_URL_LENGTH,
+  MAX_CITATIONS_PER_MESSAGE,
+  MAX_MEDIA_ITEM_BYTES,
+  MAX_MESSAGE_MEDIA_BYTES,
+  MAX_MESSAGE_PROVIDER_METADATA_BYTES,
+  MAX_PROVIDER_METADATA_ENTRY_BYTES,
+  MAX_REASONING_MESSAGE_BYTES,
+} from "./limits.js";
+import {
+  citationSchema,
   contentPartSchema,
   mediaSourceSchema,
   messageSchema,
   parsePersistedMessage,
+  providerMetadataEntrySchema,
+  providerMetadataSchema,
+  selectProviderMetadata,
+  stripForeignProviderMetadata,
+  textPartSchema,
 } from "./provider-schemas.js";
-import type { Message } from "./types.js";
+import type { Message, ProviderMetadata } from "./types.js";
 
 const PNG_BASE64 = Buffer.from("png-bytes").toString("base64");
 const PNG_BYTES = Buffer.byteLength("png-bytes", "utf8");
@@ -300,13 +316,13 @@ describe("content schemas", () => {
       role: "user",
       parts: [
         { type: "text", text: "look" },
-        { type: "reasoning", text: "future part" },
+        { type: "future_part", text: "future part" },
         imageInlinePart(),
       ],
     });
 
     expect(result.ok).toBe(true);
-    expect(result.skippedPartTypes).toEqual(["reasoning"]);
+    expect(result.skippedPartTypes).toEqual(["future_part"]);
     expect(result.message).toEqual({
       role: "user",
       parts: [
@@ -322,6 +338,354 @@ describe("content schemas", () => {
         },
       ],
     });
+  });
+
+  it("parses reasoning parts separately from assistant text", () => {
+    const reasoning = {
+      type: "reasoning",
+      text: "thinking",
+      summary: "short summary",
+      providerMetadata: [
+        {
+          adapter: "anthropic",
+          model: "claude-test",
+          data: { signature: "sig_1", items: [1, true, null] },
+        },
+      ],
+    };
+
+    expect(contentPartSchema.parse(reasoning)).toEqual(reasoning);
+    expect(contentPartSchema.parse({ type: "reasoning" })).toEqual({
+      type: "reasoning",
+    });
+  });
+
+  it("enforces the 1 MiB reasoning cap per message", () => {
+    const atCap: Message = {
+      role: "assistant",
+      parts: [
+        { type: "reasoning", text: "a".repeat(MAX_REASONING_MESSAGE_BYTES) },
+      ],
+    };
+    expect(messageSchema.safeParse(atCap).success).toBe(true);
+
+    const overCap: Message = {
+      role: "assistant",
+      parts: [
+        {
+          type: "reasoning",
+          text: "a".repeat(MAX_REASONING_MESSAGE_BYTES + 1),
+        },
+      ],
+    };
+    expect(messageSchema.safeParse(overCap).success).toBe(false);
+
+    const splitOverCap: Message = {
+      role: "assistant",
+      parts: [
+        { type: "reasoning", text: "a".repeat(600_000) },
+        { type: "reasoning", summary: "b".repeat(600_000) },
+      ],
+    };
+    expect(messageSchema.safeParse(splitOverCap).success).toBe(false);
+
+    const exactSplit: Message = {
+      role: "assistant",
+      parts: [
+        { type: "reasoning", text: "a".repeat(500_000) },
+        { type: "reasoning", summary: "b".repeat(500_000) },
+      ],
+    };
+    expect(messageSchema.safeParse(exactSplit).success).toBe(true);
+  });
+
+  it("validates opaque provider metadata as plain cycle-free JSON", () => {
+    const valid = {
+      adapter: "openai-compatible",
+      model: "gpt-test",
+      data: {
+        id: "item_1",
+        nested: [null, true, 1.5, { label: "x" }],
+      },
+    };
+    expect(providerMetadataEntrySchema.parse(valid)).toEqual(valid);
+
+    const cyclic: Record<string, unknown> = { step: 1 };
+    cyclic.self = cyclic;
+    const invalidEntries: unknown[] = [
+      { adapter: "", model: "m", data: {} },
+      { adapter: "a", model: "", data: {} },
+      { adapter: "a", model: "m", data: undefined },
+      { adapter: "a", model: "m", data: Number.NaN },
+      { adapter: "a", model: "m", data: new Date() },
+      { adapter: "a", model: "m", data: () => 1 },
+      { adapter: "a", model: "m", data: { fn: () => 1 } },
+      { adapter: "a", model: "m", data: cyclic },
+      { adapter: "a", model: "m", data: {}, extra: true },
+    ];
+    for (const entry of invalidEntries) {
+      expect(providerMetadataEntrySchema.safeParse(entry).success).toBe(false);
+    }
+    expect(() =>
+      providerMetadataSchema.safeParse([
+        { adapter: "a", model: "m", data: cyclic },
+      ]),
+    ).not.toThrow();
+    expect(
+      providerMetadataSchema.safeParse([
+        { adapter: "a", model: "m", data: cyclic },
+      ]).success,
+    ).toBe(false);
+  });
+
+  it("enforces 64 KiB per metadata entry and 256 KiB per message", () => {
+    const fits = {
+      adapter: "a",
+      model: "m",
+      data: "x".repeat(MAX_PROVIDER_METADATA_ENTRY_BYTES - 100),
+    };
+    expect(providerMetadataEntrySchema.safeParse(fits).success).toBe(true);
+
+    const oversized = {
+      adapter: "a",
+      model: "m",
+      data: "x".repeat(MAX_PROVIDER_METADATA_ENTRY_BYTES),
+    };
+    expect(providerMetadataEntrySchema.safeParse(oversized).success).toBe(
+      false,
+    );
+    expect(providerMetadataSchema.safeParse([oversized]).success).toBe(false);
+
+    const entry = (suffix: string) => ({
+      adapter: "a",
+      model: "m",
+      data: `${suffix}${"y".repeat(50_000)}`,
+    });
+    const fiveEntries = Array.from({ length: 5 }, (_, index) =>
+      entry(String(index)),
+    );
+    const sixEntries = Array.from({ length: 6 }, (_, index) =>
+      entry(String(index)),
+    );
+    expect(providerMetadataSchema.safeParse(fiveEntries).success).toBe(true);
+    expect(providerMetadataSchema.safeParse(sixEntries).success).toBe(false);
+    expect(fiveEntries.length * 50_000).toBeLessThan(
+      MAX_MESSAGE_PROVIDER_METADATA_BYTES,
+    );
+
+    const messageWithinCap: Message = {
+      role: "assistant",
+      parts: [{ type: "text", text: "ok" }],
+      providerMetadata: fiveEntries,
+    };
+    expect(messageSchema.safeParse(messageWithinCap).success).toBe(true);
+
+    const messageOverCap: Message = {
+      role: "assistant",
+      parts: [
+        {
+          type: "reasoning",
+          text: "thinking",
+          providerMetadata: sixEntries.slice(0, 3),
+        },
+      ],
+      providerMetadata: sixEntries.slice(3),
+    };
+    expect(messageSchema.safeParse(messageOverCap).success).toBe(false);
+  });
+
+  it("round-trips reasoning parts and provider metadata through persisted parsing", () => {
+    const message: Message = {
+      role: "assistant",
+      parts: [
+        { type: "reasoning", text: "plan", summary: "brief" },
+        {
+          type: "text",
+          text: "answer",
+          providerMetadata: [
+            { adapter: "a", model: "m", data: { kind: "text" } },
+          ],
+        },
+        {
+          type: "tool_call",
+          id: "call_1",
+          name: "read_file",
+          arguments: "{}",
+          providerMetadata: [{ adapter: "a", model: "m", data: ["tc"] }],
+        },
+      ],
+      providerMetadata: [{ adapter: "a", model: "m", data: { turn: 1 } }],
+    };
+
+    const parsed = parsePersistedMessage(message);
+
+    expect(parsed.ok).toBe(true);
+    expect(parsed.skippedPartTypes).toEqual([]);
+    expect(parsed.message).toEqual(message);
+  });
+
+  it("skips the whole message for corrupt or oversized persisted metadata", () => {
+    const oversizedEntry = {
+      adapter: "a",
+      model: "m",
+      data: "x".repeat(MAX_PROVIDER_METADATA_ENTRY_BYTES),
+    };
+    expect(
+      parsePersistedMessage({
+        role: "assistant",
+        parts: [
+          { type: "text", text: "keep?" },
+          {
+            type: "reasoning",
+            text: "thinking",
+            providerMetadata: [oversizedEntry],
+          },
+        ],
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      parsePersistedMessage({
+        role: "assistant",
+        parts: [{ type: "text", text: "keep?" }],
+        providerMetadata: [{ adapter: 1, model: "m", data: {} }],
+      }).ok,
+    ).toBe(false);
+
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    expect(
+      parsePersistedMessage({
+        role: "assistant",
+        parts: [
+          {
+            type: "reasoning",
+            text: "thinking",
+            providerMetadata: [{ adapter: "a", model: "m", data: cyclic }],
+          },
+        ],
+      }).ok,
+    ).toBe(false);
+  });
+
+  it("binds metadata to adapter and model, ignoring connection", () => {
+    const metadata: ProviderMetadata = [
+      { adapter: "a", model: "m1", data: { owner: "a-m1" } },
+      { adapter: "a", model: "m2", data: { owner: "a-m2" } },
+      { adapter: "b", model: "m1", data: { owner: "b-m1" } },
+    ];
+
+    expect(
+      selectProviderMetadata(metadata, { adapter: "a", model: "m1" }),
+    ).toEqual([{ adapter: "a", model: "m1", data: { owner: "a-m1" } }]);
+    expect(
+      selectProviderMetadata(metadata, {
+        adapter: "a",
+        model: "m1",
+        connection: "primary",
+      }),
+    ).toEqual([{ adapter: "a", model: "m1", data: { owner: "a-m1" } }]);
+    expect(
+      selectProviderMetadata(metadata, { adapter: "a", model: "missing" }),
+    ).toBeUndefined();
+    expect(
+      selectProviderMetadata(metadata, { adapter: "c", model: "m1" }),
+    ).toBeUndefined();
+    expect(
+      selectProviderMetadata(undefined, { adapter: "a", model: "m1" }),
+    ).toBeUndefined();
+    expect(selectProviderMetadata([], { adapter: "a", model: "m1" })).toBe(
+      undefined,
+    );
+  });
+
+  it("strips foreign metadata from messages and parts without touching content", () => {
+    const matching = { adapter: "a", model: "m", data: { keep: true } };
+    const foreign = { adapter: "b", model: "m", data: { drop: true } };
+    const message: Message = {
+      role: "assistant",
+      parts: [
+        {
+          type: "reasoning",
+          text: "thinking",
+          providerMetadata: [matching, foreign],
+        },
+        {
+          type: "text",
+          text: "answer",
+          providerMetadata: [foreign],
+        },
+        {
+          type: "tool_call",
+          id: "call_1",
+          name: "read_file",
+          arguments: "{}",
+          providerMetadata: [matching],
+        },
+        {
+          type: "tool_result",
+          toolCallId: "call_1",
+          content: "ok",
+          isError: false,
+          attachments: [
+            {
+              type: "image",
+              source: {
+                type: "artifact",
+                sha256: "a".repeat(64),
+                mediaType: "image/png",
+                bytes: 1,
+              },
+              providerMetadata: [foreign],
+            },
+          ],
+        },
+      ],
+      providerMetadata: [foreign, matching],
+    };
+
+    const stripped = stripForeignProviderMetadata(message, {
+      adapter: "a",
+      model: "m",
+    });
+
+    expect(stripped).toEqual({
+      role: "assistant",
+      parts: [
+        {
+          type: "reasoning",
+          text: "thinking",
+          providerMetadata: [matching],
+        },
+        { type: "text", text: "answer" },
+        {
+          type: "tool_call",
+          id: "call_1",
+          name: "read_file",
+          arguments: "{}",
+          providerMetadata: [matching],
+        },
+        {
+          type: "tool_result",
+          toolCallId: "call_1",
+          content: "ok",
+          isError: false,
+          attachments: [
+            {
+              type: "image",
+              source: {
+                type: "artifact",
+                sha256: "a".repeat(64),
+                mediaType: "image/png",
+                bytes: 1,
+              },
+            },
+          ],
+        },
+      ],
+      providerMetadata: [matching],
+    });
+    expect(message.parts[1]?.providerMetadata).toEqual([foreign]);
   });
 
   it("skips prototype-like unknown part types without throwing", () => {
@@ -413,5 +777,197 @@ describe("content schemas", () => {
         },
       }).success,
     ).toBe(true);
+  });
+});
+
+describe("citation schemas", () => {
+  it("parses source-level and offset citations with Unicode code-point offsets", () => {
+    const citation = {
+      url: "https://example.test/article",
+      title: "Example",
+      quote: "A quote",
+      startIndex: 2,
+      endIndex: 9,
+    };
+    expect(citationSchema.parse(citation)).toEqual(citation);
+    expect(citationSchema.parse({ url: "https://example.test" })).toEqual({
+      url: "https://example.test",
+    });
+    expect(citationSchema.parse({ startIndex: 0 })).toEqual({ startIndex: 0 });
+    expect(citationSchema.parse({ endIndex: 0 })).toEqual({ endIndex: 0 });
+    // Offsets are code-point positions, including values beyond BMP text.
+    expect(citationSchema.parse({ startIndex: 1, endIndex: 2 })).toEqual({
+      startIndex: 1,
+      endIndex: 2,
+    });
+  });
+
+  it("ignores unknown citation fields", () => {
+    expect(
+      citationSchema.parse({
+        url: "https://example.test",
+        futureField: "ignored",
+      }),
+    ).toEqual({ url: "https://example.test" });
+  });
+
+  it("rejects invalid offsets and inverted ranges", () => {
+    const invalid = [
+      { startIndex: -1 },
+      { endIndex: -1 },
+      { startIndex: 1.5 },
+      { endIndex: 0.25 },
+      { startIndex: Number.MAX_SAFE_INTEGER + 1 },
+      { endIndex: Number.POSITIVE_INFINITY },
+      { startIndex: Number.NaN },
+      { startIndex: "1" },
+      { startIndex: 5, endIndex: 4 },
+    ];
+    for (const value of invalid) {
+      expect(citationSchema.safeParse(value).success).toBe(false);
+    }
+  });
+
+  it("bounds printable citation strings and rejects terminal controls", () => {
+    const bounds: Array<[string, number]> = [
+      ["url", MAX_CITATION_URL_LENGTH],
+      ["title", MAX_CITATION_TITLE_LENGTH],
+      ["quote", MAX_CITATION_QUOTE_LENGTH],
+    ];
+    for (const [field, max] of bounds) {
+      expect(
+        citationSchema.safeParse({ [field]: "a".repeat(max) }).success,
+      ).toBe(true);
+      expect(
+        citationSchema.safeParse({ [field]: "a".repeat(max + 1) }).success,
+      ).toBe(false);
+      expect(citationSchema.safeParse({ [field]: "" }).success).toBe(false);
+      for (const control of [
+        "\u001b[31mred\u001b[0m",
+        "line\nbreak",
+        "tab\there",
+        "del\u007f",
+        "c1\u0085",
+      ]) {
+        expect(citationSchema.safeParse({ [field]: control }).success).toBe(
+          false,
+        );
+      }
+    }
+  });
+
+  it("round-trips citations on text parts and caps citations per message", () => {
+    const citation = {
+      url: "https://example.test",
+      title: "Example",
+      startIndex: 0,
+      endIndex: 2,
+    };
+    const textPart = {
+      type: "text" as const,
+      text: "answer",
+      citations: [citation],
+    };
+    expect(textPartSchema.parse(textPart)).toEqual(textPart);
+
+    const atCap: Message = {
+      role: "assistant",
+      parts: [
+        {
+          type: "text",
+          text: "answer",
+          citations: Array.from({ length: MAX_CITATIONS_PER_MESSAGE }, () => ({
+            url: "https://example.test",
+          })),
+        },
+      ],
+    };
+    expect(messageSchema.safeParse(atCap).success).toBe(true);
+
+    const overSinglePart: Message = {
+      role: "assistant",
+      parts: [
+        {
+          type: "text",
+          text: "answer",
+          citations: Array.from(
+            { length: MAX_CITATIONS_PER_MESSAGE + 1 },
+            () => ({ url: "https://example.test" }),
+          ),
+        },
+      ],
+    };
+    expect(messageSchema.safeParse(overSinglePart).success).toBe(false);
+
+    const half = Math.floor(MAX_CITATIONS_PER_MESSAGE / 2);
+    const split = (first: number, second: number): Message => ({
+      role: "assistant",
+      parts: [
+        {
+          type: "text",
+          text: "one",
+          citations: Array.from({ length: first }, () => ({
+            title: "One",
+          })),
+        },
+        {
+          type: "text",
+          text: "two",
+          citations: Array.from({ length: second }, () => ({
+            title: "Two",
+          })),
+        },
+      ],
+    });
+    expect(
+      messageSchema.safeParse(split(half, MAX_CITATIONS_PER_MESSAGE - half))
+        .success,
+    ).toBe(true);
+    expect(
+      messageSchema.safeParse(split(half, MAX_CITATIONS_PER_MESSAGE - half + 1))
+        .success,
+    ).toBe(false);
+  });
+
+  it("fails closed for malformed or oversize persisted citation messages", () => {
+    const malformed = parsePersistedMessage({
+      role: "assistant",
+      parts: [
+        { type: "text", text: "ok" },
+        {
+          type: "text",
+          text: "bad",
+          citations: [
+            { url: "https://example.test", startIndex: 3, endIndex: 2 },
+          ],
+        },
+      ],
+    });
+    expect(malformed.ok).toBe(false);
+
+    const oversize = parsePersistedMessage({
+      role: "assistant",
+      parts: [
+        {
+          type: "text",
+          text: "bad",
+          citations: Array.from(
+            { length: MAX_CITATIONS_PER_MESSAGE + 1 },
+            () => ({ url: "https://example.test" }),
+          ),
+        },
+      ],
+    });
+    expect(oversize.ok).toBe(false);
+
+    const legacy = parsePersistedMessage({
+      role: "assistant",
+      parts: [{ type: "text", text: "legacy" }],
+    });
+    expect(legacy.ok).toBe(true);
+    expect(legacy.message).toEqual({
+      role: "assistant",
+      parts: [{ type: "text", text: "legacy" }],
+    });
   });
 });
