@@ -3,15 +3,40 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { ApprovalRequest } from "./approval.js";
 import { Compaction, type CompactionSummary } from "./compaction.js";
-import type { AgentEvent } from "./events.js";
+import { ProviderError } from "./errors.js";
+import type { AgentEvent, ProviderEvent } from "./events.js";
 import type { RunExecutionContext } from "./execution-context.js";
+import { MAX_CITATIONS_PER_MESSAGE } from "./limits.js";
 import { type AgentOptions, runAgent } from "./loop.js";
 import {
   createPermissionPolicy,
   type PermissionPolicy,
 } from "./permissions.js";
+import type { LLMProvider, ProviderRequest } from "./provider.js";
 import type { Tool } from "./tool.js";
-import type { Message } from "./types.js";
+import type { Citation, Message } from "./types.js";
+
+class ScriptedProvider implements LLMProvider {
+  readonly name = "scripted";
+  requestCount = 0;
+
+  constructor(
+    private readonly script:
+      | readonly ProviderEvent[]
+      | ((request: ProviderRequest) => AsyncIterable<ProviderEvent>),
+  ) {}
+
+  async *stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
+    this.requestCount += 1;
+    if (typeof this.script === "function") {
+      yield* this.script(request);
+      return;
+    }
+    for (const event of this.script) {
+      yield event;
+    }
+  }
+}
 
 const echoSchema = z.object({ value: z.string() });
 
@@ -69,7 +94,7 @@ type OptionOverrides = Partial<RunExecutionContext> &
   >;
 
 function makeOptions(
-  provider: FakeProvider,
+  provider: LLMProvider,
   tools: Tool[],
   overrides: OptionOverrides = {},
 ): AgentOptions {
@@ -583,5 +608,191 @@ describe("runAgent", () => {
     const toolPart = result.messages.find((message) => message.role === "tool")
       ?.parts[0] as { content: string; isError: boolean } | undefined;
     expect(toolPart).toMatchObject({ content: "echo:hi", isError: false });
+  });
+
+  describe("citations", () => {
+    const first: Citation = {
+      url: "https://example.test/a",
+      title: "First",
+      quote: "héllo",
+      startIndex: 0,
+      endIndex: 5,
+    };
+    const second: Citation = {
+      url: "https://example.test/b",
+      title: "Second",
+      startIndex: 6,
+      endIndex: 7,
+    };
+
+    it("emits citations in order and attaches them to assembled assistant text", async () => {
+      const provider = new ScriptedProvider([
+        { type: "text_delta", text: "héllo " },
+        { type: "citations", citations: [first] },
+        { type: "text_delta", text: "😀 world" },
+        { type: "citations", citations: [second] },
+        { type: "done", finishReason: "stop" },
+      ]);
+      const events: AgentEvent[] = [];
+
+      const result = await runAgent(
+        "go",
+        makeOptions(provider, [], {
+          onEvent: (event) => events.push(event),
+        }),
+      );
+
+      const assistant = result.messages.at(-1);
+      expect(assistant).toEqual({
+        role: "assistant",
+        parts: [
+          {
+            type: "text",
+            text: "héllo 😀 world",
+            citations: [first, second],
+          },
+        ],
+      });
+      expect(
+        events
+          .map((event) => event.type)
+          .filter((type) => type === "text_delta" || type === "citations"),
+      ).toEqual(["text_delta", "citations", "text_delta", "citations"]);
+      expect(
+        events.filter(
+          (event): event is Extract<AgentEvent, { type: "citations" }> =>
+            event.type === "citations",
+        ),
+      ).toEqual([
+        { type: "citations", citations: [first] },
+        { type: "citations", citations: [second] },
+      ]);
+    });
+
+    it("attaches source-level citations without offsets deterministically", async () => {
+      const source: Citation = {
+        url: "https://example.test/source",
+        title: "Source",
+      };
+      const provider = new ScriptedProvider([
+        { type: "text_delta", text: "answer" },
+        { type: "citations", citations: [source] },
+        { type: "done", finishReason: "stop" },
+      ]);
+
+      const result = await runAgent("go", makeOptions(provider, []));
+
+      expect(result.messages.at(-1)).toEqual({
+        role: "assistant",
+        parts: [{ type: "text", text: "answer", citations: [source] }],
+      });
+    });
+
+    it("keeps citations when the provider emits no assistant text", async () => {
+      const provider = new ScriptedProvider([
+        { type: "citations", citations: [first] },
+        { type: "done", finishReason: "stop" },
+      ]);
+
+      const result = await runAgent("go", makeOptions(provider, []));
+
+      expect(result.messages.at(-1)).toEqual({
+        role: "assistant",
+        parts: [{ type: "text", text: "", citations: [first] }],
+      });
+    });
+
+    it("caps accumulated citations per message at 256", async () => {
+      const make = (count: number): Citation[] =>
+        Array.from({ length: count }, (_, index) => ({
+          title: `Citation ${index}`,
+        }));
+      const provider = new ScriptedProvider([
+        { type: "text_delta", text: "answer" },
+        { type: "citations", citations: make(150) },
+        { type: "citations", citations: make(150) },
+        { type: "done", finishReason: "stop" },
+      ]);
+      const events: AgentEvent[] = [];
+
+      const result = await runAgent(
+        "go",
+        makeOptions(provider, [], {
+          onEvent: (event) => events.push(event),
+        }),
+      );
+
+      const textPart = result.messages.at(-1)?.parts[0];
+      expect(textPart?.type).toBe("text");
+      const citations = textPart?.type === "text" ? textPart.citations : [];
+      expect(citations).toHaveLength(MAX_CITATIONS_PER_MESSAGE);
+      expect(citations?.[0]?.title).toBe("Citation 0");
+      expect(citations?.at(-1)?.title).toBe("Citation 105");
+
+      const emitted = events.filter(
+        (event): event is Extract<AgentEvent, { type: "citations" }> =>
+          event.type === "citations",
+      );
+      expect(emitted.map((event) => event.citations.length)).toEqual([
+        150,
+        MAX_CITATIONS_PER_MESSAGE - 150,
+      ]);
+    });
+
+    it("drops malformed citations during normalization", async () => {
+      const provider = new ScriptedProvider([
+        { type: "text_delta", text: "answer" },
+        {
+          type: "citations",
+          citations: [
+            { url: "https://example.test/ok" },
+            { title: "\u001b[31mbad\u001b[0m" },
+            { startIndex: -1 },
+            { startIndex: 4, endIndex: 2 },
+          ] as unknown as Citation[],
+        },
+        { type: "done", finishReason: "stop" },
+      ]);
+      const events: AgentEvent[] = [];
+
+      const result = await runAgent(
+        "go",
+        makeOptions(provider, [], {
+          onEvent: (event) => events.push(event),
+        }),
+      );
+
+      expect(result.messages.at(-1)).toEqual({
+        role: "assistant",
+        parts: [
+          {
+            type: "text",
+            text: "answer",
+            citations: [{ url: "https://example.test/ok" }],
+          },
+        ],
+      });
+      expect(events.filter((event) => event.type === "citations")).toEqual([
+        {
+          type: "citations",
+          citations: [{ url: "https://example.test/ok" }],
+        },
+      ]);
+    });
+
+    it("treats citations as semantic events for retry safety", async () => {
+      const provider = new ScriptedProvider(async function* () {
+        yield { type: "citations", citations: [first] } as const;
+        throw new ProviderError("connection reset", {
+          category: "network",
+          retryable: true,
+        });
+      });
+
+      await expect(runAgent("go", makeOptions(provider, []))).rejects.toThrow(
+        /connection reset/,
+      );
+      expect(provider.requestCount).toBe(1);
+    });
   });
 });

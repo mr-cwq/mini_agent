@@ -1,5 +1,9 @@
 import { z } from "zod";
 import {
+  MAX_CITATION_QUOTE_LENGTH,
+  MAX_CITATION_TITLE_LENGTH,
+  MAX_CITATION_URL_LENGTH,
+  MAX_CITATIONS_PER_MESSAGE,
   MAX_MEDIA_FILE_ID_LENGTH,
   MAX_MEDIA_ITEM_BYTES,
   MAX_MEDIA_TYPE_LENGTH,
@@ -467,9 +471,113 @@ export const mediaContentPartSchema = z.union([
   audioPartSchema,
 ]);
 
+function hasNonPrintableCitationCharacters(value: string): boolean {
+  for (const character of value) {
+    const codePoint = character.codePointAt(0) ?? 0;
+    if (
+      codePoint <= 0x1f ||
+      (codePoint >= 0x7f && codePoint <= 0x9f) ||
+      (codePoint >= 0xd800 && codePoint <= 0xdfff) ||
+      codePoint === 0x2028 ||
+      codePoint === 0x2029
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function boundedCitationStringSchema(max: number, label: string) {
+  return z
+    .string()
+    .min(1)
+    .max(max)
+    .refine(
+      (value) => !hasNonPrintableCitationCharacters(value),
+      `${label} must contain printable characters without terminal control characters`,
+    );
+}
+
+const citationOffsetSchema = z
+  .number()
+  .int()
+  .min(0)
+  .max(Number.MAX_SAFE_INTEGER);
+
+/**
+ * Normalized model citation. Offsets are Unicode code-point offsets into the
+ * assembled assistant text; absent offsets describe source-level citations.
+ * URLs are untrusted data and are sanitized before terminal display.
+ */
+export const citationSchema = z
+  .object({
+    url: boundedCitationStringSchema(
+      MAX_CITATION_URL_LENGTH,
+      "citation url",
+    ).optional(),
+    title: boundedCitationStringSchema(
+      MAX_CITATION_TITLE_LENGTH,
+      "citation title",
+    ).optional(),
+    quote: boundedCitationStringSchema(
+      MAX_CITATION_QUOTE_LENGTH,
+      "citation quote",
+    ).optional(),
+    startIndex: citationOffsetSchema.optional(),
+    endIndex: citationOffsetSchema.optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (
+      value.startIndex !== undefined &&
+      value.endIndex !== undefined &&
+      value.startIndex > value.endIndex
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: "citation startIndex must not exceed endIndex",
+        path: ["endIndex"],
+      });
+    }
+  });
+
+export type Citation = z.infer<typeof citationSchema>;
+
+/**
+ * Parses untrusted citation lists for provider/agent event normalization:
+ * malformed entries are dropped, order is preserved, and at most `limit`
+ * valid citations are kept.
+ */
+export function normalizeCitations(
+  value: unknown,
+  options: { limit?: number } = {},
+): Citation[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const limit = Math.min(
+    options.limit ?? MAX_CITATIONS_PER_MESSAGE,
+    MAX_CITATIONS_PER_MESSAGE,
+  );
+  if (limit <= 0) {
+    return [];
+  }
+  const citations: Citation[] = [];
+  for (const entry of value) {
+    if (citations.length >= limit) {
+      break;
+    }
+    const parsed = citationSchema.safeParse(entry);
+    if (parsed.success) {
+      citations.push(stripUndefined(parsed.data));
+    }
+  }
+  return citations;
+}
+
 export const textPartSchema = z.object({
   type: z.literal("text"),
   text: z.string(),
+  citations: z.array(citationSchema).max(MAX_CITATIONS_PER_MESSAGE).optional(),
 });
 
 export const toolCallPartSchema = z.object({
@@ -538,9 +646,28 @@ export const messageSchema = z
         path: ["parts"],
       });
     }
+    const citations = messageCitationCount(value);
+    if (citations > MAX_CITATIONS_PER_MESSAGE) {
+      ctx.addIssue({
+        code: "custom",
+        message: `message citations exceed ${MAX_CITATIONS_PER_MESSAGE}`,
+        path: ["parts"],
+      });
+    }
   });
 
 export type Message = z.infer<typeof messageSchema>;
+
+/** Total citations carried by text parts of the given message. */
+export function messageCitationCount(message: Pick<Message, "parts">): number {
+  return message.parts.reduce(
+    (total, part) =>
+      part.type === "text" && part.citations !== undefined
+        ? total + part.citations.length
+        : total,
+    0,
+  );
+}
 
 export function isMediaContentPart(
   part: ContentPart | { type?: unknown },

@@ -20,9 +20,10 @@ import type {
   RunCheckpoint,
   RunExecutionContext,
 } from "./execution-context.js";
+import { MAX_CITATIONS_PER_MESSAGE } from "./limits.js";
 import { describeMediaPart } from "./media-artifacts.js";
 import type { ProviderRequest } from "./provider.js";
-import { isMediaContentPart } from "./provider-schemas.js";
+import { isMediaContentPart, normalizeCitations } from "./provider-schemas.js";
 import {
   type PreparedToolCall,
   parseToolArguments,
@@ -32,6 +33,7 @@ import {
   toToolDefinition,
 } from "./tool.js";
 import type {
+  Citation,
   ContentPart,
   Message,
   TodoItem,
@@ -333,12 +335,26 @@ async function streamOnce(
 
   let text = "";
   let usage = emptyUsage();
+  const citations: Citation[] = [];
 
   for await (const event of options.execution.provider.stream(request)) {
     switch (event.type) {
       case "text_delta": {
         text += event.text;
         emitEvent({ type: "text_delta", text: event.text });
+        break;
+      }
+      case "citations": {
+        // Citations are semantic output for retry safety even if every entry
+        // is dropped during normalization.
+        state.emitted = true;
+        const normalized = normalizeCitations(event.citations, {
+          limit: MAX_CITATIONS_PER_MESSAGE - citations.length,
+        });
+        if (normalized.length > 0) {
+          citations.push(...normalized);
+          emitEvent({ type: "citations", citations: normalized });
+        }
         break;
       }
       case "tool_call_delta": {
@@ -415,8 +431,12 @@ async function streamOnce(
   }
 
   const parts: ContentPart[] = [];
-  if (text !== "") {
-    parts.push({ type: "text", text });
+  if (text !== "" || citations.length > 0) {
+    parts.push({
+      type: "text",
+      text,
+      ...(citations.length > 0 ? { citations } : {}),
+    });
   }
   for (const index of [...completed.keys()].sort((a, b) => a - b)) {
     const call = completed.get(index);

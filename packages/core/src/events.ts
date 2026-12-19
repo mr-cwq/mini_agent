@@ -6,7 +6,7 @@ import type {
   GraphResultEvent,
 } from "./delegation/graph-events.js";
 import type { SubagentType } from "./subagent.js";
-import type { Message, TodoItem, Usage } from "./types.js";
+import type { Citation, Message, TodoItem, Usage } from "./types.js";
 
 export type DoneReason = "completed" | "max_steps" | "cancelled";
 
@@ -22,6 +22,7 @@ export interface CompactionEvent {
 
 export type ProviderEvent =
   | { type: "text_delta"; text: string }
+  | { type: "citations"; citations: Citation[] }
   | {
       type: "tool_call_delta";
       index: number;
@@ -41,6 +42,7 @@ export type ProviderEvent =
 
 export type AgentEvent =
   | { type: "text_delta"; text: string }
+  | { type: "citations"; citations: Citation[] }
   | { type: "tool_call_start"; id: string; name: string }
   | { type: "tool_call_end"; id: string; name: string; arguments: string }
   | {

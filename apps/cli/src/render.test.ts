@@ -181,6 +181,56 @@ describe("createRenderer", () => {
     expect(lines.at(-1)).not.toHaveProperty("graphResults");
   });
 
+  it("stream-json emits normalized citations while text and json stay answer-only", () => {
+    const citation = {
+      url: "https://example.test/source",
+      title: "Source",
+      startIndex: 0,
+      endIndex: 2,
+    };
+    const events: AgentEvent[] = [
+      { type: "text_delta", text: "answer" },
+      { type: "citations", citations: [citation] },
+      { type: "done", reason: "completed" },
+    ];
+
+    const streamJson = captureIO();
+    const streamRenderer = createRenderer("stream-json", streamJson.io);
+    for (const event of events) {
+      streamRenderer.event(event);
+    }
+    streamRenderer.finish(runResult());
+    const lines = streamJson
+      .stdout()
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines).toContainEqual({
+      type: "citations",
+      citations: [citation],
+    });
+    expect(JSON.stringify(lines)).not.toContain("providerMetadata");
+
+    const text = captureIO();
+    const textRenderer = createRenderer("text", text.io);
+    for (const event of events) {
+      textRenderer.event(event);
+    }
+    textRenderer.finish(runResult());
+    expect(text.stdout()).toBe("answer\n");
+    expect(text.stderr()).not.toContain("Source");
+
+    const json = captureIO();
+    const jsonRenderer = createRenderer("json", json.io);
+    for (const event of events) {
+      jsonRenderer.event(event);
+    }
+    jsonRenderer.finish(runResult());
+    expect(JSON.parse(json.stdout())).toMatchObject({ text: "answer" });
+    expect(json.stdout()).not.toContain("citations");
+    expect(json.stdout()).not.toContain("Source");
+  });
+
   it("EV-06 prints compact graph lines and the report summary on stderr in text mode", () => {
     const output = captureIO();
     const renderer = createRenderer("text", output.io);
