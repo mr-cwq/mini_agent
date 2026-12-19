@@ -5,7 +5,9 @@ import {
   type Approver,
   describeApprovalAttribution,
   describeApprovalPreview,
+  describeMediaPart,
   errorMessage,
+  isMediaContentPart,
   type LLMProvider,
   type Message,
   type ModelProfile,
@@ -46,10 +48,17 @@ export function transcriptEntriesFromMessages(
 
   for (const message of messages) {
     if (message.role === "user") {
-      const text = message.parts
-        .filter((part) => part.type === "text")
-        .map((part) => part.text)
-        .join("");
+      let text = "";
+      for (const part of message.parts) {
+        if (part.type === "text") {
+          text += part.text;
+        } else if (isMediaContentPart(part)) {
+          if (text !== "" && !text.endsWith("\n")) {
+            text += "\n";
+          }
+          text += describeMediaPart(part);
+        }
+      }
       if (text !== "") {
         entries.push({ id: id++, kind: "user", text });
       }
@@ -62,6 +71,12 @@ export function transcriptEntriesFromMessages(
           entries.push({ id: id++, kind: "assistant", text: part.text });
         } else if (part.type === "tool_call") {
           entries.push({ id: id++, kind: "tool", text: `▸ ${part.name}` });
+        } else if (isMediaContentPart(part)) {
+          entries.push({
+            id: id++,
+            kind: "assistant",
+            text: describeMediaPart(part),
+          });
         }
       }
       continue;
@@ -70,11 +85,17 @@ export function transcriptEntriesFromMessages(
     for (const part of message.parts) {
       if (part.type === "tool_result") {
         const detail = firstLine(part.content);
+        const attachmentDetails = (part.attachments ?? []).map(
+          describeMediaPart,
+        );
+        const details = [detail, ...attachmentDetails].filter(
+          (value) => value !== "",
+        );
         entries.push({
           id: id++,
           kind: "tool",
           text: `↳ ${part.isError ? "error" : "ok"}${
-            detail ? ` — ${detail}` : ""
+            details.length > 0 ? ` — ${details.join(" · ")}` : ""
           }`,
         });
       }

@@ -20,7 +20,9 @@ import type {
   RunCheckpoint,
   RunExecutionContext,
 } from "./execution-context.js";
+import { describeMediaPart } from "./media-artifacts.js";
 import type { ProviderRequest } from "./provider.js";
+import { isMediaContentPart } from "./provider-schemas.js";
 import {
   type PreparedToolCall,
   parseToolArguments,
@@ -821,7 +823,18 @@ function estimateUsage(messages: Message[], output: string): Usage {
           if (part.type === "tool_call") {
             return `${part.name} ${part.arguments}`;
           }
-          return part.content;
+          if (part.type === "tool_result") {
+            const attachments = (part.attachments ?? [])
+              .map(describeMediaPart)
+              .join(" ");
+            return attachments === ""
+              ? part.content
+              : `${part.content}\n${attachments}`;
+          }
+          if (isMediaContentPart(part)) {
+            return describeMediaPart(part);
+          }
+          return "";
         })
         .join("\n"),
     )
