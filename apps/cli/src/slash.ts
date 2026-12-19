@@ -192,7 +192,19 @@ export function formatSessionSummary(session: SessionSummary): string {
   const model = session.model ?? "unknown model";
   const profile = session.profile ?? "unknown profile";
   const created = session.createdAt ?? "unknown time";
-  return `${session.id.slice(0, 8)}  ${created}  ${profile} · ${model}  ${session.messageCount} msg · ${session.runCount} run(s)  ${session.path}`;
+  const segments = [
+    `${session.id.slice(0, 8)}  ${created}  ${profile} · ${model}  ${session.messageCount} msg · ${session.runCount} run(s)  ${session.path}`,
+  ];
+  if (session.provider !== undefined) {
+    const provider = session.provider;
+    segments.push(
+      `provider ${provider.connection} · ${provider.adapter} · ${provider.model} · ${provider.capabilityFingerprint}`,
+    );
+  }
+  if (session.warnings !== undefined && session.warnings.length > 0) {
+    segments.push(`warnings: ${session.warnings.join("; ")}`);
+  }
+  return segments.join("  ");
 }
 
 export function formatRecentSessions(sessions: SessionSummary[]): string {

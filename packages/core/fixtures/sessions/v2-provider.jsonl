@@ -1,0 +1,6 @@
+{"type":"session_start","formatVersion":2,"id":"fixture-v2","createdAt":"2026-12-19T00:00:00.000Z","model":"v2-model","profile":"main","permissionMode":"ask","provider":{"connection":"main","adapter":"openai-compatible","model":"v2-model","capabilityFingerprint":"cf1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+{"type":"run_start","runId":"v2-run","startedAt":"2026-12-19T00:00:01.000Z","model":"v2-model","profile":"main","permissionMode":"ask","provider":{"connection":"main","adapter":"openai-compatible","model":"v2-model","capabilityFingerprint":"cf1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+{"type":"message","message":{"role":"user","parts":[{"type":"text","text":"hello"}]}}
+{"type":"message","message":{"role":"assistant","parts":[{"type":"reasoning","text":"think","providerMetadata":[{"adapter":"openai-compatible","model":"v2-model","data":{"signature":"sig"}}]},{"type":"text","text":"answer","citations":[{"url":"https://example.test/source","title":"Source","startIndex":0,"endIndex":6}]}]}}
+{"type":"usage","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15,"cacheReadInputTokens":2,"reasoningTokens":1,"source":"provider"}}
+{"type":"run_end","runId":"v2-run","endedAt":"2026-12-19T00:00:03.000Z","reason":"completed"}

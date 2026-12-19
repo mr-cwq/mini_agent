@@ -165,6 +165,7 @@ describe("command formatting", () => {
       profile: "main",
       messageCount: 4,
       runCount: 2,
+      formatVersion: 2,
     };
 
     const text = formatRecentSessions([session]);
@@ -176,5 +177,36 @@ describe("command formatting", () => {
     expect(text).toContain("2 run(s)");
     expect(text).toContain("one.jsonl");
     expect(formatRecentSessions([])).toBe("Recent sessions: (none)");
+  });
+
+  it("includes provider identity and warnings when present", () => {
+    const fingerprint = `cf1-${"a".repeat(64)}`;
+    const session: SessionSummary = {
+      id: "abcdef12-3456-7890-abcd-ef1234567890",
+      createdAt: "2026-12-15T00:00:00.000Z",
+      path: "/workspace/.mini-agent/sessions/future.jsonl",
+      model: "test-model",
+      profile: "main",
+      messageCount: 0,
+      runCount: 0,
+      formatVersion: 3,
+      provider: {
+        connection: "main",
+        adapter: "openai-compatible",
+        model: "test-model",
+        capabilityFingerprint: fingerprint,
+      },
+      warnings: [
+        "Unsupported session format version 3 (maximum supported: 2); only the session header was read.",
+      ],
+    };
+
+    const text = formatRecentSessions([session]);
+
+    expect(text).toContain("main · test-model");
+    expect(text).toContain("provider main · openai-compatible · test-model");
+    expect(text).toContain(fingerprint);
+    expect(text).toContain("Unsupported session format version 3");
+    expect(text).toContain("maximum supported: 2");
   });
 });

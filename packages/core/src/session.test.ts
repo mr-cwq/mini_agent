@@ -8,7 +8,18 @@ import {
   MAX_PROVIDER_METADATA_ENTRY_BYTES,
   MAX_REASONING_MESSAGE_BYTES,
 } from "./limits.js";
-import { listRecentSessions, SessionStore } from "./session.js";
+import {
+  createEmptyCapabilityDescriptor,
+  createProviderIdentity,
+} from "./provider.js";
+import type { ProviderIdentity } from "./provider-schemas.js";
+import {
+  listRecentSessions,
+  SessionError,
+  SessionMismatchError,
+  SessionStore,
+} from "./session.js";
+import { readSessionFile, SESSION_FORMAT_VERSION } from "./session-reader.js";
 import type { Citation, Message, Usage } from "./types.js";
 
 let workspace: string;
@@ -37,6 +48,7 @@ async function readRecords(
 async function createStore(meta?: {
   model?: string;
   profile?: string;
+  provider?: ProviderIdentity;
 }): Promise<SessionStore> {
   return SessionStore.create(sessions, {
     model: meta?.model ?? "test-model",
@@ -44,6 +56,25 @@ async function createStore(meta?: {
     permissionMode: "ask",
     workspaceRoot: workspace,
     cwd: workspace,
+    ...(meta?.provider === undefined ? {} : { provider: meta.provider }),
+  });
+}
+
+function providerIdentity(
+  overrides: {
+    connection?: string;
+    adapter?: string;
+    model?: string;
+    streaming?: boolean;
+  } = {},
+): ProviderIdentity {
+  const capabilities = createEmptyCapabilityDescriptor();
+  capabilities.streaming = overrides.streaming ?? false;
+  return createProviderIdentity({
+    connection: overrides.connection ?? "main",
+    adapter: overrides.adapter ?? "openai-compatible",
+    model: overrides.model ?? "test-model",
+    capabilities,
   });
 }
 
@@ -340,7 +371,7 @@ describe("SessionStore.load", () => {
     expect(error.message).toMatch(/not found/i);
   });
 
-  it("parses current and legacy records and ignores unknown ones", async () => {
+  it("parses current and legacy records and warns once for unknown record types", async () => {
     const filePath = await writeSession("legacy.jsonl", [
       sessionStart("legacy-id"),
       { type: "message", message: textMessage("user", "old prompt") },
@@ -366,7 +397,10 @@ describe("SessionStore.load", () => {
       outputTokens: 2,
       totalTokens: 6,
     });
-    expect(loaded.warnings.join("\n")).toMatch(/malformed/i);
+    expect(loaded.warnings).toEqual([
+      'Skipped unknown session record type "future_record" at line 5.',
+      "Skipped malformed session record at line 6.",
+    ]);
   });
 
   it("round-trips extended usage details and source through session records", async () => {
@@ -1049,12 +1083,51 @@ describe("SessionStore.load", () => {
         resumable: true,
         resumeAction: "continue",
       },
+      {
+        type: "node_ready",
+        ...envelope(13),
+        nodeId: "scan",
+        attempt: 1,
+        dependencyIds: [],
+      },
+      {
+        type: "graph_started",
+        ...envelope(14),
+      },
+      {
+        type: "graph_rejected",
+        ...envelope(15),
+      },
+      {
+        type: "graph_cancel_requested",
+        ...envelope(16),
+      },
+      {
+        type: "graph_result",
+        ...envelope(17),
+      },
     ];
 
     const filePath = await writeSession("delegation.jsonl", [
       sessionStart("delegation-id"),
       { type: "message", message: textMessage("user", "before") },
       ...delegationRecords,
+      { type: "todo", todos: [] },
+      { type: "checkpoint", complete: false },
+      {
+        type: "approval",
+        toolName: "write_file",
+        callId: "call_1",
+        outcome: "denied",
+        preview: "missing",
+      },
+      {
+        type: "run_end",
+        runId: "run_1",
+        endedAt: "2026-12-16T00:00:07.000Z",
+        reason: "completed",
+      },
+      { type: "session_end", endedAt: "2026-12-16T00:00:08.000Z" },
       {
         type: "usage",
         usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 },
@@ -1147,13 +1220,18 @@ describe("SessionStore.load", () => {
       totalTokens: 4,
     });
     expect(loaded.compactionSummary).toBeUndefined();
-    expect(loaded.warnings).toHaveLength(3);
+    expect(loaded.warnings).toEqual([
+      "Skipped malformed session record at line 3.",
+      "Skipped malformed message at line 5.",
+      "Skipped malformed compaction record at line 6.",
+      'Skipped unknown session record type "future_record" at line 9.',
+    ]);
     const warningText = loaded.warnings.join("\n");
     expect(warningText).toMatch(/malformed session record/);
     expect(warningText).toMatch(/malformed message/);
     expect(warningText).toMatch(/malformed compaction/);
-    // Legacy and unknown records stay tolerated without warnings.
-    expect(warningText).not.toMatch(/session_end|future_record/);
+    // Legacy terminal records stay tolerated without warnings.
+    expect(warningText).not.toMatch(/session_end/);
 
     const byPrefix = await SessionStore.load(sessions, "mixed");
     expect(byPrefix.id).toBe("mixed-id");
@@ -1603,6 +1681,469 @@ describe("session citation persistence", () => {
 
     expect(loaded.messages).toEqual([textMessage("user", "hi"), valid]);
     expect(loaded.warnings).toEqual([
+      "Skipped malformed message at line 3.",
+      "Skipped malformed message at line 4.",
+    ]);
+  });
+});
+
+describe("session format versions and provider identity", () => {
+  it("writes formatVersion 2 and provider identity and round-trips them", async () => {
+    const startIdentity = providerIdentity({ model: "test-model" });
+    const runIdentity = providerIdentity({
+      model: "run-model",
+      streaming: true,
+    });
+    const store = await createStore({ provider: startIdentity });
+    await store.recordRunStart({
+      runId: "run_1",
+      startedAt: "2026-12-15T00:00:00.000Z",
+      model: "run-model",
+      profile: "cheap",
+      permissionMode: "ask",
+      provider: runIdentity,
+    });
+    await store.recordMessage(textMessage("user", "hello"));
+
+    const records = await readRecords(store.path);
+    expect(records[0]).toMatchObject({
+      type: "session_start",
+      formatVersion: SESSION_FORMAT_VERSION,
+      provider: startIdentity,
+    });
+    expect(records[0]?.formatVersion).toBe(2);
+    expect(records[1]).toMatchObject({
+      type: "run_start",
+      provider: runIdentity,
+    });
+
+    const scanned = await readSessionFile(store.path);
+    expect(scanned.ok).toBe(true);
+    if (!scanned.ok) {
+      throw new Error("expected readable session");
+    }
+    expect(scanned.session.formatVersion).toBe(2);
+    expect(scanned.session.unsupportedFormatVersion).toBe(false);
+    expect(scanned.session.header.formatVersion).toBe(2);
+    expect(scanned.session.header.provider).toEqual(startIdentity);
+    expect(scanned.session.provider).toEqual(runIdentity);
+    expect(scanned.session.warnings).toEqual([]);
+
+    const [summary] = await listRecentSessions(sessions, 10);
+    expect(summary).toMatchObject({
+      id: store.id,
+      formatVersion: 2,
+      model: "run-model",
+      profile: "cheap",
+      provider: runIdentity,
+    });
+    expect(summary?.warnings).toBeUndefined();
+
+    const loaded = await SessionStore.load(sessions, store.id, {
+      model: "run-model",
+      profile: "cheap",
+      workspaceRoot: workspace,
+      provider: runIdentity,
+    });
+    expect(loaded.messages).toEqual([textMessage("user", "hello")]);
+    expect(loaded.warnings).toEqual([]);
+  });
+
+  it("fails closed on invalid provider identities when creating sessions or recording runs", async () => {
+    const invalid = {
+      connection: "",
+      adapter: "openai-compatible",
+      model: "test-model",
+      capabilityFingerprint: `cf1-${"a".repeat(64)}`,
+    } as ProviderIdentity;
+
+    await expect(
+      SessionStore.create(sessions, {
+        model: "test-model",
+        profile: "main",
+        permissionMode: "ask",
+        workspaceRoot: workspace,
+        cwd: workspace,
+        provider: invalid,
+      }),
+    ).rejects.toBeInstanceOf(SessionError);
+    expect(await listRecentSessions(sessions, 10)).toEqual([]);
+
+    const store = await createStore();
+    const before = await readFile(store.path, "utf8");
+    await expect(
+      store.recordRunStart({
+        runId: "run_1",
+        startedAt: "2026-12-15T00:00:00.000Z",
+        model: "test-model",
+        profile: "main",
+        permissionMode: "ask",
+        provider: {
+          ...invalid,
+          connection: "main",
+          capabilityFingerprint: "not-a-fingerprint",
+        },
+      }),
+    ).rejects.toBeInstanceOf(SessionError);
+    expect(await readFile(store.path, "utf8")).toBe(before);
+  });
+
+  it("reads a missing formatVersion as version 1 and validates legacy fields only", async () => {
+    const legacyPath = await writeSession("legacy-v1.jsonl", [
+      {
+        type: "session_start",
+        id: "legacy-v1-id",
+        createdAt: "2026-12-14T00:00:00.000Z",
+        model: "test-model",
+        profile: "main",
+        permissionMode: "ask",
+        workspaceRoot: workspace,
+        cwd: workspace,
+      },
+      { type: "message", message: textMessage("user", "legacy prompt") },
+      {
+        type: "usage",
+        usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 },
+      },
+      { type: "session_end", endedAt: "2026-12-14T00:00:01.000Z" },
+    ]);
+
+    const scanned = await readSessionFile(legacyPath);
+    expect(scanned.ok).toBe(true);
+    if (!scanned.ok) {
+      throw new Error("expected legacy session to scan");
+    }
+    expect(scanned.session.formatVersion).toBe(1);
+    expect(scanned.session.unsupportedFormatVersion).toBe(false);
+    expect(scanned.session.header.formatVersion).toBe(1);
+    expect(scanned.session.provider).toBeUndefined();
+    expect(scanned.session.warnings).toEqual([]);
+
+    const [summary] = await listRecentSessions(sessions, 10);
+    expect(summary).toMatchObject({
+      id: "legacy-v1-id",
+      formatVersion: 1,
+      model: "test-model",
+      profile: "main",
+    });
+    expect(summary?.provider).toBeUndefined();
+    expect(summary?.warnings).toBeUndefined();
+
+    const loaded = await SessionStore.load(sessions, legacyPath, {
+      model: "test-model",
+      profile: "main",
+      workspaceRoot: workspace,
+      provider: providerIdentity({ connection: "other-connection" }),
+    });
+    expect(loaded.messages).toEqual([textMessage("user", "legacy prompt")]);
+    expect(loaded.usage).toEqual({
+      inputTokens: 2,
+      outputTokens: 1,
+      totalTokens: 3,
+    });
+    expect(loaded.warnings).toEqual([]);
+  });
+
+  it.each([
+    { label: "a string", value: "2" },
+    { label: "a fraction", value: 2.5 },
+    { label: "zero", value: 0 },
+    { label: "a negative number", value: -1 },
+    { label: "null", value: null },
+    { label: "a boolean", value: true },
+  ])(
+    "treats session_start with $label formatVersion as invalid_start",
+    async ({ value }) => {
+      const filePath = await writeSession("invalid-version.jsonl", [
+        sessionStart("invalid-version-id", { formatVersion: value }),
+        { type: "message", message: textMessage("user", "ignored") },
+      ]);
+
+      expect(await readSessionFile(filePath)).toEqual({
+        ok: false,
+        reason: "invalid_start",
+      });
+      expect(await listRecentSessions(sessions, 10)).toEqual([]);
+      const error = await loadFailure(filePath);
+      expect(error.message).toMatch(/invalid session_start/i);
+    },
+  );
+
+  it("warns on future format versions in listing and rejects resume even with force", async () => {
+    const provider = providerIdentity({ connection: "future-connection" });
+    const filePath = await writeSession("future-v3.jsonl", [
+      sessionStart("future-v3-id", {
+        formatVersion: 3,
+        createdAt: "2026-12-16T00:00:00.000Z",
+        provider,
+      }),
+      { type: "message", message: textMessage("user", "must not be read") },
+      { type: "future_record", payload: true },
+      {
+        type: "usage",
+        usage: { inputTokens: 9, outputTokens: 9, totalTokens: 18 },
+      },
+    ]);
+
+    const scanned = await readSessionFile(filePath);
+    expect(scanned.ok).toBe(true);
+    if (!scanned.ok) {
+      throw new Error("expected future header to scan");
+    }
+    expect(scanned.session.formatVersion).toBe(3);
+    expect(scanned.session.unsupportedFormatVersion).toBe(true);
+    expect(scanned.session.header.formatVersion).toBe(3);
+    expect(scanned.session.provider).toEqual(provider);
+    expect(scanned.session.messages).toEqual([]);
+    expect(scanned.session.messageCount).toBe(0);
+    expect(scanned.session.runCount).toBe(0);
+    expect(scanned.session.usage).toEqual({
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    });
+    expect(scanned.session.warnings).toEqual([
+      "Unsupported session format version 3 (maximum supported: 2); only the session header was read.",
+    ]);
+
+    const [summary] = await listRecentSessions(sessions, 10);
+    expect(summary).toMatchObject({
+      id: "future-v3-id",
+      formatVersion: 3,
+      model: "test-model",
+      profile: "main",
+      messageCount: 0,
+      runCount: 0,
+      provider,
+    });
+    expect(summary?.warnings).toEqual(scanned.session.warnings);
+
+    for (const options of [undefined, { force: true }]) {
+      const error = await loadFailure("future-v3-id", options);
+      expect(error).toBeInstanceOf(SessionError);
+      expect(error.message).toMatch(/unsupported session format version 3/i);
+      expect(error.message).toContain("maximum supported: 2");
+    }
+    const pathError = await loadFailure(filePath, { force: true });
+    expect(pathError).toBeInstanceOf(SessionError);
+    expect(pathError.message).toMatch(/unsupported session format version 3/i);
+  });
+
+  it.each([
+    {
+      label: "missing fingerprint",
+      provider: {
+        connection: "main",
+        adapter: "openai-compatible",
+        model: "test-model",
+      },
+    },
+    {
+      label: "blank connection",
+      provider: {
+        ...providerIdentity(),
+        connection: "   ",
+      },
+    },
+    {
+      label: "wrong fingerprint",
+      provider: {
+        ...providerIdentity(),
+        capabilityFingerprint: "cf1-short",
+      },
+    },
+    {
+      label: "control characters",
+      provider: {
+        ...providerIdentity(),
+        model: "bad\nmodel",
+      },
+    },
+    {
+      label: "non-object",
+      provider: "not-an-object",
+    },
+  ])(
+    "treats a session_start provider with $label as invalid_start",
+    async ({ provider }) => {
+      const filePath = await writeSession("bad-start-provider.jsonl", [
+        sessionStart("bad-start-provider-id", {
+          formatVersion: 2,
+          provider,
+        }),
+        { type: "message", message: textMessage("user", "ignored") },
+      ]);
+
+      expect(await readSessionFile(filePath)).toEqual({
+        ok: false,
+        reason: "invalid_start",
+      });
+      expect(await listRecentSessions(sessions, 10)).toEqual([]);
+      expect((await loadFailure(filePath)).message).toMatch(
+        /invalid session_start/i,
+      );
+    },
+  );
+
+  it("warns and ignores a malformed run_start provider identity", async () => {
+    const startProvider = providerIdentity({ connection: "main" });
+    const filePath = await writeSession("bad-run-provider.jsonl", [
+      sessionStart("bad-run-provider-id", {
+        formatVersion: 2,
+        provider: startProvider,
+      }),
+      {
+        type: "run_start",
+        runId: "run_1",
+        startedAt: "2026-12-15T00:00:00.000Z",
+        model: "test-model",
+        profile: "main",
+        provider: {
+          connection: "main",
+          adapter: "openai-compatible",
+          model: "test-model",
+          capabilityFingerprint: "cf1-invalid",
+        },
+      },
+      { type: "message", message: textMessage("user", "hello") },
+    ]);
+
+    const scanned = await readSessionFile(filePath);
+    expect(scanned.ok).toBe(true);
+    if (!scanned.ok) {
+      throw new Error("expected session to scan");
+    }
+    expect(scanned.session.provider).toEqual(startProvider);
+    expect(scanned.session.warnings).toEqual([
+      "Skipped malformed provider identity in run_start record at line 2.",
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath);
+    expect(loaded.messages).toEqual([textMessage("user", "hello")]);
+    expect(loaded.warnings).toEqual(scanned.session.warnings);
+  });
+
+  it("rejects provider identity mismatches unless forced", async () => {
+    const stored = providerIdentity({
+      connection: "old-connection",
+      adapter: "old-adapter",
+      model: "stored-model",
+    });
+    const expected = providerIdentity({
+      connection: "new-connection",
+      adapter: "new-adapter",
+      model: "expected-model",
+      streaming: true,
+    });
+    const store = await createStore({
+      model: "stored-model",
+      provider: stored,
+    });
+
+    const error = await loadFailure(store.id, {
+      model: "expected-model",
+      profile: "main",
+      workspaceRoot: workspace,
+      provider: expected,
+    });
+    expect(error).toBeInstanceOf(SessionMismatchError);
+    expect(error.message).toContain(
+      "provider connection old-connection does not match new-connection",
+    );
+    expect(error.message).toContain(
+      "provider adapter old-adapter does not match new-adapter",
+    );
+    expect(error.message).toContain(
+      "provider model stored-model does not match expected-model",
+    );
+    expect(error.message).toContain(
+      `provider capability fingerprint ${stored.capabilityFingerprint} does not match ${expected.capabilityFingerprint}`,
+    );
+    // The legacy model check is suppressed when it would duplicate the
+    // provider model mismatch.
+    expect(error.message.match(/does not match/g)).toHaveLength(4);
+
+    const forced = await SessionStore.load(sessions, store.id, {
+      model: "expected-model",
+      profile: "main",
+      workspaceRoot: workspace,
+      provider: expected,
+      force: true,
+    });
+    expect(forced.warnings.join("\n")).toMatch(/despite mismatch/i);
+    expect(forced.warnings.join("\n")).toMatch(
+      /provider capability fingerprint/,
+    );
+  });
+
+  it("warns once per distinct unknown record type", async () => {
+    const filePath = await writeSession("unknown-records.jsonl", [
+      sessionStart("unknown-records-id"),
+      { type: "future_record", payload: 1 },
+      { type: "message", message: textMessage("user", "hello") },
+      { type: "future_record", payload: 2 },
+      { type: "another_future", payload: 3 },
+      { type: "another_future", payload: 4 },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath);
+
+    expect(loaded.messages).toEqual([textMessage("user", "hello")]);
+    expect(loaded.warnings).toEqual([
+      'Skipped unknown session record type "future_record" at line 2.',
+      'Skipped unknown session record type "another_future" at line 5.',
+    ]);
+  });
+
+  it("skips unknown parts and skips whole messages with malformed known parts", async () => {
+    const filePath = await writeSession("parts-policy.jsonl", [
+      sessionStart("parts-policy-id"),
+      {
+        type: "message",
+        message: {
+          role: "user",
+          parts: [
+            { type: "text", text: "hello" },
+            { type: "future_part", text: "skipped" },
+            { type: "text", text: "world" },
+          ],
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          parts: [
+            { type: "text", text: "kept?" },
+            { type: "tool_call", id: 42, name: "read_file", arguments: "{}" },
+          ],
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          parts: [{ type: "text", text: "bad metadata" }],
+          providerMetadata: [{ adapter: 1, model: "test-model", data: {} }],
+        },
+      },
+      { type: "message", message: textMessage("assistant", "after") },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath);
+
+    expect(loaded.messages).toEqual([
+      {
+        role: "user",
+        parts: [
+          { type: "text", text: "hello" },
+          { type: "text", text: "world" },
+        ],
+      },
+      textMessage("assistant", "after"),
+    ]);
+    expect(loaded.warnings).toEqual([
+      'Skipped unknown content part type "future_part" in message at line 2.',
       "Skipped malformed message at line 3.",
       "Skipped malformed message at line 4.",
     ]);

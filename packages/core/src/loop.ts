@@ -8,7 +8,7 @@ import type {
 } from "./approval.js";
 import { ruleForRequest } from "./approval-rules.js";
 import { CheckpointError, type CheckpointOutcome } from "./checkpoint.js";
-import { composeCompactedSystem } from "./compaction.js";
+import { composeCompactedSystem, estimateContextTokens } from "./compaction.js";
 import {
   type DelegationRecordSink,
   DelegationRuntime,
@@ -21,10 +21,8 @@ import type {
   RunExecutionContext,
 } from "./execution-context.js";
 import { MAX_CITATIONS_PER_MESSAGE } from "./limits.js";
-import { describeMediaPart } from "./media-artifacts.js";
 import type { ProviderRequest } from "./provider.js";
 import {
-  isMediaContentPart,
   normalizeCitations,
   projectMessagesForProvider,
   providerMetadataSchema,
@@ -378,7 +376,6 @@ async function streamOnce(
     signal: options.signal,
   };
 
-  let text = "";
   let usage = emptyUsage();
   const citations: Citation[] = [];
 
@@ -393,7 +390,6 @@ async function streamOnce(
         } else {
           activeText.text += event.text;
         }
-        text += event.text;
         emitEvent({ type: "text_delta", text: event.text });
         break;
       }
@@ -551,6 +547,11 @@ async function streamOnce(
     start = end;
   }
 
+  const message: Message = { role: "assistant", parts };
+  if (messageProviderMetadata !== undefined) {
+    message.providerMetadata = messageProviderMetadata;
+  }
+
   if (
     usage.totalTokens === 0 &&
     (usage.inputTokens > 0 || usage.outputTokens > 0)
@@ -561,13 +562,9 @@ async function streamOnce(
     };
   }
   if (usage.totalTokens === 0) {
-    usage = estimateUsage(messages, text);
+    usage = estimateUsage(messages, message, system);
   }
 
-  const message: Message = { role: "assistant", parts };
-  if (messageProviderMetadata !== undefined) {
-    message.providerMetadata = messageProviderMetadata;
-  }
   return { message, usage };
 }
 
@@ -965,36 +962,13 @@ function truncateToolResult(content: string): string {
   return `${content.slice(0, MAX_TOOL_RESULT_CHARS)}\n… [truncated ${removed} characters]`;
 }
 
-function estimateUsage(messages: Message[], output: string): Usage {
-  const input = messages
-    .map((message) =>
-      message.parts
-        .map((part) => {
-          if (part.type === "text") {
-            return part.text;
-          }
-          if (part.type === "tool_call") {
-            return `${part.name} ${part.arguments}`;
-          }
-          if (part.type === "tool_result") {
-            const attachments = (part.attachments ?? [])
-              .map(describeMediaPart)
-              .join(" ");
-            return attachments === ""
-              ? part.content
-              : `${part.content}\n${attachments}`;
-          }
-          if (isMediaContentPart(part)) {
-            return describeMediaPart(part);
-          }
-          return "";
-        })
-        .join("\n"),
-    )
-    .join("\n");
-
-  const inputTokens = Math.ceil(input.length / 4);
-  const outputTokens = Math.ceil(output.length / 4);
+function estimateUsage(
+  messages: Message[],
+  output: Message,
+  system?: string,
+): Usage {
+  const inputTokens = estimateContextTokens(system, messages);
+  const outputTokens = estimateContextTokens(undefined, [output]);
   return {
     inputTokens,
     outputTokens,

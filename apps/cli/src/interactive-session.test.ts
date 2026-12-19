@@ -6,7 +6,9 @@ import {
   ApprovalRuleStore,
   CheckpointManager,
   Compaction,
+  createEmptyCapabilityDescriptor,
   createPermissionPolicy,
+  createProviderIdentity,
   DEFAULT_APPLY_MAX_PATCH_BYTES,
   DEFAULT_APPLY_MAX_PATCH_FILES,
   type LLMProvider,
@@ -531,6 +533,72 @@ describe("interactive Session resume", () => {
     expect(resumed.rebuildTranscript).toBeUndefined();
     expect(session.snapshot().sessionId).toBe(currentStore.id);
     expect(runtime.sessionStore?.id).toBe(currentStore.id);
+  });
+
+  it("refuses a provider identity mismatch and changes nothing", async () => {
+    const currentStore = await createStore();
+    const capabilities = createEmptyCapabilityDescriptor();
+    capabilities.streaming = true;
+    const mismatchedStore = await SessionStore.create(sessions, {
+      model: mainProfile.model,
+      profile: "main",
+      permissionMode: "plan",
+      workspaceRoot: workspace,
+      cwd: workspace,
+      provider: createProviderIdentity({
+        connection: "main",
+        adapter: "fake",
+        model: mainProfile.model,
+        capabilities,
+      }),
+    });
+    await mismatchedStore.recordMessage(textMessage("user", "should not load"));
+
+    const runtime = await createRuntime({
+      provider: new FakeProvider([]),
+      sessionStore: currentStore,
+    });
+    const session = createInteractiveSession({ runtime });
+    const before = session.context();
+
+    const resumed = await session.executeCommand(
+      command(`/resume ${mismatchedStore.id}`),
+    );
+
+    expect(resumed.messages[0]).toContain("resume:");
+    expect(resumed.messages[0]).toContain("provider capability fingerprint");
+    expect(resumed.rebuildTranscript).toBeUndefined();
+    expect(session.context()).toBe(before);
+    expect(session.snapshot().sessionId).toBe(currentStore.id);
+    expect(runtime.sessionStore?.id).toBe(currentStore.id);
+  });
+
+  it("lists a future format session with its warning", async () => {
+    await mkdir(sessions, { recursive: true });
+    const futurePath = path.join(sessions, "future.jsonl");
+    await writeFile(
+      futurePath,
+      `${JSON.stringify({
+        type: "session_start",
+        formatVersion: 3,
+        id: "future-session-id",
+        createdAt: "2026-12-16T00:00:00.000Z",
+        model: mainProfile.model,
+        profile: "main",
+        workspaceRoot: workspace,
+      })}\n`,
+      "utf8",
+    );
+    const runtime = await createRuntime({ provider: new FakeProvider([]) });
+    const session = createInteractiveSession({ runtime });
+
+    const listed = await session.executeCommand(command("/resume"));
+
+    expect(listed.messages[0]).toContain("Recent sessions:");
+    expect(listed.messages[0]).toContain("future-s");
+    expect(listed.messages[0]).toContain(
+      "Unsupported session format version 3",
+    );
   });
 });
 

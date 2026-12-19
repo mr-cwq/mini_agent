@@ -1,0 +1,7 @@
+{"type":"session_start","id":"fixture-v02","createdAt":"2026-12-01T00:00:00.000Z","model":"legacy-model","profile":"main","permissionMode":"ask"}
+{"type":"run_start","runId":"legacy-run","startedAt":"2026-12-01T00:00:01.000Z","model":"legacy-model","profile":"main","permissionMode":"ask"}
+{"type":"message","message":{"role":"user","parts":[{"type":"text","text":"legacy v0.2 prompt"}]}}
+{"type":"node_finished","recordVersion":1,"planId":"plan_0123456789ABCDEFGHJKMNPQRS","graphAttempt":1,"graphSeq":1,"at":"2026-12-01T00:00:02.000Z","nodeId":"scan","attempt":1,"status":"completed","usage":{"inputTokens":2,"outputTokens":1,"totalTokens":3},"startedAt":"2026-12-01T00:00:01.000Z","finishedAt":"2026-12-01T00:00:02.000Z","durationMs":1000}
+{"type":"message","message":{"role":"assistant","parts":[{"type":"text","text":"legacy v0.2 answer"}]}}
+{"type":"usage","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}
+{"type":"run_end","runId":"legacy-run","endedAt":"2026-12-01T00:00:03.000Z","reason":"completed"}

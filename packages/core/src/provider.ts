@@ -3,19 +3,26 @@ import { z } from "zod";
 import { ConfigError, errorMessage, MiniAgentError } from "./errors.js";
 import type { ProviderEvent } from "./events.js";
 import {
+  CAPABILITY_FINGERPRINT_PATTERN,
   type CacheOptions,
   type CapabilityDescriptor,
   type CapabilityOverrides,
   capabilityDescriptorSchema,
   capabilityOverridesSchema,
   findInvalidJsonValue,
+  formatZodIssues,
   type GenerationOptions,
   type JsonObject,
+  type ProviderIdentity,
   type ProviderOptions,
+  providerIdentitySchema,
   providerRequestOptionsSchema,
   type ResponseFormat,
   type ToolChoice,
 } from "./provider-schemas.js";
+
+export { CAPABILITY_FINGERPRINT_PATTERN };
+
 import type { Message, ToolDefinition } from "./types.js";
 
 export interface ProviderRequest {
@@ -41,6 +48,8 @@ export interface ProviderRequest {
 
 export interface LLMProvider {
   readonly name: string;
+  /** Effective capability descriptor when the provider declares one. */
+  readonly capabilities?: CapabilityDescriptor;
   stream(request: ProviderRequest): AsyncIterable<ProviderEvent>;
 }
 
@@ -911,7 +920,6 @@ export interface CapabilityFingerprintInput {
 }
 
 export const CAPABILITY_FINGERPRINT_VERSION = 1;
-export const CAPABILITY_FINGERPRINT_PATTERN = /^cf1-[0-9a-f]{64}$/;
 
 export function isCapabilityFingerprint(value: unknown): value is string {
   return (
@@ -955,6 +963,40 @@ export function computeCapabilityFingerprint(
   });
 
   return `cf1-${createHash("sha256").update(payload, "utf8").digest("hex")}`;
+}
+
+export interface ProviderIdentityInput {
+  connection: string;
+  adapter: string;
+  model: string;
+  capabilities: CapabilityDescriptor;
+}
+
+/**
+ * Builds a validated provider identity for persisted session records. The
+ * capability fingerprint is computed from the adapter, model, and effective
+ * capability descriptor.
+ */
+export function createProviderIdentity(
+  input: ProviderIdentityInput,
+): ProviderIdentity {
+  const capabilityFingerprint = computeCapabilityFingerprint({
+    adapter: input.adapter,
+    model: input.model,
+    capabilities: input.capabilities,
+  });
+  const parsed = providerIdentitySchema.safeParse({
+    connection: input.connection,
+    adapter: input.adapter,
+    model: input.model,
+    capabilityFingerprint,
+  });
+  if (!parsed.success) {
+    throw new ConfigError(
+      `Invalid provider identity: ${formatZodIssues(parsed.error.issues)}`,
+    );
+  }
+  return parsed.data;
 }
 
 function canonicalJson(value: unknown): string {

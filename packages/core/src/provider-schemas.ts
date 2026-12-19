@@ -10,11 +10,25 @@ import {
   MAX_MEDIA_URL_LENGTH,
   MAX_MESSAGE_MEDIA_BYTES,
   MAX_MESSAGE_PROVIDER_METADATA_BYTES,
+  MAX_PROVIDER_IDENTITY_ADAPTER_LENGTH,
+  MAX_PROVIDER_IDENTITY_CONNECTION_LENGTH,
+  MAX_PROVIDER_IDENTITY_MODEL_LENGTH,
   MAX_PROVIDER_METADATA_ADAPTER_LENGTH,
   MAX_PROVIDER_METADATA_ENTRY_BYTES,
   MAX_PROVIDER_METADATA_MODEL_LENGTH,
   MAX_REASONING_MESSAGE_BYTES,
 } from "./limits.js";
+
+/** Formats Zod validation issues as `path: message; ...` for error messages. */
+export function formatZodIssues(issues: readonly z.ZodIssue[]): string {
+  return issues
+    .map((issue) => {
+      const issuePath = issue.path.map((part) => String(part)).join(".");
+      return issuePath ? `${issuePath}: ${issue.message}` : issue.message;
+    })
+    .join("; ");
+}
+
 import type { JsonSchema, Usage } from "./types.js";
 
 /** A value that can be represented losslessly in JSON. */
@@ -317,6 +331,48 @@ export const capabilityOverridesSchema = z.strictObject({
   extras: capabilityExtrasSchema.optional(),
 });
 export type CapabilityOverrides = z.infer<typeof capabilityOverridesSchema>;
+
+/** Canonical capability fingerprint format: `cf1-` + 64 lowercase hex chars. */
+export const CAPABILITY_FINGERPRINT_PATTERN = /^cf1-[0-9a-f]{64}$/;
+
+function boundedProviderIdentityFieldSchema(max: number, label: string) {
+  return z
+    .string()
+    .min(1)
+    .max(max)
+    .refine((value) => value.trim().length > 0, `${label} must not be blank`)
+    .refine(
+      (value) => !hasNonPrintableCharacters(value),
+      `${label} must contain printable characters without control characters`,
+    );
+}
+
+/**
+ * Provider identity persisted on `session_start` and `run_start` records and
+ * validated on resume. Unknown additive fields are ignored; required fields
+ * and types are strict.
+ */
+export const providerIdentitySchema = z.object({
+  connection: boundedProviderIdentityFieldSchema(
+    MAX_PROVIDER_IDENTITY_CONNECTION_LENGTH,
+    "connection",
+  ),
+  adapter: boundedProviderIdentityFieldSchema(
+    MAX_PROVIDER_IDENTITY_ADAPTER_LENGTH,
+    "adapter",
+  ),
+  model: boundedProviderIdentityFieldSchema(
+    MAX_PROVIDER_IDENTITY_MODEL_LENGTH,
+    "model",
+  ),
+  capabilityFingerprint: z
+    .string()
+    .regex(
+      CAPABILITY_FINGERPRINT_PATTERN,
+      "capabilityFingerprint must match cf1-<64 lowercase hex characters>",
+    ),
+});
+export type ProviderIdentity = z.infer<typeof providerIdentitySchema>;
 
 const singleChoiceSchema = z
   .number()
@@ -648,7 +704,7 @@ export const mediaContentPartSchema = z.union([
   audioPartSchema,
 ]);
 
-function hasNonPrintableCitationCharacters(value: string): boolean {
+function hasNonPrintableCharacters(value: string): boolean {
   for (const character of value) {
     const codePoint = character.codePointAt(0) ?? 0;
     if (
@@ -670,7 +726,7 @@ function boundedCitationStringSchema(max: number, label: string) {
     .min(1)
     .max(max)
     .refine(
-      (value) => !hasNonPrintableCitationCharacters(value),
+      (value) => !hasNonPrintableCharacters(value),
       `${label} must contain printable characters without terminal control characters`,
     );
 }
@@ -1156,10 +1212,22 @@ export function stripForeignProviderMetadataFromMessages(
  * foreign metadata and drops reasoning blocks whose metadata belonged only to
  * another adapter/model. Portable text and tool content remains.
  */
+export interface ProjectMessagesOptions {
+  /**
+   * When true, reasoning blocks are retained only when their effective
+   * metadata (part-level when present, falling back to message-level) has an
+   * entry bound to the target adapter and model. Unbound reasoning is dropped.
+   * Used by compaction to enforce strict same-adapter/model retention.
+   */
+  requireBoundReasoning?: boolean;
+}
+
 export function projectMessagesForProvider(
   messages: readonly Message[],
   target: ProviderMetadataTarget,
+  options: ProjectMessagesOptions = {},
 ): Message[] {
+  const requireBoundReasoning = options.requireBoundReasoning === true;
   const projected: Message[] = [];
   for (const message of messages) {
     const stripped = stripForeignProviderMetadata(message, target);
@@ -1168,9 +1236,23 @@ export function projectMessagesForProvider(
         return true;
       }
       const original = message.parts[index];
-      return (
-        original?.providerMetadata === undefined ||
-        part.providerMetadata !== undefined
+      if (original?.type !== "reasoning") {
+        return part.providerMetadata !== undefined;
+      }
+      if (!requireBoundReasoning) {
+        return (
+          original.providerMetadata === undefined ||
+          part.providerMetadata !== undefined
+        );
+      }
+      const partMetadata = original.providerMetadata;
+      const entries =
+        partMetadata !== undefined && partMetadata.length > 0
+          ? partMetadata
+          : (message.providerMetadata ?? []);
+      return entries.some(
+        (entry) =>
+          entry.adapter === target.adapter && entry.model === target.model,
       );
     });
     if (parts.length === 0 && message.parts.length > 0) {

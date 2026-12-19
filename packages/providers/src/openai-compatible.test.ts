@@ -7,7 +7,10 @@ import {
   type ProviderRequest,
 } from "@mini-agent/core";
 import { describe, expect, it } from "vitest";
-import { OpenAICompatibleProvider } from "./openai-compatible.js";
+import {
+  OPENAI_COMPATIBLE_CAPABILITIES,
+  OpenAICompatibleProvider,
+} from "./openai-compatible.js";
 
 function sseBody(chunks: unknown[]): string {
   const lines = chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n`);
@@ -36,6 +39,21 @@ function baseRequest(
 }
 
 describe("OpenAICompatibleProvider", () => {
+  it("exposes its public capability descriptor", () => {
+    const provider = new OpenAICompatibleProvider({
+      baseURL: "https://example.test/v1",
+      apiKey: "test-key",
+    });
+
+    expect(provider.capabilities).toBe(OPENAI_COMPATIBLE_CAPABILITIES);
+    expect(provider.capabilities).toMatchObject({
+      streaming: true,
+      tools: true,
+      inputModalities: { text: true },
+      tokenCounting: { estimated: true },
+    });
+  });
+
   it("parses streamed text and tool calls", async () => {
     const chunks = [
       { choices: [{ delta: { content: "Hel" } }] },

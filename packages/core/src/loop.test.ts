@@ -193,6 +193,78 @@ describe("runAgent", () => {
     });
   });
 
+  it("counts reasoning text and fixed media tokens in estimated fallback usage", async () => {
+    const provider = new FakeProvider([{ text: "done" }]);
+    const initialMessages: Message[] = [
+      {
+        role: "user",
+        parts: [
+          { type: "text", text: "abcd" },
+          {
+            type: "image",
+            source: {
+              type: "inline",
+              base64: "A".repeat(100_000),
+              mediaType: "image/png",
+              bytes: 75_000,
+            },
+          },
+        ],
+      },
+      {
+        role: "assistant",
+        parts: [
+          { type: "reasoning", text: "efgh", summary: "ij" },
+          { type: "text", text: "klmn" },
+        ],
+      },
+    ];
+
+    const result = await runAgent(
+      "go",
+      makeOptions(provider, [], {
+        initialMessages,
+        system: "1234",
+      }),
+    );
+
+    // 4 system + 4 text + 6 reasoning + 4 text + 2 prompt = 20 chars => 5,
+    // plus the fixed 1600-token image estimate and "done" => 1 output token.
+    expect(result.usage).toEqual({
+      inputTokens: 1605,
+      outputTokens: 1,
+      totalTokens: 1606,
+      source: "estimated",
+    });
+  });
+
+  it("counts reasoning text and ignores citations in estimated output usage", async () => {
+    const provider = new FakeProvider([
+      {
+        reasoning: "think",
+        text: "answer",
+        citations: [
+          {
+            url: `https://example.test/${"u".repeat(2_000)}`,
+            title: "Source",
+          },
+        ],
+      },
+    ]);
+
+    const result = await runAgent("go", makeOptions(provider, []));
+
+    // Input: "go" => ceil(2 / 4) = 1.
+    // Output: reasoning "think" (5) + text "answer" (6) => ceil(11 / 4) = 3;
+    // citation fields are not counted.
+    expect(result.usage).toEqual({
+      inputTokens: 1,
+      outputTokens: 3,
+      totalTokens: 4,
+      source: "estimated",
+    });
+  });
+
   it("assembles reasoning, merged text, and tool calls in emission order", async () => {
     const reasoningMetadata = [
       {

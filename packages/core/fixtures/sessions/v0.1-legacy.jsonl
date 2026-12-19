@@ -1,0 +1,5 @@
+{"type":"session_start","id":"fixture-v01","createdAt":"2026-11-01T00:00:00.000Z","model":"legacy-model","profile":"main","permissionMode":"ask"}
+{"type":"message","message":{"role":"user","parts":[{"type":"text","text":"legacy prompt"}]}}
+{"type":"usage","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}
+{"type":"message","message":{"role":"assistant","parts":[{"type":"text","text":"legacy answer"}]}}
+{"type":"session_end","endedAt":"2026-11-01T00:00:02.000Z"}

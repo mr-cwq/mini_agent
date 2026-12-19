@@ -8,11 +8,21 @@ import {
   DEFAULT_COMPACTION_THRESHOLD,
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_KEEP_MESSAGES,
+  estimateContextTokens,
   keepBoundary,
+  MEDIA_TOKEN_ESTIMATES,
   splitCompactedSystem,
 } from "./compaction.js";
 import { CompactionError } from "./errors.js";
-import type { Message } from "./types.js";
+import type { ProviderEvent } from "./events.js";
+import type { LLMProvider, ProviderRequest } from "./provider.js";
+import type {
+  AudioPart,
+  DocumentPart,
+  ImagePart,
+  Message,
+  ProviderMetadataEntry,
+} from "./types.js";
 
 const summary: CompactionSummary = {
   goal: "finish the feature",
@@ -33,7 +43,7 @@ function manyMessages(count: number, text = "ok"): Message[] {
 }
 
 function makeCompaction(
-  provider: FakeProvider,
+  provider: LLMProvider,
   overrides: Partial<ConstructorParameters<typeof Compaction>[0]> = {},
 ): Compaction {
   return new Compaction({
@@ -44,6 +54,57 @@ function makeCompaction(
     keepMessages: 6,
     ...overrides,
   });
+}
+
+class NamedFakeProvider implements LLMProvider {
+  readonly requests: ProviderRequest[] = [];
+  private readonly inner: FakeProvider;
+
+  constructor(
+    readonly name: string,
+    turns: ConstructorParameters<typeof FakeProvider>[0],
+  ) {
+    this.inner = new FakeProvider(turns);
+  }
+
+  async *stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
+    this.requests.push(request);
+    yield* this.inner.stream(request);
+  }
+}
+
+function metadataEntry(
+  adapter: string,
+  model: string,
+  marker: string,
+): ProviderMetadataEntry {
+  return { adapter, model, data: { marker } };
+}
+
+function inlineSource(
+  mediaType: string,
+  payload: string,
+): ImagePart["source"] & DocumentPart["source"] & AudioPart["source"] {
+  return {
+    type: "inline",
+    base64: Buffer.from(payload, "utf8").toString("base64"),
+    mediaType,
+    bytes: Buffer.byteLength(payload, "utf8"),
+  };
+}
+
+function compactRequestText(provider: LLMProvider): string {
+  const request =
+    provider instanceof FakeProvider
+      ? provider.requests[0]
+      : provider instanceof NamedFakeProvider
+        ? provider.requests[0]
+        : undefined;
+  const part = request?.messages[0]?.parts[0];
+  if (part?.type !== "text") {
+    throw new Error("expected a text compaction request transcript");
+  }
+  return part.text;
 }
 
 describe("Compaction", () => {
@@ -330,5 +391,813 @@ describe("Compaction", () => {
     expect(split.base).toBe("base instructions");
     expect(split.summary).toContain("## Compaction summary");
     expect(split.summary).toContain(summary.goal);
+  });
+
+  it("serializes only portable text and media placeholders for the compact model", async () => {
+    const provider = new FakeProvider([{ text: summaryJson }]);
+    const compaction = makeCompaction(provider, { keepMessages: 1 });
+    const imageBase64 = Buffer.from("png-bytes", "utf8").toString("base64");
+    const documentBase64 = Buffer.from("pdf-bytes", "utf8").toString("base64");
+    const audioBase64 = Buffer.from("wav-bytes", "utf8").toString("base64");
+    const matching = (marker: string) =>
+      metadataEntry("fake", "compact-model", marker);
+    const foreign = (marker: string) =>
+      metadataEntry("other-adapter", "other-model", marker);
+
+    const messages: Message[] = [
+      {
+        role: "user",
+        providerMetadata: [
+          matching("message-meta-secret"),
+          foreign("foreign-message-meta-secret"),
+        ],
+        parts: [
+          {
+            type: "text",
+            text: "user question about docs",
+            citations: [
+              {
+                url: "https://secret.example/citation-url",
+                title: "Secret citation title",
+                quote: "Secret quote text",
+                startIndex: 0,
+                endIndex: 4,
+              },
+            ],
+            providerMetadata: [
+              matching("part-meta-secret"),
+              foreign("foreign-part-meta-secret"),
+            ],
+          },
+        ],
+      },
+      {
+        role: "assistant",
+        providerMetadata: [matching("assistant-message-meta-secret")],
+        parts: [
+          {
+            type: "reasoning",
+            text: "private reasoning text",
+            summary: "private reasoning summary",
+            providerMetadata: [matching("reasoning-meta-secret")],
+          },
+          {
+            type: "text",
+            text: "assistant answer",
+            citations: [
+              {
+                url: "https://citation.example/source",
+                title: "Citation Title",
+                quote: "Citation Quote",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        role: "user",
+        providerMetadata: [matching("media-message-meta-secret")],
+        parts: [
+          { type: "text", text: "look at these" },
+          {
+            type: "image",
+            source: {
+              type: "inline",
+              base64: imageBase64,
+              mediaType: "image/png",
+              bytes: 9,
+            },
+            providerMetadata: [matching("image-meta-secret")],
+          },
+          {
+            type: "document",
+            source: {
+              type: "inline",
+              base64: documentBase64,
+              mediaType: "application/pdf",
+              bytes: 9,
+            },
+          },
+          {
+            type: "audio",
+            source: {
+              type: "inline",
+              base64: audioBase64,
+              mediaType: "audio/wav",
+              bytes: 9,
+            },
+          },
+          {
+            type: "image",
+            source: {
+              type: "url",
+              url: "https://media.example/secret-image.png?token=secret-token",
+              mediaType: "image/png",
+            },
+          },
+          {
+            type: "document",
+            source: {
+              type: "fileId",
+              fileId: "file-secret-id",
+              mediaType: "application/pdf",
+            },
+          },
+        ],
+      },
+      {
+        role: "assistant",
+        providerMetadata: [matching("tool-call-message-meta-secret")],
+        parts: [
+          { type: "text", text: "calling tool" },
+          {
+            type: "tool_call",
+            id: "call_1",
+            name: "read_file",
+            arguments: '{"path":"src/app.ts"}',
+            providerMetadata: [matching("tool-call-meta-secret")],
+          },
+        ],
+      },
+      {
+        role: "tool",
+        providerMetadata: [matching("tool-message-meta-secret")],
+        parts: [
+          {
+            type: "tool_result",
+            toolCallId: "call_1",
+            content: "tool output text",
+            isError: false,
+            attachments: [
+              {
+                type: "image",
+                source: {
+                  type: "inline",
+                  base64: imageBase64,
+                  mediaType: "image/png",
+                  bytes: 9,
+                },
+                providerMetadata: [matching("attachment-meta-secret")],
+              },
+            ],
+            providerMetadata: [matching("tool-result-meta-secret")],
+          },
+        ],
+      },
+      textMessage("user", "latest message"),
+    ];
+
+    const result = await compaction.compact({ messages });
+    const text = compactRequestText(provider);
+
+    expect(result.coveredCount).toBe(5);
+    expect(text).toContain("USER:\nuser question about docs");
+    expect(text).toContain("ASSISTANT:\nassistant answer");
+    expect(text).toContain("calling tool");
+    expect(text).toContain('[tool_call read_file {"path":"src/app.ts"}]');
+    expect(text).toContain("[image image/png 9 bytes]");
+    expect(text).toContain("[document application/pdf 9 bytes]");
+    expect(text).toContain("[audio audio/wav 9 bytes]");
+    expect(text).toContain("[image image/png]");
+    expect(text).toContain("[document application/pdf]");
+    expect(text).toContain(
+      "[tool_result call_1] tool output text [image image/png 9 bytes]",
+    );
+    expect(text.match(/\[image image\/png 9 bytes\]/g)).toHaveLength(2);
+    expect(text.indexOf("[tool_call read_file")).toBeLessThan(
+      text.indexOf("[tool_result call_1]"),
+    );
+
+    const forbidden = [
+      "private reasoning text",
+      "private reasoning summary",
+      imageBase64,
+      documentBase64,
+      audioBase64,
+      "https://secret.example/citation-url",
+      "Secret citation title",
+      "Secret quote text",
+      "https://citation.example/source",
+      "Citation Title",
+      "Citation Quote",
+      "https://media.example/secret-image.png",
+      "secret-token",
+      "file-secret-id",
+      "message-meta-secret",
+      "foreign-message-meta-secret",
+      "part-meta-secret",
+      "foreign-part-meta-secret",
+      "reasoning-meta-secret",
+      "assistant-message-meta-secret",
+      "image-meta-secret",
+      "media-message-meta-secret",
+      "tool-call-meta-secret",
+      "tool-call-message-meta-secret",
+      "attachment-meta-secret",
+      "tool-result-meta-secret",
+      "tool-message-meta-secret",
+    ];
+    for (const secret of forbidden) {
+      expect(text).not.toContain(secret);
+    }
+  });
+
+  it("omits reasoning-only parts and messages from the compaction transcript", async () => {
+    const provider = new FakeProvider([{ text: summaryJson }]);
+    const compaction = makeCompaction(provider, { keepMessages: 1 });
+    const messages: Message[] = [
+      textMessage("user", "first"),
+      {
+        role: "assistant",
+        parts: [{ type: "reasoning", text: "only reasoning" }],
+      },
+      {
+        role: "assistant",
+        parts: [
+          { type: "reasoning", text: "hidden reasoning" },
+          { type: "text", text: "visible answer" },
+        ],
+      },
+      textMessage("user", "latest"),
+    ];
+
+    await compaction.compact({ messages });
+    const text = compactRequestText(provider);
+
+    expect(text).toContain(
+      "Conversation to compact:\nUSER:\nfirst\n\nASSISTANT:\nvisible answer",
+    );
+    expect(text).not.toContain("only reasoning");
+    expect(text).not.toContain("hidden reasoning");
+    expect(text).not.toContain("ASSISTANT:\n\n");
+  });
+
+  it("keeps legacy text and tool messages unchanged", async () => {
+    const provider = new FakeProvider([{ text: summaryJson }]);
+    const compaction = makeCompaction(provider, { keepMessages: 2 });
+    const messages: Message[] = [
+      textMessage("user", "old"),
+      {
+        role: "assistant",
+        parts: [
+          { type: "tool_call", id: "call_1", name: "echo", arguments: "{}" },
+        ],
+      },
+      {
+        role: "tool",
+        parts: [
+          {
+            type: "tool_result",
+            toolCallId: "call_1",
+            content: "ok",
+            isError: false,
+          },
+        ],
+      },
+    ];
+    const snapshot = JSON.stringify(messages);
+
+    const result = await compaction.compact({ messages });
+
+    expect(result.keptMessages).toEqual(messages.slice(1));
+    expect(JSON.stringify(messages)).toBe(snapshot);
+    expect(compactRequestText(provider)).toContain("USER:\nold");
+  });
+
+  const foreignEntry = metadataEntry("other-adapter", "other-model", "foreign");
+
+  function portabilityHistory(): Message[] {
+    const boundMessage = metadataEntry(
+      "fake",
+      "compact-model",
+      "bound-message",
+    );
+    const boundText = metadataEntry("fake", "compact-model", "bound-text");
+    const boundReasoning = metadataEntry(
+      "fake",
+      "compact-model",
+      "bound-reasoning",
+    );
+    return [
+      textMessage("user", "old 0"),
+      textMessage("user", "old 1"),
+      {
+        role: "assistant",
+        providerMetadata: [boundMessage, foreignEntry],
+        parts: [
+          {
+            type: "reasoning",
+            text: "bound thinking",
+            summary: "bound summary",
+            providerMetadata: [boundReasoning, foreignEntry],
+          },
+          {
+            type: "text",
+            text: "bound answer",
+            providerMetadata: [boundText, foreignEntry],
+          },
+        ],
+      },
+      {
+        role: "assistant",
+        providerMetadata: [foreignEntry],
+        parts: [
+          {
+            type: "reasoning",
+            text: "foreign thinking",
+            providerMetadata: [foreignEntry],
+          },
+          { type: "text", text: "portable after foreign reasoning" },
+        ],
+      },
+      {
+        role: "assistant",
+        parts: [
+          {
+            type: "reasoning",
+            text: "unbound thinking",
+            summary: "unbound summary",
+          },
+          { type: "text", text: "unbound portable answer" },
+        ],
+      },
+      {
+        role: "assistant",
+        providerMetadata: [foreignEntry],
+        parts: [
+          { type: "reasoning", text: "message-bound foreign thinking" },
+          { type: "text", text: "answer after message foreign reasoning" },
+        ],
+      },
+      {
+        role: "assistant",
+        providerMetadata: [
+          metadataEntry("fake", "compact-model", "bound-message"),
+          foreignEntry,
+        ],
+        parts: [
+          {
+            type: "tool_call",
+            id: "call_1",
+            name: "echo",
+            arguments: '{"value":"x"}',
+            providerMetadata: [
+              metadataEntry("fake", "compact-model", "bound-text"),
+              foreignEntry,
+            ],
+          },
+        ],
+      },
+      {
+        role: "tool",
+        providerMetadata: [
+          metadataEntry("fake", "compact-model", "bound-message"),
+          foreignEntry,
+        ],
+        parts: [
+          {
+            type: "tool_result",
+            toolCallId: "call_1",
+            content: "echo:x",
+            isError: false,
+            attachments: [
+              {
+                type: "image",
+                source: inlineSource("image/png", "png-bytes"),
+                providerMetadata: [
+                  metadataEntry("fake", "compact-model", "bound-text"),
+                  foreignEntry,
+                ],
+              },
+            ],
+            providerMetadata: [
+              metadataEntry("fake", "compact-model", "bound-text"),
+              foreignEntry,
+            ],
+          },
+        ],
+      },
+    ];
+  }
+
+  function expectedSameProviderHistory(): Message[] {
+    const boundMessage = metadataEntry(
+      "fake",
+      "compact-model",
+      "bound-message",
+    );
+    const boundText = metadataEntry("fake", "compact-model", "bound-text");
+    const boundReasoning = metadataEntry(
+      "fake",
+      "compact-model",
+      "bound-reasoning",
+    );
+    return [
+      {
+        role: "assistant",
+        providerMetadata: [boundMessage],
+        parts: [
+          {
+            type: "reasoning",
+            text: "bound thinking",
+            summary: "bound summary",
+            providerMetadata: [boundReasoning],
+          },
+          {
+            type: "text",
+            text: "bound answer",
+            providerMetadata: [boundText],
+          },
+        ],
+      },
+      {
+        role: "assistant",
+        parts: [{ type: "text", text: "portable after foreign reasoning" }],
+      },
+      {
+        role: "assistant",
+        parts: [{ type: "text", text: "unbound portable answer" }],
+      },
+      {
+        role: "assistant",
+        parts: [
+          { type: "text", text: "answer after message foreign reasoning" },
+        ],
+      },
+      {
+        role: "assistant",
+        providerMetadata: [boundMessage],
+        parts: [
+          {
+            type: "tool_call",
+            id: "call_1",
+            name: "echo",
+            arguments: '{"value":"x"}',
+            providerMetadata: [boundText],
+          },
+        ],
+      },
+      {
+        role: "tool",
+        providerMetadata: [boundMessage],
+        parts: [
+          {
+            type: "tool_result",
+            toolCallId: "call_1",
+            content: "echo:x",
+            isError: false,
+            attachments: [
+              {
+                type: "image",
+                source: inlineSource("image/png", "png-bytes"),
+                providerMetadata: [boundText],
+              },
+            ],
+            providerMetadata: [boundText],
+          },
+        ],
+      },
+    ];
+  }
+
+  function expectedForeignProviderHistory(): Message[] {
+    return [
+      {
+        role: "assistant",
+        parts: [{ type: "text", text: "bound answer" }],
+      },
+      {
+        role: "assistant",
+        parts: [{ type: "text", text: "portable after foreign reasoning" }],
+      },
+      {
+        role: "assistant",
+        parts: [{ type: "text", text: "unbound portable answer" }],
+      },
+      {
+        role: "assistant",
+        parts: [
+          { type: "text", text: "answer after message foreign reasoning" },
+        ],
+      },
+      {
+        role: "assistant",
+        parts: [
+          {
+            type: "tool_call",
+            id: "call_1",
+            name: "echo",
+            arguments: '{"value":"x"}',
+          },
+        ],
+      },
+      {
+        role: "tool",
+        parts: [
+          {
+            type: "tool_result",
+            toolCallId: "call_1",
+            content: "echo:x",
+            isError: false,
+            attachments: [
+              {
+                type: "image",
+                source: inlineSource("image/png", "png-bytes"),
+              },
+            ],
+          },
+        ],
+      },
+    ];
+  }
+
+  it("retains matching reasoning and metadata for the same compact adapter and model", async () => {
+    const provider = new FakeProvider([{ text: summaryJson }]);
+    const compaction = makeCompaction(provider, { keepMessages: 6 });
+    const messages = portabilityHistory();
+    const snapshot = JSON.stringify(messages);
+
+    const result = await compaction.compact({ messages });
+
+    expect(result.coveredCount).toBe(2);
+    expect(result.keptMessages).toEqual(expectedSameProviderHistory());
+    expect(JSON.stringify(messages)).toBe(snapshot);
+
+    const kept = JSON.stringify(result.keptMessages);
+    expect(kept).not.toContain('"marker":"foreign"');
+    expect(kept).not.toContain("unbound thinking");
+    expect(kept).toContain('"marker":"bound-reasoning"');
+    expect(result.keptMessages.at(-2)?.parts[0]).toMatchObject({
+      type: "tool_call",
+      id: "call_1",
+    });
+    expect(result.keptMessages.at(-1)?.parts[0]).toMatchObject({
+      type: "tool_result",
+      toolCallId: "call_1",
+    });
+  });
+
+  it("strips foreign reasoning and metadata when the compact model differs", async () => {
+    const provider = new FakeProvider([{ text: summaryJson }]);
+    const compaction = makeCompaction(provider, {
+      model: "other-model",
+      keepMessages: 6,
+    });
+    const messages = portabilityHistory();
+    const snapshot = JSON.stringify(messages);
+
+    const result = await compaction.compact({ messages });
+
+    expect(result.keptMessages).toEqual(expectedForeignProviderHistory());
+    expect(JSON.stringify(messages)).toBe(snapshot);
+    const kept = JSON.stringify(result.keptMessages);
+    expect(kept).not.toContain("providerMetadata");
+    expect(kept).not.toContain('"marker":"bound-');
+    expect(kept).not.toContain('"marker":"foreign"');
+  });
+
+  it("strips foreign reasoning and metadata when the compact adapter differs", async () => {
+    const provider = new NamedFakeProvider("other-adapter", [
+      { text: summaryJson },
+    ]);
+    const compaction = makeCompaction(provider, { keepMessages: 6 });
+    const messages = portabilityHistory();
+    const snapshot = JSON.stringify(messages);
+
+    const result = await compaction.compact({ messages });
+
+    expect(provider.requests).toHaveLength(1);
+    expect(result.keptMessages).toEqual(expectedForeignProviderHistory());
+    expect(JSON.stringify(messages)).toBe(snapshot);
+    const kept = JSON.stringify(result.keptMessages);
+    expect(kept).not.toContain("providerMetadata");
+  });
+
+  it("omits kept messages that consisted only of foreign reasoning", async () => {
+    const provider = new FakeProvider([{ text: summaryJson }]);
+    const compaction = makeCompaction(provider, {
+      model: "other-model",
+      keepMessages: 2,
+    });
+    const messages: Message[] = [
+      textMessage("user", "old"),
+      {
+        role: "assistant",
+        parts: [
+          {
+            type: "reasoning",
+            text: "foreign only",
+            providerMetadata: [foreignEntry],
+          },
+        ],
+      },
+      textMessage("user", "latest"),
+    ];
+
+    const result = await compaction.compact({ messages });
+
+    expect(result.keptMessages).toEqual([textMessage("user", "latest")]);
+  });
+});
+
+describe("estimateContextTokens", () => {
+  it("exports frozen fixed media token estimates", () => {
+    expect(MEDIA_TOKEN_ESTIMATES).toEqual({
+      image: 1600,
+      document: 4000,
+      audio: 1000,
+    });
+    expect(Object.isFrozen(MEDIA_TOKEN_ESTIMATES)).toBe(true);
+  });
+
+  it("estimates each media kind with its fixed token count", () => {
+    const image: Message = {
+      role: "user",
+      parts: [
+        {
+          type: "image",
+          source: {
+            type: "inline",
+            base64: "AAAA",
+            mediaType: "image/png",
+            bytes: 3,
+          },
+        },
+      ],
+    };
+    const document: Message = {
+      role: "user",
+      parts: [
+        {
+          type: "document",
+          source: {
+            type: "inline",
+            base64: "AAAA",
+            mediaType: "application/pdf",
+            bytes: 3,
+          },
+        },
+      ],
+    };
+    const audio: Message = {
+      role: "user",
+      parts: [
+        {
+          type: "audio",
+          source: {
+            type: "fileId",
+            fileId: "f".repeat(10_000),
+            mediaType: "audio/mpeg",
+          },
+        },
+      ],
+    };
+
+    expect(estimateContextTokens(undefined, [image])).toBe(1600);
+    expect(estimateContextTokens(undefined, [document])).toBe(4000);
+    expect(estimateContextTokens(undefined, [audio])).toBe(1000);
+  });
+
+  it("counts system, text, reasoning, and tool text with rounding", () => {
+    const messages: Message[] = [
+      {
+        role: "assistant",
+        parts: [
+          { type: "reasoning", text: "abcd", summary: "efgh" },
+          {
+            type: "tool_call",
+            id: "call_1",
+            name: "echo",
+            arguments: "{}",
+          },
+        ],
+      },
+      {
+        role: "tool",
+        parts: [
+          {
+            type: "tool_result",
+            toolCallId: "c".repeat(1000),
+            content: "ok",
+            isError: true,
+          },
+        ],
+      },
+    ];
+
+    // Reasoning 8 chars + tool call 6 chars + tool result 2 chars + system 4.
+    expect(estimateContextTokens("1234", messages)).toBe(5);
+    expect(
+      estimateContextTokens(undefined, [textMessage("user", "abcde")]),
+    ).toBe(2);
+    expect(estimateContextTokens("abcd", [textMessage("user", "abcde")])).toBe(
+      3,
+    );
+    expect(
+      estimateContextTokens("abcdefgh", [textMessage("user", "abcd")]),
+    ).toBe(3);
+  });
+
+  it("adds fixed media tokens to text tokens including tool-result attachments", () => {
+    const messages: Message[] = [
+      {
+        role: "user",
+        parts: [
+          { type: "text", text: "abcd" },
+          { type: "image", source: inlineSource("image/png", "png-bytes") },
+        ],
+      },
+      {
+        role: "tool",
+        parts: [
+          {
+            type: "tool_result",
+            toolCallId: "call_1",
+            content: "echo:ok",
+            isError: false,
+            attachments: [
+              {
+                type: "document",
+                source: {
+                  type: "inline",
+                  base64: "AAAA",
+                  mediaType: "application/pdf",
+                  bytes: 3,
+                },
+              },
+              {
+                type: "audio",
+                source: {
+                  type: "fileId",
+                  fileId: "file_1",
+                  mediaType: "audio/mpeg",
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    // 4 + 7 text chars => ceil(11 / 4) = 3; 1600 + 4000 + 1000 media tokens.
+    expect(estimateContextTokens(undefined, messages)).toBe(6603);
+  });
+
+  it("ignores base64 length, URLs, file ids, citations, and provider metadata", () => {
+    const metadata: ProviderMetadataEntry[] = [
+      {
+        adapter: "adapter",
+        model: "model",
+        data: { blob: "m".repeat(100_000) },
+      },
+    ];
+    const hugeUrl = `https://example.test/${"u".repeat(50_000)}`;
+    const message: Message = {
+      role: "assistant",
+      providerMetadata: metadata,
+      parts: [
+        {
+          type: "text",
+          text: "abcd",
+          citations: [
+            {
+              url: hugeUrl,
+              title: "t".repeat(20_000),
+              quote: "q".repeat(20_000),
+            },
+          ],
+          providerMetadata: metadata,
+        },
+        {
+          type: "image",
+          source: {
+            type: "inline",
+            base64: "A".repeat(400_000),
+            mediaType: "image/png",
+            bytes: 300_000,
+          },
+          providerMetadata: metadata,
+        },
+        {
+          type: "document",
+          source: {
+            type: "url",
+            url: hugeUrl,
+            mediaType: "application/pdf",
+          },
+        },
+        {
+          type: "audio",
+          source: {
+            type: "fileId",
+            fileId: "f".repeat(50_000),
+            mediaType: "audio/mpeg",
+          },
+        },
+      ],
+    };
+
+    // Only the 4 text characters and the three fixed media estimates count.
+    expect(estimateContextTokens(undefined, [message])).toBe(6601);
   });
 });

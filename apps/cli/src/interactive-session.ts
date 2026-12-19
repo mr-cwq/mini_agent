@@ -35,6 +35,7 @@ import { renderGraphShowText } from "./graph-show-text.js";
 import {
   createProviderForProfile,
   createRunSession,
+  providerIdentityForRuntime,
   type RunSession,
   type Runtime,
 } from "./runtime.js";
@@ -434,6 +435,11 @@ class CliInteractiveSession implements InteractiveSession {
           workspaceRoot: this.runtime.cwd,
           model: this.profileState.model,
           profile: this.profileNameState,
+          provider: providerIdentityForRuntime(
+            this.runtime.provider,
+            this.profileNameState,
+            this.profileState.model,
+          ),
         },
       );
       const nextSystem = loaded.compactionSummary

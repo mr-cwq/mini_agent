@@ -11,10 +11,16 @@ import { MediaArtifactStore } from "./media-artifacts.js";
 import type { PermissionMode } from "./permissions.js";
 import { ensurePrivateDirectory } from "./private-dir.js";
 import {
+  formatZodIssues,
+  type ProviderIdentity,
+  providerIdentitySchema,
+} from "./provider-schemas.js";
+import {
   collectSessionMismatches,
   readSessionFile,
   reconstructResumeMessages,
   type ScannedSession,
+  SESSION_FORMAT_VERSION,
   type SessionReadResult,
 } from "./session-reader.js";
 import type { Message, TodoItem, Usage } from "./types.js";
@@ -34,6 +40,8 @@ export interface SessionLoadOptions {
   workspaceRoot?: string;
   model?: string;
   profile?: string;
+  /** Expected provider identity; validated when the session persists one. */
+  provider?: ProviderIdentity;
   force?: boolean;
   /** Materialize artifact media into inline bytes on load (default true). */
   hydrateMedia?: boolean;
@@ -59,6 +67,10 @@ export interface SessionSummary {
   profile?: string;
   messageCount: number;
   runCount: number;
+  formatVersion: number;
+  provider?: ProviderIdentity;
+  /** Non-empty scan warnings, including unsupported future format versions. */
+  warnings?: string[];
 }
 
 /**
@@ -97,8 +109,11 @@ export async function listRecentSessions(
       path: filePath,
       messageCount: result.messageCount,
       runCount: result.runCount,
+      formatVersion: result.formatVersion,
       ...(result.model === undefined ? {} : { model: result.model }),
       ...(result.profile === undefined ? {} : { profile: result.profile }),
+      ...(result.provider === undefined ? {} : { provider: result.provider }),
+      ...(result.warnings.length > 0 ? { warnings: [...result.warnings] } : {}),
     });
   }
 
@@ -125,11 +140,12 @@ export interface SessionMeta {
   permissionMode: PermissionMode;
   workspaceRoot: string;
   cwd: string;
+  provider?: ProviderIdentity;
 }
 
 export type RunStartMeta = Pick<
   SessionMeta,
-  "model" | "profile" | "permissionMode"
+  "model" | "profile" | "permissionMode" | "provider"
 > & {
   runId: string;
   startedAt: string;
@@ -171,6 +187,7 @@ export class SessionStore {
     directory: string,
     meta: SessionMeta,
   ): Promise<SessionStore> {
+    const provider = validatedSessionProvider(meta.provider, "session_start");
     await ensurePrivateDirectory(directory);
     const id = randomUUID();
     const createdAt = new Date().toISOString();
@@ -187,6 +204,8 @@ export class SessionStore {
       id,
       createdAt,
       ...meta,
+      formatVersion: SESSION_FORMAT_VERSION,
+      ...(provider === undefined ? {} : { provider }),
     });
 
     return store;
@@ -208,6 +227,11 @@ export class SessionStore {
       options.cwd,
     );
     const session = resolved.session;
+    if (session.unsupportedFormatVersion) {
+      throw new SessionError(
+        `Session ${session.header.id} uses an unsupported session format version ${session.header.formatVersion} (maximum supported: ${SESSION_FORMAT_VERSION}).`,
+      );
+    }
     const reconstructed = reconstructResumeMessages(session);
     const warnings = [...session.warnings, ...reconstructed.warnings];
 
@@ -290,8 +314,13 @@ export class SessionStore {
     return appendFile(this.filePath, `${JSON.stringify(record)}\n`, "utf8");
   }
 
-  recordRunStart(meta: RunStartMeta): Promise<void> {
-    return this.append({ type: "run_start", ...meta });
+  async recordRunStart(meta: RunStartMeta): Promise<void> {
+    const provider = validatedSessionProvider(meta.provider, "run_start");
+    await this.append({
+      type: "run_start",
+      ...meta,
+      ...(provider === undefined ? {} : { provider }),
+    });
   }
 
   recordRunEnd(meta: RunEndMeta): Promise<void> {
@@ -490,6 +519,22 @@ function sessionStartError(
     : new SessionError(
         `Session file ${filePath} is missing a session_start record.`,
       );
+}
+
+function validatedSessionProvider(
+  provider: ProviderIdentity | undefined,
+  recordLabel: string,
+): ProviderIdentity | undefined {
+  if (provider === undefined) {
+    return undefined;
+  }
+  const parsed = providerIdentitySchema.safeParse(provider);
+  if (!parsed.success) {
+    throw new SessionError(
+      `Invalid ${recordLabel} provider identity: ${formatZodIssues(parsed.error.issues)}.`,
+    );
+  }
+  return parsed.data;
 }
 
 function resolveSessionWorkspaceRoot(

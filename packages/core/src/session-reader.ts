@@ -3,21 +3,37 @@ import {
   type CompactionSummary,
   compactionSummarySchema,
 } from "./compaction.js";
-import { parsePersistedMessage, parseUsageValue } from "./provider-schemas.js";
+import {
+  type ProviderIdentity,
+  parsePersistedMessage,
+  parseUsageValue,
+  providerIdentitySchema,
+} from "./provider-schemas.js";
 import type { Message, Usage } from "./types.js";
 import { addUsage, emptyUsage } from "./usage.js";
 import { sameFilesystemPath } from "./workspace-path.js";
 
+/** Format version written by this version of the agent. */
+export const SESSION_FORMAT_VERSION = 2;
+export const MIN_SUPPORTED_SESSION_FORMAT_VERSION = 1;
+export const SUPPORTED_SESSION_FORMAT_VERSIONS = [
+  MIN_SUPPORTED_SESSION_FORMAT_VERSION,
+  SESSION_FORMAT_VERSION,
+] as const;
+
 /**
  * The decoded `session_start` record. This is the only record every session
- * file must have, so it doubles as the header for every consumer.
+ * file must have, so it doubles as the header for every consumer. Missing
+ * `formatVersion` on older files reads as 1.
  */
 export interface SessionHeader {
   id: string;
   createdAt: string;
+  formatVersion: number;
   model?: string;
   profile?: string;
   workspaceRoot?: string;
+  provider?: ProviderIdentity;
 }
 
 export interface ScannedCompaction {
@@ -33,6 +49,15 @@ export interface ScannedCompaction {
  */
 export interface ScannedSession {
   header: SessionHeader;
+  /** Effective format version: missing on old files reads as 1. */
+  formatVersion: number;
+  /** True when the header declares a format version newer than supported. */
+  unsupportedFormatVersion: boolean;
+  /**
+   * Effective provider identity: latest `run_start` identity when present,
+   * otherwise the `session_start` identity.
+   */
+  provider?: ProviderIdentity;
   messages: Message[];
   usage: Usage;
   warnings: string[];
@@ -96,15 +121,17 @@ export async function readSessionFile(
   let header: SessionHeader | undefined;
   let latestRun: { model: string; profile: string } | undefined;
   let compaction: ScannedCompaction | undefined;
+  let effectiveProvider: ProviderIdentity | undefined;
   let model: string | undefined;
   let profile: string | undefined;
   const messages: Message[] = [];
   const warnings: string[] = [];
+  const warnedUnknownRecordTypes = new Set<string>();
   let usage = emptyUsage();
   let messageCount = 0;
   let runCount = 0;
 
-  for (const entry of decodeSessionJsonl(content)) {
+  records: for (const entry of decodeSessionJsonl(content)) {
     if ("malformed" in entry) {
       warnings.push(
         `Skipped malformed session record at line ${entry.lineNumber}.`,
@@ -112,8 +139,13 @@ export async function readSessionFile(
       continue;
     }
     const { lineNumber, record } = entry;
+    const type = record.type;
+    if (typeof type !== "string" || type === "") {
+      warnings.push(`Skipped malformed session record at line ${lineNumber}.`);
+      continue;
+    }
 
-    switch (record.type) {
+    switch (type) {
       case "session_start": {
         // The first session_start is decisive, matching how a session header
         // is defined. Later ones are ignored along with other legacy records.
@@ -123,17 +155,54 @@ export async function readSessionFile(
         if (typeof record.id !== "string") {
           return { ok: false, reason: "invalid_start" };
         }
+        const formatVersion = parseFormatVersion(record.formatVersion);
+        if (formatVersion === undefined) {
+          return { ok: false, reason: "invalid_start" };
+        }
         const startModel = stringOrUndefined(record.model);
         const startProfile = stringOrUndefined(record.profile);
         const workspaceRoot = stringOrUndefined(record.workspaceRoot);
+        const createdAt =
+          typeof record.createdAt === "string" ? record.createdAt : "";
+
+        if (formatVersion > SESSION_FORMAT_VERSION) {
+          // Future formats may change later records: read only the header,
+          // warn clearly, and stop interpreting the rest of the file.
+          const provider = parseProviderIdentityTolerant(record.provider);
+          effectiveProvider = provider;
+          header = {
+            id: record.id,
+            createdAt,
+            formatVersion,
+            ...(startModel === undefined ? {} : { model: startModel }),
+            ...(startProfile === undefined ? {} : { profile: startProfile }),
+            ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+            ...(provider === undefined ? {} : { provider }),
+          };
+          warnings.push(unsupportedFormatVersionWarning(formatVersion));
+          model = startModel;
+          profile = startProfile;
+          break records;
+        }
+
+        let provider: ProviderIdentity | undefined;
+        if (record.provider !== undefined) {
+          const parsed = providerIdentitySchema.safeParse(record.provider);
+          if (!parsed.success) {
+            return { ok: false, reason: "invalid_start" };
+          }
+          provider = parsed.data;
+        }
         header = {
           id: record.id,
-          createdAt:
-            typeof record.createdAt === "string" ? record.createdAt : "",
+          createdAt,
+          formatVersion,
           ...(startModel === undefined ? {} : { model: startModel }),
           ...(startProfile === undefined ? {} : { profile: startProfile }),
           ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+          ...(provider === undefined ? {} : { provider }),
         };
+        effectiveProvider = provider;
         model = startModel;
         profile = startProfile;
         break;
@@ -187,17 +256,39 @@ export async function readSessionFile(
         if (runModel !== undefined && runProfile !== undefined) {
           latestRun = { model: runModel, profile: runProfile };
         }
+        if (record.provider !== undefined) {
+          const parsed = providerIdentitySchema.safeParse(record.provider);
+          if (parsed.success) {
+            effectiveProvider = parsed.data;
+          } else {
+            warnings.push(
+              `Skipped malformed provider identity in run_start record at line ${lineNumber}.`,
+            );
+          }
+        }
         break;
       }
       case "run_end":
-      case "session_end": {
-        // Legacy and current terminal records carry no resumable context.
+      case "session_end":
+      case "todo":
+      case "checkpoint":
+      case "approval": {
+        // Known records that carry no resumable context.
         break;
       }
       default: {
-        // Unknown record types are forward-compatible and ignored. Delegation
-        // records are additive audit facts: Stage 1 writes them but reconstructs
-        // no graph state, so they never touch messages or usage.
+        // Known delegation/graph records are additive audit facts: they stay
+        // silently ignored so graph state is reconstructed elsewhere. Other
+        // unknown record types warn once per distinct type.
+        if (SILENT_DELEGATION_RECORD_TYPES.has(type)) {
+          break;
+        }
+        if (!warnedUnknownRecordTypes.has(type)) {
+          warnedUnknownRecordTypes.add(type);
+          warnings.push(
+            `Skipped unknown session record type ${JSON.stringify(type)} at line ${lineNumber}.`,
+          );
+        }
         break;
       }
     }
@@ -211,6 +302,11 @@ export async function readSessionFile(
     ok: true,
     session: {
       header,
+      formatVersion: header.formatVersion,
+      unsupportedFormatVersion: header.formatVersion > SESSION_FORMAT_VERSION,
+      ...(effectiveProvider === undefined
+        ? {}
+        : { provider: effectiveProvider }),
       messages,
       usage,
       warnings,
@@ -251,6 +347,7 @@ export interface SessionMismatchOptions {
   workspaceRoot?: string;
   model?: string;
   profile?: string;
+  provider?: ProviderIdentity;
 }
 
 export function collectSessionMismatches(
@@ -259,6 +356,8 @@ export function collectSessionMismatches(
 ): string[] {
   const mismatches: string[] = [];
   const { header } = session;
+  const sessionProvider = session.provider;
+  const expectedProvider = options.provider;
 
   if (
     options.workspaceRoot !== undefined &&
@@ -271,7 +370,18 @@ export function collectSessionMismatches(
   }
 
   const sessionModel = session.latestRun?.model ?? header.model;
+  const providerModelMismatch =
+    sessionProvider !== undefined &&
+    expectedProvider !== undefined &&
+    sessionProvider.model !== expectedProvider.model;
+  const duplicateModelMismatch =
+    sessionProvider !== undefined &&
+    expectedProvider !== undefined &&
+    providerModelMismatch &&
+    sessionModel === sessionProvider.model &&
+    options.model === expectedProvider.model;
   if (
+    !duplicateModelMismatch &&
     options.model !== undefined &&
     sessionModel !== undefined &&
     options.model !== sessionModel
@@ -290,6 +400,32 @@ export function collectSessionMismatches(
     );
   }
 
+  if (sessionProvider !== undefined && expectedProvider !== undefined) {
+    if (sessionProvider.connection !== expectedProvider.connection) {
+      mismatches.push(
+        `provider connection ${sessionProvider.connection} does not match ${expectedProvider.connection}`,
+      );
+    }
+    if (sessionProvider.adapter !== expectedProvider.adapter) {
+      mismatches.push(
+        `provider adapter ${sessionProvider.adapter} does not match ${expectedProvider.adapter}`,
+      );
+    }
+    if (providerModelMismatch) {
+      mismatches.push(
+        `provider model ${sessionProvider.model} does not match ${expectedProvider.model}`,
+      );
+    }
+    if (
+      sessionProvider.capabilityFingerprint !==
+      expectedProvider.capabilityFingerprint
+    ) {
+      mismatches.push(
+        `provider capability fingerprint ${sessionProvider.capabilityFingerprint} does not match ${expectedProvider.capabilityFingerprint}`,
+      );
+    }
+  }
+
   return mismatches;
 }
 
@@ -299,6 +435,55 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function stringOrUndefined(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
+}
+
+const SILENT_DELEGATION_RECORD_TYPES: ReadonlySet<string> = new Set([
+  "plan_started",
+  "plan_rejected",
+  "node_ready",
+  "node_started",
+  "node_finished",
+  "graph_started",
+  "graph_rejected",
+  "graph_cancel_requested",
+  "graph_finished",
+  "graph_interrupted",
+  "graph_result",
+  "graph_resumed",
+  "cancel_requested",
+  "apply_started",
+  "apply_prepared",
+  "apply_finished",
+  "apply_recovered",
+  "apply_rollback_finished",
+]);
+
+function parseFormatVersion(value: unknown): number | undefined {
+  if (value === undefined) {
+    return 1;
+  }
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < MIN_SUPPORTED_SESSION_FORMAT_VERSION
+  ) {
+    return undefined;
+  }
+  return value;
+}
+
+function parseProviderIdentityTolerant(
+  value: unknown,
+): ProviderIdentity | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const parsed = providerIdentitySchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+function unsupportedFormatVersionWarning(formatVersion: number): string {
+  return `Unsupported session format version ${formatVersion} (maximum supported: ${SESSION_FORMAT_VERSION}); only the session header was read.`;
 }
 
 function unknownPartWarning(type: string, lineNumber: number): string {

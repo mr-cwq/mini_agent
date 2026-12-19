@@ -12,7 +12,9 @@ import {
   type CompactionRecord,
   ConfigError,
   composeCompactedSystem,
+  createEmptyCapabilityDescriptor,
   createPermissionPolicy,
+  createProviderIdentity,
   DEFAULT_CONTEXT_WINDOW,
   type DelegationGate,
   DelegationRuntime,
@@ -27,6 +29,7 @@ import {
   type NodeExecutor,
   type PermissionMode,
   type PermissionPolicy,
+  type ProviderIdentity,
   type RunExecutionContext,
   resolveApiKey,
   resolveCompactionProfile,
@@ -88,6 +91,24 @@ export function createProviderForProfile(
     baseURL: profile.baseURL,
     apiKey: resolveApiKey(profile, env),
     ...(profile.headers ? { headers: profile.headers } : {}),
+  });
+}
+
+/**
+ * Computes the persisted provider identity for a runtime provider. Legacy
+ * config only has model profiles, so the profile name stands in for the named
+ * connection until Stage 3 introduces canonical connections.
+ */
+export function providerIdentityForRuntime(
+  provider: LLMProvider,
+  connection: string,
+  model: string,
+): ProviderIdentity {
+  return createProviderIdentity({
+    connection,
+    adapter: provider.name,
+    model,
+    capabilities: provider.capabilities ?? createEmptyCapabilityDescriptor(),
   });
 }
 
@@ -250,6 +271,11 @@ class CliRunSession implements RunSession {
         model: this.runtime.profile.model,
         profile: this.runtime.profileName,
         permissionMode: this.runtime.config.permissions,
+        provider: providerIdentityForRuntime(
+          this.runtime.provider,
+          this.runtime.profileName,
+          this.runtime.profile.model,
+        ),
       }),
     );
 
@@ -383,6 +409,11 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
   );
 
   const provider = createProviderForProfile(profile);
+  const providerIdentity = providerIdentityForRuntime(
+    provider,
+    profileName,
+    profile.model,
+  );
 
   const compactProfile = resolveCompactionProfile(config, profileName);
   const compactProvider =
@@ -438,6 +469,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
       workspaceRoot: cwd,
       model: profile.model,
       profile: profileName,
+      provider: providerIdentity,
       ...(options.force ? { force: true } : {}),
     });
     sessionStore = loaded.store;
@@ -453,6 +485,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
       permissionMode: config.permissions,
       workspaceRoot: cwd,
       cwd,
+      provider: providerIdentity,
     });
   }
 
