@@ -38,8 +38,8 @@ export interface GraphGcApplyResult {
 }
 
 export interface ApplyGraphGcOptions extends GraphGcInspectOptions {
-  /** Run lock held by the caller for the whole mutation. */
-  readonly lock?: RunLockGuard;
+  /** Run lock held by the caller for the whole mutation; never optional. */
+  readonly lock: RunLockGuard;
   /** Test seam for archive directory removal; defaults to recursive rm. */
   readonly removeDirectory?: (absolutePath: string) => Promise<void>;
   /** Test seam for private ref deletion; defaults to removeBaselineRef. */
@@ -74,6 +74,11 @@ export async function applyGraphGc(
   if (options.planId === undefined && options.olderThanDays === undefined) {
     throw new ConfigError(
       "graph gc --apply requires --plan <planId> or --older-than <days>.",
+    );
+  }
+  if (options.lock === undefined || typeof options.lock.verify !== "function") {
+    throw new ConfigError(
+      "graph gc --apply requires a held workspace Run lock.",
     );
   }
   const includeWorktrees = options.includeWorktrees === true;
@@ -129,12 +134,10 @@ export async function applyGraphGc(
   const errors: string[] = [];
   let lockLost = false;
 
+  const lock = options.lock;
   const verifyLock = async (): Promise<boolean> => {
-    if (options.lock === undefined) {
-      return true;
-    }
     try {
-      return await options.lock.verify();
+      return await lock.verify();
     } catch {
       return false;
     }
@@ -333,6 +336,11 @@ async function applyPlan(input: {
       refs = [];
     } else {
       refs = listing.refs;
+      for (const ignored of listing.ignoredRefs ?? []) {
+        errors.push(
+          `Skipped unsafe private ref ${JSON.stringify(ignored)} for plan ${planId}.`,
+        );
+      }
     }
   } catch (error) {
     errors.push(

@@ -2,6 +2,7 @@ import type { Dirent, Stats } from "node:fs";
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { ConfigError } from "../errors.js";
+import { sameFilesystemPath } from "../workspace-path.js";
 import { ROLLBACK_ID_PATTERN } from "./apply-paths.js";
 import { GitCommandError, runGit } from "./git.js";
 import { errorMessage } from "./isolation-fs.js";
@@ -148,6 +149,8 @@ export interface GraphGcPathResolution {
 
 export interface GraphGcPrivateRefListing {
   readonly refs: readonly string[];
+  /** Refs inside the plan namespace that fail the private-ref grammar. */
+  readonly ignoredRefs?: readonly string[];
   readonly warning?: string;
 }
 
@@ -1015,14 +1018,20 @@ export async function listGraphGcPlanPrivateRefs(
         env: { GIT_OPTIONAL_LOCKS: "0" },
       },
     );
-    const refs = output
+    const matching = output
       .split(/\r?\n/)
       .map((line) => line.trim())
-      .filter(
-        (line) => line.startsWith(prefix) && isSafePrivateDelegationRef(line),
-      )
+      .filter((line) => line.startsWith(prefix));
+    const refs = matching
+      .filter((line) => isSafePrivateDelegationRef(line))
       .sort(compareText);
-    return { refs };
+    const ignoredRefs = matching
+      .filter((line) => !isSafePrivateDelegationRef(line))
+      .sort(compareText);
+    return {
+      refs,
+      ...(ignoredRefs.length > 0 ? { ignoredRefs } : {}),
+    };
   } catch (error) {
     if (error instanceof GitCommandError) {
       if (error.spawnCode === "ENOENT") {
@@ -1255,6 +1264,23 @@ async function resolveSafePath(
       };
     }
     if (index === segments.length - 1) {
+      let canonical: string;
+      try {
+        canonical = await realpath(current);
+      } catch (error) {
+        return {
+          status: "unsafe",
+          absolute: current,
+          message: `Could not canonicalize path ${relativePosix}: ${errorMessage(error)}`,
+        };
+      }
+      if (!sameFilesystemPath(canonical, current)) {
+        return {
+          status: "unsafe",
+          absolute: current,
+          message: `Refusing path that resolves through a link or reparse point: ${relativePosix}.`,
+        };
+      }
       return { status: "ok", absolute: current, stats: info };
     }
   }
