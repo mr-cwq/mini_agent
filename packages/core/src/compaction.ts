@@ -3,13 +3,28 @@ import { CompactionError, errorMessage } from "./errors.js";
 import { describeMediaPart } from "./media-artifacts.js";
 import { loadPrompt } from "./prompts.js";
 import type { LLMProvider, ProviderRequest } from "./provider.js";
-import { isMediaContentPart } from "./provider-schemas.js";
-import type { ContentPart, Message, Usage } from "./types.js";
+import {
+  isMediaContentPart,
+  type ProviderMetadataTarget,
+  stripForeignProviderMetadata,
+} from "./provider-schemas.js";
+import type { ContentPart, Message, ReasoningPart, Usage } from "./types.js";
 
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
 export const DEFAULT_COMPACTION_THRESHOLD = 0.8;
 export const DEFAULT_KEEP_MESSAGES = 6;
 export const COMPACTION_PROMPT_VERSION = "1";
+
+/**
+ * Fixed token estimates for media parts and tool-result attachments. Estimates
+ * depend only on the media kind and never on base64 payload size, URL length,
+ * file ids, or declared byte counts.
+ */
+export const MEDIA_TOKEN_ESTIMATES = Object.freeze({
+  image: 1600,
+  document: 4000,
+  audio: 1000,
+} as const);
 
 const COMPACTION_SUMMARY_HEADING = "## Compaction summary";
 
@@ -53,26 +68,79 @@ export interface CompactionResult {
   usage: Usage;
 }
 
+interface ContextTokenCounts {
+  textChars: number;
+  mediaTokens: number;
+}
+
 /**
- * Estimates context tokens from characters. The provider's reported input
- * tokens are preferred whenever they are available.
+ * Estimates context tokens from system text, conversation text, reasoning
+ * text, and tool text, plus fixed per-kind media token estimates. Base64
+ * payloads, URLs, file ids, provider metadata, citations, and declared media
+ * byte counts are never counted. The result is deterministic and clamped to a
+ * safe integer. The provider's reported input tokens are preferred whenever
+ * they are available.
  */
 export function estimateContextTokens(
   system: string | undefined,
-  messages: Message[],
+  messages: readonly Message[],
 ): number {
-  const chars =
-    (system?.length ?? 0) +
-    messages.reduce(
-      (total, message) =>
-        total +
-        message.parts.reduce(
-          (partTotal, part) => partTotal + serializePart(part).length,
-          0,
-        ),
-      0,
+  const counts: ContextTokenCounts = {
+    textChars: safeCountAdd(0, system?.length ?? 0),
+    mediaTokens: 0,
+  };
+  for (const message of messages) {
+    for (const part of message.parts) {
+      countPartTokens(part, counts);
+    }
+  }
+  const textTokens = Math.ceil(counts.textChars / 4);
+  const total = textTokens + counts.mediaTokens;
+  return Number.isSafeInteger(total) ? total : Number.MAX_SAFE_INTEGER;
+}
+
+function countPartTokens(part: ContentPart, counts: ContextTokenCounts): void {
+  if (isMediaContentPart(part)) {
+    counts.mediaTokens = safeCountAdd(
+      counts.mediaTokens,
+      MEDIA_TOKEN_ESTIMATES[part.type],
     );
-  return Math.ceil(chars / 4);
+    return;
+  }
+  switch (part.type) {
+    case "text": {
+      counts.textChars = safeCountAdd(counts.textChars, part.text.length);
+      break;
+    }
+    case "reasoning": {
+      counts.textChars = safeCountAdd(counts.textChars, part.text?.length ?? 0);
+      counts.textChars = safeCountAdd(
+        counts.textChars,
+        part.summary?.length ?? 0,
+      );
+      break;
+    }
+    case "tool_call": {
+      counts.textChars = safeCountAdd(counts.textChars, part.name.length);
+      counts.textChars = safeCountAdd(counts.textChars, part.arguments.length);
+      break;
+    }
+    case "tool_result": {
+      counts.textChars = safeCountAdd(counts.textChars, part.content.length);
+      for (const attachment of part.attachments ?? []) {
+        counts.mediaTokens = safeCountAdd(
+          counts.mediaTokens,
+          MEDIA_TOKEN_ESTIMATES[attachment.type],
+        );
+      }
+      break;
+    }
+  }
+}
+
+function safeCountAdd(total: number, next: number): number {
+  const sum = total + next;
+  return Number.isSafeInteger(sum) ? sum : Number.MAX_SAFE_INTEGER;
 }
 
 /**
@@ -181,7 +249,10 @@ export class Compaction {
     }
 
     const covered = input.messages.slice(0, boundary);
-    const keptMessages = input.messages.slice(boundary);
+    const keptMessages = projectKeptMessages(input.messages.slice(boundary), {
+      adapter: this.options.provider.name,
+      model: this.options.model,
+    });
     const summarized = await this.summarize(
       covered,
       input.system,
@@ -321,12 +392,95 @@ function parseSummaryJson(text: string): unknown {
   }
 }
 
+/**
+ * Projects kept messages onto the compact provider adapter and model.
+ *
+ * Foreign provider metadata is removed from messages, parts, and tool-result
+ * attachments. Reasoning blocks are retained when they are unbound (neither
+ * the reasoning part nor its message carries provider metadata) or when their
+ * effective metadata (part-level, falling back to message-level) includes an
+ * entry matching the target; reasoning bound only to another adapter/model is
+ * dropped. Messages left without parts are omitted. Input messages are never
+ * mutated.
+ */
+function projectKeptMessages(
+  messages: readonly Message[],
+  target: ProviderMetadataTarget,
+): Message[] {
+  const projected: Message[] = [];
+  for (const message of messages) {
+    const stripped = stripForeignProviderMetadata(message, target);
+    const parts: ContentPart[] = [];
+    for (const [index, part] of stripped.parts.entries()) {
+      if (part.type === "reasoning") {
+        const original = message.parts[index];
+        if (
+          original?.type === "reasoning" &&
+          !isReasoningPortable(original, message, target)
+        ) {
+          continue;
+        }
+      }
+      parts.push(part);
+    }
+    if (parts.length === 0 && message.parts.length > 0) {
+      continue;
+    }
+    projected.push(
+      parts.length === stripped.parts.length
+        ? stripped
+        : { ...stripped, parts },
+    );
+  }
+  return projected;
+}
+
+/**
+ * A reasoning block is unbound (portable) when neither the part nor its
+ * message carries provider metadata. Part-level metadata takes precedence over
+ * message-level metadata; when any metadata exists, the block is portable only
+ * if at least one entry is bound to the target adapter and model.
+ */
+function isReasoningPortable(
+  part: ReasoningPart,
+  message: Message,
+  target: ProviderMetadataTarget,
+): boolean {
+  const partMetadata = part.providerMetadata;
+  const entries =
+    partMetadata !== undefined && partMetadata.length > 0
+      ? partMetadata
+      : (message.providerMetadata ?? []);
+  if (entries.length === 0) {
+    return true;
+  }
+  return entries.some(
+    (entry) => entry.adapter === target.adapter && entry.model === target.model,
+  );
+}
+
+/**
+ * Serializes covered messages for the compact model. Only portable text and
+ * tool content are included: reasoning text/summary, provider metadata,
+ * base64 bytes, media URLs/file ids, and citation fields are excluded. Media
+ * parts and tool-result attachments become placeholders via
+ * `describeMediaPart`; remote sources without local bytes have no byte count
+ * and serialize as `[image image/png]` (or `[image]` when no media type is
+ * declared), never exposing the URL or file id. Empty serialized parts are
+ * omitted so reasoning-only parts and empty messages add no stray content.
+ */
 function serializeTranscript(messages: Message[]): string {
   return messages
     .map((message) => {
-      const content = message.parts.map(serializePart).join("\n");
-      return `${message.role.toUpperCase()}:\n${content}`;
+      const content = message.parts
+        .map(serializePart)
+        .filter((serialized) => serialized !== "")
+        .join("\n");
+      return content === ""
+        ? undefined
+        : `${message.role.toUpperCase()}:\n${content}`;
     })
+    .filter((entry): entry is string => entry !== undefined)
     .join("\n\n");
 }
 
@@ -336,6 +490,7 @@ function serializePart(part: ContentPart): string {
   }
   switch (part.type) {
     case "text":
+      // Only the answer text is summary input; citations and metadata are not.
       return part.text;
     case "tool_call":
       return `[tool_call ${part.name} ${part.arguments}]`;
@@ -346,6 +501,7 @@ function serializePart(part: ContentPart): string {
       return `[tool_result ${part.toolCallId}${part.isError ? " error" : ""}] ${part.content}${attachments === "" ? "" : ` ${attachments}`}`;
     }
     case "reasoning":
+      // Reasoning text/summary and opaque metadata are never summary input.
       return "";
   }
 }
