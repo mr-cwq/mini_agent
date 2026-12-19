@@ -7,6 +7,7 @@ import type { CompactionSummary } from "./compaction.js";
 import type { GraphRecord } from "./delegation/records.js";
 import { MiniAgentError } from "./errors.js";
 import type { CompactionEvent, DoneReason } from "./events.js";
+import { MediaArtifactStore } from "./media-artifacts.js";
 import type { PermissionMode } from "./permissions.js";
 import { ensurePrivateDirectory } from "./private-dir.js";
 import {
@@ -33,6 +34,8 @@ export interface SessionLoadOptions {
   model?: string;
   profile?: string;
   force?: boolean;
+  /** Materialize artifact media into inline bytes on load (default true). */
+  hydrateMedia?: boolean;
 }
 
 export interface LoadedSession {
@@ -145,13 +148,22 @@ export type CompactionRecord = Omit<CompactionEvent, "type">;
 export class SessionStore {
   readonly id: string;
   readonly createdAt: string;
+  readonly workspaceRoot: string;
   private readonly filePath: string;
+  private readonly mediaStore: MediaArtifactStore;
   private writeQueue: Promise<void> = Promise.resolve();
 
-  private constructor(filePath: string, id: string, createdAt: string) {
+  private constructor(
+    filePath: string,
+    id: string,
+    createdAt: string,
+    workspaceRoot: string,
+  ) {
     this.filePath = filePath;
     this.id = id;
     this.createdAt = createdAt;
+    this.workspaceRoot = workspaceRoot;
+    this.mediaStore = new MediaArtifactStore(workspaceRoot);
   }
 
   static async create(
@@ -166,7 +178,8 @@ export class SessionStore {
       directory,
       `${timestamp}-${id.slice(0, 8)}.jsonl`,
     );
-    const store = new SessionStore(filePath, id, createdAt);
+    const workspaceRoot = path.resolve(meta.workspaceRoot || meta.cwd);
+    const store = new SessionStore(filePath, id, createdAt, workspaceRoot);
 
     await store.append({
       type: "session_start",
@@ -196,7 +209,6 @@ export class SessionStore {
     const session = resolved.session;
     const reconstructed = reconstructResumeMessages(session);
     const warnings = [...session.warnings, ...reconstructed.warnings];
-    const messages = reconstructed.messages;
 
     const mismatches = collectSessionMismatches(session, options);
     if (mismatches.length > 0) {
@@ -212,11 +224,25 @@ export class SessionStore {
       }
     }
 
+    const workspaceRoot = resolveSessionWorkspaceRoot(
+      resolved.path,
+      directory,
+      session.header,
+      options,
+    );
+    const messages =
+      options.hydrateMedia === false
+        ? reconstructed.messages
+        : await new MediaArtifactStore(workspaceRoot).hydrateMessages(
+            reconstructed.messages,
+          );
+
     return {
       store: new SessionStore(
         resolved.path,
         session.header.id,
         session.header.createdAt,
+        workspaceRoot,
       ),
       id: session.header.id,
       createdAt: session.header.createdAt,
@@ -234,12 +260,33 @@ export class SessionStore {
     return this.filePath;
   }
 
+  /** Hydrates artifact media refs for provider materialization. */
+  hydrateMessages(messages: Message[]): Promise<Message[]> {
+    return this.mediaStore.hydrateMessages(messages);
+  }
+
+  /** Alias matching resume/provider materialization vocabulary. */
+  materializeMessages(messages: Message[]): Promise<Message[]> {
+    return this.hydrateMessages(messages);
+  }
+
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.writeQueue.then(operation);
+    this.writeQueue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
   private append(record: unknown): Promise<void> {
-    const write = this.writeQueue.then(() =>
+    return this.enqueue(() =>
       appendFile(this.filePath, `${JSON.stringify(record)}\n`, "utf8"),
     );
-    this.writeQueue = write.catch(() => undefined);
-    return write;
+  }
+
+  private appendRecord(record: unknown): Promise<void> {
+    return appendFile(this.filePath, `${JSON.stringify(record)}\n`, "utf8");
   }
 
   recordRunStart(meta: RunStartMeta): Promise<void> {
@@ -251,7 +298,10 @@ export class SessionStore {
   }
 
   recordMessage(message: Message): Promise<void> {
-    return this.append({ type: "message", message });
+    return this.enqueue(async () => {
+      const persisted = await this.mediaStore.externalizeMessage(message);
+      await this.appendRecord({ type: "message", message: persisted });
+    });
   }
 
   recordUsage(usage: Usage): Promise<void> {
@@ -263,11 +313,16 @@ export class SessionStore {
   }
 
   recordCompaction(record: CompactionRecord): Promise<void> {
-    return this.append({
-      type: "compaction",
-      summary: record.summary,
-      coveredCount: record.coveredCount,
-      keptMessages: record.keptMessages,
+    return this.enqueue(async () => {
+      const keptMessages = await this.mediaStore.externalizeMessages(
+        record.keptMessages,
+      );
+      await this.appendRecord({
+        type: "compaction",
+        summary: record.summary,
+        coveredCount: record.coveredCount,
+        keptMessages,
+      });
     });
   }
 
@@ -434,4 +489,37 @@ function sessionStartError(
     : new SessionError(
         `Session file ${filePath} is missing a session_start record.`,
       );
+}
+
+function resolveSessionWorkspaceRoot(
+  filePath: string,
+  directory: string,
+  header: ScannedSession["header"],
+  options: SessionLoadOptions,
+): string {
+  if (options.workspaceRoot !== undefined) {
+    return path.resolve(options.workspaceRoot);
+  }
+  if (header.workspaceRoot !== undefined) {
+    return path.resolve(header.workspaceRoot);
+  }
+  if (options.cwd !== undefined) {
+    return path.resolve(options.cwd);
+  }
+  const inferred = inferWorkspaceRootFromPath(filePath);
+  return inferred ?? path.resolve(directory, "..", "..");
+}
+
+function inferWorkspaceRootFromPath(filePath: string): string | undefined {
+  let current = path.dirname(path.resolve(filePath));
+  while (true) {
+    if (path.basename(current) === ".mini-agent") {
+      return path.dirname(current);
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return undefined;
+    }
+    current = parent;
+  }
 }

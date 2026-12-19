@@ -1,30 +1,20 @@
-export type Role = "user" | "assistant" | "tool";
-
-export interface TextPart {
-  type: "text";
-  text: string;
-}
-
-export interface ToolCallPart {
-  type: "tool_call";
-  id: string;
-  name: string;
-  arguments: string;
-}
-
-export interface ToolResultPart {
-  type: "tool_result";
-  toolCallId: string;
-  content: string;
-  isError: boolean;
-}
-
-export type ContentPart = TextPart | ToolCallPart | ToolResultPart;
-
-export interface Message {
-  role: Role;
-  parts: ContentPart[];
-}
+export type {
+  ArtifactMediaSource,
+  AudioPart,
+  ContentPart,
+  DocumentPart,
+  FileIdMediaSource,
+  ImagePart,
+  InlineMediaSource,
+  MediaContentPart,
+  MediaSource,
+  Message,
+  Role,
+  TextPart,
+  ToolCallPart,
+  ToolResultPart,
+  UrlMediaSource,
+} from "./provider-schemas.js";
 
 export interface Usage {
   inputTokens: number;
