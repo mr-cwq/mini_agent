@@ -763,6 +763,60 @@ describe("graph gc --apply", () => {
     expect(hasRef(ref)).toBe(true);
   });
 
+  it("deletes nothing when the lock is already lost and still releases it", async () => {
+    const head = await initGitRepo();
+    await writeSession(
+      sessionsDir,
+      "one.jsonl",
+      "session-one",
+      completedRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const archive = `.mini-agent/delegation/${PLAN_A}`;
+    await writeArtifact(`${archive}/transcript-index.json`, "{}\n");
+    const ref = `refs/mini-agent/delegation/${PLAN_A}/baseline`;
+    git(["update-ref", ref, head]);
+
+    let released = false;
+    const lock: RunLock = {
+      async verify() {
+        return false;
+      },
+      async release() {
+        released = true;
+      },
+    };
+    const output = capture();
+    let caught: unknown;
+    try {
+      await graphGcCommand({
+        ...output.io,
+        planId: PLAN_A,
+        apply: true,
+        acquireLock: async () => lock,
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(GraphGcCommandError);
+    expect(caught).toMatchObject({ code: "run_lock_lost" });
+    expect(released).toBe(true);
+    const parsed = JSON.parse(output.stdout()) as GraphGcReport;
+    expect(parsed.applied).toBe(true);
+    expect(parsed.deleted).toEqual({
+      plans: [],
+      archiveDirectories: [],
+      privateRefs: [],
+    });
+    expect(parsed.errors).toEqual([
+      "The workspace Run lock was lost during Graph GC.",
+    ]);
+    expect(await pathExists(path.join(workspace, ...archive.split("/")))).toBe(
+      true,
+    );
+    expect(hasRef(ref)).toBe(true);
+  });
+
   it("applies --older-than only to eligible plans older than the cutoff", async () => {
     await writeSession(
       sessionsDir,
