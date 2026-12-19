@@ -1,0 +1,170 @@
+# Provider Gateway Stage 1: Contracts and Additive Persistence
+
+- Status: accepted 2026-12-19 (grilling confirmed; implementation ticket #149). Program spec: #147. Parent contract: [provider-gateway.md](./provider-gateway.md). Decisions: [ADR-0024](../adr/0024-provider-contract-and-persistence.md).
+- Scope: provider-neutral contracts, schemas, limits, persistence/readers, loop/compaction/TUI/stream compatibility, usage/cost/error/redaction helpers, and contract-test harness skeleton.
+- Later stages (same 0.3.0 program, not deferred): transport/resilience (#150), config/registry/credentials (#151), adapters (#152–#155), gateway/CLI/extended APIs (#156), hardening (#157), release (#158). Stage 1 must not implement those policies.
+
+## 1. Module map
+
+```text
+packages/core/src/
+  types.ts            content parts, media sources, citations, metadata, usage
+  provider.ts         ProviderRequest options, capabilities, LLMProvider
+  events.ts           ProviderEvent + AgentEvent extensions
+  errors.ts           ProviderError taxonomy + sanitized detail/URL helpers
+  usage.ts            usage arithmetic, usage details, micro-unit cost
+  provider-schemas.ts Zod schemas for external/persisted shapes + limits
+  media-artifacts.ts  content-addressed private artifact store
+  session.ts          formatVersion 2, provider identity, media externalization
+  session-reader.ts   versioned tolerant decoding/hydration
+  subagent.ts         transcript write externalization + shared transcript reader
+  compaction.ts       placeholder serialization + estimator
+  loop.ts            event assembly (reasoning/citations) + semantic-event tracking
+packages/providers/src/
+  testing/            exported via @mini-agent/providers/testing (not main index)
+  fake.ts             FakeProvider extended for new events/usage/errors
+apps/cli/src/
+  tui.tsx, render.ts, interactive-session.ts   reasoning hidden; citations/stream-json
+```
+
+## 2. Content, media, and opaque state
+
+- `MediaSource` union: `inline` (base64 + mediaType + bytes), `artifact`
+  (`sha256` + mediaType + bytes), `url` (url + optional mediaType), `fileId`
+  (fileId + optional mediaType). `image`/`document`/`audio` parts each carry one
+  source. Adapters receive inline/url/fileId; never read local paths or fetch
+  URLs. Local file reading stays caller/workspace-jail responsibility.
+- Persistence externalizes inline media: `SessionStore.recordMessage` and
+  transcript writes store `artifact` refs under `.mini-agent/artifacts/<sha256>`
+  (atomic temp+rename, content hash verified, 0600 where supported). Identical
+  content dedupes. `readSessionFile`/listing keeps refs without loading bytes;
+  resume/provider materialization resolves artifacts on demand with fail-closed
+  checks (missing, symlink/non-regular, hash mismatch, cap overflow). Legacy
+  inline media is still read and re-externalized on rewrite/new records.
+- Limits: 32 MiB per media item and 64 MiB per message; adapters may declare
+  stricter capability limits. Unreferenced artifact cleanup runs in Stage 9
+  hardening (content-addressed reference scan), not implicitly.
+- `providerMetadata` on message/part is an array `{ adapter, model, data }`;
+  only entries matching the request's adapter AND model are sent; connection is
+  not bound; foreign entries are dropped on switch. `data` is validated JSON,
+  never executed; serialized caps 64 KiB per entry and 256 KiB per message.
+  Writer refuses oversize; reader treats malformed/oversize metadata as a
+  malformed message and skips the whole message with a warning.
+- `Citation`: `{ url?, title?, quote?, startIndex?, endIndex? }`; offsets are
+  Unicode code-point offsets into assembled assistant text (absent allowed for
+  source-level citations). Text parts gain optional `citations`. Tool results
+  keep string `content` and gain optional `attachments?: ContentPart[]`
+  (image/document/audio only). Table-driven part parsing keeps additions local.
+
+## 3. Request, events, and loop assembly
+
+- `ProviderRequest` keeps `temperature`/`maxOutputTokens` flat and adds:
+  `toolChoice` (`auto|none|required|{name}`), `parallelToolCalls`,
+  `responseFormat` (`text|json_object|{type:"json_schema",name,schema,strict?}`),
+  `providerOptions` (adapter-keyed validated JSON; foreign keys ignored, invalid
+  own keys fail preflight), `generation?: { topP?, topK?, stop?, seed?,
+  reasoning?: { effort?: "low"|"medium"|"high", budgetTokens? } }`, and
+  `cache?: { mode: "auto"|"off"|"explicit", breakpoints?: Array<{ target:
+  "system"|"message"|"tool", index?, ttlMs? }> }`. Explicit cache requires
+  breakpoints; message/tool require in-range index; system forbids index.
+  Unsupported adapter options fail preflight, never silently drop.
+- `FinishReason = "stop"|"tool_calls"|"length"|"content_filter"|"cancelled"|
+  "incomplete"|"error"`; `done` carries `finishReason`, bounded
+  `rawFinishReason?`, `providerMetadata?`.
+- `ProviderEvent`: existing text/tool/usage; citations use a separate
+  `{ type:"citations", citations }` event so offsets refer to assembled text;
+  `reasoning_delta { text }`; `reasoning_end { summary?, providerMetadata? }`;
+  `usage`; `done`.
+- `AgentEvent`: adds `reasoning_delta { text }`, `reasoning_end { summary? }`
+  (never opaque metadata), `citations { citations }`. TUI and text output hide
+  reasoning; TUI renders bounded plain-text citation summaries; stream-json
+  emits normalized reasoning/citation events (no opaque metadata); `json`
+  output remains answer text only.
+- Loop assembles assistant parts in emission order: adjacent text deltas merge;
+  reasoning blocks stay separate; tool calls retain stable index/id order.
+  Reasoning and citations are semantic events for retry safety (Stage 2 moves
+  retry ownership; Stage 1 marks them emitted). Reasoning text cap: 1 MiB per
+  message (writer/reader fail closed beyond it). Citations cap: 256 per message;
+  bounded printable strings (no terminal control chars); URLs sanitized for
+  display.
+- Compaction serialization excludes reasoning text, opaque metadata, base64
+  bytes, and citation URLs: media becomes `[image|document|audio mediaType
+  bytes]`; reasoning becomes no summary input. Kept messages retain
+  reasoning/metadata only when compact uses the same adapter+model; otherwise
+  they are stripped. Token estimator counts text, reasoning text, and tool text;
+  media uses fixed documented constants (`image 1600`, `document 4000`,
+  `audio 1000`), never base64 length.
+
+## 4. Session versioning, identity, and transcript
+
+- New sessions write `formatVersion: 2` in `session_start`; missing = 1. Readers
+  support 1 and 2; version >2 fails resume clearly and warns in listing.
+- `session_start` and `run_start` gain optional `provider: { connection,
+  adapter, model, capabilityFingerprint }`. Old sessions without it validate
+  only legacy model/profile. New sessions validate provider identity too;
+  mismatch fails unless `--force`. Session listing exposes provider identity
+  when present without changing old fields.
+- Unknown record types: known delegation/graph records stay silently ignored
+  for compatibility; other unknown record types warn once per type. Unknown
+  part types skip that part with a warning; malformed known parts/metadata skip
+  the whole message with a warning (existing fail-closed behavior).
+- Transcripts persist the same additive `Message` parts via the shared schemas,
+  externalize media identically, and gain a shared transcript reader used by
+  tests/consumers; transcript records remain additive and old transcripts load
+  unchanged.
+
+## 5. Usage, cost, errors, schemas
+
+- `Usage` keeps input/output/total integers and adds optional
+  `cacheReadInputTokens`, `cacheWriteInputTokens`, `reasoningTokens`, and
+  `source: "provider"|"estimated"` (missing source reads as legacy/provider).
+  `addUsage` sums numeric fields; source becomes `estimated` if any operand is
+  estimated, else `provider` when present.
+- `UsageCost`: `{ currency, inputMicros, outputMicros, cacheReadMicros,
+  cacheWriteMicros, totalMicros }`, non-negative safe integers. Pricing gains
+  optional cache-read/cache-write per-million rates; cost computes to micros
+  (round half up) and is stored separately from token counts.
+- `ProviderError` category union: `credential`, `authentication`, `rate_limit`,
+  `quota`, `invalid_request`, `context_length`, `content_filter`,
+  `unsupported_capability`, `network`, `timeout`, `server`, `overloaded`,
+  `protocol`, `batch`, `cancelled`; fields provider/connection/model/bounded
+  requestId/attempt. Constructor sanitizes message/detail with built-in patterns
+  plus caller-supplied known secrets; 2000-char bound; URL helper strips
+  userinfo/query; bodies/headers are never included. Local AbortSignal remains
+  `AbortError`.
+- Zod schemas in core are the single source of truth for external/persisted
+  shapes (`ContentPart`, `Message`, `Citation`, `ResponseFormat`,
+  `CapabilityDescriptor`, `Usage`, `ProviderIdentity`); types are inferred;
+  one limits module owns caps. Unknown fields in known parts are ignored;
+  required fields/types are strict.
+- `CapabilityDescriptor` has typed well-known fields matching Stage 0 plus
+  adapter-defined namespaced extras; required-capability checks only use
+  well-known names, unknown = false. Fingerprint helper canonicalizes adapter,
+  model, and effective descriptor for session identity.
+
+## 6. Contract-test harness
+
+- `@mini-agent/providers/testing` (separate package export; not re-exported from
+  main index or CLI bundle) provides: deterministic loopback HTTP mock server
+  (scripted JSON/SSE/fragments/delays/faults, request capture), contract
+  scenario runner over `LLMProvider.stream`, and assertion helpers for events,
+  errors, usage, and requests. Stages 4–7 and custom adapters use it.
+- `FakeProvider` gains scripted reasoning/citations/usage details/finished raw
+  reasons/error categories while preserving existing scripted turns.
+
+## 7. Test plan and acceptance mapping
+
+- Existing suite/typecheck green with no behavior change for text-only flows;
+  all old session/transcript fixtures load unchanged.
+- Traversal/fuzz-style round-trip for new parts/metadata via schemas and
+  readers; corrupt/oversize metadata, unknown part/record, version >2 cases.
+- Media store tests: dedupe, atomic write, hash mismatch/missing/symlink,
+  externalize/hydrate, caps, old inline compatibility.
+- Metadata binding/strip across adapter/model; usage arithmetic/cost rounding;
+  error category/redaction/URL helper tests.
+- Loop event assembly (reasoning not text, citations, ordering, semantic-event
+  tracking); compaction placeholder/non-portable metadata/estimator tests;
+  TUI hides reasoning + renders citations; stream-json safe events; text/json
+  compatibility.
+- Harness skeleton compiles and runs the existing OpenAI-compatible adapter +
+  FakeProvider; `#149` acceptance checklist maps to these test families.
