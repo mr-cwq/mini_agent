@@ -1,12 +1,14 @@
 import {
   lstat,
   mkdir,
+  mkdtemp,
   readFile,
   readlink,
   rm,
   stat,
   writeFile,
 } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -29,6 +31,7 @@ import {
   git,
   gitAvailable,
   hasGitRef,
+  initGitRepoAt,
   pathExists,
   writeFiles,
 } from "./git-test-support.js";
@@ -235,6 +238,67 @@ describe.skipIf(!gitAvailable)("stageThenLandApply", () => {
         ).toBe(0o600);
       }
     }
+  });
+
+  it("applies a clean patch when the workspace path contains spaces", async () => {
+    const base = await mkdtemp(path.join(tmpdir(), "mini-agent-apply-spaces-"));
+    root = base;
+    const repo = path.join(base, "repo with spaces");
+    await initGitRepoAt(repo, [
+      { path: "a.txt", content: "a\n" },
+      { path: "nested/file.txt", content: "nested\n" },
+    ]);
+    const baseline = await captureBaseline({ workspaceRoot: repo });
+    const patch = await preparePatch(repo, baseline, [
+      { type: "set", path: "a.txt", mode: "100644", content: "a2\n" },
+      {
+        type: "set",
+        path: "dir with spaces/new file.txt",
+        mode: "100644",
+        content: "new\n",
+      },
+    ]);
+    const indexBefore = await readFile(path.join(repo, ".git", "index"));
+    const id = identity(1);
+
+    const outcome = await stageThenLandApply({
+      workspaceRoot: repo,
+      identity: { ...id, applySequence: 1 },
+      baseline: baselineFacts(baseline),
+      patch,
+    });
+
+    expect(outcome.status).toBe("applied");
+    if (outcome.status !== "applied") {
+      return;
+    }
+    expect(outcome).toMatchObject({
+      status: "applied",
+      preTree: baseline.tree,
+      postTree: patch.toTree,
+      filesChanged: 2,
+    });
+    expect(normalize(await readFile(path.join(repo, "a.txt"), "utf8"))).toBe(
+      "a2\n",
+    );
+    expect(
+      normalize(
+        await readFile(
+          path.join(repo, "dir with spaces", "new file.txt"),
+          "utf8",
+        ),
+      ),
+    ).toBe("new\n");
+    expect(await readFile(path.join(repo, ".git", "index"))).toEqual(
+      indexBefore,
+    );
+    const paths = applyArtifactPaths(id);
+    expect(
+      await pathExists(path.join(repo, ...paths.manifest.split("/"))),
+    ).toBe(true);
+    expect(await pathExists(path.join(repo, ...paths.patch.split("/")))).toBe(
+      true,
+    );
   });
 
   it("does not materialize when the prepared durability hook rejects", async () => {
