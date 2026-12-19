@@ -26,10 +26,17 @@ export interface Message {
   parts: ContentPart[];
 }
 
+export type UsageSource = "provider" | "estimated";
+
 export interface Usage {
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
+  cacheReadInputTokens?: number;
+  cacheWriteInputTokens?: number;
+  reasoningTokens?: number;
+  /** Missing source is treated as legacy provider-reported usage. */
+  source?: UsageSource;
 }
 
 export interface JsonSchema {

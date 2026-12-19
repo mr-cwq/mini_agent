@@ -115,6 +115,19 @@ function makeOptions(
 }
 
 describe("runAgent", () => {
+  it("labels estimated fallback usage when the provider reports none", async () => {
+    const provider = new FakeProvider([{ text: "done" }]);
+
+    const result = await runAgent("go", makeOptions(provider, []));
+
+    expect(result.usage).toEqual({
+      inputTokens: 1,
+      outputTokens: 1,
+      totalTokens: 2,
+      source: "estimated",
+    });
+  });
+
   it("pairs tool calls with results across multiple turns", async () => {
     const provider = new FakeProvider([
       {

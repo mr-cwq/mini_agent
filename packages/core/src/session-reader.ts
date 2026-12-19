@@ -393,16 +393,48 @@ function parseUsage(value: unknown): Usage | undefined {
     return undefined;
   }
 
-  const { inputTokens, outputTokens, totalTokens } = value;
+  const inputTokens = parseUsageToken(value.inputTokens);
+  const outputTokens = parseUsageToken(value.outputTokens);
+  const totalTokens = parseUsageToken(value.totalTokens);
   if (
-    typeof inputTokens !== "number" ||
-    typeof outputTokens !== "number" ||
-    typeof totalTokens !== "number"
+    inputTokens === undefined ||
+    outputTokens === undefined ||
+    totalTokens === undefined
   ) {
     return undefined;
   }
 
-  return { inputTokens, outputTokens, totalTokens };
+  const usage: Usage = { inputTokens, outputTokens, totalTokens };
+  for (const field of [
+    "cacheReadInputTokens",
+    "cacheWriteInputTokens",
+    "reasoningTokens",
+  ] as const) {
+    const raw = value[field];
+    if (raw === undefined) {
+      continue;
+    }
+    const parsed = parseUsageToken(raw);
+    if (parsed === undefined) {
+      return undefined;
+    }
+    usage[field] = parsed;
+  }
+
+  if (value.source !== undefined) {
+    if (value.source !== "provider" && value.source !== "estimated") {
+      return undefined;
+    }
+    usage.source = value.source;
+  }
+
+  return usage;
+}
+
+function parseUsageToken(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : undefined;
 }
 
 /**

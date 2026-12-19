@@ -833,6 +833,7 @@ function estimateUsage(messages: Message[], output: string): Usage {
     inputTokens,
     outputTokens,
     totalTokens: inputTokens + outputTokens,
+    source: "estimated",
   };
 }
 

@@ -300,6 +300,7 @@ function normalizeSummaryUsage(
     inputTokens,
     outputTokens,
     totalTokens: inputTokens + outputTokens,
+    source: "estimated",
   };
 }
 

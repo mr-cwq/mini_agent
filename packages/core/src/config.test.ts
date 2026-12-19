@@ -463,6 +463,120 @@ describe("loadConfig", () => {
       }),
     ).rejects.toThrow(ConfigError);
   });
+
+  it("accepts optional cache pricing rates alongside input and output rates", async () => {
+    const projectPath = path.join(root, "pricing.json");
+    await writeFile(
+      projectPath,
+      JSON.stringify({
+        models: {
+          main: {
+            baseURL: "https://example/v1",
+            model: "m",
+            pricing: {
+              inputPerMillion: 0.27,
+              outputPerMillion: 1.1,
+              cacheReadPerMillion: 0.05,
+              cacheWritePerMillion: 0.3,
+              currency: "USD",
+            },
+          },
+          legacy: {
+            baseURL: "https://example/v1",
+            model: "legacy-model",
+            pricing: {
+              inputPerMillion: 1,
+              outputPerMillion: 2,
+              currency: "USD",
+            },
+          },
+        },
+      }),
+    );
+
+    const { config } = await loadConfig({
+      cwd: root,
+      env: {},
+      globalConfigPath: path.join(root, "missing-global.json"),
+      projectConfigPath: projectPath,
+    });
+
+    expect(config.models.main?.pricing).toEqual({
+      inputPerMillion: 0.27,
+      outputPerMillion: 1.1,
+      cacheReadPerMillion: 0.05,
+      cacheWritePerMillion: 0.3,
+      currency: "USD",
+    });
+    expect(config.models.legacy?.pricing).toEqual({
+      inputPerMillion: 1,
+      outputPerMillion: 2,
+      currency: "USD",
+    });
+  });
+
+  it.each<{ label: string; pricing: string; path: string }>([
+    {
+      label: "negative cache read rate",
+      pricing:
+        '{"inputPerMillion":1,"outputPerMillion":2,"cacheReadPerMillion":-0.01,"currency":"USD"}',
+      path: "models.main.pricing.cacheReadPerMillion",
+    },
+    {
+      label: "negative cache write rate",
+      pricing:
+        '{"inputPerMillion":1,"outputPerMillion":2,"cacheWritePerMillion":-0.01,"currency":"USD"}',
+      path: "models.main.pricing.cacheWritePerMillion",
+    },
+    {
+      label: "non-numeric cache read rate",
+      pricing:
+        '{"inputPerMillion":1,"outputPerMillion":2,"cacheReadPerMillion":"0.1","currency":"USD"}',
+      path: "models.main.pricing.cacheReadPerMillion",
+    },
+    {
+      label: "non-finite cache write rate",
+      pricing:
+        '{"inputPerMillion":1,"outputPerMillion":2,"cacheWritePerMillion":1e999,"currency":"USD"}',
+      path: "models.main.pricing.cacheWritePerMillion",
+    },
+    {
+      label: "negative input rate",
+      pricing: '{"inputPerMillion":-1,"outputPerMillion":2,"currency":"USD"}',
+      path: "models.main.pricing.inputPerMillion",
+    },
+    {
+      label: "negative output rate",
+      pricing: '{"inputPerMillion":1,"outputPerMillion":-2,"currency":"USD"}',
+      path: "models.main.pricing.outputPerMillion",
+    },
+    {
+      label: "empty currency",
+      pricing: '{"inputPerMillion":1,"outputPerMillion":2,"currency":""}',
+      path: "models.main.pricing.currency",
+    },
+  ])("rejects pricing with $label", async ({ pricing, path: expectedPath }) => {
+    const projectPath = path.join(root, "bad-pricing.json");
+    await writeFile(
+      projectPath,
+      `{"models":{"main":{"baseURL":"https://example/v1","model":"m","pricing":${pricing}}}}`,
+    );
+
+    const error = await loadConfig({
+      cwd: root,
+      env: {},
+      globalConfigPath: path.join(root, "missing-global.json"),
+      projectConfigPath: projectPath,
+    }).then(
+      () => {
+        throw new Error("expected invalid pricing to be rejected");
+      },
+      (thrown: unknown) => thrown as Error,
+    );
+
+    expect(error).toBeInstanceOf(ConfigError);
+    expect(error.message).toContain(expectedPath);
+  });
 });
 
 describe("resolveModelProfile", () => {

@@ -1,11 +1,8 @@
+import type { Usage } from "@mini-agent/core";
 import { EVAL_NAME_PATTERN } from "./names.ts";
 
 /** Token counts a scenario can report for the run summary. */
-export interface ScenarioUsage {
-  inputTokens: number;
-  outputTokens: number;
-  totalTokens: number;
-}
+export type ScenarioUsage = Usage;
 
 export interface ScenarioContext {
   /** A temporary copy of the fixture that the scenario may change. */
