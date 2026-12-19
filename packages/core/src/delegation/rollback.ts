@@ -16,11 +16,13 @@ import {
   materializeTreeChange,
 } from "./apply-materialize.js";
 import {
+  applyTreeRefName,
   createRollbackId,
   MAX_APPLY_RELATIVE_PATH,
   ROLLBACK_ID_PATTERN,
 } from "./apply-paths.js";
 import { captureBaseline, type WorkspaceBaseline } from "./baseline.js";
+import { GitCommandError, runGit } from "./git.js";
 import { errorMessage, isAbortError } from "./isolation-fs.js";
 import {
   assertSafePlanId,
@@ -420,6 +422,13 @@ export async function rollbackGraph(
       { reason: "no_applied_nodes" },
     );
   }
+
+  await assertRollbackEvidenceRefs({
+    workspaceRoot: options.workspaceRoot,
+    planId,
+    targets,
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+  });
 
   const rollbackId = (options.createRollbackId ?? createRollbackId)();
   const paths = rollbackArtifactPaths(planId, rollbackId);
@@ -1573,6 +1582,75 @@ function rollbackRecordKey(
   >,
 ): string {
   return `${record.rollbackId}\0${record.nodeId}\0${record.applyId}\0${record.status}`;
+}
+
+async function assertRollbackEvidenceRefs(input: {
+  readonly workspaceRoot: string;
+  readonly planId: string;
+  readonly targets: readonly RollbackTarget[];
+  readonly signal?: AbortSignal;
+}): Promise<void> {
+  for (const target of input.targets) {
+    for (const kind of ["pre", "post"] as const) {
+      const ref = applyTreeRefName(input.planId, target.applySequence, kind);
+      const expectedTree = kind === "pre" ? target.preTree : target.postTree;
+      let actualTree: string;
+      try {
+        actualTree = (
+          await runGit(["rev-parse", "--verify", "--quiet", ref], {
+            cwd: input.workspaceRoot,
+            env: { GIT_OPTIONAL_LOCKS: "0" },
+            ...(input.signal !== undefined ? { signal: input.signal } : {}),
+          })
+        ).trim();
+      } catch (error) {
+        if (isAbortError(error) || input.signal?.aborted) {
+          throw error;
+        }
+        throw new RollbackError(
+          "graph_not_rollbackable",
+          input.planId,
+          `Rollback evidence ref ${ref} is missing for node "${target.nodeId}"; Graph GC purge removed it or it was never retained.`,
+          {
+            reason: "rollback_evidence_missing",
+            details: {
+              nodeId: target.nodeId,
+              applySequence: target.applySequence,
+              kind,
+              ref,
+              ...(error instanceof GitCommandError
+                ? {
+                    ...(error.exitCode !== undefined
+                      ? { exitCode: error.exitCode }
+                      : {}),
+                    stderr: error.stderr.trim().slice(0, 200),
+                  }
+                : {}),
+            },
+            cause: error,
+          },
+        );
+      }
+      if (actualTree !== expectedTree) {
+        throw new RollbackError(
+          "graph_not_rollbackable",
+          input.planId,
+          `Rollback evidence ref ${ref} does not match the recorded ${kind} tree for node "${target.nodeId}".`,
+          {
+            reason: "rollback_evidence_mismatch",
+            details: {
+              nodeId: target.nodeId,
+              applySequence: target.applySequence,
+              kind,
+              ref,
+              expectedTree,
+              actualTree,
+            },
+          },
+        );
+      }
+    }
+  }
 }
 
 async function assertLockHeld(

@@ -32,6 +32,7 @@ export async function resolveInsideWorkspace(
   const root = await realpath(workspaceRoot);
   const candidate = path.resolve(root, inputPath);
   assertInside(root, candidate, inputPath);
+  assertNotProtectedState(root, candidate, inputPath);
 
   let resolved: string;
   try {
@@ -40,10 +41,13 @@ export async function resolveInsideWorkspace(
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       throw error;
     }
-    resolved = await realpathNearestExisting(candidate);
+    resolved = await realpathNearestExisting(path.dirname(candidate), [
+      path.basename(candidate),
+    ]);
   }
 
   assertInside(root, resolved, inputPath);
+  assertNotProtectedState(root, resolved, inputPath);
   return resolved;
 }
 
@@ -73,8 +77,39 @@ function assertInside(
   );
 }
 
-async function realpathNearestExisting(target: string): Promise<string> {
-  const remainder: string[] = [];
+const PROTECTED_STATE_SEGMENTS = new Set([".git", ".mini-agent"]);
+
+/**
+ * Repository metadata and agent state are never valid tool targets, even
+ * though they live under the workspace root. Symlink-resolved paths are
+ * checked with the same predicate so a link cannot redirect into them.
+ */
+function assertNotProtectedState(
+  root: string,
+  candidate: string,
+  inputPath: string,
+): void {
+  const relative = path.relative(root, candidate);
+  if (relative === "") {
+    return;
+  }
+  const segments = relative.split(path.sep);
+  for (const segment of segments) {
+    const normalized =
+      process.platform === "win32" ? segment.toLowerCase() : segment;
+    if (PROTECTED_STATE_SEGMENTS.has(normalized)) {
+      throw new PathOutsideWorkspaceError(
+        `Refusing protected workspace state path: ${inputPath}`,
+      );
+    }
+  }
+}
+
+async function realpathNearestExisting(
+  target: string,
+  initialRemainder: readonly string[] = [],
+): Promise<string> {
+  const remainder = [...initialRemainder];
   let current = target;
 
   while (true) {

@@ -13,6 +13,7 @@ import {
 } from "@mini-agent/core";
 import { Command } from "commander";
 import {
+  GraphGcCommandError,
   GraphResumeCommandError,
   GraphRollbackCommandError,
   registerGraphCommands,
@@ -292,7 +293,8 @@ function parsePositiveInteger(value: string): number {
 program.parseAsync().catch((error) => {
   const code =
     error instanceof GraphResumeCommandError ||
-    error instanceof GraphRollbackCommandError
+    error instanceof GraphRollbackCommandError ||
+    error instanceof GraphGcCommandError
       ? `[${error.code}] `
       : "";
   process.stderr.write(`mini-agent: ${code}${errorMessage(error)}\n`);

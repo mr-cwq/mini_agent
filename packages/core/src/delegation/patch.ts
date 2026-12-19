@@ -219,13 +219,6 @@ export async function generateTreePatch(
     options.toTree,
     options.signal ? { signal: options.signal } : {},
   );
-  const symlinkTargets = await validateTreeDiff({
-    workspaceRoot: options.workspaceRoot,
-    platform,
-    entries,
-    toTree: options.toTree,
-    signal: options.signal,
-  });
   if (entries.length > maxFiles) {
     throw new PatchError(
       "patch_too_large",
@@ -233,6 +226,13 @@ export async function generateTreePatch(
       { limit: maxFiles, observed: entries.length },
     );
   }
+  const symlinkTargets = await validateTreeDiff({
+    workspaceRoot: options.workspaceRoot,
+    platform,
+    entries,
+    toTree: options.toTree,
+    signal: options.signal,
+  });
 
   const numstat = await readNumstat(
     options.workspaceRoot,
@@ -406,7 +406,40 @@ async function validateTreeDiff(input: {
     );
   }
 
-  for (const entry of input.entries) {
+  // A 5,000-file patch would otherwise serialize 5,000 ancestor realpath
+  // walks. Bounded concurrency keeps validation on large patches practical
+  // while results are replayed in entry order so the first error is stable.
+  const results = await mapEntriesWithConcurrency(
+    input.entries,
+    MAX_PATCH_VALIDATION_CONCURRENCY,
+    (entry) => validateTreeDiffEntry(entry, input),
+  );
+  for (const result of results) {
+    if (!result.ok) {
+      throw result.error;
+    }
+    if (result.target !== undefined) {
+      symlinkTargets.set(result.path, result.target);
+    }
+  }
+  return symlinkTargets;
+}
+
+const MAX_PATCH_VALIDATION_CONCURRENCY = 16;
+
+type EntryValidationResult =
+  | { readonly ok: true; readonly path: string; readonly target?: string }
+  | { readonly ok: false; readonly error: unknown };
+
+async function validateTreeDiffEntry(
+  entry: TreeDiffEntry,
+  input: {
+    readonly workspaceRoot: string;
+    readonly platform: NodeJS.Platform;
+    readonly signal?: AbortSignal;
+  },
+): Promise<EntryValidationResult> {
+  try {
     await validatePatchPath(entry, input.platform, input.workspaceRoot);
     validateEntryModes(entry, input.platform);
     if (
@@ -452,10 +485,38 @@ async function validateTreeDiff(input: {
           },
         );
       }
-      symlinkTargets.set(entry.path, target);
+      return { ok: true, path: entry.path, target };
     }
+    return { ok: true, path: entry.path };
+  } catch (error) {
+    return { ok: false, error };
   }
-  return symlinkTargets;
+}
+
+async function mapEntriesWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const runWorker = async (): Promise<void> => {
+    while (true) {
+      const index = next;
+      next += 1;
+      const item = items[index];
+      if (item === undefined) {
+        return;
+      }
+      results[index] = await worker(item);
+    }
+  };
+  const workers = Array.from(
+    { length: Math.min(Math.max(1, concurrency), items.length) },
+    () => runWorker(),
+  );
+  await Promise.all(workers);
+  return results;
 }
 
 async function validatePatchPath(

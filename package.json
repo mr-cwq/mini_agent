@@ -13,6 +13,7 @@
     "build": "pnpm -r run build",
     "typecheck": "pnpm -r run typecheck",
     "test": "vitest run",
+    "test:crash": "vitest run --config vitest.crash.config.ts",
     "test:watch": "vitest",
     "eval": "pnpm build && node evals/src/cli.ts",
     "eval:live": "pnpm build && node evals/src/cli.ts --live",

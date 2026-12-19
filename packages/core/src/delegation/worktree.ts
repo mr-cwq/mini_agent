@@ -32,10 +32,13 @@ export interface CreateWorktreeOptions extends WorktreeIdentity {
   readonly cleanupRetryDelayMs?: number;
 }
 
-export interface ManagedWorktree extends WorktreeIdentity {
+export interface ManagedWorktreePath extends WorktreeIdentity {
   readonly workspaceRoot: string;
   readonly path: string;
   readonly relativePath: string;
+}
+
+export interface ManagedWorktree extends ManagedWorktreePath {
   readonly baselineTree: string;
   readonly baselineFingerprint: string;
 }
@@ -265,6 +268,18 @@ export async function removeWorktree(
   worktree: ManagedWorktree,
   options: RemoveWorktreeOptions = {},
 ): Promise<void> {
+  await removeManagedWorktreePath(worktree, options);
+}
+
+/**
+ * Identity-only variant of `removeWorktree` for callers that need safe
+ * managed-path removal without baseline evidence (for example Graph GC of an
+ * already-terminal graph).
+ */
+export async function removeManagedWorktreePath(
+  worktree: ManagedWorktreePath,
+  options: RemoveWorktreeOptions = {},
+): Promise<void> {
   const expected = await expectedManagedPath(worktree);
   const info = await lstatOrUndefined(expected);
   if (info === undefined) {
@@ -317,7 +332,9 @@ export async function removeWorktree(
   await removeNodeBaselineRef(worktree);
 }
 
-async function removeNodeBaselineRef(worktree: ManagedWorktree): Promise<void> {
+async function removeNodeBaselineRef(
+  worktree: ManagedWorktreePath,
+): Promise<void> {
   try {
     await removeBaselineRef(
       worktree.workspaceRoot,
@@ -430,7 +447,9 @@ async function assertManagedWorktreePath(
   await expectedManagedPath(worktree);
 }
 
-async function expectedManagedPath(worktree: ManagedWorktree): Promise<string> {
+async function expectedManagedPath(
+  worktree: ManagedWorktreePath,
+): Promise<string> {
   const expectedRelative = worktreeRelativePath(
     worktree.planId,
     worktree.nodeId,

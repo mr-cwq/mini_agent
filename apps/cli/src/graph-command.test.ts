@@ -863,7 +863,7 @@ describe("graph command session directory", () => {
 });
 
 describe("graph command registration", () => {
-  it("registers list, show, resume, and rollback under graph with text/json formats only", () => {
+  it("registers list, show, resume, rollback, and gc under graph with text/json formats only", () => {
     const program = new Command()
       .name("mini-agent")
       .option("--output-format <format>", "text")
@@ -878,6 +878,7 @@ describe("graph command registration", () => {
       "show",
       "resume",
       "rollback",
+      "gc",
     ]);
     expect(parseGraphOutputFormat("json")).toBe("json");
     expect(parseGraphOutputFormat("text")).toBe("text");
