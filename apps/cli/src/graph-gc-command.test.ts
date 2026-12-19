@@ -1,0 +1,458 @@
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { ConfigError, type GraphGcReport, type Usage } from "@mini-agent/core";
+import { Command } from "commander";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { registerGraphCommands } from "./graph-command.js";
+import {
+  type GraphGcCommandIO,
+  graphGcCommand,
+  parseGraphGcOutputFormat,
+} from "./graph-gc-command.js";
+
+const PLAN_A = "plan_0123456789ABCDEFGHJKMNPQRS";
+const PLAN_B = "plan_0123456789ABCDEFGHJKMNPQRT";
+const USAGE: Usage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
+
+let workspace: string;
+let sessionsDir: string;
+
+beforeEach(async () => {
+  workspace = await mkdtemp(path.join(tmpdir(), "mini-agent-graph-gc-"));
+  sessionsDir = path.join(workspace, ".mini-agent", "sessions");
+  await mkdir(sessionsDir, { recursive: true });
+});
+
+afterEach(async () => {
+  await rm(workspace, { recursive: true, force: true });
+});
+
+function at(date: string): string {
+  return new Date(date).toISOString();
+}
+
+function base(planId: string, seq: number, timestamp: string) {
+  return {
+    recordVersion: 1 as const,
+    planId,
+    graphAttempt: 1,
+    graphSeq: seq,
+    at: at(timestamp),
+  };
+}
+
+function completedRecords(planId: string, timestamp: string): unknown[] {
+  return [
+    {
+      ...base(planId, 1, timestamp),
+      type: "plan_started",
+      protocolVersion: 1,
+      permissionMode: "ask",
+      isolationMode: "none",
+      budgets: { tokens: 500_000, timeMs: 1_800_000 },
+      nodes: [{ id: "scan", type: "explore", dependsOn: [], prompt: "Scan." }],
+    },
+    {
+      ...base(planId, 2, timestamp),
+      type: "node_started",
+      nodeId: "scan",
+      attempt: 1,
+      subagentType: "explore",
+      kind: "read-only",
+      resumed: false,
+      startedAt: at(timestamp),
+    },
+    {
+      ...base(planId, 3, timestamp),
+      type: "node_finished",
+      nodeId: "scan",
+      attempt: 1,
+      status: "completed",
+      usage: USAGE,
+      startedAt: at(timestamp),
+      finishedAt: at(timestamp),
+      durationMs: 0,
+      envelope: { status: "completed", summary: "done" },
+    },
+    {
+      ...base(planId, 4, timestamp),
+      type: "graph_finished",
+      status: "completed",
+      counts: {
+        total: 1,
+        nodes: {
+          pending: 0,
+          ready: 0,
+          running: 0,
+          completed: 1,
+          failed: 0,
+          blocked: 0,
+          cancelled: 0,
+          budget_exceeded: 0,
+          interrupted: 0,
+        },
+        apply: {
+          not_applicable: 1,
+          pending: 0,
+          running: 0,
+          applied: 0,
+          conflict: 0,
+          failed: 0,
+          skipped: 0,
+        },
+      },
+      usage: USAGE,
+      startedAt: at(timestamp),
+      finishedAt: at(timestamp),
+      durationMs: 0,
+      summary: `Plan ${planId}: completed`,
+    },
+  ];
+}
+
+async function writeSession(
+  directory: string,
+  fileName: string,
+  sessionId: string,
+  records: readonly unknown[],
+): Promise<string> {
+  const filePath = path.join(directory, fileName);
+  const lines = [
+    JSON.stringify({
+      type: "session_start",
+      id: sessionId,
+      createdAt: at("2026-01-01T00:00:00Z"),
+      model: "test-model",
+      profile: "main",
+      permissionMode: "ask",
+      workspaceRoot: workspace,
+    }),
+    ...records.map((record) => JSON.stringify(record)),
+  ];
+  await writeFile(filePath, `${lines.join("\n")}\n`, "utf8");
+  return filePath;
+}
+
+async function writeArtifact(
+  relativePosix: string,
+  content: string,
+): Promise<string> {
+  const target = path.join(workspace, ...relativePosix.split("/"));
+  await mkdir(path.dirname(target), { recursive: true });
+  await writeFile(target, content, "utf8");
+  return target;
+}
+
+function capture(overrides: Partial<GraphGcCommandIO> = {}): {
+  io: GraphGcCommandIO;
+  stdout: () => string;
+  stderr: () => string;
+} {
+  let out = "";
+  let err = "";
+  return {
+    io: {
+      cwd: workspace,
+      outputFormat: "json",
+      stdout: (text) => {
+        out += text;
+      },
+      stderr: (text) => {
+        err += text;
+      },
+      ...overrides,
+    },
+    stdout: () => out,
+    stderr: () => err,
+  };
+}
+
+async function pathExists(target: string): Promise<boolean> {
+  try {
+    await lstat(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe("graph gc command", () => {
+  it("emits a stable JSON dry-run report without mutating sessions or artifacts", async () => {
+    const sessionPath = await writeSession(
+      sessionsDir,
+      "one.jsonl",
+      "session-one",
+      completedRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const archive = await writeArtifact(
+      `.mini-agent/delegation/${PLAN_A}/transcript-index.json`,
+      "{}\n",
+    );
+    const sessionBefore = await readFile(sessionPath, "utf8");
+    const archiveBefore = await readFile(archive, "utf8");
+    const output = capture();
+
+    const returned = await graphGcCommand(output.io);
+
+    const parsed = JSON.parse(output.stdout()) as GraphGcReport;
+    expect(parsed).toEqual(returned);
+    expect(parsed.gcVersion).toBe(1);
+    expect(parsed.applied).toBe(false);
+    expect(parsed.filters).toEqual({});
+    expect(parsed.plans).toHaveLength(1);
+    expect(parsed.plans[0]).toMatchObject({
+      planId: PLAN_A,
+      status: "completed",
+      eligible: true,
+      reasons: [],
+      sessionPath,
+    });
+    expect(parsed.plans[0]?.archive).toMatchObject({
+      directory: `.mini-agent/delegation/${PLAN_A}`,
+      exists: true,
+      fileCount: 1,
+      bytes: 3,
+    });
+    expect(parsed.plans[0]?.transcriptIndex).toEqual({
+      path: `.mini-agent/delegation/${PLAN_A}/transcript-index.json`,
+      exists: true,
+      bytes: 3,
+    });
+    expect(parsed.totals).toMatchObject({
+      plans: 1,
+      eligiblePlans: 1,
+      archiveFiles: 1,
+      archiveBytes: 3,
+      bytes: 3,
+    });
+    expect(parsed).not.toHaveProperty("liveRun");
+    expect(output.stdout().endsWith("\n")).toBe(true);
+    expect(await readFile(sessionPath, "utf8")).toBe(sessionBefore);
+    expect(await readFile(archive, "utf8")).toBe(archiveBefore);
+    expect(
+      await pathExists(path.join(workspace, ".mini-agent", "run.lock")),
+    ).toBe(false);
+  });
+
+  it("scans all sessions by default and narrows with --session", async () => {
+    await writeSession(
+      sessionsDir,
+      "one.jsonl",
+      "session-one",
+      completedRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const secondPath = await writeSession(
+      sessionsDir,
+      "two.jsonl",
+      "session-two",
+      completedRecords(PLAN_B, "2026-01-02T00:00:00Z"),
+    );
+
+    const all = capture();
+    await graphGcCommand(all.io);
+    const allReport = JSON.parse(all.stdout()) as GraphGcReport;
+    expect(allReport.plans.map((plan) => plan.planId)).toEqual([
+      PLAN_A,
+      PLAN_B,
+    ]);
+
+    const single = capture();
+    await graphGcCommand({ ...single.io, session: "session-two" });
+    const singleReport = JSON.parse(single.stdout()) as GraphGcReport;
+    expect(singleReport.filters).toEqual({ session: "session-two" });
+    expect(singleReport.plans).toHaveLength(1);
+    expect(singleReport.plans[0]).toMatchObject({
+      planId: PLAN_B,
+      sessionPath: secondPath,
+    });
+  });
+
+  it("applies --plan and --older-than filters and rejects invalid values", async () => {
+    await writeSession(
+      sessionsDir,
+      "one.jsonl",
+      "session-one",
+      completedRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    await writeSession(
+      sessionsDir,
+      "two.jsonl",
+      "session-two",
+      completedRecords(PLAN_B, "2026-01-09T00:00:00Z"),
+    );
+
+    const byPlan = capture();
+    await graphGcCommand({ ...byPlan.io, planId: PLAN_B });
+    expect(
+      (JSON.parse(byPlan.stdout()) as GraphGcReport).plans.map(
+        (plan) => plan.planId,
+      ),
+    ).toEqual([PLAN_B]);
+
+    const older = capture();
+    await graphGcCommand({
+      ...older.io,
+      olderThanDays: "2",
+      now: "2026-01-10T00:00:00Z",
+    });
+    const olderReport = JSON.parse(older.stdout()) as GraphGcReport;
+    expect(olderReport.filters).toEqual({
+      olderThanDays: 2,
+      cutoff: at("2026-01-08T00:00:00Z"),
+    });
+    const byId = new Map(olderReport.plans.map((plan) => [plan.planId, plan]));
+    expect(byId.get(PLAN_A)?.eligible).toBe(true);
+    expect(byId.get(PLAN_B)).toMatchObject({
+      eligible: false,
+      reasons: ["newer_than_cutoff"],
+    });
+
+    const missing = capture();
+    await graphGcCommand({ ...missing.io, planId: PLAN_A });
+    expect(missing.stdout()).toContain(PLAN_A);
+
+    await expect(
+      graphGcCommand({ ...capture().io, olderThanDays: "1.5" }),
+    ).rejects.toThrow(ConfigError);
+    await expect(
+      graphGcCommand({ ...capture().io, olderThanDays: "-1" }),
+    ).rejects.toThrow(ConfigError);
+  });
+
+  it("reports a live Run lock as a hint without acquiring or changing it", async () => {
+    await writeSession(
+      sessionsDir,
+      "one.jsonl",
+      "session-one",
+      completedRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    const lockPath = path.join(workspace, ".mini-agent", "run.lock");
+    const lockBody = `${JSON.stringify({
+      pid: process.pid,
+      startedAt: at("2026-01-01T00:00:00Z"),
+    })}\n`;
+    await writeFile(lockPath, lockBody, "utf8");
+
+    const jsonOutput = capture();
+    await graphGcCommand(jsonOutput.io);
+    const report = JSON.parse(jsonOutput.stdout()) as GraphGcReport;
+    expect(report.liveRun).toBe(true);
+    expect(report.plans[0]?.eligible).toBe(true);
+    expect(await readFile(lockPath, "utf8")).toBe(lockBody);
+
+    const textOutput = capture({ outputFormat: "text" });
+    await graphGcCommand(textOutput.io);
+    expect(textOutput.stdout()).toMatch(/live run/i);
+    expect(await readFile(lockPath, "utf8")).toBe(lockBody);
+  });
+
+  it("renders a deterministic text dry-run report", async () => {
+    await writeSession(
+      sessionsDir,
+      "one.jsonl",
+      "session-one",
+      completedRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+    await writeArtifact(
+      `.mini-agent/delegation/${PLAN_A}/node-scan/attempt-1/transcript.jsonl`,
+      "transcript",
+    );
+
+    const output = capture({ outputFormat: "text" });
+    await graphGcCommand(output.io);
+
+    expect(output.stdout()).toContain(
+      "Delegation Graph GC: dry-run (gcVersion=1)",
+    );
+    expect(output.stdout()).toContain(
+      `Plan ${PLAN_A}: status=completed attempt=1 eligible=yes`,
+    );
+    expect(output.stdout()).toContain(
+      `Archive: 1 files, 10 bytes (.mini-agent/delegation/${PLAN_A})`,
+    );
+    expect(output.stdout()).toContain(
+      "Transcript index: .mini-agent/delegation/" +
+        `${PLAN_A}/transcript-index.json (missing)`,
+    );
+    expect(output.stdout()).toContain(
+      "Totals: plans=1 eligible=1 archiveFiles=1 archiveBytes=10",
+    );
+    expect(output.stdout().endsWith("\n")).toBe(true);
+  });
+
+  it("honours a relative --session-dir and reports no plans for an empty directory", async () => {
+    const customDir = path.join(workspace, "custom-sessions");
+    await mkdir(customDir, { recursive: true });
+    await writeSession(
+      customDir,
+      "custom.jsonl",
+      "session-custom",
+      completedRecords(PLAN_A, "2026-01-01T00:00:00Z"),
+    );
+
+    const custom = capture();
+    await graphGcCommand({
+      ...custom.io,
+      sessionDir: "custom-sessions",
+      session: "session-custom",
+    });
+    const report = JSON.parse(custom.stdout()) as GraphGcReport;
+    expect(report.plans[0]).toMatchObject({
+      planId: PLAN_A,
+      sessionPath: path.join(customDir, "custom.jsonl"),
+    });
+
+    const empty = capture();
+    await graphGcCommand({ ...empty.io, sessionDir: "empty-sessions" });
+    expect(JSON.parse(empty.stdout())).toMatchObject({
+      gcVersion: 1,
+      applied: false,
+      plans: [],
+      warnings: [],
+    });
+
+    const text = capture({
+      outputFormat: "text",
+      sessionDir: "empty-sessions",
+    });
+    await graphGcCommand(text.io);
+    expect(text.stdout()).toContain("No delegation plans found.");
+  });
+
+  it("rejects unsupported output formats and registers gc with the expected options", () => {
+    expect(parseGraphGcOutputFormat("text")).toBe("text");
+    expect(parseGraphGcOutputFormat("json")).toBe("json");
+    expect(() => parseGraphGcOutputFormat("stream-json")).toThrow(ConfigError);
+
+    const program = new Command()
+      .name("mini-agent")
+      .option("--output-format <format>", "text")
+      .option("--session-dir <dir>");
+    registerGraphCommands(program);
+
+    const graph = program.commands.find(
+      (command) => command.name() === "graph",
+    );
+    expect(graph?.commands.map((command) => command.name())).toEqual([
+      "list",
+      "show",
+      "resume",
+      "rollback",
+      "gc",
+    ]);
+    const gc = graph?.commands.find((command) => command.name() === "gc");
+    expect(gc?.options.map((option) => option.long)).toEqual([
+      "--session",
+      "--plan",
+      "--older-than",
+    ]);
+  });
+});

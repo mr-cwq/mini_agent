@@ -7,6 +7,7 @@ export * from "./budget.js";
 export * from "./dependency-digest.js";
 export * from "./graph-engine.js";
 export * from "./graph-events.js";
+export * from "./graph-gc.js";
 export * from "./graph-report.js";
 export * from "./graph-result.js";
 export * from "./graph-state.js";

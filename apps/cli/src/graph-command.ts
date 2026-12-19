@@ -34,6 +34,7 @@ import {
 } from "@mini-agent/core";
 import type { Command } from "commander";
 import { renderGraphEventStderrText } from "./graph-event-text.js";
+import { registerGraphGcCommand } from "./graph-gc-command.js";
 import {
   GraphResumeCommandError,
   resumeSessionGraph,
@@ -517,7 +518,7 @@ export function parseGraphResumeOutputFormat(
   );
 }
 
-/** Registers `mini-agent graph list`, `show`, `resume`, and `rollback`. */
+/** Registers `mini-agent graph list`, `show`, `resume`, `rollback`, and `gc`. */
 export function registerGraphCommands(program: Command): void {
   const graph = program
     .command("graph")
@@ -619,6 +620,8 @@ export function registerGraphCommands(program: Command): void {
         });
       },
     );
+
+  registerGraphGcCommand(graph);
 }
 
 function cliResumeGlobals(command: Command): {
