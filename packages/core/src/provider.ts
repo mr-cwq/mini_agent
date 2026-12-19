@@ -293,6 +293,44 @@ function validateRequestCapabilities(
       code: "unsupported_capability",
     });
   }
+
+  const requiredModalities = collectRequiredInputModalities(request.messages);
+  for (const modality of requiredModalities) {
+    if (!capabilities.inputModalities[modality]) {
+      issues.push({
+        path: `inputModalities.${modality}`,
+        message: `Request includes ${modality} input, but capability "inputModalities.${modality}" is unsupported.`,
+        code: "unsupported_capability",
+      });
+    }
+  }
+}
+
+type InputModality = "image" | "document" | "audio";
+
+function collectRequiredInputModalities(
+  messages: Message[],
+): readonly InputModality[] {
+  const found = new Set<InputModality>();
+  for (const message of messages) {
+    for (const part of message.parts) {
+      if (isMediaPartType(part.type)) {
+        found.add(part.type);
+      }
+      if (part.type === "tool_result" && part.attachments !== undefined) {
+        for (const attachment of part.attachments) {
+          if (isMediaPartType(attachment.type)) {
+            found.add(attachment.type);
+          }
+        }
+      }
+    }
+  }
+  return [...found];
+}
+
+function isMediaPartType(value: string): value is InputModality {
+  return value === "image" || value === "document" || value === "audio";
 }
 
 function validateProviderOptionsEntry(

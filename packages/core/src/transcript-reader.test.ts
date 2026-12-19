@@ -199,6 +199,66 @@ describe("shared transcript reader", () => {
     expect(read.warnings).toEqual([]);
   });
 
+  it("round-trips extended usage and rejects malformed usage records", async () => {
+    const transcript = await SubagentTranscript.create({
+      workspaceRoot: workspace,
+      sessionId: "session_usage",
+      toolCallId: "call_usage",
+      subagentType: "explore",
+      prompt: "measure",
+    });
+    const usage: Usage = {
+      inputTokens: 10,
+      outputTokens: 5,
+      totalTokens: 15,
+      cacheReadInputTokens: 4,
+      cacheWriteInputTokens: 2,
+      reasoningTokens: 3,
+      source: "provider",
+    };
+    await transcript.recordUsage(usage);
+    await transcript.flush();
+
+    const read = await readTranscriptFile(transcript.path);
+    expect(read.usage).toEqual(usage);
+    expect(read.warnings).toEqual([]);
+
+    const malformedPath = graphNodeTranscriptPath(workspace, "session_bad", {
+      planId: "plan_bad",
+      nodeId: "node-a",
+      attempt: 1,
+    });
+    await mkdir(path.dirname(malformedPath), { recursive: true });
+    await writeFile(
+      malformedPath,
+      `${[
+        JSON.stringify({
+          type: "subagent_start",
+          subagentType: "explore",
+          sessionId: "session_bad",
+          prompt: "bad",
+          startedAt: "2026-01-01T00:00:00.000Z",
+        }),
+        JSON.stringify({
+          type: "usage",
+          usage: { inputTokens: -1, outputTokens: 1, totalTokens: 0 },
+        }),
+        JSON.stringify({
+          type: "usage",
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        }),
+      ].join("\n")}\n`,
+    );
+
+    const malformed = await readTranscriptFile(malformedPath);
+    expect(malformed.usage).toEqual({
+      inputTokens: 1,
+      outputTokens: 1,
+      totalTokens: 2,
+    });
+    expect(malformed.warnings.join("\n")).toMatch(/malformed transcript/i);
+  });
+
   it("tolerates legacy transcripts and skips unknown parts with warnings", async () => {
     const filePath = graphNodeTranscriptPath(workspace, "session_old", {
       planId: "plan_abc",

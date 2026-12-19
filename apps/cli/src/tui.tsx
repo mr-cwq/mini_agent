@@ -634,9 +634,7 @@ export function StatusBar({
   status: string;
   pricing?: ModelProfile["pricing"];
 }): React.ReactElement {
-  const cost = pricing
-    ? ` · ${(computeUsageCost(usage, pricing).totalMicros / 1_000_000).toFixed(4)} ${pricing.currency}`
-    : "";
+  const cost = formatUsageCost(usage, pricing);
 
   return (
     <Box justifyContent="space-between">
@@ -649,6 +647,21 @@ export function StatusBar({
       </Text>
     </Box>
   );
+}
+
+function formatUsageCost(
+  usage: Usage,
+  pricing: ModelProfile["pricing"],
+): string {
+  if (!pricing) {
+    return "";
+  }
+  try {
+    const cost = computeUsageCost(usage, pricing);
+    return ` · ${(cost.totalMicros / 1_000_000).toFixed(4)} ${cost.currency}`;
+  } catch {
+    return "";
+  }
 }
 
 function todoIcon(status: TodoItem["status"]): string {

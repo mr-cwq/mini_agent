@@ -19,10 +19,11 @@ import { MediaArtifactStore } from "./media-artifacts.js";
 import type { PermissionMode } from "./permissions.js";
 import { ensurePrivateDirectory } from "./private-dir.js";
 import { loadPrompt } from "./prompts.js";
-import { parsePersistedMessage } from "./provider-schemas.js";
+import { parsePersistedMessage, parseUsageValue } from "./provider-schemas.js";
 import { decodeSessionJsonl } from "./session-reader.js";
 import type { Message, Usage } from "./types.js";
 import { addUsage, emptyUsage } from "./usage.js";
+import { inferWorkspaceRootFromPath } from "./workspace-path.js";
 
 /** Subagent types available through the task tool. */
 export const SUBAGENT_TYPES = [
@@ -429,7 +430,7 @@ export function parseTranscriptJsonl(content: string): TranscriptReadResult {
         break;
       }
       case "usage": {
-        const parsedUsage = parseTranscriptUsage(record.usage);
+        const parsedUsage = parseUsageValue(record.usage);
         if (parsedUsage) {
           usage = addUsage(usage, parsedUsage);
         } else {
@@ -543,22 +544,6 @@ function parseSubagentStartRecord(
   };
 }
 
-function parseTranscriptUsage(value: unknown): Usage | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return undefined;
-  }
-  const record = value as Record<string, unknown>;
-  const { inputTokens, outputTokens, totalTokens } = record;
-  if (
-    typeof inputTokens !== "number" ||
-    typeof outputTokens !== "number" ||
-    typeof totalTokens !== "number"
-  ) {
-    return undefined;
-  }
-  return { inputTokens, outputTokens, totalTokens };
-}
-
 function parseSubagentResult(value: unknown): SubagentTaskResult | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return undefined;
@@ -634,18 +619,4 @@ function isStringArray(value: unknown): value is string[] {
   return (
     Array.isArray(value) && value.every((entry) => typeof entry === "string")
   );
-}
-
-function inferWorkspaceRootFromPath(filePath: string): string | undefined {
-  let current = path.dirname(path.resolve(filePath));
-  while (true) {
-    if (path.basename(current) === ".mini-agent") {
-      return path.dirname(current);
-    }
-    const parent = path.dirname(current);
-    if (parent === current) {
-      return undefined;
-    }
-    current = parent;
-  }
 }

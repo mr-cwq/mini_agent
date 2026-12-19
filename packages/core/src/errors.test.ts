@@ -2,8 +2,6 @@ import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_PROVIDER_ERROR_CATEGORY,
-  MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH,
-  MAX_PROVIDER_ERROR_TEXT_LENGTH,
   PROVIDER_ERROR_CATEGORIES,
   ProviderError,
   type ProviderErrorCategory,
@@ -12,6 +10,10 @@ import {
   sanitizeProviderErrorText,
   sanitizeProviderErrorUrl,
 } from "./errors.js";
+import {
+  MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH,
+  MAX_PROVIDER_ERROR_TEXT_LENGTH,
+} from "./limits.js";
 
 function hasControlCharacters(value: string): boolean {
   return Array.from(value).some((character) => {

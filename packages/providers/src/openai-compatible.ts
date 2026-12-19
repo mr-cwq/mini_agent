@@ -1,4 +1,5 @@
 import {
+  createEmptyCapabilityDescriptor,
   type LLMProvider,
   MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH,
   type Message,
@@ -6,6 +7,7 @@ import {
   type ProviderErrorCategory,
   type ProviderEvent,
   type ProviderRequest,
+  preflightProviderRequest,
   providerErrorCategoryFromStatus,
   sanitizeProviderErrorText,
   sanitizeProviderErrorUrl,
@@ -37,6 +39,8 @@ interface ChatCompletionChunk {
     prompt_tokens?: number;
     completion_tokens?: number;
     total_tokens?: number;
+    prompt_tokens_details?: { cached_tokens?: number } | null;
+    completion_tokens_details?: { reasoning_tokens?: number } | null;
   } | null;
 }
 
@@ -63,6 +67,17 @@ const REQUEST_ID_HEADERS = [
   "openai-request-id",
 ] as const;
 
+// The Stage 1 legacy adapter supports only basic text/tool streaming. Anything
+// newer fails preflight instead of being silently dropped; Stage 4 expands it.
+const OPENAI_COMPATIBLE_REQUEST_CAPABILITIES = (() => {
+  const capabilities = createEmptyCapabilityDescriptor();
+  capabilities.streaming = true;
+  capabilities.tools = true;
+  capabilities.inputModalities.text = true;
+  capabilities.tokenCounting.estimated = true;
+  return capabilities;
+})();
+
 export class OpenAICompatibleProvider implements LLMProvider {
   readonly name: string;
   private readonly endpoint: string;
@@ -86,6 +101,15 @@ export class OpenAICompatibleProvider implements LLMProvider {
   }
 
   async *stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
+    preflightProviderRequest(request, {
+      adapter: "openai-compatible",
+      capabilities: OPENAI_COMPATIBLE_REQUEST_CAPABILITIES,
+      validateProviderOptions: (options) =>
+        Object.keys(options).length === 0
+          ? undefined
+          : "The legacy openai-compatible adapter supports no providerOptions yet.",
+    });
+
     let response: Response;
     try {
       response = await this.fetchImpl(this.endpoint, {
@@ -396,11 +420,22 @@ function normalizeUsage(
 ): Usage {
   const inputTokens = usage.prompt_tokens ?? 0;
   const outputTokens = usage.completion_tokens ?? 0;
+  const cacheReadInputTokens = usage.prompt_tokens_details?.cached_tokens;
+  const reasoningTokens = usage.completion_tokens_details?.reasoning_tokens;
   return {
     inputTokens,
     outputTokens,
     totalTokens: usage.total_tokens ?? inputTokens + outputTokens,
+    ...(isNonNegativeSafeInteger(cacheReadInputTokens)
+      ? { cacheReadInputTokens }
+      : {}),
+    ...(isNonNegativeSafeInteger(reasoningTokens) ? { reasoningTokens } : {}),
+    source: "provider",
   };
+}
+
+function isNonNegativeSafeInteger(value: number | undefined): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 function extractRequestId(headers: Headers): string | undefined {

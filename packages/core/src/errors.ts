@@ -1,3 +1,9 @@
+import {
+  MAX_PROVIDER_ERROR_METADATA_LENGTH,
+  MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH,
+  MAX_PROVIDER_ERROR_TEXT_LENGTH,
+} from "./limits.js";
+
 export class MiniAgentError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);
@@ -37,9 +43,6 @@ export const DEFAULT_PROVIDER_ERROR_CATEGORY: ProviderErrorCategory =
   "protocol";
 
 export const REDACTED_VALUE = "[REDACTED]";
-export const MAX_PROVIDER_ERROR_TEXT_LENGTH = 2_000;
-export const MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH = 128;
-const MAX_PROVIDER_ERROR_METADATA_LENGTH = 256;
 
 export interface RedactionOptions {
   /** Exact secret values supplied by the caller, redacted before truncation. */

@@ -490,4 +490,87 @@ describe("OpenAICompatibleProvider", () => {
       attempt: 1,
     });
   });
+
+  it("rejects unsupported media and own providerOptions before fetch", async () => {
+    let fetchCalls = 0;
+    const fetchImpl: typeof fetch = async () => {
+      fetchCalls += 1;
+      return new Response(streamFrom(sseBody([])), { status: 200 });
+    };
+    const provider = new OpenAICompatibleProvider({
+      baseURL: "https://api.example.com/v1",
+      apiKey: "test-key",
+      fetchImpl,
+    });
+
+    for (const request of [
+      baseRequest({
+        messages: [
+          {
+            role: "user",
+            parts: [
+              {
+                type: "image",
+                source: {
+                  type: "inline",
+                  base64: "",
+                  mediaType: "image/png",
+                  bytes: 0,
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      baseRequest({ providerOptions: { "openai-compatible": { x: 1 } } }),
+    ]) {
+      let caught: unknown;
+      try {
+        for await (const _event of provider.stream(request)) {
+          // Should fail during preflight.
+        }
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toMatchObject({ name: "ProviderRequestError" });
+    }
+    expect(fetchCalls).toBe(0);
+  });
+
+  it("normalizes cache and reasoning usage details", async () => {
+    const chunks = [
+      {
+        choices: [{ delta: { content: "ok" }, finish_reason: "stop" }],
+        usage: {
+          prompt_tokens: 10,
+          completion_tokens: 5,
+          total_tokens: 15,
+          prompt_tokens_details: { cached_tokens: 4 },
+          completion_tokens_details: { reasoning_tokens: 3 },
+        },
+      },
+    ];
+    const fetchImpl: typeof fetch = async () =>
+      new Response(streamFrom(sseBody(chunks)), { status: 200 });
+    const provider = new OpenAICompatibleProvider({
+      baseURL: "https://api.example.com/v1",
+      apiKey: "test-key",
+      fetchImpl,
+    });
+
+    let usage: unknown;
+    for await (const event of provider.stream(baseRequest())) {
+      if (event.type === "usage") {
+        usage = event.usage;
+      }
+    }
+    expect(usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 5,
+      totalTokens: 15,
+      cacheReadInputTokens: 4,
+      reasoningTokens: 3,
+      source: "provider",
+    });
+  });
 });

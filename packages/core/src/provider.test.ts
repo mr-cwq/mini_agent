@@ -1146,4 +1146,37 @@ describe("provider compatibility", () => {
       );
     }
   });
+
+  it("rejects media input when the adapter lacks that input modality", () => {
+    const result = validateProviderRequest(
+      baseRequest({
+        tools: [],
+        messages: [
+          {
+            role: "user",
+            parts: [
+              {
+                type: "image",
+                source: {
+                  type: "inline",
+                  base64: "",
+                  mediaType: "image/png",
+                  bytes: 0,
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      { capabilities: capabilities({ streaming: true }) },
+    );
+
+    const issues = invalidIssues(result);
+    expect(issues).toContainEqual(
+      expect.objectContaining({
+        path: "inputModalities.image",
+        code: "unsupported_capability",
+      }),
+    );
+  });
 });

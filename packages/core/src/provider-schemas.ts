@@ -6,7 +6,7 @@ import {
   MAX_MEDIA_URL_LENGTH,
   MAX_MESSAGE_MEDIA_BYTES,
 } from "./limits.js";
-import type { JsonSchema } from "./types.js";
+import type { JsonSchema, Usage } from "./types.js";
 
 /** A value that can be represented losslessly in JSON. */
 export type JsonPrimitive = string | number | boolean | null;
@@ -641,6 +641,25 @@ export function parsePersistedMessage(value: unknown): ParsedPersistedMessage {
 
 /** Alias for callers that read message records out of sessions/transcripts. */
 export const parseMessageValue = parsePersistedMessage;
+
+const usageTokenSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+
+/** Additive token usage shape shared by sessions, transcripts, and providers. */
+export const usageSchema: z.ZodType<Usage> = z.object({
+  inputTokens: usageTokenSchema,
+  outputTokens: usageTokenSchema,
+  totalTokens: usageTokenSchema,
+  cacheReadInputTokens: usageTokenSchema.optional(),
+  cacheWriteInputTokens: usageTokenSchema.optional(),
+  reasoningTokens: usageTokenSchema.optional(),
+  source: z.enum(["provider", "estimated"]).optional(),
+});
+
+/** Parses persisted usage; malformed known fields fail closed. */
+export function parseUsageValue(value: unknown): Usage | undefined {
+  const parsed = usageSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
 
 function stripUndefined<T>(value: T): T {
   if (Array.isArray(value)) {

@@ -18,6 +18,7 @@ import {
   type SessionReadResult,
 } from "./session-reader.js";
 import type { Message, TodoItem, Usage } from "./types.js";
+import { inferWorkspaceRootFromPath } from "./workspace-path.js";
 
 const SESSION_FILE_SUFFIX = ".jsonl";
 
@@ -508,18 +509,4 @@ function resolveSessionWorkspaceRoot(
   }
   const inferred = inferWorkspaceRootFromPath(filePath);
   return inferred ?? path.resolve(directory, "..", "..");
-}
-
-function inferWorkspaceRootFromPath(filePath: string): string | undefined {
-  let current = path.dirname(path.resolve(filePath));
-  while (true) {
-    if (path.basename(current) === ".mini-agent") {
-      return path.dirname(current);
-    }
-    const parent = path.dirname(current);
-    if (parent === current) {
-      return undefined;
-    }
-    current = parent;
-  }
 }

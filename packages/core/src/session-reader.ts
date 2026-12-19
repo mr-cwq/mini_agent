@@ -3,7 +3,7 @@ import {
   type CompactionSummary,
   compactionSummarySchema,
 } from "./compaction.js";
-import { parsePersistedMessage } from "./provider-schemas.js";
+import { parsePersistedMessage, parseUsageValue } from "./provider-schemas.js";
 import type { Message, Usage } from "./types.js";
 import { addUsage, emptyUsage } from "./usage.js";
 import { sameFilesystemPath } from "./workspace-path.js";
@@ -164,7 +164,7 @@ export async function readSessionFile(
         break;
       }
       case "usage": {
-        const parsedUsage = parseUsage(record.usage);
+        const parsedUsage = parseUsageValue(record.usage);
         if (parsedUsage) {
           usage = addUsage(usage, parsedUsage);
         } else {
@@ -334,55 +334,6 @@ function parseCompaction(
 
   warnings.push(...pendingWarnings);
   return { summary: summary.data, keptMessages };
-}
-
-function parseUsage(value: unknown): Usage | undefined {
-  if (!isRecord(value)) {
-    return undefined;
-  }
-
-  const inputTokens = parseUsageToken(value.inputTokens);
-  const outputTokens = parseUsageToken(value.outputTokens);
-  const totalTokens = parseUsageToken(value.totalTokens);
-  if (
-    inputTokens === undefined ||
-    outputTokens === undefined ||
-    totalTokens === undefined
-  ) {
-    return undefined;
-  }
-
-  const usage: Usage = { inputTokens, outputTokens, totalTokens };
-  for (const field of [
-    "cacheReadInputTokens",
-    "cacheWriteInputTokens",
-    "reasoningTokens",
-  ] as const) {
-    const raw = value[field];
-    if (raw === undefined) {
-      continue;
-    }
-    const parsed = parseUsageToken(raw);
-    if (parsed === undefined) {
-      return undefined;
-    }
-    usage[field] = parsed;
-  }
-
-  if (value.source !== undefined) {
-    if (value.source !== "provider" && value.source !== "estimated") {
-      return undefined;
-    }
-    usage.source = value.source;
-  }
-
-  return usage;
-}
-
-function parseUsageToken(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
-    ? value
-    : undefined;
 }
 
 /**
