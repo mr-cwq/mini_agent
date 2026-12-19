@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   resolve: {
@@ -26,5 +26,7 @@ export default defineConfig({
       "evals/**/*.test.ts",
       "packages/**/*.test.ts",
     ],
+    // Crash tests need the built CLI and run through `pnpm test:crash`.
+    exclude: [...configDefaults.exclude, "apps/**/crash.*.test.ts"],
   },
 });

@@ -41,6 +41,9 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Crash/restart tests
+        run: pnpm test:crash
+
       - name: Package smoke test
         run: pnpm pack:check
 
