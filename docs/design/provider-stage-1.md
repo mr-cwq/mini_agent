@@ -130,8 +130,9 @@ apps/cli/src/
   `protocol`, `batch`, `cancelled`; fields provider/connection/model/bounded
   requestId/attempt. Constructor sanitizes message/detail with built-in patterns
   plus caller-supplied known secrets; 2000-char bound; URL helper strips
-  userinfo/query; bodies/headers are never included. Local AbortSignal remains
-  `AbortError`.
+  userinfo/query; bodies/headers are never included. Legacy constructions
+  without a category default to `protocol` (a non-retryable fallback). Local
+  AbortSignal remains `AbortError`.
 - Zod schemas in core are the single source of truth for external/persisted
   shapes (`ContentPart`, `Message`, `Citation`, `ResponseFormat`,
   `CapabilityDescriptor`, `Usage`, `ProviderIdentity`); types are inferred;
