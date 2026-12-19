@@ -1,6 +1,6 @@
 # Delegation Engine design review
 
-- Status: accepted. Stage 0 design gate (#62); Stage 1 outcome (#76), Stage 2 outcome (#88), Stage 3 outcome (#97), Stage 4 outcome (#107), Stage 5 outcome (#116), and Stage 6 outcome (#127) recorded below.
+- Status: accepted. Stage 0 design gate (#62); Stage 1 outcome (#76), Stage 2 outcome (#88), Stage 3 outcome (#97), Stage 4 outcome (#107), Stage 5 outcome (#116), Stage 6 outcome (#127), and Stage 7 outcome (#144) recorded below.
 - Date: 2026-12-16. Parent spec: #54.
 - Scope: the v0.2.0 Delegation Engine design set.
 - Decision: Stage 1 may start. No open finding blocks protocol/sequential
@@ -50,13 +50,13 @@
 
 ## Deferred, non-blocking
 
-| Item                                          | Owner               |
-| --------------------------------------------- | ------------------- |
-| Artifact/transcript retention and GC          | Stage 5/7 (#58/#59) |
-| Rollback audit event naming                   | Stage 5 (#57/#58)   |
-| Approval preview representation for apply     | Stage 5 (#59)       |
-| Native Linux apply CI verification            | Stage 5             |
-| Live graph determinism and provider variation | Stage 7 (#61)       |
+| Item                                          | Owner / resolution                                 |
+| --------------------------------------------- | -------------------------------------------------- |
+| Artifact/transcript retention and GC          | Resolved in Stage 7 (#134–#136, #141; ADR-0022)    |
+| Rollback audit event naming                   | Resolved in Stage 5 (#115; ADR-0020)               |
+| Approval preview representation for apply     | Resolved in Stage 5 (#113; ADR-0020)               |
+| Native Linux apply CI verification            | Resolved in Stage 7 (#143; ubuntu-latest verify)   |
+| Live graph determinism and provider variation | Resolved in Stage 7 (#142; manual result recorded) |
 
 ## Implementation sequence
 
@@ -284,6 +284,67 @@ Implementation design and ticket map are in [delegation-stage-6.md](./delegation
   implementation issue remains open; parent #54 stays open for the `0.2.0`
   release.
 
+## Stage 7 design (confirmed 2026-12-18)
+
+Implementation design and ticket map are in [delegation-stage-7.md](./delegation-stage-7.md);
+retention/GC, hardening, security, and release boundaries are in
+[ADR-0022](../adr/0022-graph-retention-and-hardening-boundary.md).
+
+- **Graph GC is explicit and operator-controlled.** `mini-agent graph gc` is
+  dry-run by default; `--apply` requires `--plan` or `--older-than`, holds the
+  Run lock, removes selected terminal plans' managed archives and plan-scoped
+  private refs, and deletes preserved worktrees only with explicit
+  `--include-worktrees`. Session records are never rewritten; unrecorded
+  orphans are warning-only; incomplete rollback manifests block purge;
+  `graph rollback` fails closed with `rollback_evidence_missing`/`mismatch`
+  after purge. No automatic/background GC, new config keys, or TUI GC.
+- **Hardening evidence is deterministic and cross-platform.** Test-only
+  failure injection closes the remaining F-01..F-18 gaps; a real built-CLI
+  crash/restart suite runs through `pnpm test:crash` after Build in CI and
+  release verification; `PERF-01..03` checks wall-clock, memory, and result
+  bounds; `graph-security.*` suites cover existing T1–T15 surfaces and the GC
+  deletion surface (T16); Windows/Linux gap tests and explicit POSIX-only skip
+  boundaries are recorded.
+- **Live graph eval and release.** The live-only `live-graph` EVAL-02 scenario
+  uses a fixed four-node plan, a scripted parent `task_plan` call, and a real
+  provider for child runs and synthesis; its manual result is recorded in
+  `docs/releases/0.2.0.md`. The fixed package group moves from `0.2.0-beta.1`
+  to `0.2.0` through changesets; no registry publish and no retroactive beta
+  tag. Decisions confirmed in grilling rounds 1–3: 10 implementation/verification
+  tickets plus one gate; no automatic GC; no new configuration keys.
+- **Security boundary unchanged.** No OS sandbox, shell confinement,
+  prompt-injection detection, or multi-tenant isolation was added; residual
+  risks remain documented in the threat model.
+
+## Stage 7 outcome (2026-12-19)
+
+- Implemented #134–#143; #144 is this conformance/release gate. The slices
+  cover read-only and lock-held Graph GC with preserved-worktree purge,
+  test-only failure injection and real CLI crash/restart tests, PERF-01..03
+  performance/memory checks, `graph-security.*` suites and hardening fixes,
+  cross-platform worktree/apply/rollback verification, and the live `live-graph`
+  scenario.
+- Conformance: GC-01..08, F-01..F-18 gap coverage, PERF-01..03, T1–T16 security
+  evidence, and EVAL-02 live evidence are recorded in
+  [delegation-evaluation.md](./delegation-evaluation.md) and
+  [delegation-threat-model.md](./delegation-threat-model.md). CI passed lint,
+  typecheck, tests, build, crash/restart tests, offline eval, and packed smoke
+  on ubuntu and windows; local `lint`, `typecheck`, `test` (1037 passed, 23
+  skipped), `build`, `test:crash` (2/2), `eval` (19/19), `pack:check`, and
+  `smoke:packed` passed.
+- Version: the fixed package group moves from `0.2.0-beta.1` to `0.2.0` via
+  changesets, consuming Stage 6 and Stage 7 changesets; `docs/releases/0.2.0.md`
+  records highlights, compatibility/migration, known limitations, verification
+  (including the manual live-graph result), and install. No package is published
+  to a registry.
+- Boundary: Graph GC is explicit dry-run/apply with no automatic deletion or
+  unrecorded-orphan removal; preserved worktrees stay unless opted in; the
+  worktree/jail model remains a path and evidence boundary, not an OS sandbox;
+  no new configuration keys; no retroactive beta tag.
+- Decision: Stage 7 accepted; all v0.2.0 implementation issues are closed, and
+  parent #54 closes after the `v0.2.0` release workflow and GitHub Release are
+  verified.
+
 ## Gate decision
 
 Stage 0 is accepted. Stage 1 implemented the `task_plan` protocol, all-at-once
@@ -300,6 +361,9 @@ and is accepted under the Stage 5 outcome above. Stage 6 added dependency
 digests, Graph reports, Transcript indexes, unified graph events and
 `graph_result` payloads, stream-json/text observability, the TUI panel, and
 `/graph` commands with cross-platform conformance, and is accepted under the
-Stage 6 outcome above. The deferred items above are stage-specific and do not
-change the Stage 1–6 contracts; Stage 7 remains the hardening and `0.2.0`
-release. Parent #54 stays open until that release.
+Stage 6 outcome above. Stage 7 added Graph GC and retention, failure injection
+and crash/restart tests, performance/memory evidence, security suites and fixes,
+cross-platform verification, the live graph scenario, and the `0.2.0` release,
+and is accepted under the Stage 7 outcome above. The deferred items above are
+resolved or stage-specific and do not change the Stage 1–7 contracts. Parent #54
+closes after the `v0.2.0` release is verified.

@@ -1,5 +1,61 @@
 # @mini-agent/tools
 
+## 0.2.0
+
+### Minor Changes
+
+- 6ac5f2e: Add Stage 6 delegation observability. `task_plan` dependent child prompts now
+  append a bounded, untrusted-labeled Dependency digest of direct dependencies in
+  plan order (summary/findings/files and status/apply facts; no `next_steps`,
+  errors, or transcripts); the immutable plan prompt and `task` are unchanged.
+  Add a structured diagnostic Graph report built from live or reconstructed facts,
+  and a derived Transcript index artifact written atomically as private state
+  after durable `graph_finished` with an optional Graph result
+  `transcriptIndexPath`; the model-facing Graph result `summary` remains
+  deterministic and never embeds the report.
+
+  Unify graph lifecycle records and public events into one contiguous commit
+  sequence with matching `planId`/`graphAttempt`/`graphSeq`/`at`, including an
+  additive `node_ready` record, `apply_prepared`/`apply_recovered`/`graph_resumed`
+  events, and a no-`graphSeq` `graph_result` payload emitted after
+  `graph_finished` and before the `task_plan` tool result. Stream-json emits graph
+  events unchanged with the outer Run `result` unchanged; CLI text stderr adds
+  compact lifecycle lines and the report summary. The TUI gains an event-driven
+  graph panel that freezes on `graph_result`, interrupted-graph banners, `Ctrl+G`,
+  and `/graph list|show|resume [--cancel]` over the active session reusing the CLI
+  Run lock, approval, cancellation, and refusal semantics; `graph show` exposes the
+  derived report and Transcript index. The TUI commands are `/graph list`,
+  `/graph show <planId>`, and `/graph resume <planId> [--cancel]`.
+
+  Add conformance coverage and the offline `delegation-observability` eval on
+  ubuntu and windows. Stage 6 adds no configuration keys or package version bump;
+  this changeset is kept for the Stage 7 `0.2.0` release. Orphan retention/GC,
+  live-graph evidence, performance limits, and the full security review remain
+  Stage 7.
+- Add Stage 7 Delegation Engine hardening and release readiness.
+  - Add explicit offline Graph GC: `mini-agent graph gc` dry-run inventory and
+    text/JSON reports across session files with `--session`, `--plan`, and
+    `--older-than` filters; Run-locked `--apply` removes selected terminal plans'
+    managed archives and plan-scoped private refs; `--include-worktrees` removes
+    managed preserved worktrees with discard warnings. Unrecorded orphans are
+    warning-only and session records are never rewritten. `graph rollback` fails
+    closed with `rollback_evidence_missing` or `rollback_evidence_mismatch` when
+    purge removed or altered private tree evidence.
+  - Add deterministic test-only failure injection for remaining F-01..F-18 gaps,
+    a real built-CLI crash/restart suite (`pnpm test:crash`) run in CI verify and
+    release verification, large-graph performance and bounded-memory checks
+    (PERF-01..03), `graph-security.*` suites with reconstruction and protected
+    workspace-state path hardening, and Windows/Linux worktree/apply gap tests.
+  - Add the live `live-graph` EVAL-02 scenario and fixture, Stage 7 design docs,
+    ADR-0022, and glossary terms. Stage 7 adds no configuration keys; no package
+    is published to a registry.
+
+### Patch Changes
+
+- Updated dependencies [6ac5f2e]
+- Updated dependencies
+  - @mini-agent/core@0.2.0
+
 ## 0.2.0-beta.1
 
 ### Minor Changes

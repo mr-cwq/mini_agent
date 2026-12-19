@@ -178,9 +178,9 @@ approval/checkpoint/ordering, `reconstruct.apply.test.ts`/`resume-apply.test.ts`
 CR-03 recovery, `rollback.test.ts`/`rollback.property.test.ts` and
 `apps/cli/src/graph-rollback.test.ts` suffix/conflict/audit, plus the offline
 `delegation-apply` eval. Stage 5 limits: no
-automatic conflict resolution, no apply/rollback for `task` or non-git
-`serial-unisolated` implementers, and no automatic evidence retention/GC,
-live-graph evidence, performance limits, or full security review (Stage 7).
+automatic conflict resolution and no apply/rollback for `task` or non-git
+`serial-unisolated` implementers. Apply/rollback evidence and preserved
+worktrees are retained until explicit Graph GC.
 
 Stage 6 observability adds **no configuration keys or environment variables**.
 Dependency digest bounds, Graph report fields, Graph lifecycle events,
@@ -190,10 +190,20 @@ and prompts cannot change them. Stage 6 evidence (DG-01..03, EV-01..08,
 GR-01..02, TI-01..02, PS-01) is recorded in
 [delegation-evaluation.md](design/delegation-evaluation.md) and
 [delegation-threat-model.md](design/delegation-threat-model.md), including the
-offline `delegation-observability` eval on ubuntu and windows. Stage 6 changes
-are kept in a changeset for Stage 7's `0.2.0` release; orphan retention/GC,
-live-graph evidence, performance limits, and the full security review remain
-Stage 7.
+offline `delegation-observability` eval on ubuntu and windows.
+
+Stage 7 adds **no configuration keys or environment variables**. Graph GC is
+invoked explicitly with `mini-agent graph gc` (dry-run by default; `--apply`
+requires `--plan` or `--older-than` and holds the Run lock; preserved worktrees
+require `--include-worktrees`), and the live `live-graph` eval uses the existing
+live environment variables (`MINI_AGENT_API_KEY` / `MINI_AGENT_API_KEY_ENV`,
+`MINI_AGENT_BASE_URL`, `MINI_AGENT_MODEL`). Failure injection, crash tests,
+performance bounds, and security checks are fixed contracts, not runtime
+configuration. Stage 7 evidence (GC-01..08, F-01..F-18 gaps, PERF-01..03,
+T1–T16, cross-platform, live EVAL-02) is recorded in
+[delegation-evaluation.md](design/delegation-evaluation.md),
+[delegation-threat-model.md](design/delegation-threat-model.md), and
+[docs/releases/0.2.0.md](releases/0.2.0.md).
 
 ## CLI overrides
 

@@ -248,6 +248,18 @@ The orchestrator runs plans through `task_plan`.
   prints compact lifecycle and report summaries; the TUI adds an event-driven
   frozen graph panel, interrupted banner, `Ctrl+G`, and `/graph list|show|resume`
   over the active session. Stage 6 adds no configuration keys.
+- Stage 7 hardening: explicit offline `mini-agent graph gc` provides dry-run
+  inventory (session/plan/older-than filters, text/JSON) and Run-locked
+  `--apply` for terminal plans' managed archives and plan-scoped private refs;
+  preserved worktrees are removed only with `--include-worktrees`; unrecorded
+  orphans are warning-only; `graph rollback` fails closed with
+  `rollback_evidence_missing`/`rollback_evidence_mismatch`. Failure-injection
+  tests (`failure-injection.test.ts`, `task-plan-failure-injection.test.ts`),
+  the built-CLI crash/restart suite (`crash.graph.test.ts` via `pnpm test:crash`
+  after Build in CI/release), PERF-01..03 (`graph-performance.perf.test.ts`),
+  `graph-security.*` suites (with reconstruction and protected `.git`/
+  `.mini-agent` path hardening), and the live-only `live-graph` scenario
+  (`evals/fixtures/live-graph`). Stage 7 adds no configuration keys.
 - Stage 5 evidence: `patch.test.ts`, `apply.test.ts`, `apply-service.test.ts`,
   `graph-engine.apply.test.ts`, `reconstruct.apply.test.ts`,
   `apply-reconstruction.property.test.ts`, `resume-apply.test.ts`,
@@ -266,8 +278,14 @@ The orchestrator runs plans through `task_plan`.
   TI-01..02, and PS-01; the offline `delegation-observability` eval runs on
   ubuntu and windows. See [delegation-evaluation.md](design/delegation-evaluation.md)
   and [delegation-threat-model.md](design/delegation-threat-model.md).
-  Remaining: Stage 7 retention/GC, live-graph evidence, performance, security
-  review, and the `0.2.0` release; Stage 6 changes are kept in a changeset.
+- Stage 7 evidence: `graph-gc.test.ts`, `graph-gc-delete.ts`,
+  `apps/cli/src/graph-gc-command.test.ts`, `graph-security.*.test.ts`,
+  `graph-performance.perf.test.ts`, `failure-injection.test.ts`,
+  `apps/cli/src/crash.graph.test.ts`, and the live EVAL-02 scenario cover
+  GC-01..08, F-01..F-18 gaps, PERF-01..03, T1–T16, cross-platform boundaries,
+  and live results recorded in [0.2.0 release notes](releases/0.2.0.md).
+  Remaining: none; Stage 7 is accepted and parent #54 closes with the `0.2.0`
+  release.
 
 ## Permissions, checkpoints, and the workspace
 
@@ -322,7 +340,9 @@ through `loadPrompt`, never as scattered string literals.
   session through reconstruction and the seeded engine; `delegation-observability`
   verifies the dependency digest in the dependent request, unified graph events,
   `graph_result`/Graph report, stored Transcript index, and reconstruction;
-  `delegation-limits` covers `task` outcomes.
+  `delegation-limits` covers `task` outcomes. Live `live-graph` (EVAL-02) runs
+  the fixed four-node graph against a real provider manually; `pnpm test:crash`
+  exercises built-CLI crash/restart through the separate `vitest.crash.config.ts`.
 
 The offline suite is deterministic and never retries. Live scenarios run only
 with `--live`, are manual, and are not a CI gate. See
@@ -370,10 +390,10 @@ with `--live`, are manual, and are not a CI gate. See
 - `packages/core/src/session.ts` and `session-reader.ts` — persistence and resume
 - `packages/core/src/compaction.ts` — context budgeting
 - `packages/tools/src/delegation.ts` — subagent execution
-- `packages/core/src/delegation/` — protocol, validation, graph engine, durable records/recorder, reconstruction, resume, apply/recovery, rollback, dependency digest, Graph report, Transcript index, and graph events
+- `packages/core/src/delegation/` — protocol, validation, graph engine, durable records/recorder, reconstruction, resume, apply/recovery, rollback, Graph GC inventory/deletion, dependency digest, Graph report, Transcript index, and graph events
 - `packages/core/src/run-lock.ts` — workspace Run lock ownership and verification
 - `packages/tools/src/task-plan.ts` — the `task_plan` tool adapter
-- `apps/cli/src/graph-command.ts` — offline `graph list`/`show`, `graph resume`, and `graph rollback`
+- `apps/cli/src/graph-command.ts` and `graph-gc-command.ts`/`graph-gc-text.ts` — offline `graph list`/`show`, `graph resume`, `graph rollback`, and `graph gc`
 - `apps/cli/src/graph-event-text.ts`, `graph-report-text.ts`, and `transcript-index-text.ts` — compact lifecycle, Graph report, and Transcript index text rendering
 - `apps/cli/src/graph-show-text.ts` — shared graph show/resume/result text rendering
 - `apps/cli/src/graph-resume-core.ts` — shared CLI/TUI resume lock, validation, seed, and event core
@@ -383,24 +403,27 @@ with `--live`, are manual, and are not a CI gate. See
 
 ## ADR index
 
-| ADR                                                        | Decision                                      |
-| ---------------------------------------------------------- | --------------------------------------------- |
-| [0001](adr/0001-from-scratch-agent-loop.md)                | Build the agent loop from scratch             |
-| [0002](adr/0002-openai-chat-completions-wire-format.md)    | OpenAI Chat Completions is the v1 wire format |
-| [0003](adr/0003-monorepo-layout.md)                        | Four-package monorepo                         |
-| [0004](adr/0004-subagent-execution-model.md)               | Orchestrator plus typed subagents             |
-| [0005](adr/0005-permissions-and-checkpoints.md)            | Permission modes and checkpoints              |
-| [0006](adr/0006-run-level-file-snapshots.md)               | One run-level file snapshot                   |
-| [0007](adr/0007-approval-rules.md)                         | Approval scopes and matching rules            |
-| [0008](adr/0008-secret-containment.md)                     | Filtered environment and output redaction     |
-| [0009](adr/0009-approval-and-todo-events.md)               | Approval and todo events                      |
-| [0010](adr/0010-checkpoints-and-run-locks.md)              | Checkpoints and run locks                     |
-| [0011](adr/0011-subagent-task-contract.md)                 | The task tool and result contract             |
-| [0012](adr/0012-session-continuity-compaction-resume.md)   | Session continuity, compaction, resume        |
-| [0013](adr/0013-m4-architecture-deepening.md)              | Prepared tools and M4 module boundaries       |
-| [0014](adr/0014-m5-distribution-eval-and-release.md)       | Distribution, eval gating, 0.1 release        |
-| [0015](adr/0015-delegation-engine.md)                      | Delegation Engine for v0.2.0                  |
-| [0016](adr/0016-delegation-protocol-bounds.md)             | Bounded delegation rejections, v1 field names |
-| [0017](adr/0017-concurrent-admission-and-graph-budgets.md) | Concurrent admission and graph budgets        |
-| [0018](adr/0018-durable-graph-records-and-resume.md)       | Durable graph records, reconstruction, resume |
-| [0019](adr/0019-worktree-isolation-boundary.md)            | Worktree isolation execution boundary         |
+| ADR                                                        | Decision                                       |
+| ---------------------------------------------------------- | ---------------------------------------------- |
+| [0001](adr/0001-from-scratch-agent-loop.md)                | Build the agent loop from scratch              |
+| [0002](adr/0002-openai-chat-completions-wire-format.md)    | OpenAI Chat Completions is the v1 wire format  |
+| [0003](adr/0003-monorepo-layout.md)                        | Four-package monorepo                          |
+| [0004](adr/0004-subagent-execution-model.md)               | Orchestrator plus typed subagents              |
+| [0005](adr/0005-permissions-and-checkpoints.md)            | Permission modes and checkpoints               |
+| [0006](adr/0006-run-level-file-snapshots.md)               | One run-level file snapshot                    |
+| [0007](adr/0007-approval-rules.md)                         | Approval scopes and matching rules             |
+| [0008](adr/0008-secret-containment.md)                     | Filtered environment and output redaction      |
+| [0009](adr/0009-approval-and-todo-events.md)               | Approval and todo events                       |
+| [0010](adr/0010-checkpoints-and-run-locks.md)              | Checkpoints and run locks                      |
+| [0011](adr/0011-subagent-task-contract.md)                 | The task tool and result contract              |
+| [0012](adr/0012-session-continuity-compaction-resume.md)   | Session continuity, compaction, resume         |
+| [0013](adr/0013-m4-architecture-deepening.md)              | Prepared tools and M4 module boundaries        |
+| [0014](adr/0014-m5-distribution-eval-and-release.md)       | Distribution, eval gating, 0.1 release         |
+| [0015](adr/0015-delegation-engine.md)                      | Delegation Engine for v0.2.0                   |
+| [0016](adr/0016-delegation-protocol-bounds.md)             | Bounded delegation rejections, v1 field names  |
+| [0017](adr/0017-concurrent-admission-and-graph-budgets.md) | Concurrent admission and graph budgets         |
+| [0018](adr/0018-durable-graph-records-and-resume.md)       | Durable graph records, reconstruction, resume  |
+| [0019](adr/0019-worktree-isolation-boundary.md)            | Worktree isolation execution boundary          |
+| [0020](adr/0020-apply-and-rollback-boundary.md)            | Ordered apply, conflict, and rollback boundary |
+| [0021](adr/0021-graph-observability-boundary.md)           | Graph observability and report/index boundary  |
+| [0022](adr/0022-graph-retention-and-hardening-boundary.md) | Graph retention, GC, and hardening boundary    |

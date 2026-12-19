@@ -72,7 +72,8 @@ TR, PROTO, records) and Stage 3's read-only CR/F-17/F-18/COMPAT subset are
 delivered; Stage 4 delivers IS-01..03, CR-02, and the isolation eval row;
 Stage 5 delivers AP-01..07, F-13..16, CR-03, and the apply eval row.
 Stage 6 delivers EV-01..08, the observability eval row, and DG/GR/TI/PS;
-performance (PERF) remains Stage 7.
+performance (PERF-01..03) and the remaining Stage 7 hardening rows are delivered
+in the Stage 7 conformance evidence below.
 
 ## Stage 2 conformance evidence (2026-12-16)
 
@@ -197,11 +198,11 @@ report, Transcript index artifact, and TUI panel are diagnostic projections;
 `GraphResult.summary` stays deterministic and `GraphResult.report` does not
 exist; the dependency digest is untrusted data, not a security boundary; no
 configuration keys, transcript viewer, TUI rollback, or automatic synthesis
-call were added. Stage 6 changes are staged in a changeset for Stage 7's
-`0.2.0` release without a version bump. Remaining Stage 7 work: orphan
+call were added. Stage 6 changes were staged in a changeset for Stage 7's
+`0.2.0` release without a version bump. Remaining Stage 7 work (orphan
 retention/GC, live-graph evidence, performance limits, the full security
-review, and the `0.2.0` release. See
-[delegation-stage-6.md](./delegation-stage-6.md) and
+review, and the `0.2.0` release) is delivered in the Stage 7 evidence below.
+See [delegation-stage-6.md](./delegation-stage-6.md) and
 [ADR-0021](../adr/0021-graph-observability-boundary.md).
 
 ## Property-based tests
@@ -249,10 +250,13 @@ review, and the `0.2.0` release. See
 
 ## Open
 
-- Exact CI wall-clock thresholds and memory ceiling (#61/Stage 7).
-- Fault-injection harness placement: unit seam vs eval fixture (#61).
-- Live graph determinism and provider variation; record, do not score (#61).
-- Transcript/artifact retention affects fixture cleanup assertions (#58/#59).
+- Resolved in Stage 7: CI wall-clock thresholds and memory ceiling (8-node scripted graph
+  under 5 s, full offline eval under 2 min, heap/peak growth under 256 MiB);
+  fault-injection harness placement (test-only public seams, real CLI crash suite
+  through `pnpm test:crash`, no chaos in offline eval); live graph determinism/provider
+  variation (manual `live-graph`, result recorded, not scored); transcript/artifact
+  retention (`graph gc` explicit dry-run/apply, session records untouched, unrecorded
+  orphans warning-only).
 - Resolved in Stage 6: TUI graph-panel test depth (reducer, component, ink-testing-library, and interactive-session coverage).
 
 ## Stage 7 cross-platform evidence (2026-12-19)
@@ -271,3 +275,35 @@ authoritative and both runner platforms execute the real-git suites.
 Stage 7 gap tests added by #143: clean apply in a workspace path containing spaces (both platforms), rollback in a workspace path containing spaces (both platforms), end-to-end rollback of Linux executable mode plus relative tracked symlink changes (POSIX), and Windows rollback-patch rejection of an executable-mode change (both platforms). No production behavior changed.
 
 Cross-platform boundary: worktree isolation, apply, and rollback remain working-tree and evidence boundaries, not an OS sandbox; Windows ACL hardening beyond the user profile is not claimed, and shell commands can still reach paths outside the worktree. POSIX mode and relative tracked-symlink behavior is verified on native `ubuntu-latest`; Windows behavior is verified for paths, metadata rejection, cleanup, spaces, and retry bounds, with explicit skips where the platform cannot represent the feature.
+
+## Stage 7 conformance evidence (2026-12-19)
+
+Stage 7 delivers #134–#143 and is gated by #144. No new protocol fields, record
+types, configuration keys, or offline eval scenarios are added. All F-01..F-18
+rows remain mapped: Stage 7 closes the failure-matrix gaps, adds crash and
+performance evidence, and records the manual live graph result.
+
+| Area                       | Evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GC-01 inventory/report     | `packages/core/src/delegation/graph-gc.test.ts` (`buildGraphGcReport` inventories archives, transcript index, private refs, preserved worktrees, rollback facts, totals, and warnings without mutation); CLI `graph-gc-command.test.ts` asserts stable JSON/text dry-run output and zero mutation                                                                                                                                                                                                                                                                                                                                        |
+| GC-02 scope/filters        | `graph-gc.test.ts`: session dedupe, `--plan`, `--older-than` cutoff from the last durable record (including rollback audit), missing/invalid timestamps and older-than validation; CLI tests cover all-session scan, `--session` narrowing (other sessions' plans are not misreported as orphans), relative `--session-dir`, and invalid filter values                                                                                                                                                                                                                                                                                   |
+| GC-03 eligibility/warnings | Terminal-only `completed`/`partial`/`failed`/`cancelled`; interrupted/rejected/unsupported/corrupt ineligible; incomplete/ambiguous rollback manifests ineligible; unrecorded orphan dirs/worktrees/refs warning-only; default retained-worktree warning and symlinked archive/worktree warnings                                                                                                                                                                                                                                                                                                                                         |
+| GC-04 apply/lock/purge     | `applyGraphGc` and CLI `graph gc --apply`: explicit selector requirement, workspace Run lock acquisition/refusal/loss (`run_lock_lost`, `graph_lock_held`), archive and plan-scoped private-ref deletion, session/worktree/other-plan preservation, per-item failure collection, idempotent retry, and `gc_incomplete` non-zero exit                                                                                                                                                                                                                                                                                                     |
+| GC-05 preserved worktrees  | Default retention warning; `--include-worktrees` dry-run preview; real-git deletion with admin prune, empty-parent cleanup, unknown-directory preservation, failed/cancelled/conflict/resumed-attempt worktrees, partial failure/idempotency, and lock-loss stop                                                                                                                                                                                                                                                                                                                                                                         |
+| GC-06 rollback fail-closed | `rollback.test.ts` / `apps/cli/src/graph-rollback.test.ts`: missing private tree refs return `graph_not_rollbackable` with `rollback_evidence_missing`; altered refs return `rollback_evidence_mismatch`; CLI integration proves refusal after `graph gc --apply`; existing evidence paths unchanged                                                                                                                                                                                                                                                                                                                                     |
+| GC-07 GC security          | `graph-security.gc-deletion.test.ts` (13 cases; 4 POSIX-only): forged/unsafe ids, symlinked managed roots/worktrees, non-directory paths, private-ref namespace escape, tampered/incomplete rollback manifests, orphan preservation, Run lock races, dry-run/apply parity                                                                                                                                                                                                                                                                                                                                                                |
+| GC-08 cross-platform GC    | POSIX symlink/inside-delete cases explicitly skipped on Windows; Windows runs non-directory archive/worktree equivalents, path canonicalization, ref deletion, and admin cleanup; real-git tests cover both platforms                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| F-01..F-18 gaps            | `failure-injection.test.ts`: F-03 baseline/temp-index/manifest writes; F-04 node baseline/worktree provisioning; F-12 provisioning abort; F-14 apply prepare/execute/record-append failures; F-16 approver channel failure; F-17/F-18 torn `graph_finished` resume; `packages/tools/src/task-plan-failure-injection.test.ts`: F-05 retry exhaustion/non-retryable/partial-output, F-06 failing child tool, F-07 step/result limit. Existing Stage 1–6 suites retain F-01/02/08–11/13/15. Test-only seams; no production fault flags/env                                                                                                  |
+| PERF-01..03                | `graph-performance.perf.test.ts` (runs in `pnpm test` on Ubuntu/Windows): PERF-01 8-node max-prompt graph under 5 s; PERF-02 5,000-file at-cap patch, over-count and over-byte (12.8 MB) early rejection, apply-cap rejection before parent mutation; PERF-03 ~64 MiB transcript volume with bounded result/events and retained memory. Local Windows baseline (2026-12-19): PERF-01 5 ms / 5,178-byte result; PERF-02 5,000 files 766 ms (104,218 compressed), over-byte 1,245 ms (12,822,203 compressed), apply cap 1,469 ms; PERF-03 234 ms, 21,350-byte result, 1.0 MiB retained heap; heap/peak growth ≤256 MiB asserted            |
+| Crash/restart              | `apps/cli/src/crash.graph.test.ts` + `vitest.crash.config.ts`: built CLI against loopback mock OpenAI-compatible server; kill mid-node after `node_started` and mid-apply after `apply_prepared`; `graph show` reconstructs interrupted/derived apply state (never false `completed`), lock ownership/release verified, `graph resume` completes/rejects correctly; `pnpm test:crash` 2/2 passed locally and in Ubuntu/Windows CI                                                                                                                                                                                                        |
+| Security T1–T16            | `graph-security.injection`, `.path-escape`, `.approval-boundary`, `.worktree-boundary`, `.secret-redaction`, `.audit-integrity`, `.gc-deletion`; fixes: protocol validation of `plan_started`, safe `node_finished.transcriptPath`, `graph_resumed.nodes` parity, protected `.git`/`.mini-agent` workspace paths; evidence and residual risks in [threat model](./delegation-threat-model.md)                                                                                                                                                                                                                                            |
+| Cross-platform             | Stage 7 cross-platform section above and PR #145 CI matrix: verify runs lint, typecheck, full tests, build, `pnpm test:crash`, and pack check on ubuntu-latest and windows-latest; offline eval and packed smoke also run on both. CI timings for PR #145 (2026-12-19): offline eval 20 s Ubuntu / 1 m 21 s Windows; verify incl. crash 1 m 37 s Ubuntu / 8 m 36 s Windows; packed smoke 32 s Ubuntu / 1 m 26 s Windows                                                                                                                                                                                                                  |
+| Live graph (EVAL-02)       | Live-only `live-graph` scenario + fixture: fixed four-node plan (two parallel explores, dependent implementer, reviewer), scripted parent `task_plan` call, real provider for child runs and final synthesis, `ask` + allow-once; semantic assertions and sanitized errors. Manual run on 2026-12-19 with `deepseek-v4.1-flash-1214`: first run failed (`partial`, 42.9 s, 50,481 tokens; recorded as failed, no automatic retry); second run passed (`completed`, 24.1 s, 45,586 tokens; statuses, applied change, transcripts, approval, caps verified). Details and limitations are in [docs/releases/0.2.0.md](../releases/0.2.0.md) |
+| Gate verification          | `pnpm lint`, `pnpm typecheck`, `pnpm test` (98 files, 1037 passed, 23 skipped), `pnpm build`, `pnpm test:crash` (2/2), `pnpm eval` (19/19 offline scenarios), `pnpm pack:check`, and `pnpm smoke:packed`; no registry publish, no version bump beyond `0.2.0`                                                                                                                                                                                                                                                                                                                                                                            |
+
+Stage 7 boundaries: Graph GC is explicit and operator-controlled with no
+automatic/background deletion, TUI GC, or unrecorded-orphan deletion; retained
+worktrees require `--include-worktrees`. The workspace jail remains a path and
+evidence boundary, not an OS sandbox; shell commands and heuristic redaction
+keep documented residual risks. No new configuration keys are added. Parent #54
+closes with the `0.2.0` release; #144 is the Stage 7 gate ticket.

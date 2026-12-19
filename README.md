@@ -2,10 +2,9 @@
 
 A production-minded, from-scratch multi-agent coding agent.
 
-> **Status: experimental (0.2.0-beta.1).** The command-line surface and configuration
-> may still change. Do not use it in unattended production workflows. Stage 6
-> delegation observability is implemented and staged in a changeset for the
-> Stage 7 `0.2.0` release; no beta.2 version is released.
+> **Status: 0.2.0.** This release completes the v0.2.0 Delegation Engine module
+> program. See [docs/releases/0.2.0.md](docs/releases/0.2.0.md) for migration
+> notes, verification evidence, and known limitations.
 
 ## Why
 
@@ -22,11 +21,11 @@ maintainable TypeScript project, without an agent framework.
 
 ## Install
 
-Download the release tarball (`mini-agent-0.2.0-beta.1.tgz` for 0.2.0-beta.1)
-from the GitHub Releases page and install it with npm:
+Download the release tarball (`mini-agent-0.2.0.tgz`) from the GitHub Releases
+page and install it with npm:
 
 ```bash
-npm install --global ./mini-agent-0.2.0-beta.1.tgz
+npm install --global ./mini-agent-0.2.0.tgz
 mini-agent --version
 ```
 
@@ -95,6 +94,11 @@ stdout are a TTY. See [docs/cli.md](docs/cli.md) for every command and flag.
   Graph reports, a derived Transcript index artifact, unified graph lifecycle
   events and `graph_result` payloads, stream-json/text output, and a TUI graph
   panel with `/graph list|show|resume` commands.
+- Provides explicit offline Graph GC (`mini-agent graph gc`) with dry-run
+  inventory, lock-held archive/private-ref purge, optional managed-worktree
+  removal, and rollback evidence fail-closed checks; includes failure-injection,
+  crash/restart, performance, security, and cross-platform conformance evidence
+  plus a live `live-graph` eval scenario.
 - Ships an Ink TUI with streaming output, a todo panel, approval dialogs, slash
   commands, the graph panel, and a status bar.
 
@@ -131,25 +135,26 @@ the behavior is verified there.
 
 - MCP, hooks, `web_fetch`, Anthropic/Responses adapters, and learned memory are
   not implemented.
-- Stage 6 observability is staged in a changeset for the Stage 7 `0.2.0` release;
-  orphan artifact/worktree/transcript retention and GC, live-graph evidence,
-  performance limits, and the full security review remain Stage 7.
 - Delegation apply has no automatic conflict resolution, and rollback is an
-  explicit terminal-graph audit action; apply/rollback evidence, preserved
-  worktrees, and the Transcript index artifact accumulate until Stage 7
-  retention. Dependency digests are untrusted data, not an injection-proof
-  boundary, and secret redaction remains heuristic.
+  explicit terminal-graph audit action; Graph GC is explicit dry-run/apply
+  (`graph gc`), never automatic, preserves preserved worktrees unless
+  `--include-worktrees` is passed, and leaves unrecorded orphans untouched as
+  warnings. Purged plans keep session records but their archive/ref pointers may
+  be gone, and rollback then fails closed with `rollback_evidence_missing`.
+  Dependency digests are untrusted data, not an injection-proof boundary, and
+  secret redaction remains heuristic.
 - The TUI graph panel and `/graph list`/`show` are read-only projections of the
   active session; `/graph resume <planId> [--cancel]` runs on the active session
   with the shared Run lock, validation, approval, and cancellation semantics.
-  There is no transcript viewer, TUI rollback, or TUI `--session` selector.
+  There is no transcript viewer, TUI rollback, TUI GC command, or TUI `--session`
+  selector.
 - The workspace jail is path enforcement, not an OS sandbox. The catastrophic
   command deny list is defense in depth, not a sandbox claim.
 - `plan` mode is the default for non-interactive runs. Runs without a TTY have
   no approver, so state-changing calls are denied.
 - Windows symlink creation still requires privileges; worktree isolation rejects
-  tracked symlinks from git tree metadata there.
-- 0.2.0-beta.1 is an experimental beta; config and CLI changes may be breaking.
+  tracked symlinks from git tree metadata there. macOS is best-effort and not
+  CI-covered.
 
 Troubleshooting:
 
@@ -177,6 +182,7 @@ pnpm typecheck
 pnpm test
 pnpm lint
 pnpm build
+pnpm test:crash    # built-CLI crash/restart suite; run after build
 pnpm eval          # deterministic offline eval suite
 pnpm eval:live     # manual live scenarios; never part of CI
 ```
@@ -199,6 +205,7 @@ target DeepSeek.
 ```bash
 export MINI_AGENT_API_KEY=...   # or point MINI_AGENT_API_KEY_ENV elsewhere
 pnpm eval:live
+pnpm eval:live --scenario live-graph   # EVAL-02 fixed-plan graph
 ```
 
 Without the credential, `pnpm eval:live` prints which environment variable is
@@ -207,13 +214,14 @@ terminal; no key or provider response body is written to the repository.
 
 ## Roadmap
 
-| Milestone | Scope                                                                      | State   |
-| --------- | -------------------------------------------------------------------------- | ------- |
-| M1        | Read-only loop, providers, read tools, headless CLI, sessions, CI          | Done    |
-| M2        | Write tools, approvals, checkpoints, basic TUI                             | Done    |
-| M3        | Subagents, compaction, `--resume`, repo map, slash commands                | Done    |
-| M4        | Prepared tools, one Run recorder, one Session reader, one workspace walker | Done    |
-| M5        | Eval suite, self-contained packaging, docs, cross-platform hardening, 0.1  | Current |
+| Milestone | Scope                                                                                          | State |
+| --------- | ---------------------------------------------------------------------------------------------- | ----- |
+| M1        | Read-only loop, providers, read tools, headless CLI, sessions, CI                              | Done  |
+| M2        | Write tools, approvals, checkpoints, basic TUI                                                 | Done  |
+| M3        | Subagents, compaction, `--resume`, repo map, slash commands                                    | Done  |
+| M4        | Prepared tools, one Run recorder, one Session reader, one workspace walker                     | Done  |
+| M5        | Eval suite, self-contained packaging, docs, cross-platform hardening, 0.1                      | Done  |
+| v0.2.0    | Delegation Engine: protocol, scheduler, durability, isolation, apply, observability, hardening | Done  |
 
 ## License
 

@@ -7,6 +7,7 @@ mini-agent graph list [--session <ref>] [--output-format text|json]
 mini-agent graph show <plan-id> --session <ref> [--output-format text|json]
 mini-agent graph resume <plan-id> --session <ref> [--cancel] [--force] [--output-format text|json|stream-json]
 mini-agent graph rollback <plan-id> --session <ref> [--from <node-id>] [--output-format text|json]
+mini-agent graph gc [--session <ref>] [--plan <plan-id>] [--older-than <days>] [--apply] [--include-worktrees] [--output-format text|json]
 ```
 
 Without `-p/--print`, mini-agent starts the interactive terminal UI. It requires
@@ -134,12 +135,11 @@ safety-checkpoint restore and ordered patch replay when complete, otherwise
 `apply_interrupted` conflict). Legacy Stage 4 sessions reconstruct applies as
 `not_applicable`.
 
-Stage 5 limits: one graph per Run, no automatic conflict resolution, no apply
-or per-node rollback for `task` or non-git `serial-unisolated` implementers, and
-no automatic artifact retention/GC, live-graph evidence, performance limits, or
-full security review yet. Apply and rollback evidence directories, private tree
-refs, and preserved worktrees accumulate until Stage 7. Stage 5 evidence
-(AP-01..07, F-13..16, CR-03) lives in
+Stage 5 limits: one graph per Run, no automatic conflict resolution, and no
+apply or per-node rollback for `task` or non-git `serial-unisolated`
+implementers. Apply/rollback evidence, private tree refs, preserved worktrees,
+and archived transcripts are now managed by explicit `graph gc` retention.
+Stage 5 evidence (AP-01..07, F-13..16, CR-03) lives in
 `packages/core/src/delegation/patch.test.ts`, `apply.test.ts`,
 `apply-service.test.ts`, `graph-engine.apply.test.ts`,
 `reconstruct.apply.test.ts`, `apply-reconstruction.property.test.ts`,
@@ -155,9 +155,15 @@ Conformance evidence (DG-01..03, EV-01..08, GR-01..02, TI-01..02, PS-01) lives
 in the core/CLI/TUI suites and the offline `delegation-observability` eval
 (`delegation-project`, ubuntu and windows); see
 [delegation-evaluation.md](design/delegation-evaluation.md) and
-[delegation-threat-model.md](design/delegation-threat-model.md). Stage 6
-changes are kept in a changeset for Stage 7's `0.2.0` release; Stage 7 adds
-orphan retention/GC, live-graph evidence, performance, and the security review.
+[delegation-threat-model.md](design/delegation-threat-model.md).
+
+Stage 7 adds explicit `graph gc` retention, rollback evidence fail-closed
+checks, failure-injection and real crash/restart suites, PERF scale checks,
+`graph-security.*` hardening, cross-platform verification, and the live
+`live-graph` scenario; no new configuration keys are added. See
+[delegation-evaluation.md](design/delegation-evaluation.md),
+[delegation-threat-model.md](design/delegation-threat-model.md), and
+[docs/releases/0.2.0.md](releases/0.2.0.md).
 
 ## Delegation graph history and resume
 
@@ -241,6 +247,39 @@ they never change graph/apply state (`applied` remains). Rollback needs no apply
 approval or additional safety checkpoint. Refusals and conflicts exit non-zero with
 stable codes `graph_not_rollbackable`, `nothing_to_rollback`,
 `rollback_conflict`, `graph_lock_held`, `session_mismatch`, and `run_lock_lost`.
+`graph_not_rollbackable` carries `details.reason` including
+`rollback_evidence_missing` when private pre/post tree refs were purged (or never
+existed) and `rollback_evidence_mismatch` when a retained ref was altered.
+
+## Delegation Graph GC and retention
+
+`mini-agent graph gc [--session <ref>] [--plan <planId>] [--older-than <days>] [--apply] [--include-worktrees] [--output-format text|json]`
+is the explicit offline retention command. Dry-run is the default: it scans all
+session files in the workspace session directory (or only `--session`, while
+still classifying other sessions' recorded plans as non-orphans), selects with
+`--plan` and/or `--older-than <non-negative integer days>` based on the plan's
+last durable record timestamp (including post-terminal rollback audit), and
+prints eligible terminal graphs (`completed`, `partial`, `failed`, `cancelled`)
+with managed archive files/bytes, Transcript index, plan-scoped private refs,
+preserved worktrees, rollback manifests/audit, totals, and orphan warnings.
+Interrupted, rejected, unsupported, corrupt, and incomplete/ambiguous rollback
+plans are ineligible; unrecorded orphan directories/refs are warnings and are
+never deleted. Dry-run never mutates sessions, artifacts, refs, or worktrees and
+acquires no Run lock; a live lock is only reported as a hint.
+
+`--apply` requires `--plan` or `--older-than`, acquires the workspace Run lock,
+and removes selected eligible plans' `.mini-agent/delegation/<planId>/` archive
+directory and plan-scoped private refs `refs/mini-agent/delegation/<planId>/*`.
+Preserved worktrees are retained by default and removed only with
+`--include-worktrees`; that flag deletes only identity-derived managed worktrees
+under `.mini-agent/worktrees/<planId>/...`, using safe managed-path checks,
+symlink/unknown-directory refusal, Windows cleanup retries, admin prune, and
+empty-parent cleanup. Dry-run reports reclaimable worktrees and dirty-state
+warnings; applied output reports removed counts. Deletion is best-effort,
+idempotent, and never rewrites session records; failures are collected and exit
+non-zero (`graph_lock_held`, `run_lock_lost`, `gc_incomplete`). After a purge,
+`graph rollback` refuses affected plans with `rollback_evidence_missing`.
+There is no automatic/background GC, TUI GC command, or new configuration key.
 
 ## Output formats
 

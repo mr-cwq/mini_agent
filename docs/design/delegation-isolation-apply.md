@@ -186,3 +186,12 @@ Test families: baseline (dirty+untracked, excludes, caps, tracked excluded chang
 Open: final event/record names and `ApprovalPreview` kind; private refs vs isolated object store and `push --mirror` exposure; orphan GC/retention; subdirectory-workspace support; session-scoped apply approval; whether patch caps are configurable; Windows developer-mode symlinks; “continue in place” on interrupted implementers (not offered in Stage 4; old worktrees preserved in place); node-checkpoint cap vs run checkpoint (Stage 4 uses existing defaults); rollback audit event naming (the apply status remains `applied`) — #57/#58. Resolved in Stage 4: approval rules do not cross workspace roots; node worktree scope and cleanup boundary; see [ADR-0019](../adr/0019-worktree-isolation-boundary.md) and [delegation-stage-4.md](./delegation-stage-4.md).
 
 Spike-verified constraints: the temp apply index must mirror the current worktree and be refreshed (else `does not match index`); `git apply --check` is preflight, not the merge decision; `git apply --3way` on the live worktree is unsafe on failure (markers/partial apply), so cached merge then materialise is required; the real index stays byte-identical; dirty worktrees need `--force` to remove; `read-tree --reset -u <tree>` reliably overlays dirty tracked/deleted/allowed untracked state; binary patches work but conflicts have no textual merge; Windows `core.fileMode`/`core.symlinks` make mode/symlink patches unrepresentable; WSL2 evidence is not native Linux CI — `ubuntu-latest`/`windows-latest` verification remains required in Stages 4/5/7.
+
+Resolved in Stage 7 ([ADR-0022](../adr/0022-graph-retention-and-hardening-boundary.md),
+[stage 7 seams](./delegation-stage-7.md)): orphan GC/retention is the explicit
+dry-run-first `graph gc` command with Run-locked `--apply`, terminal-only
+eligibility, managed archive/private-ref purge, explicit `--include-worktrees`
+for preserved worktrees, warning-only unrecorded orphans, and rollback
+fail-closed on missing/altered evidence. The full security review covered T1–T16
+including GC deletion, worktree/apply cross-platform boundaries, and documented
+residual risks; no OS sandbox or shell confinement is claimed.

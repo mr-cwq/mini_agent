@@ -1,6 +1,6 @@
 # Delegation Engine Stage 7 implementation design
 
-- Status: accepted 2026-12-18 (grilling rounds 1–3; tickets #134–#144; gated by #144). Parent spec: #54. Prior stages: [1](./delegation-stage-1.md), [2](./delegation-stage-2.md), [3](./delegation-stage-3.md), [4](./delegation-stage-4.md), [5](./delegation-stage-5.md), [6](./delegation-stage-6.md).
+- Status: accepted 2026-12-18 (grilling rounds 1–3; implemented #134–#143; gated by #144). Parent spec: #54. Prior stages: [1](./delegation-stage-1.md), [2](./delegation-stage-2.md), [3](./delegation-stage-3.md), [4](./delegation-stage-4.md), [5](./delegation-stage-5.md), [6](./delegation-stage-6.md).
 - Scope: Graph GC and retention, failure injection and crash tests, large-graph performance and memory checks, security review and suites, Windows/Linux worktree/apply verification, live graph eval EVAL-02, docs, glossary, migration/release notes, and the `0.2.0` release.
 - Normative contracts: [protocol](./delegation-protocol.md), [state machines](./delegation-state-machine.md), [persistence](./delegation-persistence.md), [isolation/apply](./delegation-isolation-apply.md), [threat model](./delegation-threat-model.md), [evaluation](./delegation-evaluation.md), [ADR-0015](../adr/0015-delegation-engine.md), [ADR-0022](../adr/0022-graph-retention-and-hardening-boundary.md). This document owns Stage 7 implementation seams and resolved edge cases.
 - Non-goals: automatic/background GC, configuration keys, TUI GC, auto-deleting unrecorded orphans, production fault-injection flags or environment variables, OS sandbox/shell confinement/prompt-injection detection/multi-tenant isolation, new providers or models, macOS/other CI runners, automatic conflict resolution, new session record types, npm/registry publish, retroactive beta tag, or a separate migration file.
@@ -17,10 +17,9 @@ apps/cli/src/
   graph-gc-command.ts  graph gc CLI parsing, Run lock, text/JSON output
   graph-gc-text.ts     text rendering
 packages/core/src/delegation/graph-security.*.test.ts   threat-driven suites
-packages/core/src/delegation/*.perf.test.ts             PERF-01..03 suite
-apps/cli/src/crash.*.test.ts + vitest.crash.config.ts   real subprocess crash suite
+packages/core/src/delegation/graph-performance.perf.test.ts  PERF-01..03 suite
+apps/cli/src/crash.graph.test.ts + vitest.crash.config.ts   real subprocess crash suite
 evals/src/scenarios/live-graph.ts + evals/fixtures/live-graph/
-scripts/ (reuse existing local mock/process helpers where suitable)
 ```
 
 ## Graph GC and retention
@@ -63,7 +62,7 @@ scripts/ (reuse existing local mock/process helpers where suitable)
 
 ## Release, migration, and documents
 
-- **Version:** `pnpm version-packages` moves the fixed package group from `0.2.0-beta.1` to `0.2.0`, consuming `.changeset/stage-6-observability.md` and updating CHANGELOGs. No package is published to npm or any registry.
+- **Version:** `pnpm version-packages` moves the fixed package group from `0.2.0-beta.1` to `0.2.0`, consuming the Stage 6 and Stage 7 changesets and updating CHANGELOGs. No package is published to npm or any registry.
 - **Release notes:** `docs/releases/0.2.0.md` carries highlights, compatibility, migration from `0.1.0`/alpha/beta, known limitations, verification with the actual live-graph result, and install. Migration notes are a release-notes section, not a separate file. ADR-0022 records retention/GC, test-only fault injection, unchanged security boundaries, and release mechanics; GLOSSARY gains Graph GC, orphan artifact, rollback evidence, fault injection, and live graph eval terms.
 - **Tag and close:** after the gate PR merges to `master`, pushing `v0.2.0` triggers the release workflow; verify the GitHub Release tarball and `SHA256SUMS`, then close parent #54. Do not retroactively tag `v0.2.0-beta.1`.
 
@@ -94,3 +93,17 @@ scripts/ (reuse existing local mock/process helpers where suitable)
 | #144  | Gate hardening conformance, docs, ADR-0022, glossary, migration/release, 0.2.0 | #134–#143  | Full evidence, `0.2.0` version/notes, tag/release verification, #54 close |
 
 Frontier: #134, #137, #138, #139, #140, #142, #143. GC chain: #134 → #135 → #136 → #141. Gate: #144 after all.
+
+## Outcome
+
+Implemented in #134–#143 (integrated via PR #145) and gated in #144 with
+conformance evidence recorded in [delegation-evaluation.md](./delegation-evaluation.md)
+and [delegation-threat-model.md](./delegation-threat-model.md). The offline
+`delegation-observability` eval and 19-scenario `pnpm eval` suite pass on
+ubuntu and windows; `pnpm test:crash` runs in CI verify and release verification;
+`PERF-01..03` and `graph-security.*` suites run on both platforms. The fixed
+package group is at `0.2.0` with Stage 6 and Stage 7 changesets consumed; the
+manual live `live-graph` result is recorded in
+[0.2.0 release notes](../releases/0.2.0.md). Stage 7 is accepted; no new
+configuration keys or registry publish were introduced, and parent #54 closes
+after the `v0.2.0` release is verified.
