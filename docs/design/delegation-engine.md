@@ -69,7 +69,7 @@ Goals: explicit DAG plans; fair bounded concurrency; real implementer isolation 
 | 4 Implementer isolation                | Each implementer runs in its own worktree; non-git behavior explicit.                                   | Windows/Linux isolation tests green.                 |
 | 5 Apply, conflict, rollback            | Changes land in dependency order or stop as reviewable conflicts.                                       | `0.2.0-beta.1`; apply/conflict/rollback tests green. |
 | 6 Result composition and observability | Bounded handoff, summary, stream-json events, TUI graph panel.                                          | Event/summary/TUI tests green.                       |
-| 7 Hardening and release                | Failure injection, security review, performance, live graph eval, docs, release.                        | `0.2.0` with module DoD.                             |
+| 7 Hardening and release                | Graph GC, failure injection, crash/performance/security conformance, live graph eval, docs, release.    | `0.2.0` with module DoD (delivered).                 |
 
 ## Compatibility
 
@@ -77,7 +77,7 @@ Goals: explicit DAG plans; fair bounded concurrency; real implementer isolation 
 
 ## Open
 
-Conflict-artifact/transcript retention and GC (#58/#61); whether a live `task_plan` can return `interrupted` and how it is surfaced (#58); live-graph provider/model and release-note evidence (#61); TUI panel layout/keyboard (Stage 6).
+Whether a live `task_plan` can return `interrupted` and how it is surfaced (#58). Resolved in Stage 7: conflict-artifact/transcript retention and GC via the explicit `graph gc` command; live-graph scenario and release evidence via manual `live-graph` (EVAL-02); TUI panel layout/keyboard delivered in Stage 6. Stage 7 is complete; parent #54 closes with the `0.2.0` release.
 
 ## Definition of Done
 

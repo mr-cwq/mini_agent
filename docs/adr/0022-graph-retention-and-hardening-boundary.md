@@ -3,7 +3,8 @@
 - Status: accepted
 - Date: 2026-12-18
 - Implementation: Stage 7 design and implementation (#54; tickets #134–#144; gated by #144). Related: ADR-0015, ADR-0018, ADR-0019, ADR-0020, ADR-0021.
-- Outcome: pending implementation and gate #144.
+- Outcome: implemented and conformance-gated by #144; fixed packages move to
+  `0.2.0` with release notes and no registry publish.
 
 ## Context
 
@@ -39,4 +40,5 @@ Stages 1–6 leave preserved worktrees, archived transcripts, patch/conflict/rol
 ## Implementation evidence
 
 - [delegation-stage-7.md](../design/delegation-stage-7.md) records the Stage 7 seams, GC safety rules, test placement, live eval design, and ticket map.
-- Gate #144 records conformance, security, performance, cross-platform, live-graph, migration, and release evidence in evaluation, threat-model, design-review, and release documents.
+- [delegation-evaluation.md](../design/delegation-evaluation.md) records GC-01..08, F-01..F-18 gap coverage, PERF-01..03, cross-platform, and live-graph evidence; [delegation-threat-model.md](../design/delegation-threat-model.md) records T1–T16 security and GC review evidence.
+- [delegation-design-review.md](../design/delegation-design-review.md) records the Stage 7 design/outcome; `docs/releases/0.2.0.md` records migration, limitations, verification, and the manual live-graph result.

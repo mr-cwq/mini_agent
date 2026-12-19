@@ -228,7 +228,24 @@ export async function executeLiveGraph(
   );
   assert.equal(graph.protocolVersion, 1);
   assert.match(graph.planId, /^plan_[0-9A-HJKMNP-TV-Z]{26}$/);
-  assert.equal(graph.status, "completed");
+  const nodeSummary = graph.nodes
+    .map((node) => {
+      const error =
+        node.error !== null
+          ? ` error=${node.error.code}:${node.error.message}`
+          : "";
+      const applyReason =
+        node.apply.reason !== undefined
+          ? ` applyReason=${node.apply.reason}`
+          : "";
+      return `${node.id}:${node.status}(${node.apply.status})${error}${applyReason}`;
+    })
+    .join("; ");
+  assert.equal(
+    graph.status,
+    "completed",
+    `Graph status was not completed: ${nodeSummary}`,
+  );
   assert.deepEqual(
     graph.nodes.map((node) => ({
       id: node.id,

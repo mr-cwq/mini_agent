@@ -9,4 +9,4 @@ documentation for installation, configuration, and usage:
 - [Configuration](https://github.com/mr-cwq/mini_agent/blob/master/docs/configuration.md)
 - [Architecture](https://github.com/mr-cwq/mini_agent/blob/master/docs/architecture.md)
 
-Status: experimental (0.1). The command-line surface may still change.
+Status: 0.2.0. This release completes the v0.2.0 Delegation Engine program.

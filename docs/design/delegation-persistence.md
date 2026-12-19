@@ -244,9 +244,20 @@ reconstruct no graph and stay readable.
 
 ## Open questions
 
-| Question                                                                                                          | Owner         |
-| ----------------------------------------------------------------------------------------------------------------- | ------------- |
-| Retention and GC for preserved worktrees, patches, conflict refs, transcripts, and the Transcript index artifact. | Stage 7 (#59) |
+| Question                                                                                                          | Owner / resolution             |
+| ----------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| Retention and GC for preserved worktrees, patches, conflict refs, transcripts, and the Transcript index artifact. | Resolved in Stage 7 (ADR-0022) |
+
+Resolved in Stage 7 ([ADR-0022](../adr/0022-graph-retention-and-hardening-boundary.md),
+[stage 7 seams](./delegation-stage-7.md)): `graph gc` is an explicit offline
+dry-run-first operator command; `--apply` requires `--plan` or `--older-than`,
+holds the Run lock, removes only terminal graphs' managed archives and
+plan-scoped private refs, and removes preserved worktrees only with
+`--include-worktrees`. Session records are never rewritten or deleted;
+unrecorded orphans are warning-only; incomplete/ambiguous rollback manifests
+block purge; `graph rollback` fails closed with `rollback_evidence_missing` or
+`rollback_evidence_mismatch` when evidence is missing/altered. No automatic GC
+or new configuration keys are added.
 
 Resolved in Stage 6 ([ADR-0021](../adr/0021-graph-observability-boundary.md),
 [stage 6 seams](./delegation-stage-6.md)): additive `node_ready` records preserve

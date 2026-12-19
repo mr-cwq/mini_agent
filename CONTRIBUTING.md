@@ -15,6 +15,7 @@ pnpm lint
 pnpm typecheck
 pnpm test
 pnpm build
+pnpm test:crash
 pnpm eval
 pnpm pack:check
 pnpm smoke:packed
@@ -25,6 +26,9 @@ prefix, and runs it against a local mock OpenAI-compatible server. It needs
 registry access for the public runtime dependencies and makes no model request.
 
 - `pnpm test` runs unit and integration tests with the fake provider.
+- `pnpm test:crash` runs the built-CLI crash/restart suite against a local mock
+  provider; run `pnpm build` first. CI runs it after Build, and release
+  verification includes it.
 - `pnpm eval` builds the product and runs the deterministic offline eval suite.
 - `pnpm eval:live` runs the live scenarios against a real OpenAI-compatible
   provider. It is manual and never part of CI or `pnpm test`. Without the
@@ -32,8 +36,8 @@ registry access for the public runtime dependencies and makes no model request.
   it prints that variable and exits 0. See the Live evals section of the
   [README](README.md#live-evals) for the environment variables.
 
-A pull request is done only when lint, typecheck, tests, build, and the offline
-eval pass on Windows and Linux.
+A pull request is done only when lint, typecheck, tests, build, crash/restart
+tests, and the offline eval pass on Windows and Linux.
 
 ## Repository layout
 

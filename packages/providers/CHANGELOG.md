@@ -1,5 +1,13 @@
 # @mini-agent/providers
 
+## 0.2.0
+
+### Patch Changes
+
+- Updated dependencies [6ac5f2e]
+- Updated dependencies
+  - @mini-agent/core@0.2.0
+
 ## 0.2.0-beta.1
 
 ### Patch Changes

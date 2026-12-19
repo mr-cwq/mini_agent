@@ -1,6 +1,6 @@
 # Delegation Engine threat model and security boundaries
 
-- Status: draft for the Stage 0 design gate
+- Status: accepted for the Stage 0 design gate (#60); Stage 7 security review and GC review delivered below.
 - Owner ticket: #60
 - Parent spec: #54
 - Module RFC: [delegation-engine.md](./delegation-engine.md)
@@ -125,12 +125,12 @@
 - `graph-security.path-escape`: absolute, drive/UNC, NUL, `..`, `.git/`, `.mini-agent/`, case-collision, and symlink-swap cases for tools and patches; Stage 4 covers worktree root canonicalisation, node-segment encoding, path-length checks, and tracked-symlink rejection from git tree metadata (`baseline.test.ts`, `worktree.test.ts`, `task-plan-isolation.test.ts`).
 - `graph-security.approval-boundary`: worktree child without inherited approval rules, explicit node/plan attribution, session/workspace scope downgrade to once, parent rules file untouched (`task-plan-isolation.test.ts`, `approval.test.ts`).
 - `graph-security.evidence`: transcript archived before cleanup, preserved worktree on archive/cleanup failure, no unknown-directory deletion, referenced baseline trees retained by private refs (`isolation.test.ts`, `isolation.property.test.ts`, `worktree.test.ts`, `worktree-records.test.ts`).
-- `graph-security.apply-filetype`: escaping symlink, gitlink/submodule, binary, and mode-change cases on Windows and Linux — Stage 5 evidence in `patch.test.ts`/`apply.test.ts`; full security review remains Stage 7.
-- `graph-security.secret-redaction`: secrets in transcripts, summaries, errors, shell output, and patches under the existing redaction model (existing suite; Stage 5 patch exclusion/artifact permissions in `patch.test.ts`/`apply.test.ts`; full review Stage 7).
+- `graph-security.apply-filetype`: escaping symlink, gitlink/submodule, binary, and mode-change cases on Windows and Linux — Stage 5 evidence in `patch.test.ts`/`apply.test.ts`; Stage 7 review below.
+- `graph-security.secret-redaction`: secrets in transcripts, summaries, errors, shell output, and patches under the existing redaction model (existing suite; Stage 5 patch exclusion/artifact permissions in `patch.test.ts`/`apply.test.ts`; Stage 7 review below).
 - `graph-security.audit-integrity`: event order, node-attributed approval, half-written record, contradictory final record, and transcript pointer stability (Stage 3/4 record tests; Stage 5 apply/rollback audit evidence below; Stage 6 event/record, digest, and Transcript index evidence below).
 - Stage 5 apply controls ([delegation-stage-5.md](./delegation-stage-5.md), [ADR-0020](../adr/0020-apply-and-rollback-boundary.md)): per-node `apply` approval preview/attribution without approval-rule inheritance; complete safety checkpoint gate in `auto`; owner-aware restore limited to lock-holder CR-03 recovery; validated patch paths/file types/caps before parent writes; immutable per-apply evidence and conflict pointers; private pre/post tree refs for rollback/audit; post-terminal rollback audit records that never alter graph/apply state; fail-closed legacy `applyMode` compatibility.
 - Stage 4 evidence: [delegation-stage-4.md](./delegation-stage-4.md) and [ADR-0019](../adr/0019-worktree-isolation-boundary.md) record the implemented worktree baseline, execution-root, approval-rule, checkpoint, transcript, and cleanup boundaries; Stage 7 reuses them in the security review.
-- Stage 7 security review: walk every threat to its control and test, including cross-platform worktree and apply behaviour.
+- Stage 7 security review: walked every threat to its control and test, including cross-platform worktree and apply behaviour; evidence is recorded below.
 
 ## Stage 4 evidence (2026-12-17)
 
@@ -246,3 +246,16 @@ Stage 7 GC hardening fixes found by this review:
 - **Unsafe private refs fail closed.** `listGraphGcPlanPrivateRefs` reports refs inside the plan namespace that fail the private-ref grammar; GC skips them and reports an error so `--apply` exits non-zero (`gc_incomplete`) instead of silently leaving or deleting them.
 
 Cross-platform boundary: POSIX-only symlink-to-outside and symlink-inside-deletion cases are explicitly skipped on Windows and covered on `ubuntu-latest`; Windows runs non-directory archive/worktree equivalents and path canonicalization tests. This review adds no automatic GC, no deletion of unrecorded orphans, no session mutation, and no new configuration keys.
+
+## Stage 7 gate outcome (2026-12-19)
+
+Stage 7 reviewed T1–T16, added the `graph-security.*` suites and GC
+deletion-surface adversarial tests, and fixed reconstruction trust and protected
+workspace-state paths. No open in-scope security action remains. Documented
+residual risks are unchanged: the workspace jail is not an OS sandbox; executed
+shell commands can reach outside it; secret redaction is heuristic; prompt
+injection remains possible through model/tool content; the session log is local
+and not tamper-proof; concurrent local writers can race validated paths
+(TOCTOU); explicit GC purge is irreversible and leaves dangling pointers in
+local records; and Windows cannot verify symlink creation or Unix modes. No
+new configuration keys or registry publication are part of the `0.2.0` release.
