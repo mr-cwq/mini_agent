@@ -1,8 +1,10 @@
 import {
+  boundRawFinishReason,
   createEmptyCapabilityDescriptor,
   type LLMProvider,
   MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH,
   type Message,
+  normalizeFinishReason,
   ProviderError,
   type ProviderErrorCategory,
   type ProviderEvent,
@@ -194,7 +196,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
     >();
 
     let buffer = "";
-    let finishReason: string | null = null;
+    let rawFinishReason: string | null = null;
     let finished = false;
 
     try {
@@ -236,7 +238,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
             (choice) => choice.finish_reason,
           )?.finish_reason;
           if (reason) {
-            finishReason = reason;
+            rawFinishReason = reason;
           }
 
           for (const event of handleChunk(chunk, pending)) {
@@ -279,7 +281,14 @@ export class OpenAICompatibleProvider implements LLMProvider {
       };
     }
 
-    yield { type: "done", finishReason };
+    const boundedRawFinishReason = boundRawFinishReason(rawFinishReason);
+    yield {
+      type: "done",
+      finishReason: normalizeFinishReason(rawFinishReason),
+      ...(boundedRawFinishReason === undefined
+        ? {}
+        : { rawFinishReason: boundedRawFinishReason }),
+    };
   }
 }
 

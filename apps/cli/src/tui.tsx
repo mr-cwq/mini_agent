@@ -53,6 +53,8 @@ export function transcriptEntriesFromMessages(
       for (const part of message.parts) {
         if (part.type === "text") {
           text += part.text;
+        } else if (part.type === "reasoning") {
+          // Reasoning blocks are never rendered as user text.
         } else if (isMediaContentPart(part)) {
           if (text !== "" && !text.endsWith("\n")) {
             text += "\n";
@@ -70,6 +72,8 @@ export function transcriptEntriesFromMessages(
       for (const part of message.parts) {
         if (part.type === "text" && part.text !== "") {
           entries.push({ id: id++, kind: "assistant", text: part.text });
+        } else if (part.type === "reasoning") {
+          // Reasoning blocks stay hidden in the TUI transcript.
         } else if (part.type === "tool_call") {
           entries.push({ id: id++, kind: "tool", text: `▸ ${part.name}` });
         } else if (isMediaContentPart(part)) {
@@ -245,6 +249,11 @@ export function App({
     switch (event.type) {
       case "text_delta": {
         appendAssistant(event.text);
+        break;
+      }
+      case "reasoning_delta":
+      case "reasoning_end": {
+        // Reasoning is never rendered in the TUI.
         break;
       }
       case "tool_call_start": {

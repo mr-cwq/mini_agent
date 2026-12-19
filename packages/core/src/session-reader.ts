@@ -358,7 +358,7 @@ function trimIncompleteTail(
   const keptParts = last.parts.filter((part) => part.type !== "tool_call");
   const trimmed = messages.slice(0, -1);
   if (keptParts.length > 0) {
-    trimmed.push({ role: "assistant", parts: keptParts });
+    trimmed.push({ ...last, parts: keptParts });
   }
 
   const names = calls.map((call) => call.name).filter((name) => name !== "");

@@ -181,6 +181,72 @@ describe("createRenderer", () => {
     expect(lines.at(-1)).not.toHaveProperty("graphResults");
   });
 
+  it("hides reasoning from text output while rendering assistant text", () => {
+    const output = captureIO();
+    const renderer = createRenderer("text", output.io);
+
+    renderer.event({ type: "reasoning_delta", text: "hidden thinking" });
+    renderer.event({ type: "reasoning_end", summary: "hidden summary" });
+    renderer.event({ type: "text_delta", text: "answer" });
+    renderer.event({ type: "done", reason: "completed" });
+    renderer.finish(runResult());
+
+    expect(output.stdout()).toBe("answer\n");
+    expect(output.stdout()).not.toContain("hidden");
+    expect(output.stderr()).not.toContain("hidden");
+  });
+
+  it("emits normalized reasoning events on stream-json without opaque metadata", () => {
+    const output = captureIO();
+    const renderer = createRenderer("stream-json", output.io);
+    const reasoningEndWithMetadata = {
+      type: "reasoning_end",
+      summary: "brief",
+      providerMetadata: [
+        { adapter: "a", model: "m", data: { signature: "SECRET_SIG" } },
+      ],
+    } as unknown as AgentEvent;
+
+    renderer.event({ type: "reasoning_delta", text: "think" });
+    renderer.event(reasoningEndWithMetadata);
+    renderer.event({ type: "reasoning_end" });
+    renderer.event({ type: "text_delta", text: "answer" });
+    renderer.finish(runResult());
+
+    const lines = output
+      .stdout()
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines).toEqual([
+      { type: "reasoning_delta", text: "think" },
+      { type: "reasoning_end", summary: "brief" },
+      { type: "reasoning_end" },
+      { type: "text_delta", text: "answer" },
+      {
+        type: "result",
+        reason: "completed",
+        usage: USAGE,
+      },
+    ]);
+    expect(output.stdout()).not.toContain("providerMetadata");
+    expect(output.stdout()).not.toContain("SECRET_SIG");
+  });
+
+  it("keeps json output answer-only when reasoning is present", () => {
+    const output = captureIO();
+    const renderer = createRenderer("json", output.io);
+
+    renderer.event({ type: "reasoning_delta", text: "hidden thinking" });
+    renderer.event({ type: "reasoning_end", summary: "hidden summary" });
+    renderer.event({ type: "text_delta", text: "answer" });
+    renderer.finish(runResult());
+
+    const parsed = JSON.parse(output.stdout()) as { text: string };
+    expect(parsed.text).toBe("answer");
+    expect(output.stdout()).not.toContain("hidden");
+  });
+
   it("EV-06 prints compact graph lines and the report summary on stderr in text mode", () => {
     const output = captureIO();
     const renderer = createRenderer("text", output.io);

@@ -3,6 +3,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { GraphRecord } from "./delegation/records.js";
+import {
+  MAX_PROVIDER_METADATA_ENTRY_BYTES,
+  MAX_REASONING_MESSAGE_BYTES,
+} from "./limits.js";
 import { listRecentSessions, SessionStore } from "./session.js";
 import type { Message, Usage } from "./types.js";
 
@@ -1298,5 +1302,173 @@ describe("listRecentSessions", () => {
     expect(summary?.createdAt).toBeDefined();
     expect(Number.isNaN(Date.parse(summary?.createdAt ?? ""))).toBe(false);
     expect(summary?.messageCount).toBe(1);
+  });
+
+  it("round-trips reasoning parts and provider metadata through session records", async () => {
+    const store = await createStore();
+    const message: Message = {
+      role: "assistant",
+      parts: [
+        {
+          type: "reasoning",
+          text: "plan",
+          summary: "brief",
+          providerMetadata: [
+            { adapter: "a", model: "m", data: { signature: "sig_1" } },
+          ],
+        },
+        {
+          type: "text",
+          text: "answer",
+          providerMetadata: [
+            { adapter: "a", model: "m", data: { kind: "text" } },
+          ],
+        },
+        {
+          type: "tool_call",
+          id: "call_1",
+          name: "read_file",
+          arguments: "{}",
+          providerMetadata: [{ adapter: "a", model: "m", data: { item: 1 } }],
+        },
+      ],
+      providerMetadata: [{ adapter: "a", model: "m", data: { turn: 1 } }],
+    };
+
+    await store.recordMessage(message);
+    const toolMessage: Message = {
+      role: "tool",
+      parts: [
+        {
+          type: "tool_result",
+          toolCallId: "call_1",
+          content: "contents",
+          isError: false,
+        },
+      ],
+    };
+    await store.recordMessage(toolMessage);
+
+    const records = await readRecords(store.path);
+    expect(records.at(-2)).toEqual({ type: "message", message });
+
+    const loaded = await SessionStore.load(sessions, store.id, {
+      workspaceRoot: workspace,
+    });
+    expect(loaded.messages).toEqual([message, toolMessage]);
+    expect(loaded.warnings).toEqual([]);
+  });
+
+  it("refuses oversize reasoning and metadata when writing session messages", async () => {
+    const store = await createStore();
+    const oversizedMetadata: Message = {
+      role: "assistant",
+      parts: [
+        {
+          type: "reasoning",
+          text: "thinking",
+          providerMetadata: [
+            {
+              adapter: "a",
+              model: "m",
+              data: "x".repeat(MAX_PROVIDER_METADATA_ENTRY_BYTES),
+            },
+          ],
+        },
+      ],
+    };
+    const oversizedReasoning: Message = {
+      role: "assistant",
+      parts: [
+        {
+          type: "reasoning",
+          text: "a".repeat(MAX_REASONING_MESSAGE_BYTES + 1),
+        },
+      ],
+    };
+
+    await expect(store.recordMessage(oversizedMetadata)).rejects.toMatchObject({
+      code: "invalid_message",
+    });
+    await expect(store.recordMessage(oversizedReasoning)).rejects.toMatchObject(
+      { code: "invalid_message" },
+    );
+
+    const records = await readRecords(store.path);
+    expect(records.some((record) => record.type === "message")).toBe(false);
+  });
+
+  it("skips messages with corrupt or oversize reasoning and metadata", async () => {
+    const valid: Message = {
+      role: "assistant",
+      parts: [
+        {
+          type: "reasoning",
+          text: "plan",
+          providerMetadata: [{ adapter: "a", model: "m", data: { sig: 1 } }],
+        },
+        { type: "text", text: "answer" },
+      ],
+      providerMetadata: [{ adapter: "a", model: "m", data: { turn: 1 } }],
+    };
+    const filePath = await writeSession("corrupt-metadata.jsonl", [
+      sessionStart("corrupt-metadata-id"),
+      { type: "message", message: textMessage("user", "legacy") },
+      { type: "message", message: valid },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          parts: [{ type: "text", text: "bad metadata" }],
+          providerMetadata: [{ adapter: 1, model: "m", data: {} }],
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          parts: [
+            {
+              type: "reasoning",
+              text: "thinking",
+              providerMetadata: [
+                {
+                  adapter: "a",
+                  model: "m",
+                  data: "x".repeat(MAX_PROVIDER_METADATA_ENTRY_BYTES),
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          parts: [
+            {
+              type: "reasoning",
+              text: "a".repeat(MAX_REASONING_MESSAGE_BYTES + 1),
+            },
+          ],
+        },
+      },
+      { type: "message", message: textMessage("assistant", "after") },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, filePath, {
+      workspaceRoot: workspace,
+    });
+
+    expect(loaded.messages).toEqual([
+      textMessage("user", "legacy"),
+      valid,
+      textMessage("assistant", "after"),
+    ]);
+    const malformed = loaded.warnings.filter((warning) =>
+      /malformed message/i.test(warning),
+    );
+    expect(malformed).toHaveLength(3);
   });
 });

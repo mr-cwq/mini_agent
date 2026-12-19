@@ -22,7 +22,10 @@ import type {
 } from "./execution-context.js";
 import { describeMediaPart } from "./media-artifacts.js";
 import type { ProviderRequest } from "./provider.js";
-import { isMediaContentPart } from "./provider-schemas.js";
+import {
+  isMediaContentPart,
+  providerMetadataSchema,
+} from "./provider-schemas.js";
 import {
   type PreparedToolCall,
   parseToolArguments,
@@ -34,6 +37,9 @@ import {
 import type {
   ContentPart,
   Message,
+  ProviderMetadata,
+  ReasoningPart,
+  TextPart,
   TodoItem,
   ToolCallPart,
   ToolDefinition,
@@ -306,12 +312,17 @@ async function streamOnce(
     emit(event);
   };
 
-  const pending = new Map<
+  const parts: ContentPart[] = [];
+  const toolCalls = new Map<
     number,
-    { id?: string; name?: string; arguments: string }
+    { part: ToolCallPart; id?: string; name?: string; arguments: string }
   >();
-  const completed = new Map<number, ToolCallPart>();
+  const toolCallIndexes = new Map<ToolCallPart, number>();
   const started = new Set<number>();
+  const ended = new Set<number>();
+  let activeText: TextPart | undefined;
+  let activeReasoning: ReasoningPart | undefined;
+  let messageProviderMetadata: ProviderMetadata | undefined;
 
   const startIfPossible = (index: number, id?: string, name?: string): void => {
     if (started.has(index) || !id || !name) {
@@ -319,6 +330,35 @@ async function streamOnce(
     }
     started.add(index);
     emitEvent({ type: "tool_call_start", id, name });
+  };
+
+  const getOrCreateToolEntry = (
+    index: number,
+    id?: string,
+    name?: string,
+  ): { part: ToolCallPart; id?: string; name?: string; arguments: string } => {
+    let entry = toolCalls.get(index);
+    if (!entry) {
+      const part: ToolCallPart = {
+        type: "tool_call",
+        id: id ?? "",
+        name: name ?? "",
+        arguments: "",
+      };
+      entry = { part, arguments: "" };
+      toolCalls.set(index, entry);
+      toolCallIndexes.set(part, index);
+      parts.push(part);
+    }
+    if (id) {
+      entry.id = id;
+      entry.part.id = id;
+    }
+    if (name) {
+      entry.name = name;
+      entry.part.name = name;
+    }
+    return entry;
   };
 
   const request: ProviderRequest = {
@@ -337,34 +377,80 @@ async function streamOnce(
   for await (const event of options.execution.provider.stream(request)) {
     switch (event.type) {
       case "text_delta": {
+        activeReasoning = undefined;
+        if (activeText === undefined) {
+          const part: TextPart = { type: "text", text: event.text };
+          parts.push(part);
+          activeText = part;
+        } else {
+          activeText.text += event.text;
+        }
         text += event.text;
         emitEvent({ type: "text_delta", text: event.text });
         break;
       }
+      case "reasoning_delta": {
+        activeText = undefined;
+        if (activeReasoning === undefined) {
+          const part: ReasoningPart = {
+            type: "reasoning",
+            text: event.text,
+          };
+          parts.push(part);
+          activeReasoning = part;
+        } else {
+          activeReasoning.text = (activeReasoning.text ?? "") + event.text;
+        }
+        emitEvent({ type: "reasoning_delta", text: event.text });
+        break;
+      }
+      case "reasoning_end": {
+        activeText = undefined;
+        const metadata = safeProviderMetadata(event.providerMetadata);
+        if (activeReasoning === undefined) {
+          const part: ReasoningPart = { type: "reasoning" };
+          if (event.summary !== undefined) {
+            part.summary = event.summary;
+          }
+          if (metadata !== undefined) {
+            part.providerMetadata = metadata;
+          }
+          parts.push(part);
+        } else {
+          if (event.summary !== undefined) {
+            activeReasoning.summary = event.summary;
+          }
+          if (metadata !== undefined) {
+            activeReasoning.providerMetadata = metadata;
+          }
+        }
+        activeReasoning = undefined;
+        emitEvent({
+          type: "reasoning_end",
+          ...(event.summary !== undefined ? { summary: event.summary } : {}),
+        });
+        break;
+      }
       case "tool_call_delta": {
-        const entry = pending.get(event.index) ?? { arguments: "" };
-        if (event.id) {
-          entry.id = event.id;
-        }
-        if (event.name) {
-          entry.name = event.name;
-        }
+        activeText = undefined;
+        activeReasoning = undefined;
+        const entry = getOrCreateToolEntry(event.index, event.id, event.name);
         if (event.argumentsDelta) {
           entry.arguments += event.argumentsDelta;
+          entry.part.arguments = entry.arguments;
         }
-        pending.set(event.index, entry);
         startIfPossible(event.index, entry.id, entry.name);
         break;
       }
       case "tool_call_end": {
-        const call: ToolCallPart = {
-          type: "tool_call",
-          id: event.id,
-          name: event.name,
-          arguments: event.arguments,
-        };
-        completed.set(event.index, call);
-        pending.delete(event.index);
+        activeText = undefined;
+        activeReasoning = undefined;
+        const entry = getOrCreateToolEntry(event.index, event.id, event.name);
+        entry.part.id = event.id;
+        entry.part.name = event.name;
+        entry.arguments = event.arguments;
+        entry.part.arguments = event.arguments;
+        ended.add(event.index);
         startIfPossible(event.index, event.id, event.name);
         emitEvent({
           type: "tool_call_end",
@@ -379,26 +465,54 @@ async function streamOnce(
         break;
       }
       case "done": {
+        const metadata = safeProviderMetadata(event.providerMetadata);
+        if (metadata !== undefined) {
+          messageProviderMetadata = metadata;
+        }
         break;
       }
     }
   }
 
-  for (const [index, entry] of pending) {
-    if (completed.has(index)) {
+  const pendingIndices = [...toolCalls.keys()]
+    .filter((index) => !ended.has(index))
+    .sort((a, b) => a - b);
+  for (const index of pendingIndices) {
+    const entry = toolCalls.get(index);
+    if (!entry) {
       continue;
     }
     const id = entry.id ?? `call_${index}`;
     const name = entry.name ?? "";
-    const call: ToolCallPart = {
-      type: "tool_call",
-      id,
-      name,
-      arguments: entry.arguments,
-    };
-    completed.set(index, call);
+    entry.part.id = id;
+    entry.part.name = name;
+    ended.add(index);
     startIfPossible(index, id, name);
     emitEvent({ type: "tool_call_end", id, name, arguments: entry.arguments });
+  }
+
+  // Keep contiguous tool calls in stable index order while preserving the
+  // emission position of each content block among reasoning and text parts.
+  for (let start = 0; start < parts.length; ) {
+    if (parts[start]?.type !== "tool_call") {
+      start += 1;
+      continue;
+    }
+    let end = start + 1;
+    while (end < parts.length && parts[end]?.type === "tool_call") {
+      end += 1;
+    }
+    if (end - start > 1) {
+      const run = parts
+        .slice(start, end)
+        .sort(
+          (left, right) =>
+            (toolCallIndexes.get(left as ToolCallPart) ?? 0) -
+            (toolCallIndexes.get(right as ToolCallPart) ?? 0),
+        );
+      parts.splice(start, end - start, ...run);
+    }
+    start = end;
   }
 
   if (
@@ -414,18 +528,21 @@ async function streamOnce(
     usage = estimateUsage(messages, text);
   }
 
-  const parts: ContentPart[] = [];
-  if (text !== "") {
-    parts.push({ type: "text", text });
+  const message: Message = { role: "assistant", parts };
+  if (messageProviderMetadata !== undefined) {
+    message.providerMetadata = messageProviderMetadata;
   }
-  for (const index of [...completed.keys()].sort((a, b) => a - b)) {
-    const call = completed.get(index);
-    if (call) {
-      parts.push(call);
-    }
-  }
+  return { message, usage };
+}
 
-  return { message: { role: "assistant", parts }, usage };
+function safeProviderMetadata(
+  metadata: ProviderMetadata | undefined,
+): ProviderMetadata | undefined {
+  if (metadata === undefined) {
+    return undefined;
+  }
+  const parsed = providerMetadataSchema.safeParse(metadata);
+  return parsed.success && parsed.data.length > 0 ? parsed.data : undefined;
 }
 
 interface ToolBatchOutcome {

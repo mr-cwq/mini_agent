@@ -2,6 +2,7 @@ import { inspect } from "node:util";
 import {
   MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH,
   MAX_PROVIDER_ERROR_TEXT_LENGTH,
+  MAX_RAW_FINISH_REASON_LENGTH,
   ProviderError,
   type ProviderRequest,
 } from "@mini-agent/core";
@@ -156,6 +157,53 @@ describe("OpenAICompatibleProvider", () => {
       type: "done",
       finishReason: "tool_calls",
     });
+  });
+
+  it("normalizes provider finish reasons and bounds the raw reason", async () => {
+    const cases: Array<[string, string]> = [
+      ["length", "length"],
+      ["content_filter", "content_filter"],
+      ["future_reason", "incomplete"],
+      ["r".repeat(1_000), "incomplete"],
+    ];
+
+    for (const [raw, expected] of cases) {
+      const fetchImpl: typeof fetch = async () =>
+        new Response(
+          streamFrom(
+            sseBody([
+              {
+                choices: [{ delta: { content: "ok" }, finish_reason: raw }],
+              },
+            ]),
+          ),
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+        );
+      const provider = new OpenAICompatibleProvider({
+        baseURL: "https://api.example.com/v1",
+        apiKey: "secret",
+        fetchImpl,
+      });
+      const events: unknown[] = [];
+      for await (const event of provider.stream(baseRequest())) {
+        events.push(event);
+      }
+
+      const done = events.at(-1) as {
+        type: string;
+        finishReason: string | null;
+        rawFinishReason?: string;
+      };
+      expect(done.type).toBe("done");
+      expect(done.finishReason).toBe(expected);
+      expect(done.rawFinishReason).toBeDefined();
+      expect(done.rawFinishReason?.length).toBeLessThanOrEqual(
+        MAX_RAW_FINISH_REASON_LENGTH,
+      );
+      if (raw.length <= MAX_RAW_FINISH_REASON_LENGTH) {
+        expect(done.rawFinishReason).toBe(raw);
+      }
+    }
   });
 
   it("marks rate limits as retryable", async () => {
