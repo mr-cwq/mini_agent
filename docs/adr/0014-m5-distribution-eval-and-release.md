@@ -1,6 +1,6 @@
 # ADR-0014: Self-contained distribution, eval gating, and the 0.1 release
 
-- Status: accepted
+- Status: accepted; extended by [ADR-0023](0023-provider-gateway-boundary.md) for the v0.3.0 Provider Gateway and deferred adapters
 - Date: 2026-12-16
 - Implementation: M5 productionization (eval suite, CLI packaging, release
   workflow, documentation, cross-platform hardening).

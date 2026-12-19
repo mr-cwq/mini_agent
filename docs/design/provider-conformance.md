@@ -1,6 +1,7 @@
 # Provider Gateway Conformance
 
-- Status: accepted 2026-12-19 (Stage 0). Gates Stages 1–10.
+- Status: accepted 2026-12-19 (Stage 0 #148; gates Stages 1–10 #149–#158).
+  Program spec: #147.
 - Normative: [provider-gateway.md](./provider-gateway.md),
   [provider-threat-model.md](./provider-threat-model.md).
 

@@ -23,6 +23,10 @@ artifacts.
   Windows, rely on the user-profile ACL.
 - Excluded files are not restorable. Documentation states this explicitly.
 
+v0.3.0 extension (ADR-0023): provider credentials add OS keychain resolution
+(environment variable first, then keychain, fail closed) and provider-wide
+error/trace/CLI redaction boundaries beyond checkpoint/log redaction.
+
 ## Consequences
 
 - Credentials are less likely to appear in checkpoints or logs.

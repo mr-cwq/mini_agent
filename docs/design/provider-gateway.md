@@ -1,8 +1,11 @@
 # Provider Gateway
 
-- Status: accepted 2026-12-19 (v0.3.0 Stage 0 gate). Normative companions:
+- Status: accepted 2026-12-19 (v0.3.0 Stage 0 gate #148). Program spec: #147;
+  implementation stages: #149–#158. Normative companions:
   [stage plan](./provider-stage-plan.md), [threat model](./provider-threat-model.md),
   [conformance](./provider-conformance.md), [ADR-0023](../adr/0023-provider-gateway-boundary.md).
+- Provider gateway = the complete provider module; model gateway = its
+  routing/fallback policy layer (§5).
 - v0.3.0 scope is complete; nothing below is deferred. Adapters declare
   capabilities and fail preflight (`unsupported_capability`) before network I/O
   when upstream support is absent.
@@ -32,11 +35,14 @@ roles.<role>:     { candidates: string[], require? }
 - Adapter ids: `openai-compatible`, `anthropic`, `openai-responses`,
   `google-gemini`, or programmatically registered. Common fields validate
   centrally, adapter fields by adapter schema; unknown keys/out-of-range numbers
-  fail closed.
+  fail closed. Structured output uses normalized JSON Schema; adapter-specific
+  strictness is mapped or reported unsupported for that schema preflight.
 - Legacy input (`models.<name>.provider` + inline `baseURL`/`apiKeyEnv`/`headers`,
   string roles, `MINI_AGENT_BASE_URL|MODEL|API_KEY_ENV`) normalizes deterministically
-  with a warning; legacy/canonical conflicts fail closed. Migration writes
-  canonical shape, never secrets.
+  with a warning; legacy/canonical conflicts fail closed. `provider migrate
+  [--scope project|global] [--write]` prints canonical shape by default and
+  writes only the selected config file with `--write`, preserving non-provider
+  keys and never credential values.
 - `headers` adds non-auth headers only: reserved auth/protocol headers and
   CR/LF/control chars rejected. Adapter owns auth strategy (Bearer, `x-api-key`,
   Azure `api-key`/`api-version`, Gemini `x-goog-api-key`).
@@ -57,8 +63,10 @@ confirm; unknown = false; required capabilities checked pre-I/O.
 `temperature`, `maxOutputTokens`, `signal`) plus `toolChoice` (`auto`|`none`|
 `required`|`{name}`), `parallelToolCalls`, `generation` (`topP`, `topK`, `stop`,
 `seed`, `reasoning` effort/budget), `responseFormat` (text/json object/JSON
-Schema `name`/`schema`/`strict`), `cache` (`auto`|`off`|explicit breakpoints on
-system/messages/tools), adapter-validated `providerOptions`. Single-choice only
+Schema `name`/`schema`/`strict`; adapter-specific strictness mapped or rejected
+preflight as unsupported for that schema), `cache` (`auto`|`off`|explicit
+breakpoints on system/messages/tools), adapter-validated `providerOptions`
+(foreign keys ignored; invalid keys fail preflight). Single-choice only
 (`n > 1` rejected).
 
 **Content and persistence.** Additive parts: `reasoning` (text/summary +
@@ -70,8 +78,10 @@ items, signatures, item ids), size-capped, schema-validated, never executed;
 adapters send only their own metadata; foreign metadata/reasoning dropped on
 provider switch while text/tool content remains. Sessions/transcripts persist
 additively; old sessions load unchanged; unknown future parts/records skipped
-with warning where safe. Compaction preserves tool-call/result pairing and drops
-non-portable metadata unless compact uses the same adapter/model.
+with warning where safe. TUI renders text/citations safely and hides
+reasoning/opaque metadata; stream-json carries normalized safe events.
+Compaction preserves tool-call/result pairing and drops non-portable metadata
+unless compact uses the same adapter/model.
 
 **Events and usage.** `text_delta` (+ citations), `reasoning_delta` /
 `reasoning_end` (never assistant text), existing `tool_call_delta`/`tool_call_end`
@@ -88,7 +98,8 @@ usage counts toward budgets.
 `requestId`, attempt metadata. Categories: `credential`, `authentication`,
 `rate_limit`, `quota`, `invalid_request`, `context_length`, `content_filter`,
 `unsupported_capability`, `network`, `timeout`, `server`, `overloaded`,
-`protocol`, `batch`; cancellation stays `AbortError`; config stays `ConfigError`.
+`protocol`, `batch`, `cancelled` (provider-reported cancellation; local
+AbortSignal still propagates `AbortError`); config stays `ConfigError`.
 Sanitize at boundary: no keys, auth values, request/response bodies, signed
 URLs; URLs omit userinfo/query; detail bounded 2,000 chars, redacts known
 secrets/patterns; bodies never logged/persisted by default.
@@ -96,7 +107,7 @@ secrets/patterns; bodies never logged/persisted by default.
 ## 4. Resilience execution
 
 One pipeline for loop, compaction, subagents, graph nodes, embeddings, batch,
-and live probes: capabilities -> credentials -> abortable per-connection
+and live probes: capabilities -> credentials -> abortable FIFO per-connection
 concurrency/rate permit -> breaker check -> attempt with headers/idle/total
 timeouts -> pre-output retry -> record trace/update breaker. Cancellation
 propagates through permits, fetch, stream reads, backoff, batch polling, and
@@ -124,8 +135,10 @@ candidate selection.
   Exhaustion returns one sanitized aggregate error + attempt trace.
 - Successful semantic output pins the candidate for the Run; later pre-output
   failure may switch if configured; post-output failure is terminal.
-- New Run resolves again; resume validates recorded profile/provider/model and
-  fails on mismatch unless `--force`.
+- New sessions persist resolved profile/provider/model and a capability
+  fingerprint (deterministic digest of adapter, model, and effective capability
+  descriptor). Resume validates them and fails on mismatch unless `--force`.
+  Each new Run resolves again when not resuming.
 - Attempt trace: candidate, connection, adapter, model, outcome category/status,
   retry/fallback decision, wait, bounded request id, latency, usage/cost.
   Bounded, additive session facts, surfaced in diagnostics/stream output; no
@@ -160,9 +173,10 @@ candidate selection.
 
 Every capability has typed `@mini-agent/providers` API + CLI: `provider list
 [--output-format text|json]`, `provider check [profile|connection] [--live]
-[--capability ...]`, `provider models [connection] [--live]`, `provider auth
-set|delete|status <connection>`, `provider embed --model <profile> ...`,
-`provider batch submit|status|list|cancel|download ...`.
+[--capability ...]`, `provider models [connection] [--live]`, `provider migrate
+[--scope project|global] [--write]`, `provider auth set|delete|status
+<connection>`, `provider embed --model <profile> ...`, `provider batch
+submit|status|list|cancel|download ...`.
 
 Batch download: explicit destination, safe generated names, no symlink follow,
 bounded bytes, no overwrite. Outputs redacted; stable exit codes (success,
@@ -172,5 +186,6 @@ manual/redacted.
 ## 9. Stage handoff
 
 Stage 0 freezes these contracts, stage plan, threat model, conformance,
-ADR-0023, and glossary. Stages 1–10 implement in order with gates; see
+ADR-0023, and glossary. Stages 1–10 implement through sequential gates with
+Stages 4–7 as a parallel adapter frontier after Stage 3; see
 [provider-stage-plan.md](./provider-stage-plan.md).

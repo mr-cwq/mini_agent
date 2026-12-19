@@ -25,7 +25,7 @@ architecture or protocol require an ADR. M5 implementation is tracked in issue
 ```
 apps/cli                 -> package name: mini-agent
 packages/core            -> @mini-agent/core: loop, context, permissions, tool registry, subagents, prompts
-packages/providers       -> @mini-agent/providers: LLMProvider + OpenAI-compatible implementation + fake provider
+packages/providers       -> @mini-agent/providers: LLMProvider + adapters/provider gateway (v0.3.0 extends; ADR-0023) + fake provider
 packages/tools           -> @mini-agent/tools: built-in tools
 ```
 
@@ -51,16 +51,19 @@ packages/tools           -> @mini-agent/tools: built-in tools
 - `baseURL`, API key env var, model, and extra headers are configurable.
 - Development endpoint: DeepSeek via its OpenAI-compatible API.
 - Internal model is provider-independent: `Message { role, parts }` where parts
-  are text, tool call, or tool result.
+  are text, tool call, or tool result (v0.3.0 adds reasoning, multimodal,
+  citations, and opaque metadata via ADR-0023).
 - Normalized event stream: `text_delta`, `tool_call_*`, `tool_result`, `usage`,
   `approval_requested`, `approval_resolved`, `todo_updated`,
-  `checkpoint_created`, `error`, `compaction`, `subagent_event`, `done`.
+  `checkpoint_created`, `error`, `compaction`, `subagent_event`, `done`
+  (v0.3.0 adds reasoning/provider events via ADR-0023).
 - `LLMProvider.stream(request): AsyncIterable<ProviderEvent>` is the only model entry point.
 - Termination: no tool calls, `max_steps` (default 50), user cancellation,
   budget exhaustion, unrecoverable provider error.
-- Retries: 429/5xx/timeouts retried with exponential backoff and jitter,
-  honoring `Retry-After`, at most 3 attempts; tool failures become `is_error`
-  tool results rather than loop crashes.
+- Retries: 429/5xx/timeouts with exponential backoff and jitter honoring
+  `Retry-After` (v0.3.0 moves retry ownership to the provider execution pipeline;
+  see ADR-0023); tool failures become `is_error` tool results rather than loop
+  crashes.
 - Prompts live as versioned `.md` files under `packages/core/prompts/`, never as
   scattered string literals.
 

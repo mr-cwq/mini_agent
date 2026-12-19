@@ -1,6 +1,7 @@
 # Provider Gateway Threat Model
 
-- Status: accepted 2026-12-19 (Stage 0); verified Stage 9.
+- Status: accepted 2026-12-19 (Stage 0 #148; verified Stage 9 #157). Program
+  spec: #147.
 - Boundaries: config/env are user input; provider responses, streams, metadata,
   citations, model discovery, and batch results are untrusted; logs/diagnostics
   may leave the machine; OS keychain may be unavailable/locked; endpoints are

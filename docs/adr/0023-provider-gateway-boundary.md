@@ -2,11 +2,14 @@
 
 - Status: accepted
 - Date: 2026-12-19
+- Spec: #147; Stage 0 gate: #148; implementation stages: #149–#158.
 - Implementation: Stage 0 design gate; implementation starts Stage 1.
 - Extends: [ADR-0002](0002-openai-chat-completions-wire-format.md),
   [ADR-0008](0008-secret-containment.md),
   [ADR-0014](0014-m5-distribution-eval-and-release.md). Chat Completions stays
   one adapter, not the only wire format.
+- Provider Gateway = complete provider module; Model gateway = its
+  routing/fallback policy layer.
 
 ## Context
 
@@ -32,24 +35,22 @@ module into a complete gateway with nothing deferred.
   (profiles referencing a connection), `roles` (ordered candidate chains);
   legacy inline profiles/roles and `MINI_AGENT_*` aliases normalize with
   warnings, conflicts fail closed. Secrets never from files/headers/argv/logs:
-  env var -> OS keychain -> fail. Auth headers adapter-owned/reserved; custom
-  headers reject control chars. HTTPS required except explicit loopback HTTP;
-  userinfo rejected; redirects refused by default.
+  env var -> OS keychain -> fail. Auth/URL/header policy is owned by
+  [provider-gateway.md](../design/provider-gateway.md) §2/§6.
 - **Resilience/gateway:** adapters do one attempt and normalize events/errors/
-  usage; provider pipeline owns headers/idle/total timeouts, pre-output retry
-  with `Retry-After`/backoff/jitter, concurrency/rate limits, process-local
-  breaker, cancellation. Core-loop retry removed. Role candidates filtered by
-  capability/modality/context/cost/health, deterministic order, fallback only
-  pre-first-semantic-event; successful output pins candidate for the Run;
-  post-output failure is terminal. Attempt traces bounded/sanitized/additive
-  session facts; failed-attempt usage counts toward budgets/cost.
+  usage; provider pipeline owns timeouts, pre-output retry/`Retry-After`,
+  concurrency/rate limits, breaker, cancellation (gateway §4). Core-loop retry
+  removed. Role candidates filtered by capability/modality/context/cost/health;
+  fallback only pre-first-semantic-event; successful output pins candidate for
+  the Run; post-output failure is terminal. Attempt traces bounded/sanitized/
+  additive session facts; failed-attempt usage counts toward budgets/cost.
 - **Persistence:** messages gain additive reasoning, multimodal, citations,
   tool-result attachments, adapter-scoped opaque metadata. Sessions/transcripts
   persist additively; old sessions load unchanged; foreign metadata stripped on
-  switch; metadata validated/bounded/never executed.
-- **Delivery:** eleven gated stages: design; contracts/persistence; transport/
-  resilience; config/registry/credentials/diagnostics; four adapters (parallel
-  frontier); gateway/extended CLI; hardening; docs/live/release. See
+  switch; metadata validated/bounded/never executed. New sessions persist
+  provider/model identity + capability fingerprint for resume validation.
+- **Delivery:** eleven gated stages with issues #148–#158; four adapters form
+  a parallel frontier after Stage 3. See
   [provider-stage-plan.md](../design/provider-stage-plan.md). CI offline; live
   probes/evals manual, env-gated, redacted.
 
