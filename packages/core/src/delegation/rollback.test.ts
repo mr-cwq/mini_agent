@@ -556,6 +556,16 @@ describe.skipIf(!gitAvailable)("graph rollback execution", () => {
         toTree: post.tree,
         platform: "linux",
       });
+      git(workspace, [
+        "update-ref",
+        applyTreeRefName(PLAN_ID, 1, "pre"),
+        base.tree,
+      ]);
+      git(workspace, [
+        "update-ref",
+        applyTreeRefName(PLAN_ID, 1, "post"),
+        post.tree,
+      ]);
       const alpha: PlanStartedNode = {
         id: "alpha",
         type: "implementer",

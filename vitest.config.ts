@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import { configDefaults, defineConfig } from "vitest/config";
 
@@ -18,10 +19,10 @@ export default defineConfig({
   test: {
     environment: "node",
     // Real-git worktree/baseline fixtures are slow under parallel Windows runs.
-    testTimeout: 30_000,
-    hookTimeout: 30_000,
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
     // Bound contention from real-git and transcript-heavy suites on high-core hosts.
-    maxWorkers: 8,
+    maxWorkers: Math.min(8, Math.max(2, availableParallelism() - 1)),
     include: [
       "apps/**/*.test.ts",
       "apps/**/*.test.tsx",
