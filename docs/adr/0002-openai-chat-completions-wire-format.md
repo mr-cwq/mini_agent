@@ -1,6 +1,6 @@
 # ADR-0002: OpenAI Chat Completions as the v1 wire format
 
-- Status: accepted
+- Status: accepted; extended by [ADR-0023](0023-provider-gateway-boundary.md) for v0.3.0
 - Date: 2026-12-14
 
 ## Context

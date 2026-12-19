@@ -1,6 +1,6 @@
 # ADR-0008: Secret containment in checkpoints and logs
 
-- Status: accepted
+- Status: accepted; extended by [ADR-0023](0023-provider-gateway-boundary.md) for v0.3.0 provider credentials and redaction
 - Date: 2026-12-14
 - Related: [ADR-0006](0006-run-level-file-snapshots.md), [ADR-0007](0007-approval-rules.md)
 

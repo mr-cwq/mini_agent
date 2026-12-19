@@ -45,7 +45,9 @@ packages/tools           -> @mini-agent/tools: built-in tools
 
 ## 3. Protocol
 
-- Only wire format for v1: OpenAI Chat Completions with streaming and `tool_calls`.
+- v1 wire format: OpenAI Chat Completions with streaming and `tool_calls`.
+  v0.3.0 extends this into a provider gateway with additional adapters and
+  capabilities; see [ADR-0023](adr/0023-provider-gateway-boundary.md).
 - `baseURL`, API key env var, model, and extra headers are configurable.
 - Development endpoint: DeepSeek via its OpenAI-compatible API.
 - Internal model is provider-independent: `Message { role, parts }` where parts
@@ -279,8 +281,10 @@ M5 Definition of Done:
 
 ## 12. Deferred to v1.1 / v2
 
-MCP client (stdio then HTTP/SSE), hooks, `web_fetch`, Anthropic/Responses
-adapters, learned memory, skills/plugins, worktree isolation, web UI/IDE,
-OpenTelemetry tracing, vector retrieval, larger evaluation suites, macOS CI,
-coverage thresholds, SBOM/provenance/signing, registry publishing, and
-model-quality scoring in live evals.
+MCP client (stdio then HTTP/SSE), hooks, `web_fetch`, learned memory,
+skills/plugins, worktree isolation, web UI/IDE, OpenTelemetry tracing, vector
+retrieval, larger evaluation suites, macOS CI, coverage thresholds,
+SBOM/provenance/signing, registry publishing, and model-quality scoring in
+live evals. The Anthropic and OpenAI Responses adapters deferred here are now
+scheduled for v0.3.0 by [ADR-0023](adr/0023-provider-gateway-boundary.md),
+together with the full provider gateway program.
