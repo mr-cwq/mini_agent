@@ -1,48 +1,30 @@
 # Provider Gateway Threat Model
 
-- Status: accepted 2026-12-19 (Stage 0). Verified in Stage 9.
-- Scope: provider configuration, credentials, transport, adapters, gateway
-  routing, diagnostics, session/transcript persistence.
-
-## Trust boundaries
-
-- Configuration and environment variables are user-controlled input.
-- Provider responses, streams, model metadata, reasoning metadata, citations,
-  batch results, and model-discovered names are untrusted data.
-- The local workspace, sessions, transcripts, and `providers` runtime share a
-  trust boundary with the user; logs and diagnostics may leave the machine.
-- OS keychain is a credential store; its API may fail, lock, or be unavailable.
-- Each provider endpoint is untrusted for redirects, malformed framing, and
-  chosen error bodies even when the credential is valid.
-
-## Threats and required mitigations
+- Status: accepted 2026-12-19 (Stage 0); verified Stage 9.
+- Boundaries: config/env are user input; provider responses, streams, metadata,
+  citations, model discovery, and batch results are untrusted; logs/diagnostics
+  may leave the machine; OS keychain may be unavailable/locked; endpoints are
+  untrusted for redirects and malformed/chosen error bodies.
 
 | Id | Threat | Required mitigation | Verification |
 | --- | --- | --- | --- |
-| PT1 | Credential leak in errors, logs, CLI output, session/transcripts, or argv | Never include keys/auth headers/request bodies/raw response bodies; sanitize URLs (no userinfo/query); bounded redacted details; `auth set` reads hidden TTY/stdin only; secret scan tests | Error/CLI/session redaction tests; argv inspection; Stage 9 scan |
-| PT2 | Auth header override or header injection | Reject reserved auth/protocol headers and control chars in user `headers`; adapter owns auth; no raw CR/LF | Config/header validation tests; mock server request assertions |
-| PT3 | SSRF/base-URL abuse, redirect credential forwarding, insecure transport | HTTPS required except explicit loopback HTTP; reject userinfo; refuse redirects by default; never follow cross-origin with auth; adapter-specific path/query validation | Base-URL validation, redirect, loopback/HTTP tests |
-| PT4 | Keychain exfiltration or unsafe fallback | Environment > OS keychain > fail; no plaintext file fallback/cache; `status` reveals source only; locked/unavailable backend fails closed; fake backend only in tests | Keychain backend tests, failure injection, Windows/Linux checks |
-| PT5 | Credential precedence spoof/config ambiguity | Deterministic resolution; legacy normalization cannot contain secret values; conflicting legacy/canonical config fails closed; missing credential names sources only | Config/migration tests |
-| PT6 | Malformed/oversized stream or response DoS | Bounded frame/line/body/event size, bounded pending tool map, incremental UTF-8 parsing, stream idle/total timeouts, abort cleanup, fail closed on framing/protocol errors | Transport parser bounds, slow/oversized/hung server tests |
-| PT7 | Malicious opaque provider metadata | Treat as untrusted JSON: size/schema cap, no execution, adapter-scoped round-trip, foreign metadata omitted on switch, reader never guesses | Persistence round-trip, corruption/oversize tests |
-| PT8 | Multimodal exfiltration / local file access | Adapters never read local paths or fetch URLs; caller resolves files under workspace jail; explicit bytes/URL/file-id; media/size validation; URLs redacted in traces | Adapter tests with fetch/path spies; oversized/media tests |
-| PT9 | Prompt injection via provider content/citations/reasoning | Reasonings/citations/tool results remain untrusted content; no policy or approval effect; display/metadata paths cannot enable tools or alter permissions | Injection fixtures through loop/compaction/diagnostics |
-| PT10 | Batch artifact path traversal/overwrite/symlink | Explicit destination directory; safe generated names; no symlink following; bounded total bytes; no overwrite; reject path separators/NUL | Batch download security tests |
-| PT11 | Retry/fallback cost amplification or retry storm | Pre-output only; bounded attempts, delays, total timeout, `Retry-After` cap; rate/concurrency limits; breaker; failed-attempt usage counted; no retry after semantic event | Fault-injection, budget/usage, breaker tests |
-| PT12 | Cross-provider/foreign metadata leakage | Adapters send only their own metadata; strips foreign reasoning/signatures/options; headers scoped to connection; no credential reuse across connections | Adapter/gateway switch tests |
-| PT13 | Model discovery/config poisoning | Discovered model names treated as untrusted bounded identifiers; cannot alter policies/limits/prices; capability overrides validated; unknown keys rejected | Discovery/malformed metadata tests |
-| PT14 | Streaming tool-call ambiguity/duplicate ids | Stable index/id policy; reject/synthesize per contract without duplicate starts; unknown indices bounded; finish reason normalized; cancellation cleans reader | Contract suite per adapter |
-| PT15 | Diagnostics/observability leakage | Offline checks touch no network; live probe explicit; outputs contain status/latency/capability only; attempt traces bounded and body-free; no secrets in stream-json/session | CLI redaction, live gate, trace audit tests |
+| PT1 | Credential leak in errors/logs/CLI/session/transcripts/argv | No keys, auth headers, request/response bodies; URLs omit userinfo/query; bounded redacted detail; `auth set` reads TTY/stdin only; secret scan | Redaction/CLI/session/argv tests; Stage 9 scan |
+| PT2 | Auth header override / injection | Reject reserved auth/protocol headers and CR/LF/control chars; adapter owns auth | Config/header/mock-server tests |
+| PT3 | SSRF/base-URL/redirect/insecure transport | HTTPS except explicit loopback HTTP; reject userinfo; refuse redirects by default; adapter path/query validation | URL/redirect/loopback tests |
+| PT4 | Keychain exfiltration/unsafe fallback | Env > keychain > fail; no plaintext cache/file; status source-only; locked/unavailable fails; fake backend only in tests | Keychain/failure/cross-platform tests |
+| PT5 | Credential precedence spoof/config ambiguity | Deterministic resolution; legacy never holds secrets; legacy/canonical conflicts fail; missing error names sources only | Config/migration tests |
+| PT6 | Malformed/oversized stream DoS | Bounded frame/line/body/event/pending map, incremental UTF-8, idle/total timeouts, abort cleanup, fail closed | Parser bounds + hung/slow/oversize tests |
+| PT7 | Malicious opaque metadata | Untrusted JSON; size/schema cap; never execute; adapter-scoped; foreign stripped; readers never guess | Round-trip/corruption/oversize tests |
+| PT8 | Multimodal exfiltration/local file access | Adapters never read local paths or fetch URLs; caller resolves under workspace jail; explicit bytes/URL/file-id; media/size validation; URLs redacted | Adapter spies + media/size tests |
+| PT9 | Prompt injection via provider content/citations/reasoning | Treated as untrusted data; no policy/approval/tool-enable effect | Injection fixtures |
+| PT10 | Batch path traversal/overwrite/symlink | Explicit destination; safe generated names; no symlink following; bounded bytes; no overwrite; reject separators/NUL | Batch download security tests |
+| PT11 | Retry/fallback cost amplification/storm | Pre-output only; bounded attempts/delay/total timeout/`Retry-After` cap; rate/concurrency limits; breaker; failed usage counted; no post-event retry | Fault/budget/breaker tests |
+| PT12 | Cross-provider metadata leakage | Adapters send only own metadata; strip foreign reasoning/signatures/options; headers connection-scoped; no credential reuse | Adapter/gateway switch tests |
+| PT13 | Model discovery/config poisoning | Discovered names bounded untrusted identifiers; cannot alter policy/limits/prices; overrides validated; unknown keys rejected | Discovery/malformed metadata tests |
+| PT14 | Tool-call ambiguity/duplicate ids | Stable index/id policy; reject/synthesize per contract; bounded unknown indices; normalized finish; reader cleanup | Per-adapter contract suite |
+| PT15 | Diagnostics/observability leakage | Offline no network; live explicit; status/latency/capability only; traces bounded/body-free; no secrets in stream-json/session | CLI redaction/live gate/trace tests |
 
-## Residual boundaries
-
-- The provider sees prompts and attachments sent to it; local data sent through
-  provider tools is governed by the workspace jail and user-provided content.
-- TLS, proxy, and DNS trust follow Node/OS configuration; adapters do not add
-  custom TLS bypasses.
-- Live provider behavior is nondeterministic; conformance uses mock servers and
-  live runs are release evidence, not CI gates.
-- Redaction is heuristic for free-form provider error text; bodies are not
-  persisted by default, and tests cover known secret patterns and configured
-  secret values.
+Residual boundaries: providers see sent prompts/attachments; TLS/DNS/proxy
+follow Node/OS settings (no bypass); live behavior is nondeterministic and
+manual-only; free-form error redaction is heuristic while bodies are never
+persisted by default.

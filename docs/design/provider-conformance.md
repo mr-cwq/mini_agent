@@ -1,63 +1,55 @@
 # Provider Gateway Conformance
 
 - Status: accepted 2026-12-19 (Stage 0). Gates Stages 1–10.
-- Normative behavior: [provider-gateway.md](./provider-gateway.md),
+- Normative: [provider-gateway.md](./provider-gateway.md),
   [provider-threat-model.md](./provider-threat-model.md).
 
 ## Test layers
 
 | Layer | Scope | Runs |
 | --- | --- | --- |
-| Contract harness | One adapter-independent suite over all four built-in adapters plus a custom test adapter: request mapping, SSE/JSON framing (fragmentation, CRLF, UTF-8 boundaries, comments, `[DONE]`/terminal signals), text/tools/structured outputs, reasoning round-trip, multimodal, caching, detailed usage, citations, errors/retryability, cancellation, malformed/oversized/hung streams | Offline CI (`pnpm test`) |
-| Config/registry/credentials | Canonical `providers/models/roles`, adapter schemas, legacy normalization/migration, env precedence, OS keychain resolver and fake backend, reserved headers, URL rules, unknown-key rejection | Offline CI, Windows + Linux |
-| Resilience/fault | Headers/idle/total timeouts, pre-output retry only, `Retry-After` clamp, jitter bounds, concurrency/rate permits with abort, breaker transitions, cancellation across all layers, deterministic test-only faults | Offline CI |
-| Gateway/routing | Candidate filtering by capability/modality/context/cost/budget/health; ordered fallback only pre-output; no retry/switch after semantic output; run stickiness; metadata stripping on switch; attempt trace + usage/cost accounting; resume validation | Offline CI |
-| CLI/diagnostics | `provider list/check/models/auth/embed/batch` text/JSON, exit codes, offline no-network, `--live` explicit, redaction, batch download safety | Offline CI + mock server; live manual |
-| Security | PT1–PT15 mitigations, secret scan, injection fixtures, redirect/SSRF/header/URL tests, parser bounds, metadata corruption, batch paths | Offline CI |
-| Performance/memory | Large streamed responses, many chunks/tool calls, concurrent calls, batch manifest/download bounds, bounded memory/queues, no timeout cascade | Offline CI (bounded thresholds) |
-| Evals | Offline scenarios for structured outputs, multimodal/tool flows, fallback/routing/attempt trace, custom adapter registration, session compatibility; live scenarios per adapter | Offline CI; live manual env-gated |
-| Packed artifact | Built CLI includes provider module, runs `provider list/check` offline and a mock-server headless run; no internal package resolution at install time | CI packed smoke |
+| Contract harness | Adapter-independent suite for 4 built-ins + custom test adapter: request mapping, SSE/JSON framing (fragmentation, CRLF, UTF-8, comments, terminal), text/tools/structured/ reasoning/multimodal/caching/citations/usage/errors/retryability/cancellation/malformed/oversize/hung | Offline CI |
+| Config/registry/credentials | Canonical schema, adapter schemas, legacy normalize/migrate, env precedence, keychain + fake, reserved headers, URL rules, unknown-key rejection | Offline CI, Windows+Linux |
+| Resilience/fault | Headers/idle/total timeouts, pre-output retry only, `Retry-After` clamp, jitter, concurrency/rate abort, breaker transitions, cancellation, deterministic test faults | Offline CI |
+| Gateway/routing | Capability/modality/context/cost/budget/health filters, ordered pre-output fallback, no post-output switch, stickiness, metadata strip, attempt trace + usage/cost, resume validation | Offline CI |
+| CLI/diagnostics | `provider list/check/models/auth/embed/batch` text/JSON, exit codes, offline no-network, `--live` explicit, redaction, batch download safety | Offline CI + mock; live manual |
+| Security | PT1–PT15, secret scan, injection, redirect/SSRF/header/URL, parser bounds, metadata corruption, batch paths | Offline CI |
+| Performance/memory | Large streams, many chunks/tool calls, concurrent calls, batch manifest/download bounds, bounded memory/queues, no timeout cascade | Offline CI |
+| Evals | Offline structured/multimodal/fallback/routing/attempt-trace/custom-adapter/session compatibility; live per adapter | Offline CI; live manual gated |
+| Packed artifact | Built CLI includes provider module; offline `provider list/check`; mock-server headless run; no workspace-package resolution at install | CI packed smoke |
 
-## Adapter capability matrix (expected upstream behavior)
+## Adapter capability matrix
 
-`✓` implemented; `—` upstream does not provide it, declared false, and fails
-preflight with `unsupported_capability`; `E` estimated token count labeled
-`estimated`; `P` provider-specific endpoint/variant.
+`✓` implemented; `—` upstream lacks it, declared false, fails preflight
+`unsupported_capability`; `E` estimated count labeled `estimated`; `P`
+provider-specific endpoint/variant.
 
 | Capability | openai-compatible | anthropic | openai-responses | google-gemini |
 | --- | --- | --- | --- | --- |
 | Streaming text/tools | ✓ | ✓ | ✓ | ✓ |
-| Structured outputs (JSON Schema) | ✓ (adapter-specific strictness) | ✓ | ✓ | ✓ |
-| Reasoning blocks + opaque round-trip | ✓ (when vendor exposes) | ✓ (thinking + signature) | ✓ (reasoning items) | ✓ (thought signature) |
-| Multimodal: image/document/audio | ✓ / P / P | ✓ / ✓ / — | ✓ / ✓ / ✓ | ✓ / ✓ / ✓ |
+| Structured output (JSON Schema) | ✓ (adapter strictness) | ✓ | ✓ | ✓ |
+| Reasoning + opaque round-trip | ✓ when vendor exposes | ✓ thinking+signature | ✓ reasoning items | ✓ thought signature |
+| Image / document / audio | ✓ / P / P | ✓ / ✓ / — | ✓ / ✓ / ✓ | ✓ / ✓ / ✓ |
 | Citations | P | ✓ | ✓ | ✓ |
 | Prompt caching | P | ✓ explicit breakpoints | ✓ auto | ✓ context cache |
 | Embeddings | ✓ `/embeddings` | — | ✓ `/embeddings` | ✓ embedContent/batchEmbedContents |
-| Batch jobs | ✓ (when endpoint supports) | ✓ | ✓ | ✓ |
+| Batch | ✓ when endpoint supports | ✓ | ✓ | ✓ |
 | Model listing | ✓ `/models` | ✓ | ✓ `/models` | ✓ models |
-| Token counting | P | ✓ count_tokens | ✓ | ✓ countTokens |
+| Token counting | P (else E) | ✓ count_tokens | ✓ | ✓ countTokens |
 | Usage detail | ✓ cache/reasoning when reported | ✓ cache tokens | ✓ reasoning/cache | ✓ cache/thought |
 | Health/live probe | ✓ | ✓ | ✓ | ✓ |
 
-Every adapter also runs the shared error, cancellation, resilience, security,
-and CLI test suites. Adapter-specific tests cover protocol edge cases and
-upstream quirks documented in its stage design.
+All adapters also run shared error, cancellation, resilience, security, and CLI
+suites plus adapter-specific protocol edge cases.
 
-## Live evaluation policy
+## Live policy and evidence
 
-- Live runs are manual (`pnpm eval:live` or provider live scenario), require
-  the adapter's credential and endpoint, and never run in CI.
-- A missing credential prints the required environment variable and exits
-  without a network call; it is reported as skipped, never passed.
-- Live runs use minimal bounded prompts/requests, redact outputs, record honest
-  pass/fail and usage, and do not auto-retry failed evaluations.
-- Provider model names and endpoints in release notes come from environment
-  configuration, never from committed secrets.
-
-## Evidence
-
-Each stage records evidence in its gate issue and updates the relevant design
-or release document. Release `0.3.0` requires: CI matrix green, offline eval
-green, packed smoke green, security/conformance suites green, live evidence for
-each adapter that has configured credentials (with documented skips
-otherwise), and release asset checksum verification.
+- Live runs are manual (`pnpm eval:live` or adapter live scenario), require the
+  adapter credential/endpoint, never run in CI. Missing credential prints the
+  variable and exits without network; report as skipped, never passed.
+- Use minimal bounded prompts/requests, redacted output, honest pass/fail and
+  usage; no auto-retry of failed evaluations; no secrets in repo/release notes.
+- Each stage gate records evidence in the gate issue and updates the relevant
+  design/release doc. `0.3.0` requires CI matrix, offline eval, packed smoke,
+  security/conformance suites, live evidence per credentialed adapter
+  (documented skips otherwise), and verified release assets/checksum.
