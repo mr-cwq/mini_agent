@@ -10,6 +10,7 @@ import {
   capabilityDescriptorSchema,
   capabilityOverridesSchema,
   findInvalidJsonValue,
+  formatZodIssues,
   type GenerationOptions,
   type JsonObject,
   type ProviderIdentity,
@@ -991,13 +992,9 @@ export function createProviderIdentity(
     capabilityFingerprint,
   });
   if (!parsed.success) {
-    const details = parsed.error.issues
-      .map((issue) => {
-        const path = issue.path.map((part) => String(part)).join(".");
-        return path ? `${path}: ${issue.message}` : issue.message;
-      })
-      .join("; ");
-    throw new ConfigError(`Invalid provider identity: ${details}`);
+    throw new ConfigError(
+      `Invalid provider identity: ${formatZodIssues(parsed.error.issues)}`,
+    );
   }
   return parsed.data;
 }

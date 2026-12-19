@@ -816,14 +816,7 @@ describe("Compaction", () => {
       },
       {
         role: "assistant",
-        parts: [
-          {
-            type: "reasoning",
-            text: "unbound thinking",
-            summary: "unbound summary",
-          },
-          { type: "text", text: "unbound portable answer" },
-        ],
+        parts: [{ type: "text", text: "unbound portable answer" }],
       },
       {
         role: "assistant",
@@ -879,14 +872,7 @@ describe("Compaction", () => {
       },
       {
         role: "assistant",
-        parts: [
-          {
-            type: "reasoning",
-            text: "unbound thinking",
-            summary: "unbound summary",
-          },
-          { type: "text", text: "unbound portable answer" },
-        ],
+        parts: [{ type: "text", text: "unbound portable answer" }],
       },
       {
         role: "assistant",
@@ -939,6 +925,7 @@ describe("Compaction", () => {
 
     const kept = JSON.stringify(result.keptMessages);
     expect(kept).not.toContain('"marker":"foreign"');
+    expect(kept).not.toContain("unbound thinking");
     expect(kept).toContain('"marker":"bound-reasoning"');
     expect(result.keptMessages.at(-2)?.parts[0]).toMatchObject({
       type: "tool_call",

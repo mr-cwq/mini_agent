@@ -5,10 +5,9 @@ import { loadPrompt } from "./prompts.js";
 import type { LLMProvider, ProviderRequest } from "./provider.js";
 import {
   isMediaContentPart,
-  type ProviderMetadataTarget,
-  stripForeignProviderMetadata,
+  projectMessagesForProvider,
 } from "./provider-schemas.js";
-import type { ContentPart, Message, ReasoningPart, Usage } from "./types.js";
+import type { ContentPart, Message, Usage } from "./types.js";
 
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
 export const DEFAULT_COMPACTION_THRESHOLD = 0.8;
@@ -249,10 +248,16 @@ export class Compaction {
     }
 
     const covered = input.messages.slice(0, boundary);
-    const keptMessages = projectKeptMessages(input.messages.slice(boundary), {
-      adapter: this.options.provider.name,
-      model: this.options.model,
-    });
+    // Kept messages retain reasoning/metadata only when bound to the compact
+    // provider's adapter and model; unbound or foreign state is stripped.
+    const keptMessages = projectMessagesForProvider(
+      input.messages.slice(boundary),
+      {
+        adapter: this.options.provider.name,
+        model: this.options.model,
+      },
+      { requireBoundReasoning: true },
+    );
     const summarized = await this.summarize(
       covered,
       input.system,
@@ -390,73 +395,6 @@ function parseSummaryJson(text: string): unknown {
       { cause: error },
     );
   }
-}
-
-/**
- * Projects kept messages onto the compact provider adapter and model.
- *
- * Foreign provider metadata is removed from messages, parts, and tool-result
- * attachments. Reasoning blocks are retained when they are unbound (neither
- * the reasoning part nor its message carries provider metadata) or when their
- * effective metadata (part-level, falling back to message-level) includes an
- * entry matching the target; reasoning bound only to another adapter/model is
- * dropped. Messages left without parts are omitted. Input messages are never
- * mutated.
- */
-function projectKeptMessages(
-  messages: readonly Message[],
-  target: ProviderMetadataTarget,
-): Message[] {
-  const projected: Message[] = [];
-  for (const message of messages) {
-    const stripped = stripForeignProviderMetadata(message, target);
-    const parts: ContentPart[] = [];
-    for (const [index, part] of stripped.parts.entries()) {
-      if (part.type === "reasoning") {
-        const original = message.parts[index];
-        if (
-          original?.type === "reasoning" &&
-          !isReasoningPortable(original, message, target)
-        ) {
-          continue;
-        }
-      }
-      parts.push(part);
-    }
-    if (parts.length === 0 && message.parts.length > 0) {
-      continue;
-    }
-    projected.push(
-      parts.length === stripped.parts.length
-        ? stripped
-        : { ...stripped, parts },
-    );
-  }
-  return projected;
-}
-
-/**
- * A reasoning block is unbound (portable) when neither the part nor its
- * message carries provider metadata. Part-level metadata takes precedence over
- * message-level metadata; when any metadata exists, the block is portable only
- * if at least one entry is bound to the target adapter and model.
- */
-function isReasoningPortable(
-  part: ReasoningPart,
-  message: Message,
-  target: ProviderMetadataTarget,
-): boolean {
-  const partMetadata = part.providerMetadata;
-  const entries =
-    partMetadata !== undefined && partMetadata.length > 0
-      ? partMetadata
-      : (message.providerMetadata ?? []);
-  if (entries.length === 0) {
-    return true;
-  }
-  return entries.some(
-    (entry) => entry.adapter === target.adapter && entry.model === target.model,
-  );
 }
 
 /**

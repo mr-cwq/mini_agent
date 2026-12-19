@@ -376,7 +376,6 @@ async function streamOnce(
     signal: options.signal,
   };
 
-  let text = "";
   let usage = emptyUsage();
   const citations: Citation[] = [];
 
@@ -391,7 +390,6 @@ async function streamOnce(
         } else {
           activeText.text += event.text;
         }
-        text += event.text;
         emitEvent({ type: "text_delta", text: event.text });
         break;
       }
@@ -549,6 +547,11 @@ async function streamOnce(
     start = end;
   }
 
+  const message: Message = { role: "assistant", parts };
+  if (messageProviderMetadata !== undefined) {
+    message.providerMetadata = messageProviderMetadata;
+  }
+
   if (
     usage.totalTokens === 0 &&
     (usage.inputTokens > 0 || usage.outputTokens > 0)
@@ -559,13 +562,9 @@ async function streamOnce(
     };
   }
   if (usage.totalTokens === 0) {
-    usage = estimateUsage(messages, text, system);
+    usage = estimateUsage(messages, message, system);
   }
 
-  const message: Message = { role: "assistant", parts };
-  if (messageProviderMetadata !== undefined) {
-    message.providerMetadata = messageProviderMetadata;
-  }
   return { message, usage };
 }
 
@@ -965,11 +964,11 @@ function truncateToolResult(content: string): string {
 
 function estimateUsage(
   messages: Message[],
-  output: string,
+  output: Message,
   system?: string,
 ): Usage {
   const inputTokens = estimateContextTokens(system, messages);
-  const outputTokens = Math.ceil(output.length / 4);
+  const outputTokens = estimateContextTokens(undefined, [output]);
   return {
     inputTokens,
     outputTokens,

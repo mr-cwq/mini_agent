@@ -11,6 +11,7 @@ import { MediaArtifactStore } from "./media-artifacts.js";
 import type { PermissionMode } from "./permissions.js";
 import { ensurePrivateDirectory } from "./private-dir.js";
 import {
+  formatZodIssues,
   type ProviderIdentity,
   providerIdentitySchema,
 } from "./provider-schemas.js";
@@ -529,14 +530,8 @@ function validatedSessionProvider(
   }
   const parsed = providerIdentitySchema.safeParse(provider);
   if (!parsed.success) {
-    const details = parsed.error.issues
-      .map((issue) => {
-        const issuePath = issue.path.map((part) => String(part)).join(".");
-        return issuePath ? `${issuePath}: ${issue.message}` : issue.message;
-      })
-      .join("; ");
     throw new SessionError(
-      `Invalid ${recordLabel} provider identity: ${details}.`,
+      `Invalid ${recordLabel} provider identity: ${formatZodIssues(parsed.error.issues)}.`,
     );
   }
   return parsed.data;

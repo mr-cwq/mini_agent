@@ -238,6 +238,33 @@ describe("runAgent", () => {
     });
   });
 
+  it("counts reasoning text and ignores citations in estimated output usage", async () => {
+    const provider = new FakeProvider([
+      {
+        reasoning: "think",
+        text: "answer",
+        citations: [
+          {
+            url: `https://example.test/${"u".repeat(2_000)}`,
+            title: "Source",
+          },
+        ],
+      },
+    ]);
+
+    const result = await runAgent("go", makeOptions(provider, []));
+
+    // Input: "go" => ceil(2 / 4) = 1.
+    // Output: reasoning "think" (5) + text "answer" (6) => ceil(11 / 4) = 3;
+    // citation fields are not counted.
+    expect(result.usage).toEqual({
+      inputTokens: 1,
+      outputTokens: 3,
+      totalTokens: 4,
+      source: "estimated",
+    });
+  });
+
   it("assembles reasoning, merged text, and tool calls in emission order", async () => {
     const reasoningMetadata = [
       {

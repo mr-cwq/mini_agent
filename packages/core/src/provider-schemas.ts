@@ -18,6 +18,17 @@ import {
   MAX_PROVIDER_METADATA_MODEL_LENGTH,
   MAX_REASONING_MESSAGE_BYTES,
 } from "./limits.js";
+
+/** Formats Zod validation issues as `path: message; ...` for error messages. */
+export function formatZodIssues(issues: readonly z.ZodIssue[]): string {
+  return issues
+    .map((issue) => {
+      const issuePath = issue.path.map((part) => String(part)).join(".");
+      return issuePath ? `${issuePath}: ${issue.message}` : issue.message;
+    })
+    .join("; ");
+}
+
 import type { JsonSchema, Usage } from "./types.js";
 
 /** A value that can be represented losslessly in JSON. */
@@ -1201,10 +1212,22 @@ export function stripForeignProviderMetadataFromMessages(
  * foreign metadata and drops reasoning blocks whose metadata belonged only to
  * another adapter/model. Portable text and tool content remains.
  */
+export interface ProjectMessagesOptions {
+  /**
+   * When true, reasoning blocks are retained only when their effective
+   * metadata (part-level when present, falling back to message-level) has an
+   * entry bound to the target adapter and model. Unbound reasoning is dropped.
+   * Used by compaction to enforce strict same-adapter/model retention.
+   */
+  requireBoundReasoning?: boolean;
+}
+
 export function projectMessagesForProvider(
   messages: readonly Message[],
   target: ProviderMetadataTarget,
+  options: ProjectMessagesOptions = {},
 ): Message[] {
+  const requireBoundReasoning = options.requireBoundReasoning === true;
   const projected: Message[] = [];
   for (const message of messages) {
     const stripped = stripForeignProviderMetadata(message, target);
@@ -1213,9 +1236,23 @@ export function projectMessagesForProvider(
         return true;
       }
       const original = message.parts[index];
-      return (
-        original?.providerMetadata === undefined ||
-        part.providerMetadata !== undefined
+      if (original?.type !== "reasoning") {
+        return part.providerMetadata !== undefined;
+      }
+      if (!requireBoundReasoning) {
+        return (
+          original.providerMetadata === undefined ||
+          part.providerMetadata !== undefined
+        );
+      }
+      const partMetadata = original.providerMetadata;
+      const entries =
+        partMetadata !== undefined && partMetadata.length > 0
+          ? partMetadata
+          : (message.providerMetadata ?? []);
+      return entries.some(
+        (entry) =>
+          entry.adapter === target.adapter && entry.model === target.model,
       );
     });
     if (parts.length === 0 && message.parts.length > 0) {
