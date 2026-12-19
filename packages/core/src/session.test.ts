@@ -4,11 +4,12 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { GraphRecord } from "./delegation/records.js";
 import {
+  MAX_CITATIONS_PER_MESSAGE,
   MAX_PROVIDER_METADATA_ENTRY_BYTES,
   MAX_REASONING_MESSAGE_BYTES,
 } from "./limits.js";
 import { listRecentSessions, SessionStore } from "./session.js";
-import type { Message, Usage } from "./types.js";
+import type { Citation, Message, Usage } from "./types.js";
 
 let workspace: string;
 let sessions: string;
@@ -1470,5 +1471,140 @@ describe("listRecentSessions", () => {
       /malformed message/i.test(warning),
     );
     expect(malformed).toHaveLength(3);
+  });
+});
+
+describe("session citation persistence", () => {
+  const citation: Citation = {
+    url: "https://example.test/source",
+    title: "Example source",
+    quote: "héllo 😀",
+    startIndex: 0,
+    endIndex: 7,
+  };
+
+  function citedMessage(citations: Citation[]): Message {
+    return {
+      role: "assistant",
+      parts: [{ type: "text", text: "answer", citations }],
+    };
+  }
+
+  it("round-trips citations through session messages", async () => {
+    const store = await createStore();
+    const message = citedMessage([citation]);
+
+    await store.recordMessage(message);
+
+    const records = await readRecords(store.path);
+    expect(records.at(-1)).toEqual({ type: "message", message });
+
+    const loaded = await SessionStore.load(sessions, store.id, {
+      cwd: workspace,
+      workspaceRoot: workspace,
+    });
+    expect(loaded.messages).toEqual([message]);
+    expect(loaded.warnings).toEqual([]);
+  });
+
+  it("keeps legacy text-only messages unchanged", async () => {
+    const store = await createStore();
+    const message: Message = {
+      role: "assistant",
+      parts: [{ type: "text", text: "legacy answer" }],
+    };
+
+    await store.recordMessage(message);
+
+    const records = await readRecords(store.path);
+    expect(records.at(-1)?.message).toEqual(message);
+    expect(JSON.stringify(records.at(-1)?.message)).not.toContain("citations");
+  });
+
+  it("refuses malformed or oversize citations on write", async () => {
+    const store = await createStore();
+    const malformed = {
+      role: "assistant",
+      parts: [
+        {
+          type: "text",
+          text: "bad",
+          citations: [{ title: "\u001b[31mcontrol\u001b[0m" }],
+        },
+      ],
+    } as unknown as Message;
+    const inverted = {
+      role: "assistant",
+      parts: [
+        {
+          type: "text",
+          text: "bad",
+          citations: [{ startIndex: 4, endIndex: 2 }],
+        },
+      ],
+    } as unknown as Message;
+    const oversize = {
+      role: "assistant",
+      parts: [
+        {
+          type: "text",
+          text: "bad",
+          citations: Array.from(
+            { length: MAX_CITATIONS_PER_MESSAGE + 1 },
+            () => ({ title: "too many" }),
+          ),
+        },
+      ],
+    } as unknown as Message;
+
+    for (const message of [malformed, inverted, oversize]) {
+      await expect(store.recordMessage(message)).rejects.toThrow();
+    }
+
+    const records = await readRecords(store.path);
+    expect(records.map((record) => record.type)).toEqual(["session_start"]);
+  });
+
+  it("skips malformed or oversize persisted messages with a warning", async () => {
+    const valid = citedMessage([citation]);
+    await writeSession("citations.jsonl", [
+      sessionStart("citations-id"),
+      { type: "message", message: textMessage("user", "hi") },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          parts: [
+            {
+              type: "text",
+              text: "malformed",
+              citations: [
+                { url: "https://example.test", startIndex: 3, endIndex: 1 },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        type: "message",
+        message: citedMessage(
+          Array.from({ length: MAX_CITATIONS_PER_MESSAGE + 1 }, () => ({
+            title: "too many",
+          })),
+        ),
+      },
+      { type: "message", message: valid },
+    ]);
+
+    const loaded = await SessionStore.load(sessions, "citations-id", {
+      cwd: workspace,
+      workspaceRoot: workspace,
+    });
+
+    expect(loaded.messages).toEqual([textMessage("user", "hi"), valid]);
+    expect(loaded.warnings).toEqual([
+      "Skipped malformed message at line 3.",
+      "Skipped malformed message at line 4.",
+    ]);
   });
 });

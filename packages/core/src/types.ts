@@ -1,6 +1,7 @@
 export type {
   ArtifactMediaSource,
   AudioPart,
+  Citation,
   ContentPart,
   DocumentPart,
   FileIdMediaSource,

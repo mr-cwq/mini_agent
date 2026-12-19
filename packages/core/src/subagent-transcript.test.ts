@@ -158,3 +158,54 @@ describe("graph node transcripts", () => {
     expect(records[0]).not.toHaveProperty("toolCallId");
   });
 });
+
+describe("transcript citation persistence", () => {
+  it("round-trips citations and rejects malformed writes", async () => {
+    const transcript = await SubagentTranscript.create({
+      workspaceRoot: workspace,
+      sessionId: "session_1",
+      toolCallId: "call_1",
+      subagentType: "explore",
+      prompt: "Find citations.",
+    });
+    const message = {
+      role: "assistant" as const,
+      parts: [
+        {
+          type: "text" as const,
+          text: "answer",
+          citations: [
+            {
+              url: "https://example.test/source",
+              title: "Example",
+              startIndex: 0,
+              endIndex: 4,
+            },
+          ],
+        },
+      ],
+    };
+
+    await transcript.recordMessage(message);
+    await transcript.flush();
+
+    const read = await transcript.read();
+    expect(read.warnings).toEqual([]);
+    expect(read.messages).toEqual([message]);
+
+    const malformed = {
+      role: "assistant",
+      parts: [
+        {
+          type: "text",
+          text: "bad",
+          citations: [{ title: "bad\ncontrol" }],
+        },
+      ],
+    } as unknown as Parameters<typeof transcript.recordMessage>[0];
+    await expect(transcript.recordMessage(malformed)).rejects.toThrow();
+
+    const after = await transcript.read();
+    expect(after.messages).toEqual([message]);
+  });
+});

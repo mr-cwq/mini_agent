@@ -7,7 +7,13 @@ import type {
 } from "./delegation/graph-events.js";
 import { MAX_RAW_FINISH_REASON_LENGTH } from "./limits.js";
 import type { SubagentType } from "./subagent.js";
-import type { Message, ProviderMetadata, TodoItem, Usage } from "./types.js";
+import type {
+  Citation,
+  Message,
+  ProviderMetadata,
+  TodoItem,
+  Usage,
+} from "./types.js";
 
 export type DoneReason = "completed" | "max_steps" | "cancelled";
 
@@ -102,6 +108,7 @@ export interface CompactionEvent {
 
 export type ProviderEvent =
   | { type: "text_delta"; text: string }
+  | { type: "citations"; citations: Citation[] }
   | { type: "reasoning_delta"; text: string }
   | {
       type: "reasoning_end";
@@ -132,6 +139,7 @@ export type ProviderEvent =
 
 export type AgentEvent =
   | { type: "text_delta"; text: string }
+  | { type: "citations"; citations: Citation[] }
   | { type: "reasoning_delta"; text: string }
   | { type: "reasoning_end"; summary?: string }
   | { type: "tool_call_start"; id: string; name: string }

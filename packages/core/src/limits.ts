@@ -26,6 +26,14 @@ export const MAX_REASONING_MESSAGE_BYTES = 1024 * 1024;
 /** Bounded raw finish reason carried by provider `done` events. */
 export const MAX_RAW_FINISH_REASON_LENGTH = 256;
 
+/** Citation field and per-message bounds. */
+export const MAX_CITATIONS_PER_MESSAGE = 256;
+export const MAX_CITATION_URL_LENGTH = 4_096;
+export const MAX_CITATION_TITLE_LENGTH = 1_024;
+export const MAX_CITATION_QUOTE_LENGTH = 4_096;
+/** Bound for one plain-text citation summary rendered in the terminal UI. */
+export const MAX_CITATION_DISPLAY_LENGTH = 500;
+
 /** The one limits module for persisted/external content caps. */
 export const MEDIA_LIMITS = Object.freeze({
   maxMediaItemBytes: MAX_MEDIA_ITEM_BYTES,
@@ -44,4 +52,12 @@ export const PROVIDER_METADATA_LIMITS = Object.freeze({
 
 export const REASONING_LIMITS = Object.freeze({
   maxMessageBytes: MAX_REASONING_MESSAGE_BYTES,
+} as const);
+
+export const CITATION_LIMITS = Object.freeze({
+  maxCitationsPerMessage: MAX_CITATIONS_PER_MESSAGE,
+  maxCitationUrlLength: MAX_CITATION_URL_LENGTH,
+  maxCitationTitleLength: MAX_CITATION_TITLE_LENGTH,
+  maxCitationQuoteLength: MAX_CITATION_QUOTE_LENGTH,
+  maxCitationDisplayLength: MAX_CITATION_DISPLAY_LENGTH,
 } as const);

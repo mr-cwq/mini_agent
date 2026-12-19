@@ -20,10 +20,12 @@ import type {
   RunCheckpoint,
   RunExecutionContext,
 } from "./execution-context.js";
+import { MAX_CITATIONS_PER_MESSAGE } from "./limits.js";
 import { describeMediaPart } from "./media-artifacts.js";
 import type { ProviderRequest } from "./provider.js";
 import {
   isMediaContentPart,
+  normalizeCitations,
   providerMetadataSchema,
 } from "./provider-schemas.js";
 import {
@@ -35,6 +37,7 @@ import {
   toToolDefinition,
 } from "./tool.js";
 import type {
+  Citation,
   ContentPart,
   Message,
   ProviderMetadata,
@@ -373,6 +376,7 @@ async function streamOnce(
 
   let text = "";
   let usage = emptyUsage();
+  const citations: Citation[] = [];
 
   for await (const event of options.execution.provider.stream(request)) {
     switch (event.type) {
@@ -429,6 +433,34 @@ async function streamOnce(
           type: "reasoning_end",
           ...(event.summary !== undefined ? { summary: event.summary } : {}),
         });
+        break;
+      }
+      case "citations": {
+        // Citations are semantic output for retry safety even if every entry
+        // is dropped during normalization.
+        state.emitted = true;
+        const normalized = normalizeCitations(event.citations, {
+          limit: MAX_CITATIONS_PER_MESSAGE - citations.length,
+        });
+        if (normalized.length > 0) {
+          citations.push(...normalized);
+          const target = parts.find(
+            (part): part is TextPart => part.type === "text",
+          );
+          if (target !== undefined) {
+            target.citations = [...(target.citations ?? []), ...normalized];
+          } else {
+            const part: TextPart = {
+              type: "text",
+              text: "",
+              citations: normalized,
+            };
+            parts.push(part);
+            activeText = part;
+            activeReasoning = undefined;
+          }
+          emitEvent({ type: "citations", citations: normalized });
+        }
         break;
       }
       case "tool_call_delta": {

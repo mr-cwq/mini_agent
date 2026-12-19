@@ -3,6 +3,7 @@ import {
   type ApprovalDecision,
   type ApprovalRequest,
   type Approver,
+  type Citation,
   computeUsageCost,
   describeApprovalAttribution,
   describeApprovalPreview,
@@ -10,9 +11,13 @@ import {
   errorMessage,
   isMediaContentPart,
   type LLMProvider,
+  MAX_CITATION_DISPLAY_LENGTH,
+  MAX_CITATIONS_PER_MESSAGE,
   type Message,
   type ModelProfile,
   type PermissionMode,
+  redactSecrets,
+  sanitizeProviderErrorUrl,
   type TodoItem,
   type Usage,
 } from "@mini-agent/core";
@@ -39,6 +44,220 @@ export interface TranscriptEntry {
   id: number;
   kind: "user" | "assistant" | "tool" | "system" | "subagent";
   text: string;
+  /** Bounded plain-text citation summaries displayed with assistant text. */
+  citationLines?: string[];
+}
+
+const CITATION_PREFIX = "[citation]";
+const CITATION_SEPARATOR = " — ";
+
+function truncateDisplayText(value: string, limit: number): string {
+  if (limit <= 0) {
+    return "";
+  }
+  const characters = Array.from(value);
+  if (characters.length <= limit) {
+    return value;
+  }
+  if (limit === 1) {
+    return "…";
+  }
+  return `${characters.slice(0, limit - 1).join("")}…`;
+}
+
+function sanitizeDisplayText(value: unknown, limit: number): string {
+  if (typeof value !== "string") {
+    return "";
+  }
+  if (value === "") {
+    return "";
+  }
+  // redactSecrets strips ANSI/control characters, sanitizes inline URLs, and
+  // bounds the text before the terminal-specific display bound is applied.
+  return truncateDisplayText(redactSecrets(value).trim(), limit);
+}
+
+function sanitizeCitationDisplayUrl(value: unknown): string {
+  if (typeof value !== "string" || value === "") {
+    return "";
+  }
+  const sanitized = sanitizeProviderErrorUrl(value);
+  if (sanitized === "") {
+    return "";
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(sanitized);
+  } catch {
+    return "";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return "";
+  }
+  parsed.username = "";
+  parsed.password = "";
+  parsed.search = "";
+  parsed.hash = "";
+  return truncateDisplayText(parsed.toString(), 200);
+}
+
+function citationOffsetLabel(startIndex: unknown, endIndex: unknown): string {
+  const start =
+    typeof startIndex === "number" &&
+    Number.isSafeInteger(startIndex) &&
+    startIndex >= 0
+      ? startIndex
+      : undefined;
+  const end =
+    typeof endIndex === "number" &&
+    Number.isSafeInteger(endIndex) &&
+    endIndex >= 0
+      ? endIndex
+      : undefined;
+  if (start !== undefined && end !== undefined) {
+    return start <= end ? `[${start}-${end}]` : "";
+  }
+  if (start !== undefined) {
+    return `[start ${start}]`;
+  }
+  if (end !== undefined) {
+    return `[end ${end}]`;
+  }
+  return "";
+}
+
+/**
+ * Formats one untrusted citation as a bounded plain-text summary for terminal
+ * display. Control/ANSI characters are stripped, URLs drop userinfo/query
+ * credentials and non-HTTP(S) schemes, and the total summary is bounded.
+ */
+export function formatCitationSummary(citation: unknown): string {
+  if (
+    typeof citation !== "object" ||
+    citation === null ||
+    Array.isArray(citation)
+  ) {
+    return CITATION_PREFIX;
+  }
+  const record = citation as Record<string, unknown>;
+  const title = sanitizeDisplayText(record.title, 160);
+  const url = sanitizeCitationDisplayUrl(record.url);
+  const quote = sanitizeDisplayText(record.quote, 240);
+  const offsets = citationOffsetLabel(record.startIndex, record.endIndex);
+  const parts = [title, url, quote === "" ? "" : `"${quote}"`, offsets].filter(
+    (part) => part !== "",
+  );
+  const summary =
+    parts.length === 0
+      ? CITATION_PREFIX
+      : `${CITATION_PREFIX} ${parts.join(CITATION_SEPARATOR)}`;
+  return truncateDisplayText(summary, MAX_CITATION_DISPLAY_LENGTH);
+}
+
+/** Formats up to the per-message citation cap as display summary lines. */
+export function formatCitationSummaries(citations: unknown): string[] {
+  if (!Array.isArray(citations)) {
+    return [];
+  }
+  const lines: string[] = [];
+  for (const citation of citations) {
+    if (lines.length >= MAX_CITATIONS_PER_MESSAGE) {
+      break;
+    }
+    if (
+      typeof citation !== "object" ||
+      citation === null ||
+      Array.isArray(citation)
+    ) {
+      continue;
+    }
+    lines.push(formatCitationSummary(citation));
+  }
+  return lines;
+}
+
+function composeAssistantEntryText(body: string, lines: string[]): string {
+  if (lines.length === 0) {
+    return body;
+  }
+  const suffix = lines.join("\n");
+  return body === "" ? suffix : `${body}\n${suffix}`;
+}
+
+function assistantEntryBody(entry: TranscriptEntry): string {
+  const lines = entry.citationLines ?? [];
+  if (lines.length === 0) {
+    return entry.text;
+  }
+  const suffix = lines.join("\n");
+  if (entry.text === suffix) {
+    return "";
+  }
+  if (entry.text.endsWith(`\n${suffix}`)) {
+    return entry.text.slice(0, -(suffix.length + 1));
+  }
+  return entry.text;
+}
+
+/** Appends a streamed assistant text delta, merging consecutive text. */
+export function appendAssistantText(
+  entries: TranscriptEntry[],
+  text: string,
+  allocateId: () => number,
+): TranscriptEntry[] {
+  const last = entries.at(-1);
+  if (last?.kind === "assistant") {
+    const lines = last.citationLines ?? [];
+    const body = assistantEntryBody(last) + text;
+    return [
+      ...entries.slice(0, -1),
+      {
+        ...last,
+        text: composeAssistantEntryText(body, lines),
+        ...(lines.length > 0 ? { citationLines: lines } : {}),
+      },
+    ];
+  }
+  return [...entries, { id: allocateId(), kind: "assistant", text }];
+}
+
+/** Appends streamed citations to the current assistant entry without duplication. */
+export function appendCitationEntries(
+  entries: TranscriptEntry[],
+  citations: readonly Citation[],
+  allocateId: () => number,
+): TranscriptEntry[] {
+  const lines = formatCitationSummaries(citations);
+  if (lines.length === 0) {
+    return entries;
+  }
+  const last = entries.at(-1);
+  if (last?.kind === "assistant") {
+    const existing = last.citationLines ?? [];
+    const remaining = Math.max(0, MAX_CITATIONS_PER_MESSAGE - existing.length);
+    const next = [...existing, ...lines.slice(0, remaining)];
+    if (next.length === existing.length) {
+      return entries;
+    }
+    const body = assistantEntryBody(last);
+    return [
+      ...entries.slice(0, -1),
+      {
+        ...last,
+        text: composeAssistantEntryText(body, next),
+        citationLines: next,
+      },
+    ];
+  }
+  return [
+    ...entries,
+    {
+      id: allocateId(),
+      kind: "assistant",
+      text: composeAssistantEntryText("", lines),
+      citationLines: lines,
+    },
+  ];
 }
 
 export function transcriptEntriesFromMessages(
@@ -70,8 +289,16 @@ export function transcriptEntriesFromMessages(
 
     if (message.role === "assistant") {
       for (const part of message.parts) {
-        if (part.type === "text" && part.text !== "") {
-          entries.push({ id: id++, kind: "assistant", text: part.text });
+        if (part.type === "text") {
+          const lines = formatCitationSummaries(part.citations);
+          if (part.text !== "" || lines.length > 0) {
+            entries.push({
+              id: id++,
+              kind: "assistant",
+              text: composeAssistantEntryText(part.text, lines),
+              ...(lines.length > 0 ? { citationLines: lines } : {}),
+            });
+          }
         } else if (part.type === "reasoning") {
           // Reasoning blocks stay hidden in the TUI transcript.
         } else if (part.type === "tool_call") {
@@ -235,13 +462,9 @@ export function App({
   }, [refreshGraphScan, snapshot.sessionId]);
 
   const appendAssistant = (text: string): void => {
-    setEntries((previous) => {
-      const last = previous.at(-1);
-      if (last?.kind === "assistant") {
-        return [...previous.slice(0, -1), { ...last, text: last.text + text }];
-      }
-      return [...previous, { id: nextId.current++, kind: "assistant", text }];
-    });
+    setEntries((previous) =>
+      appendAssistantText(previous, text, () => nextId.current++),
+    );
   };
 
   const handleEvent = (event: AgentEvent): void => {
@@ -254,6 +477,16 @@ export function App({
       case "reasoning_delta":
       case "reasoning_end": {
         // Reasoning is never rendered in the TUI.
+        break;
+      }
+      case "citations": {
+        setEntries((previous) =>
+          appendCitationEntries(
+            previous,
+            event.citations,
+            () => nextId.current++,
+          ),
+        );
         break;
       }
       case "tool_call_start": {
@@ -556,7 +789,27 @@ function TranscriptLine({
       return <Text color="cyan">you › {entry.text}</Text>;
     }
     case "assistant": {
-      return <Text>{entry.text}</Text>;
+      const lines = entry.citationLines ?? [];
+      if (lines.length === 0) {
+        return <Text>{entry.text}</Text>;
+      }
+      const body = assistantEntryBody(entry);
+      const seen = new Map<string, number>();
+      const keyedLines = lines.map((line) => {
+        const occurrence = seen.get(line) ?? 0;
+        seen.set(line, occurrence + 1);
+        return { key: `${entry.id}:citation:${line}:${occurrence}`, line };
+      });
+      return (
+        <Box flexDirection="column">
+          {body !== "" ? <Text>{body}</Text> : null}
+          {keyedLines.map(({ key, line }) => (
+            <Text key={key} color="gray">
+              {line}
+            </Text>
+          ))}
+        </Box>
+      );
     }
     case "tool": {
       return <Text color="gray">{entry.text}</Text>;

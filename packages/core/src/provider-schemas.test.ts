@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_CITATION_QUOTE_LENGTH,
+  MAX_CITATION_TITLE_LENGTH,
+  MAX_CITATION_URL_LENGTH,
+  MAX_CITATIONS_PER_MESSAGE,
   MAX_MEDIA_ITEM_BYTES,
   MAX_MESSAGE_MEDIA_BYTES,
   MAX_MESSAGE_PROVIDER_METADATA_BYTES,
@@ -7,6 +11,7 @@ import {
   MAX_REASONING_MESSAGE_BYTES,
 } from "./limits.js";
 import {
+  citationSchema,
   contentPartSchema,
   mediaSourceSchema,
   messageSchema,
@@ -15,6 +20,7 @@ import {
   providerMetadataSchema,
   selectProviderMetadata,
   stripForeignProviderMetadata,
+  textPartSchema,
 } from "./provider-schemas.js";
 import type { Message, ProviderMetadata } from "./types.js";
 
@@ -768,5 +774,197 @@ describe("content schemas", () => {
         },
       }).success,
     ).toBe(true);
+  });
+});
+
+describe("citation schemas", () => {
+  it("parses source-level and offset citations with Unicode code-point offsets", () => {
+    const citation = {
+      url: "https://example.test/article",
+      title: "Example",
+      quote: "A quote",
+      startIndex: 2,
+      endIndex: 9,
+    };
+    expect(citationSchema.parse(citation)).toEqual(citation);
+    expect(citationSchema.parse({ url: "https://example.test" })).toEqual({
+      url: "https://example.test",
+    });
+    expect(citationSchema.parse({ startIndex: 0 })).toEqual({ startIndex: 0 });
+    expect(citationSchema.parse({ endIndex: 0 })).toEqual({ endIndex: 0 });
+    // Offsets are code-point positions, including values beyond BMP text.
+    expect(citationSchema.parse({ startIndex: 1, endIndex: 2 })).toEqual({
+      startIndex: 1,
+      endIndex: 2,
+    });
+  });
+
+  it("ignores unknown citation fields", () => {
+    expect(
+      citationSchema.parse({
+        url: "https://example.test",
+        futureField: "ignored",
+      }),
+    ).toEqual({ url: "https://example.test" });
+  });
+
+  it("rejects invalid offsets and inverted ranges", () => {
+    const invalid = [
+      { startIndex: -1 },
+      { endIndex: -1 },
+      { startIndex: 1.5 },
+      { endIndex: 0.25 },
+      { startIndex: Number.MAX_SAFE_INTEGER + 1 },
+      { endIndex: Number.POSITIVE_INFINITY },
+      { startIndex: Number.NaN },
+      { startIndex: "1" },
+      { startIndex: 5, endIndex: 4 },
+    ];
+    for (const value of invalid) {
+      expect(citationSchema.safeParse(value).success).toBe(false);
+    }
+  });
+
+  it("bounds printable citation strings and rejects terminal controls", () => {
+    const bounds: Array<[string, number]> = [
+      ["url", MAX_CITATION_URL_LENGTH],
+      ["title", MAX_CITATION_TITLE_LENGTH],
+      ["quote", MAX_CITATION_QUOTE_LENGTH],
+    ];
+    for (const [field, max] of bounds) {
+      expect(
+        citationSchema.safeParse({ [field]: "a".repeat(max) }).success,
+      ).toBe(true);
+      expect(
+        citationSchema.safeParse({ [field]: "a".repeat(max + 1) }).success,
+      ).toBe(false);
+      expect(citationSchema.safeParse({ [field]: "" }).success).toBe(false);
+      for (const control of [
+        "\u001b[31mred\u001b[0m",
+        "line\nbreak",
+        "tab\there",
+        "del\u007f",
+        "c1\u0085",
+      ]) {
+        expect(citationSchema.safeParse({ [field]: control }).success).toBe(
+          false,
+        );
+      }
+    }
+  });
+
+  it("round-trips citations on text parts and caps citations per message", () => {
+    const citation = {
+      url: "https://example.test",
+      title: "Example",
+      startIndex: 0,
+      endIndex: 2,
+    };
+    const textPart = {
+      type: "text" as const,
+      text: "answer",
+      citations: [citation],
+    };
+    expect(textPartSchema.parse(textPart)).toEqual(textPart);
+
+    const atCap: Message = {
+      role: "assistant",
+      parts: [
+        {
+          type: "text",
+          text: "answer",
+          citations: Array.from({ length: MAX_CITATIONS_PER_MESSAGE }, () => ({
+            url: "https://example.test",
+          })),
+        },
+      ],
+    };
+    expect(messageSchema.safeParse(atCap).success).toBe(true);
+
+    const overSinglePart: Message = {
+      role: "assistant",
+      parts: [
+        {
+          type: "text",
+          text: "answer",
+          citations: Array.from(
+            { length: MAX_CITATIONS_PER_MESSAGE + 1 },
+            () => ({ url: "https://example.test" }),
+          ),
+        },
+      ],
+    };
+    expect(messageSchema.safeParse(overSinglePart).success).toBe(false);
+
+    const half = Math.floor(MAX_CITATIONS_PER_MESSAGE / 2);
+    const split = (first: number, second: number): Message => ({
+      role: "assistant",
+      parts: [
+        {
+          type: "text",
+          text: "one",
+          citations: Array.from({ length: first }, () => ({
+            title: "One",
+          })),
+        },
+        {
+          type: "text",
+          text: "two",
+          citations: Array.from({ length: second }, () => ({
+            title: "Two",
+          })),
+        },
+      ],
+    });
+    expect(
+      messageSchema.safeParse(split(half, MAX_CITATIONS_PER_MESSAGE - half))
+        .success,
+    ).toBe(true);
+    expect(
+      messageSchema.safeParse(split(half, MAX_CITATIONS_PER_MESSAGE - half + 1))
+        .success,
+    ).toBe(false);
+  });
+
+  it("fails closed for malformed or oversize persisted citation messages", () => {
+    const malformed = parsePersistedMessage({
+      role: "assistant",
+      parts: [
+        { type: "text", text: "ok" },
+        {
+          type: "text",
+          text: "bad",
+          citations: [
+            { url: "https://example.test", startIndex: 3, endIndex: 2 },
+          ],
+        },
+      ],
+    });
+    expect(malformed.ok).toBe(false);
+
+    const oversize = parsePersistedMessage({
+      role: "assistant",
+      parts: [
+        {
+          type: "text",
+          text: "bad",
+          citations: Array.from(
+            { length: MAX_CITATIONS_PER_MESSAGE + 1 },
+            () => ({ url: "https://example.test" }),
+          ),
+        },
+      ],
+    });
+    expect(oversize.ok).toBe(false);
+
+    const legacy = parsePersistedMessage({
+      role: "assistant",
+      parts: [{ type: "text", text: "legacy" }],
+    });
+    expect(legacy.ok).toBe(true);
+    expect(legacy.message).toEqual({
+      role: "assistant",
+      parts: [{ type: "text", text: "legacy" }],
+    });
   });
 });
