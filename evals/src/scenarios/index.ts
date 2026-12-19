@@ -14,6 +14,7 @@ import { delegationResumeScenario } from "./delegation-resume.ts";
 import { editAndShellVerificationScenario } from "./edit-and-shell-verification.ts";
 import { liveEditScenario } from "./live-edit.ts";
 import { liveExplainScenario } from "./live-explain.ts";
+import { liveGraphScenario } from "./live-graph.ts";
 import { liveResumeScenario } from "./live-resume.ts";
 import { liveReviewScenario } from "./live-review.ts";
 import { liveTestScenario } from "./live-test.ts";
@@ -49,5 +50,6 @@ export function createRegistry(): ScenarioRegistry {
     .register(liveEditScenario)
     .register(liveTestScenario)
     .register(liveReviewScenario)
-    .register(liveResumeScenario);
+    .register(liveResumeScenario)
+    .register(liveGraphScenario);
 }
