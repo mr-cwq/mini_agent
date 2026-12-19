@@ -192,6 +192,56 @@ describe("transcriptEntriesFromMessages", () => {
     expect(entries[2]?.text).toBe("▸ read_file");
     expect(entries[3]?.text).toBe("↳ ok — contents");
   });
+
+  it("skips reasoning parts when reconstructing the transcript", () => {
+    const entries = transcriptEntriesFromMessages([
+      {
+        role: "user",
+        parts: [
+          { type: "text", text: "question" },
+          { type: "reasoning", text: "user reasoning is not user text" },
+        ],
+      },
+      {
+        role: "assistant",
+        parts: [
+          {
+            type: "reasoning",
+            text: "SECRET_THINKING",
+            summary: "SECRET_SUMMARY",
+            providerMetadata: [
+              { adapter: "a", model: "m", data: { signature: "SECRET_SIG" } },
+            ],
+          },
+          { type: "text", text: "answer" },
+          {
+            type: "tool_call",
+            id: "call_1",
+            name: "read_file",
+            arguments: "{}",
+          },
+        ],
+      },
+    ]);
+
+    expect(entries.map((entry) => entry.kind)).toEqual([
+      "user",
+      "assistant",
+      "tool",
+    ]);
+    expect(entries.map((entry) => entry.text)).toEqual([
+      "question",
+      "answer",
+      "▸ read_file",
+    ]);
+    const rendered = entries.map((entry) => entry.text).join("\n");
+    expect(rendered).not.toContain("SECRET");
+    expect(rendered).not.toContain("reasoning");
+
+    const frame = render(<Transcript entries={entries} />).lastFrame();
+    expect(frame).toContain("answer");
+    expect(frame).not.toContain("SECRET_THINKING");
+  });
 });
 
 describe("TodoPanel", () => {

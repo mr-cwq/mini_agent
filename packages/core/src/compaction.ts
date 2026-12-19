@@ -345,6 +345,8 @@ function serializePart(part: ContentPart): string {
         .join(" ");
       return `[tool_result ${part.toolCallId}${part.isError ? " error" : ""}] ${part.content}${attachments === "" ? "" : ` ${attachments}`}`;
     }
+    case "reasoning":
+      return "";
   }
 }
 

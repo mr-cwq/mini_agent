@@ -37,7 +37,7 @@ export function createRenderer(
   if (format === "stream-json") {
     return {
       event(event) {
-        io.stdout(`${JSON.stringify(event)}\n`);
+        io.stdout(`${JSON.stringify(normalizeStreamEvent(event))}\n`);
       },
       finish(result, sessionId, sessionPath) {
         io.stdout(
@@ -99,6 +99,11 @@ export function createRenderer(
       switch (event.type) {
         case "text_delta": {
           io.stdout(event.text);
+          break;
+        }
+        case "reasoning_delta":
+        case "reasoning_end": {
+          // Reasoning is never shown in text output.
           break;
         }
         case "tool_call_start": {
@@ -170,4 +175,20 @@ export function createRenderer(
 function firstLine(value: string): string {
   const line = value.split(/\r?\n/, 1)[0] ?? "";
   return line.length > 120 ? `${line.slice(0, 117)}...` : line;
+}
+
+/**
+ * Stream output only carries normalized reasoning events. Opaque provider
+ * metadata is omitted even if a caller attaches it to an event object.
+ */
+function normalizeStreamEvent(event: AgentEvent): AgentEvent {
+  if (event.type === "reasoning_delta") {
+    return { type: "reasoning_delta", text: event.text };
+  }
+  if (event.type === "reasoning_end") {
+    return event.summary === undefined
+      ? { type: "reasoning_end" }
+      : { type: "reasoning_end", summary: event.summary };
+  }
+  return event;
 }

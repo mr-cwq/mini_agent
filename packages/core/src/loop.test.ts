@@ -3,13 +3,15 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { ApprovalRequest } from "./approval.js";
 import { Compaction, type CompactionSummary } from "./compaction.js";
-import type { AgentEvent } from "./events.js";
+import { ProviderError } from "./errors.js";
+import type { AgentEvent, ProviderEvent } from "./events.js";
 import type { RunExecutionContext } from "./execution-context.js";
 import { type AgentOptions, runAgent } from "./loop.js";
 import {
   createPermissionPolicy,
   type PermissionPolicy,
 } from "./permissions.js";
+import type { LLMProvider, ProviderRequest } from "./provider.js";
 import type { Tool } from "./tool.js";
 import type { Message } from "./types.js";
 
@@ -69,7 +71,7 @@ type OptionOverrides = Partial<RunExecutionContext> &
   >;
 
 function makeOptions(
-  provider: FakeProvider,
+  provider: LLMProvider,
   tools: Tool[],
   overrides: OptionOverrides = {},
 ): AgentOptions {
@@ -114,6 +116,34 @@ function makeOptions(
   };
 }
 
+type ScriptedTurn =
+  { events: ProviderEvent[] } | { events: ProviderEvent[]; error: Error };
+
+class ScriptedProvider implements LLMProvider {
+  readonly name = "scripted";
+  readonly requests: ProviderRequest[] = [];
+  private index = 0;
+
+  constructor(private readonly turns: ScriptedTurn[]) {}
+
+  async *stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
+    this.requests.push(request);
+    const turn = this.turns[this.index];
+    this.index += 1;
+    if (!turn) {
+      yield { type: "text_delta", text: "unexpected" };
+      yield { type: "done", finishReason: "stop" };
+      return;
+    }
+    for (const event of turn.events) {
+      yield event;
+    }
+    if ("error" in turn) {
+      throw turn.error;
+    }
+  }
+}
+
 describe("runAgent", () => {
   it("labels estimated fallback usage when the provider reports none", async () => {
     const provider = new FakeProvider([{ text: "done" }]);
@@ -126,6 +156,245 @@ describe("runAgent", () => {
       totalTokens: 2,
       source: "estimated",
     });
+  });
+
+  it("assembles reasoning, merged text, and tool calls in emission order", async () => {
+    const reasoningMetadata = [
+      {
+        adapter: "test",
+        model: "test-model",
+        data: { signature: "sig_1" },
+      },
+    ];
+    const messageMetadata = [
+      { adapter: "test", model: "test-model", data: { turn: 1 } },
+    ];
+    const provider = new ScriptedProvider([
+      {
+        events: [
+          { type: "reasoning_delta", text: "think " },
+          { type: "reasoning_delta", text: "more" },
+          {
+            type: "reasoning_end",
+            summary: "brief",
+            providerMetadata: reasoningMetadata,
+          },
+          { type: "text_delta", text: "Hel" },
+          { type: "text_delta", text: "lo" },
+          {
+            type: "tool_call_delta",
+            index: 1,
+            id: "call_1",
+            name: "echo",
+            argumentsDelta: '{"value":"b"}',
+          },
+          {
+            type: "tool_call_delta",
+            index: 0,
+            id: "call_0",
+            name: "echo",
+            argumentsDelta: '{"value":"a"}',
+          },
+          {
+            type: "tool_call_end",
+            index: 1,
+            id: "call_1",
+            name: "echo",
+            arguments: '{"value":"b"}',
+          },
+          {
+            type: "tool_call_end",
+            index: 0,
+            id: "call_0",
+            name: "echo",
+            arguments: '{"value":"a"}',
+          },
+          { type: "text_delta", text: "tail" },
+          {
+            type: "usage",
+            usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 },
+          },
+          {
+            type: "done",
+            finishReason: "tool_calls",
+            rawFinishReason: "tool_calls",
+            providerMetadata: messageMetadata,
+          },
+        ],
+      },
+      {
+        events: [
+          { type: "text_delta", text: "done" },
+          {
+            type: "usage",
+            usage: { inputTokens: 4, outputTokens: 1, totalTokens: 5 },
+          },
+          { type: "done", finishReason: "stop" },
+        ],
+      },
+    ]);
+    const events: AgentEvent[] = [];
+
+    const result = await runAgent(
+      "go",
+      makeOptions(provider, [echoTool], {
+        onEvent: (event) => events.push(event),
+      }),
+    );
+
+    const assistantMessages = result.messages.filter(
+      (message) => message.role === "assistant",
+    );
+    expect(assistantMessages[0]).toEqual({
+      role: "assistant",
+      parts: [
+        {
+          type: "reasoning",
+          text: "think more",
+          summary: "brief",
+          providerMetadata: reasoningMetadata,
+        },
+        { type: "text", text: "Hello" },
+        {
+          type: "tool_call",
+          id: "call_0",
+          name: "echo",
+          arguments: '{"value":"a"}',
+        },
+        {
+          type: "tool_call",
+          id: "call_1",
+          name: "echo",
+          arguments: '{"value":"b"}',
+        },
+        { type: "text", text: "tail" },
+      ],
+      providerMetadata: messageMetadata,
+    });
+    expect(assistantMessages[1]?.parts).toEqual([
+      { type: "text", text: "done" },
+    ]);
+
+    const reasoningEvents = events.filter(
+      (event) =>
+        event.type === "reasoning_delta" || event.type === "reasoning_end",
+    );
+    expect(reasoningEvents).toEqual([
+      { type: "reasoning_delta", text: "think " },
+      { type: "reasoning_delta", text: "more" },
+      { type: "reasoning_end", summary: "brief" },
+    ]);
+    for (const event of reasoningEvents) {
+      expect(event).not.toHaveProperty("providerMetadata");
+    }
+    expect(JSON.stringify(reasoningEvents)).not.toContain("sig_1");
+    expect(
+      events
+        .filter((event) => event.type === "text_delta")
+        .map((event) => (event.type === "text_delta" ? event.text : "")),
+    ).toEqual(["Hel", "lo", "tail", "done"]);
+
+    const toolResults = result.messages
+      .filter((message) => message.role === "tool")
+      .flatMap((message) => message.parts);
+    expect(toolResults).toMatchObject([
+      {
+        type: "tool_result",
+        toolCallId: "call_0",
+        content: "echo:a",
+        isError: false,
+      },
+      {
+        type: "tool_result",
+        toolCallId: "call_1",
+        content: "echo:b",
+        isError: false,
+      },
+    ]);
+  });
+
+  it("keeps reasoning_end-only blocks separate from assistant text", async () => {
+    const metadata = [
+      { adapter: "test", model: "test-model", data: { signature: "sig_2" } },
+    ];
+    const provider = new ScriptedProvider([
+      {
+        events: [
+          {
+            type: "reasoning_end",
+            summary: "only summary",
+            providerMetadata: metadata,
+          },
+          { type: "text_delta", text: "answer" },
+          { type: "done", finishReason: "stop" },
+        ],
+      },
+    ]);
+    const events: AgentEvent[] = [];
+
+    const result = await runAgent(
+      "go",
+      makeOptions(provider, [], {
+        onEvent: (event) => events.push(event),
+      }),
+    );
+
+    expect(result.messages.at(-1)).toEqual({
+      role: "assistant",
+      parts: [
+        {
+          type: "reasoning",
+          summary: "only summary",
+          providerMetadata: metadata,
+        },
+        { type: "text", text: "answer" },
+      ],
+    });
+    expect(
+      events.filter(
+        (event) =>
+          event.type === "reasoning_delta" || event.type === "reasoning_end",
+      ),
+    ).toEqual([{ type: "reasoning_end", summary: "only summary" }]);
+    expect(events.some((event) => event.type === "text_delta")).toBe(true);
+  });
+
+  it("treats reasoning events as semantic output and does not retry", async () => {
+    const provider = new ScriptedProvider([
+      {
+        events: [{ type: "reasoning_delta", text: "thinking" }],
+        error: new ProviderError("rate limited", {
+          category: "rate_limit",
+          retryable: true,
+        }),
+      },
+      {
+        events: [
+          { type: "text_delta", text: "unexpected" },
+          { type: "done", finishReason: "stop" },
+        ],
+      },
+    ]);
+    const events: AgentEvent[] = [];
+
+    await expect(
+      runAgent(
+        "go",
+        makeOptions(provider, [], {
+          onEvent: (event) => events.push(event),
+        }),
+      ),
+    ).rejects.toThrow("rate limited");
+
+    expect(provider.requests).toHaveLength(1);
+    expect(
+      events.some(
+        (event) =>
+          event.type === "reasoning_delta" && event.text === "thinking",
+      ),
+    ).toBe(true);
+    expect(events.some((event) => event.type === "text_delta")).toBe(false);
+    expect(events.some((event) => event.type === "error")).toBe(true);
   });
 
   it("pairs tool calls with results across multiple turns", async () => {
