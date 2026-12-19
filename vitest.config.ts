@@ -20,6 +20,8 @@ export default defineConfig({
     // Real-git worktree/baseline fixtures are slow under parallel Windows runs.
     testTimeout: 30_000,
     hookTimeout: 30_000,
+    // Bound contention from real-git and transcript-heavy suites on high-core hosts.
+    maxWorkers: 8,
     include: [
       "apps/**/*.test.ts",
       "apps/**/*.test.tsx",
