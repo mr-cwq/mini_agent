@@ -22,6 +22,8 @@ const TESTING_EXPORT_NAMES = [
   "assertCapturedRequests",
   "assertProviderRequests",
   "assertProviderResult",
+  "ManualProviderClock",
+  "createManualProviderClock",
 ] as const;
 
 describe("testing subpath isolation", () => {
