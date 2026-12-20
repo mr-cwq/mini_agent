@@ -1,0 +1,167 @@
+import type {
+  CapabilityDescriptor,
+  CapabilityOverrides,
+  LLMProvider,
+} from "@mini-agent/core";
+import type { ProviderAttemptContext } from "../attempt.js";
+
+/** One path-named validation problem in a provider connection or adapter input. */
+export interface ProviderAdapterIssue {
+  /** Dot-separated path into the configuration or input. */
+  readonly path: string;
+  readonly message: string;
+}
+
+/** Result of validating provider adapter input without performing I/O. */
+export type ProviderAdapterValidationResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly issues: readonly ProviderAdapterIssue[] };
+
+/** Context shared by adapter validation hooks. */
+export interface ProviderAdapterValidationContext {
+  /** Canonical connection name. */
+  readonly connectionName: string;
+  /** Dot-separated path to the connection configuration, e.g. `providers.primary`. */
+  readonly path: string;
+}
+
+/** Validated base URL with its normalized serialized form. */
+export interface ValidatedProviderBaseURL {
+  readonly url: URL;
+  /** Serialized URL with host lower-cased and trailing path slashes removed. */
+  readonly normalized: string;
+  /** True when the host is `localhost`, `127.0.0.0/8`, or `::1`. */
+  readonly loopback: boolean;
+}
+
+export const PROVIDER_AUTH_STRATEGY_IDS = [
+  "bearer",
+  "x-api-key",
+  "api-key",
+  "x-goog-api-key",
+] as const;
+
+export type ProviderAuthStrategyId =
+  (typeof PROVIDER_AUTH_STRATEGY_IDS)[number];
+
+/** Adapter-owned way to attach a credential to an outbound request. */
+export interface ProviderAuthStrategy {
+  readonly id: ProviderAuthStrategyId;
+  /** Primary header name; included in {@link reservedHeaders}. */
+  readonly headerName: string;
+  /** Header names that connection-level headers may never set. */
+  readonly reservedHeaders: readonly string[];
+  /** Builds auth headers. The credential must already be validated. */
+  createHeaders(credential: string): Record<string, string>;
+}
+
+/** Static model metadata exposed by an adapter, when known. */
+export interface ProviderModelMetadata {
+  readonly displayName?: string;
+  readonly contextWindow?: number;
+  readonly capabilities?: CapabilityOverrides;
+}
+
+export const PROVIDER_PROBE_CHECK_STATUSES = ["pass", "fail", "skip"] as const;
+
+export type ProviderProbeCheckStatus =
+  (typeof PROVIDER_PROBE_CHECK_STATUSES)[number];
+
+/** One bounded diagnostic result returned by an adapter live probe. */
+export interface ProviderProbeCheck {
+  readonly id: string;
+  readonly status: ProviderProbeCheckStatus;
+  readonly detail?: string;
+}
+
+/** Structured adapter live-probe report; must contain at least one check. */
+export interface ProviderProbeReport {
+  readonly checks: readonly ProviderProbeCheck[];
+}
+
+/** A bounded model candidate mapped from provider discovery data. */
+export interface ProviderDiscoveredModelCandidate {
+  readonly id: string;
+  readonly displayName?: string;
+  readonly contextWindow?: number;
+}
+
+export const MAX_PROVIDER_PROBE_CHECKS = 32;
+export const MAX_PROVIDER_PROBE_DETAIL_LENGTH = 512;
+export const MAX_PROVIDER_DISCOVERED_MODELS = 1_000;
+export const MAX_PROVIDER_DISCOVERED_MODEL_ID_LENGTH = 256;
+export const MAX_PROVIDER_DISCOVERED_MODEL_DISPLAY_NAME_LENGTH = 256;
+
+/** Resolved, non-secret connection inputs shared by provider construction and diagnostics. */
+export interface ProviderAdapterResolution<TFields extends object> {
+  readonly connectionName: string;
+  readonly baseURL: string;
+  readonly fields: TFields;
+  /** Validated non-auth connection headers. */
+  readonly headers: Readonly<Record<string, string>>;
+  readonly auth: ProviderAuthStrategy;
+  readonly credential: string;
+  readonly fetchImpl?: typeof fetch;
+  /** Clock used for Retry-After HTTP-date parsing by diagnostic requests. */
+  readonly now?: () => number;
+}
+
+/** Inputs for constructing a provider adapter instance. */
+export type ProviderAdapterCreateInput<TFields extends object> =
+  ProviderAdapterResolution<TFields>;
+
+/** Inputs for an adapter live diagnostic operation. */
+export interface ProviderAdapterDiagnosticContext<TFields extends object>
+  extends ProviderAdapterResolution<TFields> {
+  readonly attempt: ProviderAttemptContext;
+}
+
+/**
+ * Pure TypeScript SPI implemented by built-in and custom provider adapters.
+ * Configuration never loads JavaScript; adapters are registered explicitly.
+ */
+export interface ProviderAdapterDefinition<
+  TFields extends object = Record<string, unknown>,
+> {
+  /** Lower-case identifier matching `^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*$`. */
+  readonly id: string;
+  /** Environment variable consulted when `apiKeyEnv` is omitted. */
+  readonly defaultCredentialEnv?: string;
+  /** Adapter defaults before model metadata and profile overrides. */
+  readonly defaultCapabilities: CapabilityDescriptor;
+  /** Additional adapter-owned headers that connection headers may not set. */
+  readonly reservedHeaders?: readonly string[];
+  /**
+   * Validates adapter-specific fields after central/common connection fields
+   * have been removed. Unknown keys must be rejected with path-named issues.
+   */
+  validateFields(
+    raw: Readonly<Record<string, unknown>>,
+    context: ProviderAdapterValidationContext,
+  ): ProviderAdapterValidationResult<TFields>;
+  /** Resolves the adapter-owned auth strategy from raw connection `auth`. */
+  resolveAuth(
+    auth: unknown,
+    context: ProviderAdapterValidationContext,
+  ): ProviderAdapterValidationResult<ProviderAuthStrategy>;
+  /**
+   * Optional adapter-specific endpoint validation after the common URL policy.
+   * Returns the final normalized base URL string.
+   */
+  validateEndpoint?(
+    baseURL: ValidatedProviderBaseURL,
+    context: ProviderAdapterValidationContext,
+  ): ProviderAdapterValidationResult<string>;
+  /** Builds the single-attempt adapter; resilience stays in the shared wrapper. */
+  createProvider(input: ProviderAdapterCreateInput<TFields>): LLMProvider;
+  /** Optional static metadata for a known model id. */
+  getModelMetadata?(model: string): ProviderModelMetadata | undefined;
+  /** Optional model discovery operation; results are later normalized by diagnostics. */
+  listModels?(
+    context: ProviderAdapterDiagnosticContext<TFields>,
+  ): Promise<readonly ProviderDiscoveredModelCandidate[]>;
+  /** Optional live connectivity/auth probe. */
+  probe?(
+    context: ProviderAdapterDiagnosticContext<TFields>,
+  ): Promise<ProviderProbeReport>;
+}
