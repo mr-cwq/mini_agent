@@ -1012,6 +1012,39 @@ describe("ResilientProvider retry policy", () => {
     });
   });
 
+  it("fails fast for over-cap Retry-After on the final attempt or non-retryable flag", async () => {
+    for (const retryable of [true, false]) {
+      const provider = new ScriptedProvider([
+        {
+          error: new ProviderError("rate limited", {
+            category: "rate_limit",
+            retryable,
+            status: 429,
+            retryAfterMs: 5_000,
+          }),
+        },
+      ]);
+      const wrapped = createResilientProvider(provider, {
+        policy: {
+          retry: { maxAttempts: 1, maxRetryAfterMs: 1_000 },
+        },
+      });
+
+      const result = await collect(wrapped.stream(request()));
+      expect(result.error, String(retryable)).toMatchObject({
+        category: "rate_limit",
+        retryable: false,
+        status: 429,
+        retryAfterMs: 5_000,
+        attempt: 1,
+      });
+      expect(String((result.error as ProviderError).cause)).toContain(
+        "rate limited",
+      );
+      expect(provider.requests).toHaveLength(1);
+    }
+  });
+
   it("enriches final errors with attempt/context and preserves fields", async () => {
     const provider = new ScriptedProvider([
       {
@@ -1052,6 +1085,29 @@ describe("ResilientProvider retry policy", () => {
       connection: "conn-a",
       model: "test-model",
     });
+  });
+
+  it("normalizes adapter-internal AbortError to non-retryable protocol", async () => {
+    const provider = new ScriptedProvider([
+      { error: new DOMException("adapter aborted", "AbortError") },
+      { events: [textEvent("unexpected")] },
+    ]);
+    const wrapped = createResilientProvider(provider, {
+      connection: "conn",
+      policy: { retry: { maxAttempts: 3, baseDelayMs: 0 } },
+    });
+
+    const result = await collect(wrapped.stream(request()));
+    expect(result.error).toBeInstanceOf(ProviderError);
+    expect(result.error).toMatchObject({
+      category: "protocol",
+      retryable: false,
+      attempt: 1,
+      provider: "scripted",
+      connection: "conn",
+      model: "test-model",
+    });
+    expect(provider.requests).toHaveLength(1);
   });
 
   it("normalizes unknown errors to non-retryable protocol errors with redaction", async () => {
@@ -1268,6 +1324,7 @@ describe("ResilientProvider cancellation and cleanup", () => {
           yield textEvent("first");
           yield textEvent("second");
         } finally {
+          await Promise.resolve();
           cleaned = true;
         }
       },
@@ -1288,6 +1345,32 @@ describe("ResilientProvider cancellation and cleanup", () => {
       decision: "aborted",
       retryable: false,
     });
+  });
+
+  it("awaits async inner cleanup when an attempt fails", async () => {
+    let cleaned = false;
+    const provider: LLMProvider = {
+      name: "generic",
+      async *stream() {
+        try {
+          yield* EMPTY_EVENTS;
+          throw new ProviderError("failed", {
+            category: "network",
+            retryable: false,
+          });
+        } finally {
+          await Promise.resolve();
+          cleaned = true;
+        }
+      },
+    };
+    const wrapped = createResilientProvider(provider, {
+      policy: { retry: { maxAttempts: 1 } },
+    });
+
+    const result = await collect(wrapped.stream(request()));
+    expect(result.error).toMatchObject({ category: "network" });
+    expect(cleaned).toBe(true);
   });
 });
 

@@ -19,16 +19,14 @@ import {
   createRetryAfterExceededError,
   createTimeoutProviderError,
   enrichProviderError,
-  isAbortError,
   isRetryableProviderError,
   normalizeUnknownProviderError,
+  type ProviderErrorContext,
 } from "./errors.js";
 import {
   computeProviderRetryDelay,
-  mergeProviderExecutionPolicy,
   type ProviderExecutionPolicy,
   type ProviderExecutionPolicyInput,
-  type ProviderTimeoutsPolicy,
 } from "./policy.js";
 import {
   type ProviderAttemptDecision,
@@ -86,8 +84,8 @@ export class ResilientProvider implements LLMProvider {
       });
     this.runtime = runtime;
     this.policy =
-      options.runtime !== undefined && options.policy !== undefined
-        ? mergeProviderExecutionPolicy(runtime.policy, options.policy)
+      options.runtime !== undefined
+        ? runtime.resolvePolicy(options.policy)
         : runtime.policy;
 
     const connection = (options.connection ?? inner.name).trim();
@@ -153,26 +151,38 @@ export class ResilientProvider implements LLMProvider {
             throw error;
           }
 
-          if (isAbortError(error) && state.timeoutKind === undefined) {
-            activeState = undefined;
-            this.emitObservation(request, state, {
-              outcome: "error",
-              decision: "fail",
-              retryable: false,
-            });
-            throw error;
-          }
-
           const providerError =
             state.timeoutKind !== undefined
               ? createTimeoutProviderError(
                   state.timeoutKind,
-                  timeoutMsFor(policy.timeouts, state.timeoutKind),
+                  policy.timeouts,
                   errorContext,
                   state.attempt,
                   state.emitted,
                 )
               : normalizeAttemptError(error, errorContext, state.attempt);
+
+          const retryAfterMs = providerError.retryAfterMs;
+          if (
+            !state.emitted &&
+            retryAfterMs !== undefined &&
+            retryAfterMs > policy.retry.maxRetryAfterMs
+          ) {
+            const failFast = createRetryAfterExceededError(
+              providerError,
+              policy.retry.maxRetryAfterMs,
+              errorContext,
+              state.attempt,
+            );
+            activeState = undefined;
+            this.emitProviderErrorObservation(
+              request,
+              state,
+              failFast,
+              "fail_fast",
+            );
+            throw failFast;
+          }
 
           const canRetry =
             !state.emitted &&
@@ -181,51 +191,25 @@ export class ResilientProvider implements LLMProvider {
 
           if (!canRetry) {
             activeState = undefined;
-            this.emitObservation(request, state, {
-              outcome: "error",
-              category: providerError.category,
-              ...(providerError.status !== undefined
-                ? { status: providerError.status }
-                : {}),
-              retryable: providerError.retryable,
-              decision: "fail",
-            });
+            this.emitProviderErrorObservation(
+              request,
+              state,
+              providerError,
+              "fail",
+            );
             throw providerError;
           }
 
-          if (providerError.retryAfterMs !== undefined) {
-            if (providerError.retryAfterMs > policy.retry.maxRetryAfterMs) {
-              const failFast = createRetryAfterExceededError(
-                providerError,
-                policy.retry.maxRetryAfterMs,
-                errorContext,
-                state.attempt,
-              );
-              activeState = undefined;
-              this.emitObservation(request, state, {
-                outcome: "error",
-                category: failFast.category,
-                ...(failFast.status !== undefined
-                  ? { status: failFast.status }
-                  : {}),
-                retryable: false,
-                decision: "fail_fast",
-              });
-              throw failFast;
-            }
-
-            const waitMs = Math.max(0, providerError.retryAfterMs);
+          if (retryAfterMs !== undefined) {
+            const waitMs = Math.max(0, retryAfterMs);
             activeState = undefined;
-            this.emitObservation(request, state, {
-              outcome: "error",
-              category: providerError.category,
-              ...(providerError.status !== undefined
-                ? { status: providerError.status }
-                : {}),
-              retryable: providerError.retryable,
-              decision: "retry",
+            this.emitProviderErrorObservation(
+              request,
+              state,
+              providerError,
+              "retry",
               waitMs,
-            });
+            );
             await this.waitForRetry(waitMs, request.signal);
             continue;
           }
@@ -236,16 +220,13 @@ export class ResilientProvider implements LLMProvider {
             ports.random(),
           );
           activeState = undefined;
-          this.emitObservation(request, state, {
-            outcome: "error",
-            category: providerError.category,
-            ...(providerError.status !== undefined
-              ? { status: providerError.status }
-              : {}),
-            retryable: providerError.retryable,
-            decision: "retry",
+          this.emitProviderErrorObservation(
+            request,
+            state,
+            providerError,
+            "retry",
             waitMs,
-          });
+          );
           await this.waitForRetry(waitMs, request.signal);
         }
       }
@@ -295,6 +276,23 @@ export class ResilientProvider implements LLMProvider {
       observation.usage = { ...state.usage };
     }
     this.runtime.emitAttempt(observation);
+  }
+
+  private emitProviderErrorObservation(
+    request: ProviderRequest,
+    state: AttemptState,
+    error: ProviderError,
+    decision: ProviderAttemptDecision,
+    waitMs?: number,
+  ): void {
+    this.emitObservation(request, state, {
+      outcome: "error",
+      category: error.category,
+      ...(error.status !== undefined ? { status: error.status } : {}),
+      retryable: error.retryable,
+      decision,
+      ...(waitMs !== undefined ? { waitMs } : {}),
+    });
   }
 
   private async *runAttempt(
@@ -492,10 +490,7 @@ export class ResilientProvider implements LLMProvider {
       if (!iteratorDone) {
         if (iterator?.return !== undefined) {
           try {
-            const returned = iterator.return();
-            if (returned !== undefined) {
-              void Promise.resolve(returned).catch(() => undefined);
-            }
+            await Promise.resolve(iterator.return()).catch(() => undefined);
           } catch {
             // Cleanup is best-effort after abort/error/early return.
           }
@@ -591,30 +586,13 @@ class AttemptAbortedError extends Error {
 
 function normalizeAttemptError(
   error: unknown,
-  context: { adapter: string; connection: string; model: string },
+  context: ProviderErrorContext,
   attempt: number,
 ): ProviderError {
   if (error instanceof ProviderError) {
     return enrichProviderError(error, context, attempt);
   }
   return normalizeUnknownProviderError(error, context, attempt);
-}
-
-function timeoutMsFor(
-  timeouts: ProviderTimeoutsPolicy,
-  kind: ProviderTimeoutKind,
-): number {
-  switch (kind) {
-    case "headers": {
-      return timeouts.headersTimeoutMs;
-    }
-    case "idle": {
-      return timeouts.idleTimeoutMs;
-    }
-    case "total": {
-      return timeouts.totalTimeoutMs;
-    }
-  }
 }
 
 function raceWithAbort<T>(

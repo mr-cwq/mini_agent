@@ -3,6 +3,7 @@ import {
   type ProviderErrorCategory,
   type ProviderErrorOptions,
 } from "@mini-agent/core";
+import type { ProviderTimeoutsPolicy } from "./policy.js";
 import type { ProviderTimeoutKind } from "./runtime.js";
 
 /** Categories that the pipeline may retry before any ProviderEvent is emitted. */
@@ -56,17 +57,30 @@ export function enrichProviderError(
 
 export function createTimeoutProviderError(
   kind: ProviderTimeoutKind,
-  timeoutMs: number,
+  timeouts: ProviderTimeoutsPolicy,
   context: ProviderErrorContext,
   attempt: number,
   emitted: boolean,
 ): ProviderError {
-  const message =
-    kind === "headers"
-      ? `Provider request timed out waiting for response headers after ${timeoutMs}ms.`
-      : kind === "idle"
-        ? `Provider stream timed out after ${timeoutMs}ms without activity.`
-        : `Provider request exceeded the total timeout of ${timeoutMs}ms.`;
+  let timeoutMs: number;
+  let message: string;
+  switch (kind) {
+    case "headers": {
+      timeoutMs = timeouts.headersTimeoutMs;
+      message = `Provider request timed out waiting for response headers after ${timeoutMs}ms.`;
+      break;
+    }
+    case "idle": {
+      timeoutMs = timeouts.idleTimeoutMs;
+      message = `Provider stream timed out after ${timeoutMs}ms without activity.`;
+      break;
+    }
+    case "total": {
+      timeoutMs = timeouts.totalTimeoutMs;
+      message = `Provider request exceeded the total timeout of ${timeoutMs}ms.`;
+      break;
+    }
+  }
   return new ProviderError(message, {
     category: "timeout",
     retryable: !emitted,
@@ -135,10 +149,6 @@ export function normalizeUnknownProviderError(
       ...(error !== undefined ? { cause: error } : {}),
     },
   );
-}
-
-export function isAbortError(error: unknown): error is Error {
-  return error instanceof Error && error.name === "AbortError";
 }
 
 /**
