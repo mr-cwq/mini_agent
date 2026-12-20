@@ -8,24 +8,26 @@ import {
   buildSystemPrompt,
   composeCompactedSystem,
   createPermissionPolicy,
-  DEFAULT_CONTEXT_WINDOW,
   emptyUsage,
   errorMessage,
   keepBoundary,
   type LLMProvider,
   listRecentSessions,
   type Message,
-  type ModelProfile,
   type PermissionMode,
   planIdsInRecords,
   type ReconstructedGraph,
   reconstructGraph,
-  resolveModelProfile,
   SessionStore,
   scanDelegationRecords,
   splitCompactedSystem,
   type Usage,
 } from "@mini-agent/core";
+import {
+  createDefaultProviderRegistry,
+  type ModelProfile,
+  resolveModelProfile,
+} from "@mini-agent/providers";
 import {
   GraphResumeCommandError,
   type GraphResumeFailureCode,
@@ -33,6 +35,7 @@ import {
 } from "./graph-resume-core.js";
 import { renderGraphShowText } from "./graph-show-text.js";
 import {
+  connectionNameForRuntime,
   createRunSession,
   createRuntimeProviderFactory,
   providerIdentityForRuntime,
@@ -105,7 +108,10 @@ export interface SessionSnapshot {
 export interface InteractiveSessionOptions {
   runtime: Runtime;
   /** Test seam for `/model`; defaults to the runtime's execution pipeline. */
-  createProvider?: (profile: ModelProfile, profileName: string) => LLMProvider;
+  createProvider?: (
+    profile: ModelProfile,
+    profileName: string,
+  ) => LLMProvider | Promise<LLMProvider>;
   /** Test seam for the CLI Run interface; defaults to the runtime recorder. */
   runSession?: RunSession;
 }
@@ -176,7 +182,7 @@ class CliInteractiveSession implements InteractiveSession {
   private readonly createProvider: (
     profile: ModelProfile,
     profileName: string,
-  ) => LLMProvider;
+  ) => LLMProvider | Promise<LLMProvider>;
   private readonly runSession: RunSession;
   private readonly listeners = new Set<(snapshot: SessionSnapshot) => void>();
 
@@ -341,7 +347,7 @@ class CliInteractiveSession implements InteractiveSession {
           return {
             handled: true,
             ignored: false,
-            messages: this.switchModel(command),
+            messages: await this.switchModel(command),
           };
         }
         case "permissions": {
@@ -439,7 +445,7 @@ class CliInteractiveSession implements InteractiveSession {
           profile: this.profileNameState,
           provider: providerIdentityForRuntime(
             this.runtime.provider,
-            this.profileNameState,
+            connectionNameForRuntime(this.runtime),
             this.profileState.model,
           ),
         },
@@ -684,7 +690,7 @@ class CliInteractiveSession implements InteractiveSession {
     }
   }
 
-  private switchModel(command: SlashCommand): string[] {
+  private async switchModel(command: SlashCommand): Promise<string[]> {
     if (command.args.length === 0) {
       return [
         formatModelProfiles(
@@ -696,17 +702,22 @@ class CliInteractiveSession implements InteractiveSession {
 
     const requested = command.args[0] ?? "";
     try {
-      const resolved = resolveModelProfile(this.runtime.config, requested);
-      const provider = this.createProvider(
+      const resolved = resolveModelProfile(
+        this.runtime.config,
+        this.runtime.registry ?? createDefaultProviderRegistry(),
+        requested,
+      );
+      const provider = await this.createProvider(
         resolved.profile,
         resolved.profileName,
       );
       const nextCompaction = this.runtime.compaction?.withContextWindow(
-        resolved.profile.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+        resolved.contextWindow,
       );
 
       this.runtime.profileName = resolved.profileName;
       this.runtime.profile = resolved.profile;
+      this.runtime.connectionName = resolved.connectionName;
       this.runtime.provider = provider;
       if (nextCompaction) {
         this.runtime.compaction = nextCompaction;

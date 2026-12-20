@@ -10,24 +10,23 @@ import {
   type GraphRecord,
   type LLMProvider,
   type MiniAgentConfig,
-  type ModelProfile,
   type PlanStartedNode,
   SessionStore,
   type Usage,
 } from "@mini-agent/core";
-import { FakeProvider } from "@mini-agent/providers";
+import { FakeProvider, type ModelProfile } from "@mini-agent/providers";
 import { render } from "ink-testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { RuntimeConfig } from "./config.js";
 import type { Runtime } from "./runtime.js";
+import { makeRuntimeConfig } from "./test-support.js";
 import { App } from "./tui.js";
 
 const PLAN_ID = "plan_0123456789ABCDEFGHJKMNPQRS";
 const USAGE: Usage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
 const PROFILE: ModelProfile = {
-  provider: "openai-compatible",
-  baseURL: "https://example.com/v1",
+  connection: "main",
   model: "test-model",
-  apiKeyEnv: "TUI_GRAPH_TEST_KEY",
 };
 const SCAN_NODE: PlanStartedNode = {
   id: "scan",
@@ -120,21 +119,29 @@ async function makeRuntime(
     nonGitImplementers?: MiniAgentConfig["delegation"]["nonGitImplementers"];
   } = {},
 ): Promise<Runtime> {
-  const config: MiniAgentConfig = {
-    models: { main: PROFILE },
-    roles: {},
-    maxSteps: 5,
-    permissions: overrides.permissions ?? "ask",
-    compaction: { threshold: 0.8, keepMessages: 6 },
-    subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
-    delegation: {
-      nonGitImplementers: overrides.nonGitImplementers ?? "reject",
-      graphMaxTokens: 500_000,
-      graphTimeoutMs: 1_800_000,
-      applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
-      applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
+  const config: RuntimeConfig = makeRuntimeConfig({
+    providers: {
+      main: {
+        adapter: "openai-compatible",
+        baseURL: "https://example.com/v1",
+        apiKeyEnv: "TUI_GRAPH_TEST_KEY",
+      },
     },
-  };
+    models: { main: PROFILE },
+    app: {
+      maxSteps: 5,
+      permissions: overrides.permissions ?? "ask",
+      compaction: { threshold: 0.8, keepMessages: 6 },
+      subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
+      delegation: {
+        nonGitImplementers: overrides.nonGitImplementers ?? "reject",
+        graphMaxTokens: 500_000,
+        graphTimeoutMs: 1_800_000,
+        applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
+        applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
+      },
+    },
+  });
   return {
     cwd: workspace,
     config,

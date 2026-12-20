@@ -14,13 +14,13 @@ import {
   MAX_CITATION_DISPLAY_LENGTH,
   MAX_CITATIONS_PER_MESSAGE,
   type Message,
-  type ModelProfile,
   type PermissionMode,
   redactSecrets,
   sanitizeProviderErrorUrl,
   type TodoItem,
   type Usage,
 } from "@mini-agent/core";
+import type { ModelProfile } from "@mini-agent/providers";
 import { Box, render, Static, Text, useApp, useInput } from "ink";
 import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -380,7 +380,10 @@ export function approvalDecisionForKey(
 export interface AppProps {
   runtime: Runtime;
   /** Test seam for `/model`; defaults to the runtime's execution pipeline. */
-  createProvider?: (profile: ModelProfile, profileName: string) => LLMProvider;
+  createProvider?: (
+    profile: ModelProfile,
+    profileName: string,
+  ) => LLMProvider | Promise<LLMProvider>;
 }
 
 export function App({ runtime, createProvider }: AppProps): React.ReactElement {

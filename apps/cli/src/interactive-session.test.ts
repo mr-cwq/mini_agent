@@ -9,22 +9,20 @@ import {
   createEmptyCapabilityDescriptor,
   createPermissionPolicy,
   createProviderIdentity,
-  DEFAULT_APPLY_MAX_PATCH_BYTES,
-  DEFAULT_APPLY_MAX_PATCH_FILES,
   type LLMProvider,
   type Message,
-  type MiniAgentConfig,
-  type ModelProfile,
   SessionStore,
   type Usage,
 } from "@mini-agent/core";
 import {
   DEFAULT_PROVIDER_EXECUTION_POLICY,
   FakeProvider,
+  type ModelProfile,
   ProviderExecutionRuntime,
   ResilientProvider,
 } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RuntimeConfig } from "./config.js";
 import {
   createInteractiveSession,
   replaceSystemPromptBase,
@@ -33,19 +31,16 @@ import {
 } from "./interactive-session.js";
 import type { Runtime } from "./runtime.js";
 import { parseSlashCommand, type SlashCommand } from "./slash.js";
+import { makeLegacyRuntimeConfig } from "./test-support.js";
 
 const mainProfile: ModelProfile = {
-  provider: "openai-compatible",
-  baseURL: "https://example.com/v1",
+  connection: "main",
   model: "main-model",
-  apiKeyEnv: "INTERACTIVE_TEST_KEY",
 };
 
 const cheapProfile: ModelProfile = {
-  provider: "openai-compatible",
-  baseURL: "https://example.com/v2",
+  connection: "cheap",
   model: "cheap-model",
-  apiKeyEnv: "INTERACTIVE_TEST_KEY",
 };
 
 let workspace: string;
@@ -60,28 +55,34 @@ afterEach(async () => {
   await rm(workspace, { recursive: true, force: true });
 });
 
-function makeConfig(overrides: Partial<MiniAgentConfig> = {}): MiniAgentConfig {
-  return {
-    models: { main: mainProfile, cheap: cheapProfile },
-    roles: {},
-    maxSteps: 5,
-    permissions: "plan",
-    compaction: { threshold: 0.8, keepMessages: 2 },
-    subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
-    delegation: {
-      nonGitImplementers: "reject",
-      graphMaxTokens: 500_000,
-      graphTimeoutMs: 1_800_000,
-      applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
-      applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
+function makeConfig(overrides: Partial<RuntimeConfig> = {}): RuntimeConfig {
+  const base = makeLegacyRuntimeConfig(
+    {
+      main: {
+        baseURL: "https://example.com/v1",
+        model: "main-model",
+        apiKeyEnv: "INTERACTIVE_TEST_KEY",
+      },
+      cheap: {
+        baseURL: "https://example.com/v2",
+        model: "cheap-model",
+        apiKeyEnv: "INTERACTIVE_TEST_KEY",
+      },
     },
-    ...overrides,
-  };
+    {},
+    {
+      maxSteps: 5,
+      permissions: "plan",
+      compaction: { threshold: 0.8, keepMessages: 2 },
+      subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
+    },
+  );
+  return { ...base, ...overrides };
 }
 
 interface RuntimeOptions {
   provider: LLMProvider;
-  config?: MiniAgentConfig;
+  config?: RuntimeConfig;
   profileName?: string;
   sessionStore?: SessionStore;
   compaction?: Compaction;
@@ -265,6 +266,25 @@ describe("interactive Session commands", () => {
       if (previousKey === undefined) {
         delete process.env.INTERACTIVE_TEST_KEY;
       } else {
+        process.env.INTERACTIVE_TEST_KEY = previousKey;
+      }
+    }
+  });
+
+  it("reports model switch credential failures without changing state", async () => {
+    const runtime = await createRuntime({ provider: new FakeProvider([]) });
+    const previousKey = process.env.INTERACTIVE_TEST_KEY;
+    delete process.env.INTERACTIVE_TEST_KEY;
+    try {
+      const session = createInteractiveSession({ runtime });
+      const result = await session.executeCommand(command("/model cheap"));
+      expect(result.messages[0]).toContain("INTERACTIVE_TEST_KEY");
+      expect(result.messages[0]).toMatch(/model:/);
+      expect(session.snapshot().profileName).toBe("main");
+      expect(runtime.profileName).toBe("main");
+      expect(runtime.profile.model).toBe("main-model");
+    } finally {
+      if (previousKey !== undefined) {
         process.env.INTERACTIVE_TEST_KEY = previousKey;
       }
     }

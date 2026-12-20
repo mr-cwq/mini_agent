@@ -25,6 +25,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@mini-agent/core": "workspace:*"
+    "@mini-agent/core": "workspace:*",
+    "zod": "^4.6.7"
   }
 }

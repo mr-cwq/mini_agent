@@ -8,11 +8,14 @@ import {
   DEFAULT_GRAPH_MAX_TOKENS,
   DEFAULT_GRAPH_TIMEOUT_MS,
   type LLMProvider,
-  type MiniAgentConfig,
-  type ModelProfile,
   type PermissionMode,
   SessionStore,
 } from "@mini-agent/core";
+import {
+  type ModelProfile,
+  normalizeProviderConfig,
+} from "@mini-agent/providers";
+import type { RuntimeConfig } from "../../apps/cli/src/config.ts";
 import {
   createRunSession,
   type RunSession,
@@ -59,14 +62,22 @@ export async function createEvalRuntime(
         });
 
   const profile: ModelProfile = {
-    provider: "openai-compatible",
-    baseURL: "https://example.test/v1",
+    connection: "main",
     model: "eval-model",
-    apiKeyEnv: "EVAL_KEY",
   };
-  const config: MiniAgentConfig = {
+  const providerConfig = normalizeProviderConfig({
+    providers: {
+      main: {
+        adapter: "openai-compatible",
+        baseURL: "https://example.test/v1",
+        apiKeyEnv: "EVAL_KEY",
+      },
+    },
     models: { main: profile },
-    roles: { orchestrator: "main" },
+    roles: { orchestrator: { candidates: ["main"] } },
+  }).config;
+  const config: RuntimeConfig = {
+    ...providerConfig,
     maxSteps: options.maxSteps ?? 5,
     permissions: mode,
     compaction: { threshold: 0.8, keepMessages: 6 },
@@ -85,6 +96,7 @@ export async function createEvalRuntime(
     config,
     profileName: "main",
     profile,
+    connectionName: "main",
     provider: options.provider,
     permissions: createPermissionPolicy(mode),
     system: "eval system",
