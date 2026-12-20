@@ -231,7 +231,7 @@ function applyAppEnvironment(
 /**
  * Applies app-level environment variables and CLI overrides to a raw
  * application config object, then validates it strictly. Provider sections are
- * owned by `@mini-agent/providers` and composed by the CLI loader.
+ * owned by the providers package and composed by the CLI loader.
  */
 export function normalizeAppConfig(
   raw: Record<string, unknown>,

@@ -5,6 +5,7 @@ import {
   generationOptionsSchema,
 } from "@mini-agent/core";
 import { z } from "zod";
+import { hasControlCharacters } from "../adapters/security.js";
 import type {
   ProviderCircuitBreakerPolicy,
   ProviderLimitsPolicy,
@@ -58,16 +59,6 @@ export function isProviderCapabilityRequirementPath(
   );
 }
 
-function hasControlCharacters(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export const providerNameSchema = z
   .string()
   .min(1)
@@ -96,18 +87,20 @@ export const providerModelIdSchema = z
   )
   .refine((value) => value.trim() !== "", "Model id must not be blank.");
 
-export const contextWindowSchema = z
+const positiveSafeIntSchema = z
   .number()
   .int()
   .positive()
+  .max(Number.MAX_SAFE_INTEGER);
+const nonNegativeSafeIntSchema = z
+  .number()
+  .int()
+  .nonnegative()
   .max(Number.MAX_SAFE_INTEGER);
 
+export const contextWindowSchema = positiveSafeIntSchema;
 export const temperatureSchema = z.number().finite().min(0).max(2);
-export const maxOutputTokensSchema = z
-  .number()
-  .int()
-  .positive()
-  .max(Number.MAX_SAFE_INTEGER);
+export const maxOutputTokensSchema = positiveSafeIntSchema;
 
 export const providerPricingSchema = z.strictObject({
   inputPerMillion: z.number().finite().nonnegative(),
@@ -133,45 +126,34 @@ const capabilityRequirementPathSchema = z
     `Unknown capability requirement. Expected one of: ${PROVIDER_CAPABILITY_REQUIREMENT_PATHS.join(", ")}.`,
   );
 
-const positiveIntSchema = z
-  .number()
-  .int()
-  .positive()
-  .max(Number.MAX_SAFE_INTEGER);
-const nonNegativeIntSchema = z
-  .number()
-  .int()
-  .nonnegative()
-  .max(Number.MAX_SAFE_INTEGER);
-
 const timeoutsPolicyInputSchema = z.strictObject({
-  headersTimeoutMs: positiveIntSchema.optional(),
-  idleTimeoutMs: positiveIntSchema.optional(),
-  totalTimeoutMs: positiveIntSchema.optional(),
+  headersTimeoutMs: positiveSafeIntSchema.optional(),
+  idleTimeoutMs: positiveSafeIntSchema.optional(),
+  totalTimeoutMs: positiveSafeIntSchema.optional(),
 });
 
 const retryPolicyInputSchema = z.strictObject({
-  maxAttempts: positiveIntSchema.optional(),
-  baseDelayMs: nonNegativeIntSchema.optional(),
-  maxDelayMs: nonNegativeIntSchema.optional(),
-  maxRetryAfterMs: nonNegativeIntSchema.optional(),
+  maxAttempts: positiveSafeIntSchema.optional(),
+  baseDelayMs: nonNegativeSafeIntSchema.optional(),
+  maxDelayMs: nonNegativeSafeIntSchema.optional(),
+  maxRetryAfterMs: nonNegativeSafeIntSchema.optional(),
 });
 
 const rateLimitPolicyInputSchema = z.strictObject({
-  maxRequests: positiveIntSchema.optional(),
-  windowMs: positiveIntSchema.optional(),
+  maxRequests: positiveSafeIntSchema.optional(),
+  windowMs: positiveSafeIntSchema.optional(),
 });
 
 const limitsPolicyInputSchema = z.strictObject({
-  maxConcurrent: positiveIntSchema.optional(),
-  maxQueued: nonNegativeIntSchema.optional(),
+  maxConcurrent: positiveSafeIntSchema.optional(),
+  maxQueued: nonNegativeSafeIntSchema.optional(),
   rateLimit: z.union([rateLimitPolicyInputSchema, z.null()]).optional(),
 });
 
 const circuitBreakerPolicyInputSchema = z.strictObject({
-  failureThreshold: positiveIntSchema.optional(),
-  cooldownMs: nonNegativeIntSchema.optional(),
-  halfOpenMaxProbes: positiveIntSchema.optional(),
+  failureThreshold: positiveSafeIntSchema.optional(),
+  cooldownMs: nonNegativeSafeIntSchema.optional(),
+  halfOpenMaxProbes: positiveSafeIntSchema.optional(),
 });
 
 /** Strict partial execution policy accepted on a provider connection. */

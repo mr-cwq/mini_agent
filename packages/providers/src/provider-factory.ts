@@ -121,20 +121,15 @@ class AttemptAwareCapabilityScopedProvider
   extends CapabilityScopedProvider
   implements AttemptAwareLLMProvider
 {
-  constructor(
-    private readonly attemptAware: AttemptAwareLLMProvider,
-    adapterId: string,
-    capabilities: CapabilityDescriptor,
-  ) {
-    super(attemptAware, adapterId, capabilities);
-  }
-
   streamAttempt(
     request: ProviderRequest,
     context: ProviderAttemptContext,
   ): AsyncIterable<ProviderEvent> {
     this.assertCapabilities(request);
-    return this.attemptAware.streamAttempt(request, context);
+    return (this.inner as AttemptAwareLLMProvider).streamAttempt(
+      request,
+      context,
+    );
   }
 }
 

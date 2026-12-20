@@ -35,6 +35,7 @@ import {
   createDefaultProviderRegistry,
   type ModelProfile,
   type ProviderAdapterRegistry,
+  type ProviderConfigWarning,
   ProviderExecutionRuntime,
   ProviderFactory,
   resolveCompactionProfile,
@@ -90,7 +91,27 @@ export interface Runtime {
   compaction?: Compaction;
   /** Shared provider execution pipeline; optional so test literals remain valid. */
   executionRuntime?: ProviderExecutionRuntime;
+  /** Structured provider-config normalization warnings from the loader. */
+  configWarnings?: readonly ProviderConfigWarning[];
   warnings: string[];
+}
+
+function profileRequestOptions(profile: ModelProfile): {
+  temperature?: number;
+  maxOutputTokens?: number;
+  generation?: NonNullable<ModelProfile["generation"]>;
+} {
+  return {
+    ...(profile.temperature !== undefined
+      ? { temperature: profile.temperature }
+      : {}),
+    ...(profile.maxOutputTokens !== undefined
+      ? { maxOutputTokens: profile.maxOutputTokens }
+      : {}),
+    ...(profile.generation !== undefined
+      ? { generation: profile.generation }
+      : {}),
+  };
 }
 
 /** Returns the canonical connection name for provider identity. */
@@ -209,15 +230,7 @@ export function createRunExecutionContext(
     checkpoint: runtime.checkpoints,
     ...(runtime.compaction ? { compaction: runtime.compaction } : {}),
     ...(options.approver ? { approver: options.approver } : {}),
-    ...(runtime.profile.temperature !== undefined
-      ? { temperature: runtime.profile.temperature }
-      : {}),
-    ...(runtime.profile.maxOutputTokens !== undefined
-      ? { maxOutputTokens: runtime.profile.maxOutputTokens }
-      : {}),
-    ...(runtime.profile.generation !== undefined
-      ? { generation: runtime.profile.generation }
-      : {}),
+    ...profileRequestOptions(runtime.profile),
   };
 }
 
@@ -482,15 +495,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     contextWindow: orchestrator.contextWindow,
     threshold: config.compaction.threshold,
     keepMessages: config.compaction.keepMessages,
-    ...(compactProfile.profile.temperature !== undefined
-      ? { temperature: compactProfile.profile.temperature }
-      : {}),
-    ...(compactProfile.profile.maxOutputTokens !== undefined
-      ? { maxOutputTokens: compactProfile.profile.maxOutputTokens }
-      : {}),
-    ...(compactProfile.profile.generation !== undefined
-      ? { generation: compactProfile.profile.generation }
-      : {}),
+    ...profileRequestOptions(compactProfile.profile),
   });
 
   const permissions = createPermissionPolicy({
@@ -569,6 +574,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     initialMessages,
     compaction,
     executionRuntime,
+    configWarnings,
     warnings: [
       ...configWarnings.map(formatProviderConfigWarning),
       ...approvalRules.warnings,

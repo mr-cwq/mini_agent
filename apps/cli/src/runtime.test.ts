@@ -1222,6 +1222,12 @@ describe("loadRuntime canonical provider config", () => {
         ),
       ).toBe(true);
       expect(runtime.warnings.join("\n")).not.toContain("test-secret");
+      expect(runtime.configWarnings).toContainEqual(
+        expect.objectContaining({
+          code: "legacy_profile_normalized",
+          path: "models.main",
+        }),
+      );
     });
   });
 });
@@ -1240,6 +1246,44 @@ describe("loadRuntime with resume", () => {
       }
     }
   }
+
+  it("resumes a pre-Stage-3 legacy provider identity session without force", async () => {
+    await configureWorkspace(profile.model);
+    const legacyIdentity = createProviderIdentity({
+      connection: "main",
+      adapter: "openai-compatible",
+      model: profile.model,
+      capabilities: OPENAI_COMPATIBLE_CAPABILITIES,
+    });
+    const store = await SessionStore.create(
+      path.join(workspace, ".mini-agent", "sessions"),
+      {
+        model: profile.model,
+        profile: "main",
+        permissionMode: "ask",
+        workspaceRoot: workspace,
+        cwd: workspace,
+        provider: legacyIdentity,
+      },
+    );
+    await store.recordMessage(textMessage("user", "prior legacy prompt"));
+
+    await withTestKey(async () => {
+      const runtime = await loadRuntime({
+        cwd: workspace,
+        persistSession: true,
+        resume: store.id,
+      });
+      expect(runtime.sessionStore?.id).toBe(store.id);
+      expect(runtime.warnings.join("\n")).not.toMatch(/mismatch/i);
+      expect(runtime.configWarnings).toContainEqual(
+        expect.objectContaining({
+          code: "legacy_profile_normalized",
+          path: "models.main",
+        }),
+      );
+    });
+  });
 
   it("writes formatVersion 2 and provider identity for new sessions and runs", async () => {
     await configureWorkspace(profile.model);

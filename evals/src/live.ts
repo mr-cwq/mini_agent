@@ -1,11 +1,13 @@
 import process from "node:process";
 import {
-  createResilientProvider,
   DEFAULT_PROVIDER_EXECUTION_POLICY,
-  OpenAICompatibleProvider,
+  mergeProviderExecutionPolicy,
+  normalizeProviderConfig,
   type ProviderExecutionPolicyInput,
   ProviderExecutionRuntime,
+  ProviderFactory,
   type ResilientProvider,
+  resolveProviderExecutionPolicy,
 } from "@mini-agent/providers";
 
 /** Default environment variable that holds the provider credential. */
@@ -99,27 +101,49 @@ export interface LiveProviderOptions {
 }
 
 /**
- * Builds the wrapped real provider for a resolved live environment. Live
- * scenarios can override the policy or execution runtime explicitly.
+ * Builds the wrapped real provider for a resolved live environment through the
+ * canonical provider configuration and ProviderFactory (connection policy,
+ * capability scoping, and connection-keyed execution state). Live scenarios can
+ * override the policy, connection name, or execution runtime explicitly.
  */
-export function createLiveProvider(
+export async function createLiveProvider(
   environment: LiveEnvironment,
   options: LiveProviderOptions = {},
-): ResilientProvider {
+): Promise<ResilientProvider> {
+  const connectionName = options.connection ?? "live-eval";
+  const policy = mergeProviderExecutionPolicy(
+    resolveProviderExecutionPolicy(LIVE_EVAL_EXECUTION_POLICY),
+    options.policy ?? {},
+  );
+  const config = normalizeProviderConfig({
+    providers: {
+      [connectionName]: {
+        adapter: "openai-compatible",
+        baseURL: environment.baseURL,
+        apiKeyEnv: environment.apiKeyEnv,
+        timeouts: policy.timeouts,
+        retry: policy.retry,
+        limits: policy.limits,
+        circuitBreaker: policy.circuitBreaker,
+      },
+    },
+    models: {
+      main: { connection: connectionName, model: environment.model },
+    },
+    roles: { orchestrator: { candidates: ["main"] } },
+  }).config;
   const executionRuntime =
     options.runtime ??
     new ProviderExecutionRuntime({ policy: LIVE_EVAL_EXECUTION_POLICY });
-  const adapter = new OpenAICompatibleProvider({
-    baseURL: environment.baseURL,
-    apiKey: environment.apiKey,
-    name: "live-openai-compatible",
+  const factory = new ProviderFactory({
+    config,
+    executionRuntime,
+    credentialResolver: {
+      resolve: async () => environment.apiKey,
+    },
     ...(options.fetchImpl !== undefined
       ? { fetchImpl: options.fetchImpl }
       : {}),
   });
-  return createResilientProvider(adapter, {
-    runtime: executionRuntime,
-    connection: options.connection ?? "live-eval",
-    ...(options.policy !== undefined ? { policy: options.policy } : {}),
-  });
+  return factory.createProvider("main");
 }

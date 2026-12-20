@@ -46,7 +46,7 @@ export async function runLiveAgent(
   options: LiveAgentOptions,
 ): Promise<AgentRunResult> {
   const environment = options.environment ?? requireLiveEnvironment();
-  const provider = createLiveProvider(environment);
+  const provider = await createLiveProvider(environment);
 
   try {
     return await runAgent(prompt, {

@@ -342,7 +342,7 @@ export const liveGraphScenario: EvalScenario = {
   async run(context) {
     const environment = requireLiveEnvironment();
     const liveProvider = new SanitizingLiveProvider(
-      createLiveProvider(environment, {
+      await createLiveProvider(environment, {
         connection: "live-eval",
         policy: { retry: { maxAttempts: 1 } },
       }),

@@ -44,43 +44,7 @@ export function profileCapabilities(
   registry: ProviderAdapterRegistry,
   profileName: string,
 ): CapabilityDescriptor {
-  return computeEffectiveCapabilities(config, registry, profileName);
-}
-
-function computeEffectiveCapabilities(
-  config: ProviderConfig,
-  registry: ProviderAdapterRegistry,
-  profileName: string,
-): CapabilityDescriptor {
-  const profile = config.models[profileName];
-  if (profile === undefined) {
-    throw new ConfigError(
-      `Unknown model profile "${profileName}". Available profiles: ${
-        Object.keys(config.models).sort().join(", ") || "(none)"
-      }.`,
-    );
-  }
-  const connection = config.providers[profile.connection];
-  if (connection === undefined) {
-    throw new ConfigError(
-      `Model profile "${profileName}" references unknown provider connection "${profile.connection}".`,
-    );
-  }
-  const adapter = adapterForConnection(
-    profile.connection,
-    connection,
-    registry,
-  );
-  const modelMetadata = adapter.getModelMetadata?.(profile.model);
-  return resolveCapabilities({
-    adapterDefaults: adapter.defaultCapabilities,
-    ...(modelMetadata?.capabilities !== undefined
-      ? { modelMetadata: modelMetadata.capabilities }
-      : {}),
-    ...(profile.capabilityOverrides !== undefined
-      ? { profileOverrides: profile.capabilityOverrides }
-      : {}),
-  });
+  return resolveProviderProfile(config, profileName, registry).capabilities;
 }
 
 /** Resolves one named profile directly, ignoring role requirements. */
@@ -115,11 +79,15 @@ export function resolveProviderProfile(
     registry,
   );
   const modelMetadata = adapter.getModelMetadata?.(profile.model);
-  const capabilities = computeEffectiveCapabilities(
-    config,
-    registry,
-    profileName,
-  );
+  const capabilities = resolveCapabilities({
+    adapterDefaults: adapter.defaultCapabilities,
+    ...(modelMetadata?.capabilities !== undefined
+      ? { modelMetadata: modelMetadata.capabilities }
+      : {}),
+    ...(profile.capabilityOverrides !== undefined
+      ? { profileOverrides: profile.capabilityOverrides }
+      : {}),
+  });
   const contextWindow =
     profile.contextWindow ??
     modelMetadata?.contextWindow ??

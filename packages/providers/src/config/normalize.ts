@@ -119,6 +119,20 @@ function availableList(names: readonly string[]): string {
   return names.length > 0 ? names.join(", ") : "(none)";
 }
 
+function invalidNameIssue(
+  name: string,
+  label: string,
+  path: string,
+): ProviderAdapterIssue | undefined {
+  if (PROVIDER_NAME_PATTERN.test(name)) {
+    return undefined;
+  }
+  return {
+    path,
+    message: `Invalid ${label} name. Expected 1-64 characters starting with a letter or digit using letters, digits, dots, underscores, or hyphens.`,
+  };
+}
+
 /**
  * Normalizes canonical provider configuration plus deterministic legacy
  * normalization (inline profiles, string roles, MINI_AGENT_* aliases).
@@ -226,12 +240,9 @@ export function normalizeProviderConfig(
   const providerIssues: ProviderAdapterIssue[] = [];
   for (const [name, rawConnection] of Object.entries(rawProviders)) {
     const path = `providers.${name}`;
-    if (!PROVIDER_NAME_PATTERN.test(name)) {
-      providerIssues.push({
-        path,
-        message:
-          "Invalid provider connection name. Expected 1-64 characters starting with a letter or digit using letters, digits, dots, underscores, or hyphens.",
-      });
+    const nameIssue = invalidNameIssue(name, "provider connection", path);
+    if (nameIssue !== undefined) {
+      providerIssues.push(nameIssue);
       continue;
     }
     if (!isPlainRecord(rawConnection)) {
@@ -260,12 +271,9 @@ export function normalizeProviderConfig(
   const modelIssues: ProviderAdapterIssue[] = [];
   for (const [name, rawModel] of Object.entries(rawModels)) {
     const path = `models.${name}`;
-    if (!PROVIDER_NAME_PATTERN.test(name)) {
-      modelIssues.push({
-        path,
-        message:
-          "Invalid model profile name. Expected 1-64 characters starting with a letter or digit using letters, digits, dots, underscores, or hyphens.",
-      });
+    const nameIssue = invalidNameIssue(name, "model profile", path);
+    if (nameIssue !== undefined) {
+      modelIssues.push(nameIssue);
       continue;
     }
     if (!isPlainRecord(rawModel)) {
@@ -325,84 +333,25 @@ export function normalizeProviderConfig(
       continue;
     }
 
-    const adapterDef = registry.require("openai-compatible", {
-      path: `${path}.provider`,
-    });
-    const context = { connectionName: name, path };
-    const legacyIssues: ProviderAdapterIssue[] = [];
-
-    let baseURL: string | undefined;
-    const baseResult = validateProviderBaseURL(legacy.baseURL, {
-      path: `${path}.baseURL`,
-    });
-    if (!baseResult.ok) {
-      legacyIssues.push(...baseResult.issues);
-    } else {
-      const endpoint = adapterDef.validateEndpoint
-        ? adapterDef.validateEndpoint(baseResult.value, context)
-        : { ok: true as const, value: baseResult.value.normalized };
-      if (!endpoint.ok) {
-        legacyIssues.push(...endpoint.issues);
-      } else {
-        baseURL = endpoint.value;
-      }
-    }
-
-    const authResult = adapterDef.resolveAuth(undefined, context);
-    let authStrategy: ProviderAuthStrategy | undefined;
-    if (!authResult.ok) {
-      legacyIssues.push(...authResult.issues);
-    } else {
-      authStrategy = authResult.value;
-    }
-
-    const headersResult = validateProviderHeaders(legacy.headers, {
-      path: `${path}.headers`,
-      reservedHeaders: [
-        ...(adapterDef.reservedHeaders ?? []),
-        ...(authStrategy?.reservedHeaders ?? []),
-      ],
-    });
-    if (!headersResult.ok) {
-      legacyIssues.push(...headersResult.issues);
-    }
-
-    const apiKeyEnv = legacy.apiKeyEnv ?? adapterDef.defaultCredentialEnv;
-    if (apiKeyEnv === undefined) {
-      legacyIssues.push({
-        path: `${path}.apiKeyEnv`,
-        message: `Required because adapter "${adapterDef.id}" has no default credential environment variable.`,
-      });
-    }
-
-    const fieldsResult = adapterDef.validateFields({}, context);
-    if (!fieldsResult.ok) {
-      legacyIssues.push(...fieldsResult.issues);
-    }
-
-    if (
-      legacyIssues.length > 0 ||
-      baseURL === undefined ||
-      apiKeyEnv === undefined ||
-      !headersResult.ok ||
-      !fieldsResult.ok
-    ) {
-      modelIssues.push(...legacyIssues);
+    const syntheticConnection: Record<string, unknown> = {
+      adapter: "openai-compatible",
+      baseURL: legacy.baseURL,
+      ...(legacy.apiKeyEnv !== undefined
+        ? { apiKeyEnv: legacy.apiKeyEnv }
+        : {}),
+      ...(legacy.headers !== undefined ? { headers: legacy.headers } : {}),
+    };
+    const connection = normalizeConnection(
+      name,
+      syntheticConnection,
+      registry,
+      path,
+      modelIssues,
+    );
+    if (connection === undefined) {
       continue;
     }
-
-    const policy = resolveProviderExecutionPolicy();
-    providers[name] = {
-      adapter: adapterDef.id,
-      baseURL,
-      apiKeyEnv,
-      headers: { ...headersResult.value },
-      timeouts: policy.timeouts,
-      retry: policy.retry,
-      limits: policy.limits,
-      circuitBreaker: policy.circuitBreaker,
-      fields: fieldsResult.value,
-    };
+    providers[name] = connection;
 
     const canonicalProfile = {
       connection: name,
@@ -438,12 +387,9 @@ export function normalizeProviderConfig(
   const roleIssues: ProviderAdapterIssue[] = [];
   for (const [name, rawRole] of Object.entries(rawRoles)) {
     const path = `roles.${name}`;
-    if (!PROVIDER_NAME_PATTERN.test(name)) {
-      roleIssues.push({
-        path,
-        message:
-          "Invalid model role name. Expected 1-64 characters starting with a letter or digit using letters, digits, dots, underscores, or hyphens.",
-      });
+    const nameIssue = invalidNameIssue(name, "model role", path);
+    if (nameIssue !== undefined) {
+      roleIssues.push(nameIssue);
       continue;
     }
     if (typeof rawRole === "string") {
