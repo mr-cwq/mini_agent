@@ -4,7 +4,7 @@ import {
   createEmptyCapabilityDescriptor,
   type Message,
   normalizeFinishReason,
-  ProviderError,
+  type ProviderError,
   type ProviderEvent,
   type ProviderRequest,
   preflightProviderRequest,
@@ -16,9 +16,10 @@ import type {
   ProviderAttemptContext,
 } from "./attempt.js";
 import {
-  type ProviderHttpResponse,
-  ProviderHttpTransport,
-} from "./transport/index.js";
+  createProtocolError,
+  type ProviderTransportErrorMetadata,
+} from "./transport/errors.js";
+import { ProviderHttpTransport } from "./transport/index.js";
 
 export interface OpenAICompatibleProviderOptions {
   baseURL: string;
@@ -111,14 +112,7 @@ export class OpenAICompatibleProvider implements AttemptAwareLLMProvider {
     );
   }
 
-  streamAttempt(
-    request: ProviderRequest,
-    context: ProviderAttemptContext,
-  ): AsyncIterable<ProviderEvent> {
-    return this.runAttempt(request, context);
-  }
-
-  private async *runAttempt(
+  async *streamAttempt(
     request: ProviderRequest,
     context: ProviderAttemptContext,
   ): AsyncGenerator<ProviderEvent> {
@@ -141,13 +135,17 @@ export class OpenAICompatibleProvider implements AttemptAwareLLMProvider {
       },
       context,
     );
-    const protocolError = createProtocolErrorFactory(
-      response,
-      request,
-      context,
-      this.name,
-      this.knownSecrets,
-    );
+    const errorMetadata: ProviderTransportErrorMetadata = {
+      provider: this.name,
+      model: request.model,
+      attempt: context.attempt,
+      ...(response.requestId !== undefined
+        ? { requestId: response.requestId }
+        : {}),
+      knownSecrets: this.knownSecrets,
+    };
+    const protocolError = (message: string) =>
+      createProtocolError(message, errorMetadata);
     if (response.body === null) {
       throw protocolError("Provider returned an empty response body.");
     }
@@ -178,7 +176,7 @@ export class OpenAICompatibleProvider implements AttemptAwareLLMProvider {
     }
 
     if (!sawEvent) {
-      throw protocolError("Provider returned an empty response body.");
+      throw protocolError("Provider stream ended without any SSE data events.");
     }
 
     const ordered = [...pending.entries()].sort(([a], [b]) => a - b);
@@ -219,27 +217,6 @@ function createBareAttemptContext(
       // Bare single attempts have no execution timers to observe.
     },
   };
-}
-
-function createProtocolErrorFactory(
-  response: ProviderHttpResponse,
-  request: ProviderRequest,
-  context: ProviderAttemptContext,
-  provider: string,
-  knownSecrets: readonly string[],
-): (message: string) => ProviderError {
-  return (message) =>
-    new ProviderError(message, {
-      category: "protocol",
-      retryable: false,
-      provider,
-      model: request.model,
-      attempt: context.attempt,
-      ...(response.requestId !== undefined
-        ? { requestId: response.requestId }
-        : {}),
-      knownSecrets,
-    });
 }
 
 function parseChatCompletionChunk(

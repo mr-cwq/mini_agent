@@ -817,8 +817,10 @@ describe("OpenAICompatibleProvider", () => {
   });
 
   it("propagates transport protocol failures for oversized and truncated SSE", async () => {
+    const oversizedEvent = `${Array.from({ length: 5 }, () => `data: ${"x".repeat(900_000)}`).join("\n")}\n\n`;
     const bodies = [
       `data: ${"x".repeat(1_048_577)}\n\n`,
+      oversizedEvent,
       `data: ${JSON.stringify({ choices: [{ delta: { content: "x" } }] })}\n`,
       `data: ${JSON.stringify({ choices: [] })}`,
     ];
