@@ -11,6 +11,7 @@ import {
   type ToolDefinition,
   type Usage,
 } from "@mini-agent/core";
+import { mergeProviderRequestHeaders } from "./adapters/security.js";
 import type {
   AttemptAwareLLMProvider,
   ProviderAttemptContext,
@@ -72,6 +73,7 @@ export const OPENAI_COMPATIBLE_CAPABILITIES: CapabilityDescriptor = (() => {
   capabilities.streaming = true;
   capabilities.tools = true;
   capabilities.inputModalities.text = true;
+  capabilities.modelListing = true;
   capabilities.tokenCounting.estimated = true;
   return capabilities;
 })();
@@ -87,11 +89,10 @@ export class OpenAICompatibleProvider implements AttemptAwareLLMProvider {
   constructor(options: OpenAICompatibleProviderOptions) {
     this.name = options.name ?? "openai-compatible";
     this.endpoint = `${options.baseURL.replace(/\/+$/, "")}/chat/completions`;
-    this.headers = {
+    this.headers = mergeProviderRequestHeaders(options.headers ?? {}, {
       "content-type": "application/json",
       authorization: `Bearer ${options.apiKey}`,
-      ...options.headers,
-    };
+    });
     this.knownSecrets = [
       options.apiKey,
       ...Object.values(options.headers ?? {}),

@@ -10,6 +10,8 @@ import type { ProviderTimeoutKind } from "./runtime.js";
 export const RETRYABLE_PROVIDER_ERROR_CATEGORIES: ReadonlySet<ProviderErrorCategory> =
   new Set(["rate_limit", "network", "timeout", "server", "overloaded"]);
 
+export type ProviderAttemptSurface = "stream" | "operation";
+
 export interface ProviderErrorContext {
   adapter: string;
   connection: string;
@@ -61,6 +63,7 @@ export function createTimeoutProviderError(
   context: ProviderErrorContext,
   attempt: number,
   emitted: boolean,
+  surface: ProviderAttemptSurface = "stream",
 ): ProviderError {
   let timeoutMs: number;
   let message: string;
@@ -72,7 +75,10 @@ export function createTimeoutProviderError(
     }
     case "idle": {
       timeoutMs = timeouts.idleTimeoutMs;
-      message = `Provider stream timed out after ${timeoutMs}ms without activity.`;
+      message =
+        surface === "stream"
+          ? `Provider stream timed out after ${timeoutMs}ms without activity.`
+          : `Provider operation timed out after ${timeoutMs}ms without activity.`;
       break;
     }
     case "total": {

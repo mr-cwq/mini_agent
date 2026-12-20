@@ -1,4 +1,9 @@
 export {
+  executeProviderOperation,
+  type ProviderOperation,
+  type ProviderOperationInput,
+} from "./operation.js";
+export {
   computeProviderRetryDelay,
   DEFAULT_PROVIDER_EXECUTION_POLICY,
   mergeProviderExecutionPolicy,
