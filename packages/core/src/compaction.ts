@@ -206,6 +206,7 @@ export function composeCompactedSystem(
 }
 
 export class Compaction {
+  readonly provider: LLMProvider;
   readonly contextWindow: number;
   readonly threshold: number;
   readonly keepMessages: number;
@@ -213,6 +214,7 @@ export class Compaction {
 
   constructor(options: CompactionOptions) {
     this.options = options;
+    this.provider = options.provider;
     this.contextWindow = options.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
     this.threshold = options.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
     this.keepMessages = options.keepMessages ?? DEFAULT_KEEP_MESSAGES;
@@ -253,7 +255,7 @@ export class Compaction {
     const keptMessages = projectMessagesForProvider(
       input.messages.slice(boundary),
       {
-        adapter: this.options.provider.name,
+        adapter: this.provider.name,
         model: this.options.model,
       },
       { requireBoundReasoning: true },
@@ -311,7 +313,7 @@ export class Compaction {
     let text = "";
     let providerUsage: Usage | undefined;
     try {
-      for await (const event of this.options.provider.stream(request)) {
+      for await (const event of this.provider.stream(request)) {
         if (event.type === "text_delta") {
           text += event.text;
         } else if (event.type === "usage") {

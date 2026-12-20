@@ -18,7 +18,12 @@ import {
   SessionStore,
   type Usage,
 } from "@mini-agent/core";
-import { FakeProvider } from "@mini-agent/providers";
+import {
+  DEFAULT_PROVIDER_EXECUTION_POLICY,
+  FakeProvider,
+  ProviderExecutionRuntime,
+  ResilientProvider,
+} from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createInteractiveSession,
@@ -220,6 +225,7 @@ describe("interactive Session commands", () => {
     expect(result.messages[0]).toBe("model: cheap (cheap-model).");
     expect(createProvider).toHaveBeenCalledWith(
       expect.objectContaining({ model: "cheap-model" }),
+      "cheap",
     );
     expect(runtime.profileName).toBe("cheap");
     expect(runtime.profile.model).toBe("cheap-model");
@@ -236,6 +242,32 @@ describe("interactive Session commands", () => {
     await session.run("go", { signal: new AbortController().signal });
     expect(nextProvider.requests).toHaveLength(1);
     expect(initialProvider.requests).toHaveLength(0);
+  });
+
+  it("switches models through the runtime execution pipeline by default", async () => {
+    const runtime = await createRuntime({ provider: new FakeProvider([]) });
+    const executionRuntime = new ProviderExecutionRuntime();
+    runtime.executionRuntime = executionRuntime;
+    const previousKey = process.env.INTERACTIVE_TEST_KEY;
+    process.env.INTERACTIVE_TEST_KEY = "test-key";
+    try {
+      const session = createInteractiveSession({ runtime });
+      const result = await session.executeCommand(command("/model cheap"));
+
+      expect(result.messages[0]).toBe("model: cheap (cheap-model).");
+      expect(runtime.provider).toBeInstanceOf(ResilientProvider);
+      const wrapped = runtime.provider as ResilientProvider;
+      expect(wrapped.runtime).toBe(executionRuntime);
+      expect(wrapped.connection).toBe("cheap");
+      expect(wrapped.policy).toEqual(DEFAULT_PROVIDER_EXECUTION_POLICY);
+      expect(wrapped.name).toBe("openai-compatible");
+    } finally {
+      if (previousKey === undefined) {
+        delete process.env.INTERACTIVE_TEST_KEY;
+      } else {
+        process.env.INTERACTIVE_TEST_KEY = previousKey;
+      }
+    }
   });
 
   it("lists profiles and reports unknown profiles without changing state", async () => {

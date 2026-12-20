@@ -4,6 +4,7 @@ import {
   createPermissionPolicy,
   runAgent,
 } from "@mini-agent/core";
+import { createResilientProvider } from "@mini-agent/providers";
 import { createBuiltinTools } from "@mini-agent/tools";
 import { expectNoErrors } from "../assertions.ts";
 import {
@@ -23,7 +24,7 @@ export const retryAndMaxStepsScenario: EvalScenario = {
   fixture: "basic-project",
   async run({ workspace }) {
     const retryEvents: AgentEvent[] = [];
-    const retryProvider = scriptedProvider(
+    const scriptedRetryProvider = scriptedProvider(
       errorTurn("rate limited", {
         retryable: true,
         status: 429,
@@ -31,6 +32,13 @@ export const retryAndMaxStepsScenario: EvalScenario = {
       }),
       textTurn("after retry"),
     );
+    const retryProvider = createResilientProvider(scriptedRetryProvider, {
+      connection: "retry-eval",
+      policy: {
+        retry: { maxAttempts: 3, baseDelayMs: 0 },
+        limits: { rateLimit: null },
+      },
+    });
 
     const retryResult = await runAgent("Retry the request.", {
       execution: {
@@ -38,13 +46,12 @@ export const retryAndMaxStepsScenario: EvalScenario = {
         model: "fake",
         permissions: createPermissionPolicy("plan"),
         workspaceRoot: workspace,
-        maxAttempts: 3,
-        retryBaseDelayMs: 0,
       },
       tools: createBuiltinTools(),
       onEvent: (event) => retryEvents.push(event),
     });
 
+    assert.equal(scriptedRetryProvider.requests.length, 2);
     assert.equal(retryResult.reason, "completed");
     expectNoErrors(retryEvents);
     assert.deepEqual(retryResult.messages.at(-1)?.parts[0], {

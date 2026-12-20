@@ -198,8 +198,6 @@ export async function executeLiveGraph(
           },
         },
         maxSteps: 6,
-        maxAttempts: 1,
-        retryBaseDelayMs: 0,
       },
       tools: createBuiltinTools(),
       system: PARENT_SYSTEM,
@@ -344,7 +342,10 @@ export const liveGraphScenario: EvalScenario = {
   async run(context) {
     const environment = requireLiveEnvironment();
     const liveProvider = new SanitizingLiveProvider(
-      createLiveProvider(environment),
+      createLiveProvider(environment, {
+        connection: "live-eval",
+        policy: { retry: { maxAttempts: 1 } },
+      }),
     );
     await executeLiveGraph(context, environment, liveProvider);
   },

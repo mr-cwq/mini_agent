@@ -14,7 +14,11 @@ import {
   type ModelProfile,
   SessionStore,
 } from "@mini-agent/core";
-import { FakeProvider } from "@mini-agent/providers";
+import {
+  FakeProvider,
+  ProviderExecutionRuntime,
+  ResilientProvider,
+} from "@mini-agent/providers";
 import { render } from "ink-testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Runtime } from "./runtime.js";
@@ -294,6 +298,39 @@ describe("App slash commands", () => {
     const runStart = records.find((record) => record.type === "run_start");
     expect(runStart).toMatchObject({ profile: "cheap", model: "cheap-model" });
     instance.unmount();
+  });
+
+  it("uses the runtime execution pipeline for default model switching", async () => {
+    const runtime = await createRuntime({
+      provider: new FakeProvider([]),
+      config: makeConfig({
+        models: { main: mainProfile, cheap: cheapProfile },
+      }),
+    });
+    const executionRuntime = new ProviderExecutionRuntime();
+    runtime.executionRuntime = executionRuntime;
+    const previousKey = process.env.APP_TEST_KEY;
+    process.env.APP_TEST_KEY = "test-key";
+    try {
+      const instance = render(<App runtime={runtime} />);
+      await delay(10);
+
+      await submitInput(instance, "/model cheap");
+      await waitForOutput(instance, "model: cheap (cheap-model).");
+
+      expect(runtime.provider).toBeInstanceOf(ResilientProvider);
+      const wrapped = runtime.provider as ResilientProvider;
+      expect(wrapped.runtime).toBe(executionRuntime);
+      expect(wrapped.connection).toBe("cheap");
+      expect(wrapped.name).toBe("openai-compatible");
+      instance.unmount();
+    } finally {
+      if (previousKey === undefined) {
+        delete process.env.APP_TEST_KEY;
+      } else {
+        process.env.APP_TEST_KEY = previousKey;
+      }
+    }
   });
 
   it("switches the permission mode for later runs and updates the status bar", async () => {

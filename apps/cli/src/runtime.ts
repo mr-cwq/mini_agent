@@ -39,7 +39,12 @@ import {
   SessionStore,
   WorktreeIsolation,
 } from "@mini-agent/core";
-import { OpenAICompatibleProvider } from "@mini-agent/providers";
+import {
+  createResilientProvider,
+  OpenAICompatibleProvider,
+  ProviderExecutionRuntime,
+  type ResilientProvider,
+} from "@mini-agent/providers";
 import {
   createBuiltinTools,
   pruneToolOutput,
@@ -76,22 +81,55 @@ export interface Runtime {
   sessionStore?: SessionStore;
   initialMessages?: Message[];
   compaction?: Compaction;
+  /** Shared provider execution pipeline; optional so test literals remain valid. */
+  executionRuntime?: ProviderExecutionRuntime;
   warnings: string[];
 }
 
+export interface CreateProviderOptions {
+  /** Shared execution pipeline state; omitted creates isolated state for direct calls. */
+  executionRuntime?: ProviderExecutionRuntime;
+  /** Connection key for execution state; defaults to the adapter name. */
+  connection?: string;
+}
+
 /**
- * Builds the provider for one model profile. Slash commands reuse this to
- * replace only the orchestrator provider.
+ * Builds the resilient provider for one model profile. Callers inside one
+ * runtime share its execution runtime; direct callers without one get isolated
+ * execution state. Slash commands reuse this to replace only the orchestrator
+ * provider.
  */
 export function createProviderForProfile(
   profile: ModelProfile,
   env: Record<string, string | undefined> = process.env,
-): LLMProvider {
-  return new OpenAICompatibleProvider({
+  options: CreateProviderOptions = {},
+): ResilientProvider {
+  const adapter = new OpenAICompatibleProvider({
     baseURL: profile.baseURL,
     apiKey: resolveApiKey(profile, env),
     ...(profile.headers ? { headers: profile.headers } : {}),
   });
+  const executionRuntime =
+    options.executionRuntime ?? new ProviderExecutionRuntime();
+  return createResilientProvider(adapter, {
+    runtime: executionRuntime,
+    ...(options.connection !== undefined
+      ? { connection: options.connection }
+      : {}),
+  });
+}
+
+/** Builds profiles for one runtime while sharing its execution pipeline. */
+export function createRuntimeProviderFactory(
+  runtime: Runtime,
+): (profile: ModelProfile, profileName: string) => LLMProvider {
+  return (profile, profileName) =>
+    createProviderForProfile(profile, process.env, {
+      ...(runtime.executionRuntime !== undefined
+        ? { executionRuntime: runtime.executionRuntime }
+        : {}),
+      connection: profileName,
+    });
 }
 
 /**
@@ -408,7 +446,24 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     options.modelProfile,
   );
 
-  const provider = createProviderForProfile(profile);
+  const executionRuntime = new ProviderExecutionRuntime();
+  const providersByProfile = new Map<string, ResilientProvider>();
+  const providerFor = (
+    name: string,
+    targetProfile: ModelProfile,
+  ): ResilientProvider => {
+    let existing = providersByProfile.get(name);
+    if (existing === undefined) {
+      existing = createProviderForProfile(targetProfile, process.env, {
+        executionRuntime,
+        connection: name,
+      });
+      providersByProfile.set(name, existing);
+    }
+    return existing;
+  };
+
+  const provider = providerFor(profileName, profile);
   const providerIdentity = providerIdentityForRuntime(
     provider,
     profileName,
@@ -416,15 +471,15 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
   );
 
   const compactProfile = resolveCompactionProfile(config, profileName);
-  const compactProvider =
-    compactProfile.profileName === profileName
-      ? provider
-      : createProviderForProfile(compactProfile.profile);
+  const compactProvider = providerFor(
+    compactProfile.profileName,
+    compactProfile.profile,
+  );
   const subagentProfile = resolveSubagentProfile(config, profileName);
-  const subagentProvider =
-    subagentProfile.profileName === profileName
-      ? provider
-      : createProviderForProfile(subagentProfile.profile);
+  const subagentProvider = providerFor(
+    subagentProfile.profileName,
+    subagentProfile.profile,
+  );
 
   const compaction = new Compaction({
     provider: compactProvider,
@@ -512,6 +567,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     sessionStore,
     initialMessages,
     compaction,
+    executionRuntime,
     warnings: [...approvalRules.warnings, ...resumeWarnings],
   };
 }

@@ -13,7 +13,11 @@ import {
   type RunExecutionContext,
   runAgent,
 } from "@mini-agent/core";
-import { FakeProvider, type FakeTurn } from "@mini-agent/providers";
+import {
+  createResilientProvider,
+  FakeProvider,
+  type FakeTurn,
+} from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { taskPlanTool } from "./task-plan.js";
 
@@ -56,6 +60,7 @@ class PartialOutputErrorProvider implements LLMProvider {
     this.requests += 1;
     yield { type: "text_delta", text: "partial answer before failure" };
     throw new ProviderError("stream broke after partial output", {
+      category: "server",
       retryable: true,
       status: 503,
     });
@@ -150,8 +155,6 @@ function options(
       model: "test-model",
       permissions: createPermissionPolicy("ask"),
       workspaceRoot: workspace,
-      maxAttempts: 2,
-      retryBaseDelayMs: 0,
       ...execution,
     },
     tools: [taskPlanTool],
@@ -197,7 +200,7 @@ function toolResults(messages: readonly Message[]) {
 describe("task_plan failure injection", () => {
   it("F-05 fails a node after retryable provider errors exhaust attempts and blocks dependents", async () => {
     const parent = parentFor([SCAN, AFTER]);
-    const subagent = new FakeProvider([
+    const subagentImpl = new FakeProvider([
       {
         error: { message: "rate limited", retryable: true, status: 429 },
       },
@@ -209,12 +212,19 @@ describe("task_plan failure injection", () => {
         },
       },
     ]);
+    const subagent = createResilientProvider(subagentImpl, {
+      connection: "subagent",
+      policy: {
+        retry: { maxAttempts: 2, baseDelayMs: 0 },
+        limits: { rateLimit: null },
+      },
+    });
     const test = harness(parent, subagent);
 
     const result = await runAgent("delegate", options(test));
     const graph = graphFrom(result.messages);
 
-    expect(subagent.requests).toHaveLength(2);
+    expect(subagentImpl.requests).toHaveLength(2);
     expect(graph.status).toBe("failed");
     expect(graph.nodes[0]).toMatchObject({
       id: "scan",
@@ -249,16 +259,20 @@ describe("task_plan failure injection", () => {
 
   it("F-05 does not retry a retryable provider error after partial output", async () => {
     const parent = parentFor([SCAN]);
-    const subagent = new PartialOutputErrorProvider();
+    const subagentImpl = new PartialOutputErrorProvider();
+    const subagent = createResilientProvider(subagentImpl, {
+      connection: "subagent",
+      policy: {
+        retry: { maxAttempts: 3, baseDelayMs: 0 },
+        limits: { rateLimit: null },
+      },
+    });
     const test = harness(parent, subagent);
 
-    const result = await runAgent(
-      "delegate",
-      options(test, { maxAttempts: 3 }),
-    );
+    const result = await runAgent("delegate", options(test));
     const graph = graphFrom(result.messages);
 
-    expect(subagent.requests).toBe(1);
+    expect(subagentImpl.requests).toBe(1);
     expect(graph.status).toBe("failed");
     expect(graph.nodes[0]).toMatchObject({
       id: "scan",
@@ -272,7 +286,7 @@ describe("task_plan failure injection", () => {
 
   it("F-05 does not retry a non-retryable authentication failure", async () => {
     const parent = parentFor([SCAN, AFTER]);
-    const subagent = new FakeProvider([
+    const subagentImpl = new FakeProvider([
       {
         error: {
           message: "invalid credentials",
@@ -281,15 +295,19 @@ describe("task_plan failure injection", () => {
         },
       },
     ]);
+    const subagent = createResilientProvider(subagentImpl, {
+      connection: "subagent",
+      policy: {
+        retry: { maxAttempts: 5, baseDelayMs: 0 },
+        limits: { rateLimit: null },
+      },
+    });
     const test = harness(parent, subagent);
 
-    const result = await runAgent(
-      "delegate",
-      options(test, { maxAttempts: 5 }),
-    );
+    const result = await runAgent("delegate", options(test));
     const graph = graphFrom(result.messages);
 
-    expect(subagent.requests).toHaveLength(1);
+    expect(subagentImpl.requests).toHaveLength(1);
     expect(graph.status).toBe("failed");
     expect(graph.nodes[0]).toMatchObject({
       id: "scan",

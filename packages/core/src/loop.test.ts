@@ -1,4 +1,4 @@
-import { FakeProvider } from "@mini-agent/providers";
+import { createResilientProvider, FakeProvider } from "@mini-agent/providers";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { ApprovalRequest } from "./approval.js";
@@ -98,8 +98,6 @@ function makeOptions(
       model: "test-model",
       permissions: createPermissionPolicy("plan"),
       workspaceRoot: process.cwd(),
-      maxAttempts: 3,
-      retryBaseDelayMs: 0,
       ...executionOverrides,
     },
     tools: overrideTools ?? tools,
@@ -508,7 +506,7 @@ describe("runAgent", () => {
     ]);
   });
 
-  it("treats reasoning events as semantic output and does not retry", async () => {
+  it("does not retry after reasoning events through the resilient provider", async () => {
     const provider = new ScriptedProvider([
       {
         events: [{ type: "reasoning_delta", text: "thinking" }],
@@ -524,12 +522,18 @@ describe("runAgent", () => {
         ],
       },
     ]);
+    const wrapped = createResilientProvider(provider, {
+      policy: {
+        retry: { maxAttempts: 3, baseDelayMs: 0 },
+        limits: { rateLimit: null },
+      },
+    });
     const events: AgentEvent[] = [];
 
     await expect(
       runAgent(
         "go",
-        makeOptions(provider, [], {
+        makeOptions(wrapped, [], {
           onEvent: (event) => events.push(event),
         }),
       ),
@@ -641,13 +645,25 @@ describe("runAgent", () => {
     expect(provider.requests).toHaveLength(2);
   });
 
-  it("retries retryable provider errors before any output", async () => {
+  it("retries retryable provider errors through the resilient provider before output", async () => {
     const provider = new FakeProvider([
-      { error: { message: "rate limited", retryable: true } },
+      {
+        error: {
+          message: "rate limited",
+          retryable: true,
+          status: 429,
+        },
+      },
       { text: "after retry" },
     ]);
+    const wrapped = createResilientProvider(provider, {
+      policy: {
+        retry: { maxAttempts: 3, baseDelayMs: 0 },
+        limits: { rateLimit: null },
+      },
+    });
 
-    const result = await runAgent("go", makeOptions(provider, []));
+    const result = await runAgent("go", makeOptions(wrapped, []));
 
     expect(result.reason).toBe("completed");
     expect(provider.requests).toHaveLength(2);
@@ -655,6 +671,32 @@ describe("runAgent", () => {
       type: "text",
       text: "after retry",
     });
+  });
+
+  it("propagates retryable provider errors without retrying in the core loop", async () => {
+    const provider = new FakeProvider([
+      {
+        error: {
+          message: "rate limited",
+          retryable: true,
+          status: 429,
+        },
+      },
+      { text: "must not be reached" },
+    ]);
+    const events: AgentEvent[] = [];
+
+    await expect(
+      runAgent(
+        "go",
+        makeOptions(provider, [], {
+          onEvent: (event) => events.push(event),
+        }),
+      ),
+    ).rejects.toThrow("rate limited");
+
+    expect(provider.requests).toHaveLength(1);
+    expect(events.at(-1)).toMatchObject({ type: "error" });
   });
 
   it("blocks writable tools in plan mode", async () => {
@@ -1195,7 +1237,7 @@ describe("runAgent", () => {
       ]);
     });
 
-    it("treats citations as semantic events for retry safety", async () => {
+    it("does not retry after citations through the resilient provider", async () => {
       const provider = new ScriptedProvider(async function* () {
         yield { type: "citations", citations: [first] } as const;
         throw new ProviderError("connection reset", {
@@ -1203,8 +1245,14 @@ describe("runAgent", () => {
           retryable: true,
         });
       });
+      const wrapped = createResilientProvider(provider, {
+        policy: {
+          retry: { maxAttempts: 3, baseDelayMs: 0 },
+          limits: { rateLimit: null },
+        },
+      });
 
-      await expect(runAgent("go", makeOptions(provider, []))).rejects.toThrow(
+      await expect(runAgent("go", makeOptions(wrapped, []))).rejects.toThrow(
         /connection reset/,
       );
       expect(provider.requestCount).toBe(1);
