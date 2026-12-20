@@ -139,6 +139,25 @@ export class ResilientProvider implements LLMProvider {
             circuitLease = undefined;
           }
         };
+        const finishAttempt = (outcome?: ProviderCircuitOutcome): void => {
+          if (outcome !== undefined) {
+            settleCircuit(outcome);
+          }
+          releasePermit();
+        };
+        const abortIfRequested = (): void => {
+          if (!request.signal?.aborted) {
+            return;
+          }
+          finishAttempt("aborted");
+          activeState = undefined;
+          this.emitObservation(request, state, {
+            outcome: "error",
+            decision: "aborted",
+            retryable: false,
+          });
+          throw callerAbortError(request.signal);
+        };
 
         try {
           try {
@@ -174,13 +193,18 @@ export class ResilientProvider implements LLMProvider {
           }
 
           state.startedAt = ports.now();
+          abortIfRequested();
 
           const gate = this.runtime.beginCircuitAttempt(
             this.connection,
             policy.circuitBreaker,
           );
+          if (gate.allowed) {
+            circuitLease = gate.lease;
+          }
+          abortIfRequested();
           if (!gate.allowed) {
-            releasePermit();
+            finishAttempt();
             activeState = undefined;
             const breakerError = createCircuitOpenProviderError(
               gate.state,
@@ -196,27 +220,15 @@ export class ResilientProvider implements LLMProvider {
             );
             throw breakerError;
           }
-          circuitLease = gate.lease;
 
           try {
             yield* this.runAttempt(request, state);
           } catch (error) {
             activeState = undefined;
-
-            if (request.signal?.aborted) {
-              settleCircuit("aborted");
-              releasePermit();
-              this.emitObservation(request, state, {
-                outcome: "error",
-                decision: "aborted",
-                retryable: false,
-              });
-              throw callerAbortError(request.signal);
-            }
+            abortIfRequested();
 
             if (error instanceof ProviderRequestError) {
-              settleCircuit("non_retryable_failure");
-              releasePermit();
+              finishAttempt("non_retryable_failure");
               this.emitObservation(request, state, {
                 outcome: "error",
                 decision: "fail",
@@ -236,12 +248,11 @@ export class ResilientProvider implements LLMProvider {
                   )
                 : normalizeAttemptError(error, errorContext, state.attempt);
 
-            settleCircuit(
+            finishAttempt(
               RETRYABLE_PROVIDER_ERROR_CATEGORIES.has(providerError.category)
                 ? "retryable_failure"
                 : "non_retryable_failure",
             );
-            releasePermit();
 
             const retryAfterMs = providerError.retryAfterMs;
             if (
@@ -309,16 +320,14 @@ export class ResilientProvider implements LLMProvider {
           }
 
           activeState = undefined;
-          settleCircuit("success");
-          releasePermit();
+          finishAttempt("success");
           this.emitObservation(request, state, {
             outcome: "success",
             decision: "completed",
           });
           return;
         } finally {
-          settleCircuit("aborted");
-          releasePermit();
+          finishAttempt("aborted");
         }
       }
     } finally {

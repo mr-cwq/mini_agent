@@ -216,4 +216,14 @@ describe("readProviderJsonStream", () => {
     ).rejects.toBe(reason);
     expect(fixture.state.cancelCalls).toBeGreaterThanOrEqual(1);
   });
+
+  it("fails closed as protocol when the response stream is already locked", async () => {
+    const fixture = bytesStream(['{"ok":true}']);
+    const lock = fixture.stream.getReader();
+    const error = await captureFailure(fixture.stream);
+    lock.releaseLock();
+
+    expect(error).toBeInstanceOf(ProviderError);
+    expect(error).toMatchObject({ category: "protocol", retryable: false });
+  });
 });

@@ -274,6 +274,11 @@ export class MockProviderServer implements MockRequestSource {
     return this.queue.length;
   }
 
+  /** Number of currently open client sockets, for cleanup assertions. */
+  get socketCount(): number {
+    return this.sockets.size;
+  }
+
   /** Appends response scripts to the sequential queue. Validates eagerly. */
   enqueue(...responses: MockResponseScript[]): this {
     for (const response of responses) {

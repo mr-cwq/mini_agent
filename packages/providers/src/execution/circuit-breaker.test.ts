@@ -704,6 +704,57 @@ describe("ResilientProvider circuit breaker", () => {
     expect(clock.pendingTimerCount()).toBe(0);
   });
 
+  it("keeps caller abort precedence when an observer aborts during a circuit transition", async () => {
+    const clock = new ManualProviderClock();
+    const controller = new AbortController();
+    const reason = new Error("caller aborted during circuit transition");
+    let observedChanges = 0;
+    const provider = new ScriptedProvider([
+      { error: networkError("open it") },
+      { events: [doneEvent()] },
+    ]);
+    const wrapped = createResilientProvider(provider, {
+      connection: "conn",
+      ports: clock,
+      observer: {
+        onCircuitChange(change) {
+          observedChanges += 1;
+          if (change.to === "half-open") {
+            controller.abort(reason);
+          }
+        },
+      },
+      policy: {
+        limits: { rateLimit: null },
+        retry: { maxAttempts: 1 },
+        circuitBreaker: {
+          failureThreshold: 1,
+          cooldownMs: 100,
+          halfOpenMaxProbes: 1,
+        },
+      },
+    });
+
+    await collect(wrapped.stream(request()));
+    expect(runtimeState(wrapped, "conn")).toBe("open");
+    clock.advanceBy(100);
+
+    const raced = await collect(
+      wrapped.stream(request("m", { signal: controller.signal })),
+    );
+    expect(raced.events).toEqual([]);
+    expect(raced.error).toBe(reason);
+    expect(provider.requests).toHaveLength(1);
+    expect(runtimeState(wrapped, "conn")).toBe("half-open");
+
+    // The aborted probe released its slot; a fresh call can probe and close.
+    const recovered = await collect(wrapped.stream(request()));
+    expect(recovered.error).toBeUndefined();
+    expect(recovered.events).toEqual([doneEvent()]);
+    expect(runtimeState(wrapped, "conn")).toBe("closed");
+    expect(observedChanges).toBeGreaterThanOrEqual(3);
+  });
+
   it("emits real circuit transitions through the isolated observer path", async () => {
     const clock = new ManualProviderClock();
     const provider = new ScriptedProvider([{ error: networkError("open it") }]);

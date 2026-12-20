@@ -91,19 +91,19 @@ export class ProviderConnectionAdmission {
     if (this.active >= limits.maxConcurrent) {
       return false;
     }
+    return this.hasRateCapacity(limits, now);
+  }
+
+  private isRateBlocked(limits: ProviderLimitsPolicy, now: number): boolean {
+    return limits.rateLimit !== null && !this.hasRateCapacity(limits, now);
+  }
+
+  private hasRateCapacity(limits: ProviderLimitsPolicy, now: number): boolean {
     if (limits.rateLimit === null) {
       return true;
     }
     this.pruneGranted(now, limits.rateLimit);
     return this.grantedAt.length < limits.rateLimit.maxRequests;
-  }
-
-  private isRateBlocked(limits: ProviderLimitsPolicy, now: number): boolean {
-    if (limits.rateLimit === null) {
-      return false;
-    }
-    this.pruneGranted(now, limits.rateLimit);
-    return this.grantedAt.length >= limits.rateLimit.maxRequests;
   }
 
   private grant(limits: ProviderLimitsPolicy, now: number): ProviderPermit {

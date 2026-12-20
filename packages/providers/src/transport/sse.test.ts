@@ -401,4 +401,15 @@ describe("parseProviderSseStream", () => {
     expect(fixture.state.cancelCalls).toBe(1);
     expect(fixture.state.readChunks).toBe(1);
   });
+
+  it("fails closed as protocol when the SSE stream is already locked", async () => {
+    const fixture = bytesStream(["data: a\n\n"]);
+    const lock = fixture.stream.getReader();
+    const { events, error } = await captureFailure(fixture.stream);
+    lock.releaseLock();
+
+    expect(events).toEqual([]);
+    expect(error).toBeInstanceOf(ProviderError);
+    expect(error).toMatchObject({ category: "protocol", retryable: false });
+  });
 });

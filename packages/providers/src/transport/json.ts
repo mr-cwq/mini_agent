@@ -33,7 +33,18 @@ export async function readProviderJsonStream<T = unknown>(
     );
   }
 
-  const reader = stream.getReader();
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    reader = stream.getReader();
+  } catch {
+    if (options.signal?.aborted === true) {
+      throw abortReason(options.signal);
+    }
+    throw createProtocolError(
+      "Provider response stream is not readable.",
+      options,
+    );
+  }
   const chunks: Uint8Array[] = [];
   let totalBytes = 0;
   let done = false;
@@ -60,6 +71,7 @@ export async function readProviderJsonStream<T = unknown>(
       chunks.push(chunk);
       totalBytes += chunk.byteLength;
     }
+    throwIfAborted(options.signal);
   } catch (error) {
     if (options.signal?.aborted === true) {
       throw abortReason(options.signal);

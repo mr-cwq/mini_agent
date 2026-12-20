@@ -394,8 +394,7 @@ describe("ProviderHttpTransport over loopback fetch", () => {
     ]);
     expect(outcome).toBe("reason");
     expect(context.counts.activity).toBe(0);
-    const sockets = (server as unknown as { sockets: Set<unknown> }).sockets;
-    expect(await waitUntil(() => sockets.size === 0, 1_000)).toBe(true);
+    expect(await waitUntil(() => server.socketCount === 0, 1_000)).toBe(true);
   });
 
   it("aborts a hung JSON read with the exact reason", async () => {

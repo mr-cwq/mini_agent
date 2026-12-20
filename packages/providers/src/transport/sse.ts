@@ -49,7 +49,18 @@ export async function* parseProviderSseStream(
   }
 
   const limits = resolveProviderTransportLimits(options.limits);
-  const reader = stream.getReader();
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    reader = stream.getReader();
+  } catch {
+    if (options.signal?.aborted === true) {
+      throw abortReason(options.signal);
+    }
+    throw createProtocolError(
+      "Provider SSE response stream is not readable.",
+      options,
+    );
+  }
   const decoder = new TextDecoder("utf-8", { fatal: true });
 
   let lineParts: Uint8Array[] = [];
@@ -227,6 +238,7 @@ export async function* parseProviderSseStream(
       }
     }
 
+    throwIfAborted(options.signal);
     if (lineParts.length > 0 || lineBytes > 0) {
       throw createProtocolError(
         "Provider SSE stream ended with a truncated line.",

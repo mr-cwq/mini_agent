@@ -286,13 +286,21 @@ async function readErrorBodyText(
   if (body === null) {
     return "";
   }
-  const reader = body.getReader();
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    reader = body.getReader();
+  } catch {
+    if (context.signal.aborted) {
+      throw abortReason(context.signal);
+    }
+    return "";
+  }
   const chunks: Uint8Array[] = [];
   let totalBytes = 0;
   let done = false;
 
   try {
-    while (true) {
+    while (totalBytes < maxBytes) {
       throwIfAborted(context.signal);
       const result = await readChunkWithAbort(reader, context.signal);
       if (result.done) {
@@ -305,18 +313,10 @@ async function readErrorBodyText(
         continue;
       }
       const remaining = maxBytes - totalBytes;
-      if (remaining <= 0) {
-        break;
-      }
-      if (chunk.byteLength >= remaining) {
-        const piece =
-          chunk.byteLength === remaining ? chunk : chunk.subarray(0, remaining);
-        chunks.push(piece);
-        totalBytes += piece.byteLength;
-        break;
-      }
-      chunks.push(chunk);
-      totalBytes += chunk.byteLength;
+      const piece =
+        chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk;
+      chunks.push(piece);
+      totalBytes += piece.byteLength;
     }
   } catch {
     if (context.signal.aborted) {

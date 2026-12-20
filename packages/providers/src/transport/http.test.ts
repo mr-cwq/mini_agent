@@ -478,6 +478,30 @@ describe("ProviderHttpTransport.send", () => {
     expect(fixture.state.cancelCalls).toBeGreaterThanOrEqual(1);
   });
 
+  it("stops reading the error body once the accumulated cap is reached", async () => {
+    const fixture = bytesStream(["x".repeat(40_000), "y".repeat(25_536)], {
+      holdOpen: true,
+    });
+    const stub = createFetchStub(
+      () => new Response(fixture.stream, { status: 429 }),
+    );
+    const transport = new ProviderHttpTransport({ fetchImpl: stub.fetchImpl });
+
+    const error = await captureError(() =>
+      transport.send(
+        { url: "https://api.example.com/v1" },
+        createTestContext().context,
+      ),
+    );
+
+    expect(error).toMatchObject({
+      category: "rate_limit",
+      status: 429,
+      retryable: true,
+    });
+    expect(fixture.state.cancelCalls).toBeGreaterThanOrEqual(1);
+  });
+
   it("classifies error hints inside the cap and honors small error-body limits", async () => {
     const stub = createFetchStub(
       () =>
@@ -567,6 +591,29 @@ describe("ProviderHttpTransport.send", () => {
       status: 500,
       retryable: true,
     });
+  });
+
+  it("still classifies the status when the error body stream is already locked", async () => {
+    const fixture = bytesStream(["BODY_MARKER"]);
+    const response = new Response(fixture.stream, { status: 500 });
+    const lock = response.body?.getReader();
+    const stub = createFetchStub(() => response);
+    const transport = new ProviderHttpTransport({ fetchImpl: stub.fetchImpl });
+
+    const error = await captureError(() =>
+      transport.send(
+        { url: "https://api.example.com/v1" },
+        createTestContext().context,
+      ),
+    );
+    lock?.releaseLock();
+
+    expect(error).toMatchObject({
+      category: "server",
+      status: 500,
+      retryable: true,
+    });
+    expect(inspect(error)).not.toContain("BODY_MARKER");
   });
 
   it("maps fetch failures to sanitized retryable network or timeout errors", async () => {
