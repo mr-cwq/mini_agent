@@ -1,6 +1,7 @@
 import process from "node:process";
 import {
   createResilientProvider,
+  DEFAULT_PROVIDER_EXECUTION_POLICY,
   OpenAICompatibleProvider,
   type ProviderExecutionPolicyInput,
   ProviderExecutionRuntime,
@@ -83,14 +84,9 @@ export function requireLiveEnvironment(
   return resolution.environment;
 }
 
-/** Explicit default policy for wrapped live eval providers. */
+/** Explicit base policy for wrapped live eval providers. */
 export const LIVE_EVAL_EXECUTION_POLICY: ProviderExecutionPolicyInput = {
-  retry: {
-    maxAttempts: 3,
-    baseDelayMs: 500,
-    maxDelayMs: 10_000,
-    maxRetryAfterMs: 30_000,
-  },
+  retry: { ...DEFAULT_PROVIDER_EXECUTION_POLICY.retry },
 };
 
 export interface LiveProviderOptions {
@@ -108,12 +104,8 @@ export interface LiveProviderOptions {
  */
 export function createLiveProvider(
   environment: LiveEnvironment,
-  fetchOrOptions: typeof fetch | LiveProviderOptions = {},
+  options: LiveProviderOptions = {},
 ): ResilientProvider {
-  const options: LiveProviderOptions =
-    typeof fetchOrOptions === "function"
-      ? { fetchImpl: fetchOrOptions }
-      : fetchOrOptions;
   const executionRuntime =
     options.runtime ??
     new ProviderExecutionRuntime({ policy: LIVE_EVAL_EXECUTION_POLICY });

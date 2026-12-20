@@ -104,6 +104,14 @@ export function createProviderForProfile(
   env: Record<string, string | undefined> = process.env,
   options: CreateProviderOptions = {},
 ): ResilientProvider {
+  if (
+    options.executionRuntime !== undefined &&
+    (options.connection === undefined || options.connection.trim() === "")
+  ) {
+    throw new ConfigError(
+      "A non-empty connection name is required when sharing a provider execution runtime.",
+    );
+  }
   const adapter = new OpenAICompatibleProvider({
     baseURL: profile.baseURL,
     apiKey: resolveApiKey(profile, env),
@@ -121,7 +129,7 @@ export function createProviderForProfile(
 
 /** Builds profiles for one runtime while sharing its execution pipeline. */
 export function createRuntimeProviderFactory(
-  runtime: Runtime,
+  runtime: Pick<Runtime, "executionRuntime">,
 ): (profile: ModelProfile, profileName: string) => LLMProvider {
   return (profile, profileName) =>
     createProviderForProfile(profile, process.env, {
@@ -447,17 +455,17 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
   );
 
   const executionRuntime = new ProviderExecutionRuntime();
-  const providersByProfile = new Map<string, ResilientProvider>();
+  const createProfileProvider = createRuntimeProviderFactory({
+    executionRuntime,
+  });
+  const providersByProfile = new Map<string, LLMProvider>();
   const providerFor = (
     name: string,
     targetProfile: ModelProfile,
-  ): ResilientProvider => {
+  ): LLMProvider => {
     let existing = providersByProfile.get(name);
     if (existing === undefined) {
-      existing = createProviderForProfile(targetProfile, process.env, {
-        executionRuntime,
-        connection: name,
-      });
+      existing = createProfileProvider(targetProfile, name);
       providersByProfile.set(name, existing);
     }
     return existing;

@@ -7,6 +7,7 @@ import {
   ApprovalRuleStore,
   CheckpointManager,
   Compaction,
+  ConfigError,
   createEmptyCapabilityDescriptor,
   createPermissionPolicy,
   createProviderIdentity,
@@ -899,7 +900,6 @@ describe("loadRuntime provider execution pipeline", () => {
       expect(wrapped.name).toBe("openai-compatible");
       expect(wrapped.capabilities).toBe(OPENAI_COMPATIBLE_CAPABILITIES);
       expect(runtime.subagentProvider).toBe(runtime.provider);
-      expect(runtime.compaction?.provider).toBe(runtime.provider);
     });
   });
 
@@ -931,7 +931,6 @@ describe("loadRuntime provider execution pipeline", () => {
       expect(runtime.subagentProvider).toBeInstanceOf(ResilientProvider);
       const mainProvider = runtime.provider as ResilientProvider;
       const workerProvider = runtime.subagentProvider as ResilientProvider;
-      expect(runtime.compaction?.provider).toBe(workerProvider);
       expect(mainProvider).not.toBe(workerProvider);
       expect(mainProvider.connection).toBe("main");
       expect(workerProvider.connection).toBe("worker");
@@ -940,6 +939,94 @@ describe("loadRuntime provider execution pipeline", () => {
       expect(mainProvider.policy).toEqual(DEFAULT_PROVIDER_EXECUTION_POLICY);
       expect(workerProvider.policy).toEqual(DEFAULT_PROVIDER_EXECUTION_POLICY);
     });
+  });
+
+  it("wraps the compact-role provider through the shared execution pipeline", async () => {
+    await configureWorkspaceConfig({
+      models: {
+        main: {
+          baseURL: "https://example.com/v1",
+          model: "main-model",
+          apiKeyEnv: "TEST_KEY",
+          contextWindow: 1000,
+        },
+        worker: {
+          baseURL: "https://example.com/v2",
+          model: "worker-model",
+          apiKeyEnv: "TEST_KEY",
+        },
+      },
+      roles: { orchestrator: "main", compact: "worker", subagent: "main" },
+      compaction: { threshold: 0.1, keepMessages: 2 },
+      permissions: "ask",
+    });
+    const summary = {
+      goal: "compact through the wrapper",
+      decisions: [],
+      files: [],
+      pending: [],
+      errors: [],
+    };
+    const summaryBody = `data: ${JSON.stringify({
+      choices: [
+        {
+          delta: { content: JSON.stringify(summary) },
+          finish_reason: "stop",
+        },
+      ],
+    })}\n\ndata: [DONE]\n\n`;
+    let fetchCalls = 0;
+    const fetchStub = vi.fn(async () => {
+      fetchCalls += 1;
+      if (fetchCalls === 1) {
+        return new Response("rate limited", {
+          status: 429,
+          headers: { "retry-after": "0" },
+        });
+      }
+      return new Response(summaryBody, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchStub);
+
+    try {
+      await withTestKey(async () => {
+        const runtime = await loadRuntime({
+          cwd: workspace,
+          persistSession: false,
+        });
+        runtime.provider = new FakeProvider([{ text: "done" }]);
+        const events: AgentEvent[] = [];
+        const initialMessages: Message[] = [
+          ...Array.from({ length: 4 }, (_, index) => ({
+            role: "user" as const,
+            parts: [
+              {
+                type: "text" as const,
+                text: `old ${index} ${"x".repeat(1000)}`,
+              },
+            ],
+          })),
+          ...Array.from({ length: 4 }, (_, index) => ({
+            role: "user" as const,
+            parts: [{ type: "text" as const, text: `recent ${index}` }],
+          })),
+        ];
+
+        const result = await runOnce(runtime, "go", {
+          initialMessages,
+          onEvent: (event) => events.push(event),
+        });
+
+        expect(result.reason).toBe("completed");
+        expect(events.some((event) => event.type === "compaction")).toBe(true);
+        expect(fetchCalls).toBe(2);
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("creates isolated execution state when no runtime is supplied directly", () => {
@@ -967,6 +1054,9 @@ describe("loadRuntime provider execution pipeline", () => {
     expect(sharedFirst.runtime).toBe(shared);
     expect(sharedSecond.runtime).toBe(shared);
     expect(sharedFirst.connection).toBe("worker");
+    expect(() =>
+      createProviderForProfile(profile, env, { executionRuntime: shared }),
+    ).toThrow(ConfigError);
   });
 });
 
