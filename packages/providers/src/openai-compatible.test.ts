@@ -4,17 +4,22 @@ import {
   MAX_PROVIDER_ERROR_TEXT_LENGTH,
   MAX_RAW_FINISH_REASON_LENGTH,
   ProviderError,
+  type ProviderEvent,
   type ProviderRequest,
 } from "@mini-agent/core";
 import { describe, expect, it } from "vitest";
+import {
+  isAttemptAwareProvider,
+  type ProviderAttemptContext,
+} from "./attempt.js";
 import {
   OPENAI_COMPATIBLE_CAPABILITIES,
   OpenAICompatibleProvider,
 } from "./openai-compatible.js";
 
 function sseBody(chunks: unknown[]): string {
-  const lines = chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n`);
-  return `${lines.join("")}data: [DONE]\n`;
+  const lines = chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`);
+  return `${lines.join("")}data: [DONE]\n\n`;
 }
 
 function streamFrom(text: string): ReadableStream<Uint8Array> {
@@ -36,6 +41,42 @@ function baseRequest(
     tools: [],
     ...overrides,
   };
+}
+
+async function collectStream(
+  provider: OpenAICompatibleProvider,
+  request: ProviderRequest = baseRequest(),
+  context?: ProviderAttemptContext,
+): Promise<ProviderEvent[]> {
+  const events: ProviderEvent[] = [];
+  const stream =
+    context === undefined
+      ? provider.stream(request)
+      : provider.streamAttempt(request, context);
+  for await (const event of stream) {
+    events.push(event);
+  }
+  return events;
+}
+
+async function collectFailure(
+  provider: OpenAICompatibleProvider,
+  request: ProviderRequest = baseRequest(),
+  context?: ProviderAttemptContext,
+): Promise<{ events: ProviderEvent[]; error: unknown }> {
+  const events: ProviderEvent[] = [];
+  try {
+    const stream =
+      context === undefined
+        ? provider.stream(request)
+        : provider.streamAttempt(request, context);
+    for await (const event of stream) {
+      events.push(event);
+    }
+  } catch (error) {
+    return { events, error };
+  }
+  throw new Error("Expected provider stream to fail.");
 }
 
 describe("OpenAICompatibleProvider", () => {
@@ -465,7 +506,7 @@ describe("OpenAICompatibleProvider", () => {
     const abort = new DOMException("The operation was aborted.", "AbortError");
     const controller = new AbortController();
     const fetchImpl: typeof fetch = async () => {
-      controller.abort();
+      controller.abort(abort);
       throw abort;
     };
     const provider = new OpenAICompatibleProvider({
@@ -518,7 +559,7 @@ describe("OpenAICompatibleProvider", () => {
     const error = caught as ProviderError;
     expect(error).toMatchObject({
       category: "network",
-      retryable: false,
+      retryable: true,
       provider: "openai-compatible",
       model: "test-model",
       attempt: 1,
@@ -529,7 +570,7 @@ describe("OpenAICompatibleProvider", () => {
     expect(inspect(error)).not.toContain(apiKey);
   });
 
-  it("maps an empty response body to a protocol error", async () => {
+  it("maps an empty response body to a non-retryable protocol error", async () => {
     const fetchImpl: typeof fetch = async () =>
       new Response(null, { status: 200 });
     const provider = new OpenAICompatibleProvider({
@@ -550,7 +591,7 @@ describe("OpenAICompatibleProvider", () => {
     expect(caught).toBeInstanceOf(ProviderError);
     expect(caught).toMatchObject({
       category: "protocol",
-      retryable: true,
+      retryable: false,
       provider: "openai-compatible",
       model: "test-model",
       attempt: 1,
@@ -662,5 +703,256 @@ describe("OpenAICompatibleProvider", () => {
       type: "done",
       finishReason: null,
     });
+  });
+
+  it("implements the attempt-aware contract and uses context attempt metadata", async () => {
+    const chunks = [
+      { choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] },
+    ];
+    const provider = new OpenAICompatibleProvider({
+      baseURL: "https://api.example.com/v1",
+      apiKey: "test-key",
+      fetchImpl: async () =>
+        new Response(streamFrom(sseBody(chunks)), {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        }),
+    });
+    expect(isAttemptAwareProvider(provider)).toBe(true);
+
+    let responseStarts = 0;
+    let activity = 0;
+    const context: ProviderAttemptContext = {
+      attempt: 3,
+      signal: new AbortController().signal,
+      reportResponseStart() {
+        responseStarts += 1;
+      },
+      reportActivity() {
+        activity += 1;
+      },
+    };
+    const events = await collectStream(provider, baseRequest(), context);
+    expect(events).toEqual([
+      { type: "text_delta", text: "ok" },
+      { type: "done", finishReason: "stop", rawFinishReason: "stop" },
+    ]);
+    expect(responseStarts).toBe(1);
+    expect(activity).toBeGreaterThanOrEqual(1);
+
+    const failing = new OpenAICompatibleProvider({
+      baseURL: "https://api.example.com/v1",
+      apiKey: "test-key",
+      fetchImpl: async () => new Response("error", { status: 500 }),
+    });
+    const failed = await collectFailure(failing, baseRequest(), {
+      ...context,
+      attempt: 4,
+    });
+    expect(failed.error).toMatchObject({
+      category: "server",
+      retryable: true,
+      provider: "openai-compatible",
+      model: "test-model",
+      attempt: 4,
+    });
+  });
+
+  it("fails closed as protocol on malformed or structurally invalid SSE JSON", async () => {
+    const marker = "SECRET_JSON_MARKER";
+    const payloads = [
+      `{"broken": ${marker}`,
+      "null",
+      '"text"',
+      `{"choices":"${marker}"}`,
+      `{"choices":[{"delta":"${marker}"}]}`,
+      `{"choices":[{"delta":{"tool_calls":"${marker}"}}]}`,
+    ];
+
+    for (const payload of payloads) {
+      const provider = new OpenAICompatibleProvider({
+        baseURL: "https://api.example.com/v1",
+        apiKey: "test-key",
+        fetchImpl: async () =>
+          new Response(streamFrom(`data: ${payload}\n\n`), {
+            status: 200,
+            headers: { "x-request-id": "req_proto" },
+          }),
+      });
+      const result = await collectFailure(provider);
+      expect(result.events, payload).toEqual([]);
+      expect(result.error, payload).toBeInstanceOf(ProviderError);
+      const error = result.error as ProviderError;
+      expect(error, payload).toMatchObject({
+        category: "protocol",
+        retryable: false,
+        provider: "openai-compatible",
+        model: "test-model",
+        requestId: "req_proto",
+        attempt: 1,
+      });
+      expect(error.message).not.toContain(marker);
+      expect(inspect(error)).not.toContain(marker);
+    }
+  });
+
+  it("rejects empty or eventless SSE bodies as non-retryable protocol errors", async () => {
+    for (const body of ["", ": keepalive\n\n"]) {
+      const provider = new OpenAICompatibleProvider({
+        baseURL: "https://api.example.com/v1",
+        apiKey: "test-key",
+        fetchImpl: async () => new Response(streamFrom(body), { status: 200 }),
+      });
+      const result = await collectFailure(provider);
+      expect(result.events).toEqual([]);
+      expect(result.error).toBeInstanceOf(ProviderError);
+      expect(result.error).toMatchObject({
+        category: "protocol",
+        retryable: false,
+        provider: "openai-compatible",
+        model: "test-model",
+        attempt: 1,
+      });
+    }
+  });
+
+  it("propagates transport protocol failures for oversized and truncated SSE", async () => {
+    const bodies = [
+      `data: ${"x".repeat(1_048_577)}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "x" } }] })}\n`,
+      `data: ${JSON.stringify({ choices: [] })}`,
+    ];
+    for (const body of bodies) {
+      const provider = new OpenAICompatibleProvider({
+        baseURL: "https://api.example.com/v1",
+        apiKey: "test-key",
+        fetchImpl: async () => new Response(streamFrom(body), { status: 200 }),
+      });
+      const result = await collectFailure(provider);
+      expect(result.error).toBeInstanceOf(ProviderError);
+      expect(result.error).toMatchObject({
+        category: "protocol",
+        retryable: false,
+        provider: "openai-compatible",
+        model: "test-model",
+        attempt: 1,
+      });
+      expect(inspect(result.error).length).toBeLessThan(4_000);
+    }
+  });
+
+  it("yields done on clean EOF without a terminal marker", async () => {
+    const withFinish = `data: ${JSON.stringify({
+      choices: [{ delta: { content: "ok" }, finish_reason: "stop" }],
+    })}\n\n`;
+    const withoutFinish = `data: ${JSON.stringify({
+      choices: [{ delta: { content: "partial" } }],
+    })}\n\n`;
+
+    const finishedProvider = new OpenAICompatibleProvider({
+      baseURL: "https://api.example.com/v1",
+      apiKey: "test-key",
+      fetchImpl: async () =>
+        new Response(streamFrom(withFinish), { status: 200 }),
+    });
+    expect(await collectStream(finishedProvider)).toEqual([
+      { type: "text_delta", text: "ok" },
+      { type: "done", finishReason: "stop", rawFinishReason: "stop" },
+    ]);
+
+    const incompleteProvider = new OpenAICompatibleProvider({
+      baseURL: "https://api.example.com/v1",
+      apiKey: "test-key",
+      fetchImpl: async () =>
+        new Response(streamFrom(withoutFinish), { status: 200 }),
+    });
+    expect(await collectStream(incompleteProvider)).toEqual([
+      { type: "text_delta", text: "partial" },
+      { type: "done", finishReason: "incomplete" },
+    ]);
+  });
+
+  it("bounds pending tool-call indices to 512 per stream", async () => {
+    const chunks = Array.from({ length: 513 }, (_, index) => ({
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              {
+                index,
+                id: `call_${index}`,
+                function: { name: "f", arguments: "{}" },
+              },
+            ],
+          },
+        },
+      ],
+    }));
+    const provider = new OpenAICompatibleProvider({
+      baseURL: "https://api.example.com/v1",
+      apiKey: "test-key",
+      fetchImpl: async () =>
+        new Response(streamFrom(sseBody(chunks)), { status: 200 }),
+    });
+
+    const result = await collectFailure(provider);
+    expect(result.error).toBeInstanceOf(ProviderError);
+    expect(result.error).toMatchObject({
+      category: "protocol",
+      retryable: false,
+      provider: "openai-compatible",
+      model: "test-model",
+      attempt: 1,
+    });
+    expect((result.error as ProviderError).message).toContain("512");
+  });
+
+  it("bounds accumulated tool-call arguments to 4 MiB per call", async () => {
+    const part = "x".repeat(512 * 1024);
+    const chunks: unknown[] = [];
+    for (let index = 0; index < 8; index += 1) {
+      chunks.push({
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call_0",
+                  function: { name: "write_file", arguments: part },
+                },
+              ],
+            },
+          },
+        ],
+      });
+    }
+    chunks.push({
+      choices: [
+        {
+          delta: {
+            tool_calls: [{ index: 0, function: { arguments: "y" } }],
+          },
+        },
+      ],
+    });
+    const provider = new OpenAICompatibleProvider({
+      baseURL: "https://api.example.com/v1",
+      apiKey: "test-key",
+      fetchImpl: async () =>
+        new Response(streamFrom(sseBody(chunks)), { status: 200 }),
+    });
+
+    const result = await collectFailure(provider);
+    expect(result.error).toBeInstanceOf(ProviderError);
+    expect(result.error).toMatchObject({
+      category: "protocol",
+      retryable: false,
+      provider: "openai-compatible",
+      model: "test-model",
+      attempt: 1,
+    });
+    expect((result.error as ProviderError).message).toContain("4194304");
+    expect(inspect(result.error)).not.toContain(part.slice(0, 64));
   });
 });

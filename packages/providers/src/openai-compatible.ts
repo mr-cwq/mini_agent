@@ -2,21 +2,23 @@ import {
   boundRawFinishReason,
   type CapabilityDescriptor,
   createEmptyCapabilityDescriptor,
-  type LLMProvider,
-  MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH,
   type Message,
   normalizeFinishReason,
   ProviderError,
-  type ProviderErrorCategory,
   type ProviderEvent,
   type ProviderRequest,
   preflightProviderRequest,
-  providerErrorCategoryFromStatus,
-  sanitizeProviderErrorText,
-  sanitizeProviderErrorUrl,
   type ToolDefinition,
   type Usage,
 } from "@mini-agent/core";
+import type {
+  AttemptAwareLLMProvider,
+  ProviderAttemptContext,
+} from "./attempt.js";
+import {
+  type ProviderHttpResponse,
+  ProviderHttpTransport,
+} from "./transport/index.js";
 
 export interface OpenAICompatibleProviderOptions {
   baseURL: string;
@@ -24,27 +26,6 @@ export interface OpenAICompatibleProviderOptions {
   headers?: Record<string, string>;
   fetchImpl?: typeof fetch;
   name?: string;
-}
-
-interface ChatCompletionChunk {
-  choices?: Array<{
-    delta?: {
-      content?: string | null;
-      tool_calls?: Array<{
-        index?: number;
-        id?: string;
-        function?: { name?: string; arguments?: string };
-      }>;
-    };
-    finish_reason?: string | null;
-  }>;
-  usage?: {
-    prompt_tokens?: number;
-    completion_tokens?: number;
-    total_tokens?: number;
-    prompt_tokens_details?: { cached_tokens?: number } | null;
-    completion_tokens_details?: { reasoning_tokens?: number } | null;
-  } | null;
 }
 
 interface OpenAIToolCall {
@@ -63,12 +44,25 @@ type OpenAIMessage =
     }
   | { role: "tool"; tool_call_id: string; content: string };
 
-const REQUEST_ID_HEADERS = [
-  "x-request-id",
-  "request-id",
-  "x-ms-request-id",
-  "openai-request-id",
-] as const;
+interface PendingToolCall {
+  id?: string;
+  name?: string;
+  arguments: string;
+  argumentBytes: number;
+}
+
+type JsonRecord = Record<string, unknown>;
+
+interface ProcessedChunk {
+  events: ProviderEvent[];
+  finishReason?: string;
+  usage?: JsonRecord;
+}
+
+const MAX_OPENAI_TOOL_CALL_INDICES = 512;
+const MAX_OPENAI_TOOL_CALL_ARGUMENT_BYTES = 4 * 1024 * 1024;
+const UTF8_ENCODER = new TextEncoder();
+const NEVER_ABORTED_SIGNAL = new AbortController().signal;
 
 // The Stage 1 legacy adapter supports only basic text/tool streaming. Anything
 // newer fails preflight instead of being silently dropped; Stage 4 expands it.
@@ -81,13 +75,13 @@ export const OPENAI_COMPATIBLE_CAPABILITIES: CapabilityDescriptor = (() => {
   return capabilities;
 })();
 
-export class OpenAICompatibleProvider implements LLMProvider {
+export class OpenAICompatibleProvider implements AttemptAwareLLMProvider {
   readonly name: string;
   readonly capabilities: CapabilityDescriptor = OPENAI_COMPATIBLE_CAPABILITIES;
   private readonly endpoint: string;
   private readonly headers: Record<string, string>;
   private readonly knownSecrets: readonly string[];
-  private readonly fetchImpl: typeof fetch;
+  private readonly transport: ProviderHttpTransport;
 
   constructor(options: OpenAICompatibleProviderOptions) {
     this.name = options.name ?? "openai-compatible";
@@ -101,10 +95,33 @@ export class OpenAICompatibleProvider implements LLMProvider {
       options.apiKey,
       ...Object.values(options.headers ?? {}),
     ].filter((value): value is string => value.length > 0);
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.transport = new ProviderHttpTransport({
+      ...(options.fetchImpl !== undefined
+        ? { fetchImpl: options.fetchImpl }
+        : {}),
+      provider: this.name,
+      knownSecrets: this.knownSecrets,
+    });
   }
 
-  async *stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
+  stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
+    return this.streamAttempt(
+      request,
+      createBareAttemptContext(request.signal),
+    );
+  }
+
+  streamAttempt(
+    request: ProviderRequest,
+    context: ProviderAttemptContext,
+  ): AsyncIterable<ProviderEvent> {
+    return this.runAttempt(request, context);
+  }
+
+  private async *runAttempt(
+    request: ProviderRequest,
+    context: ProviderAttemptContext,
+  ): AsyncGenerator<ProviderEvent> {
     preflightProviderRequest(request, {
       adapter: "openai-compatible",
       capabilities: this.capabilities,
@@ -114,164 +131,54 @@ export class OpenAICompatibleProvider implements LLMProvider {
           : "The legacy openai-compatible adapter supports no providerOptions yet.",
     });
 
-    let response: Response;
-    try {
-      response = await this.fetchImpl(this.endpoint, {
+    const response = await this.transport.send(
+      {
+        url: this.endpoint,
         method: "POST",
         headers: this.headers,
         body: JSON.stringify(buildRequestBody(request)),
-        signal: request.signal,
-      });
-    } catch (error) {
-      if (request.signal?.aborted || isAbortError(error)) {
-        throw error;
-      }
-      throw new ProviderError(
-        `Request to ${sanitizeProviderErrorUrl(this.endpoint)} failed: ${messageOf(error)}`,
-        {
-          category: isTimeoutError(error) ? "timeout" : "network",
-          retryable: true,
-          cause: error,
-          provider: this.name,
-          model: request.model,
-          attempt: 1,
-          knownSecrets: this.knownSecrets,
-        },
-      );
-    }
-
-    if (!response.ok) {
-      let rawBody = "";
-      try {
-        rawBody = await response.text();
-      } catch (error) {
-        if (request.signal?.aborted || isAbortError(error)) {
-          throw error;
-        }
-      }
-      const category = providerErrorCategoryFromStatus(
-        response.status,
-        rawBody,
-      );
-      const requestId = extractRequestId(response.headers);
-      const metadata = [
-        `category: ${category}`,
-        ...(requestId === undefined
-          ? []
-          : [
-              `requestId: ${boundRequestIdForMessage(requestId, this.knownSecrets)}`,
-            ]),
-      ];
-      const statusLabel = String(response.status);
-      throw new ProviderError(
-        `Provider returned HTTP ${statusLabel} (${metadata.join(", ")}).`,
-        {
-          category,
-          status: response.status,
-          retryable: response.status === 429 || response.status >= 500,
-          retryAfterMs: parseRetryAfter(response.headers.get("retry-after")),
-          provider: this.name,
-          model: request.model,
-          ...(requestId === undefined ? {} : { requestId }),
-          attempt: 1,
-          knownSecrets: this.knownSecrets,
-        },
-      );
-    }
-
-    if (!response.body) {
-      throw new ProviderError("Provider returned an empty response body.", {
-        category: "protocol",
-        retryable: true,
-        provider: this.name,
         model: request.model,
-        attempt: 1,
-        knownSecrets: this.knownSecrets,
-      });
+      },
+      context,
+    );
+    const protocolError = createProtocolErrorFactory(
+      response,
+      request,
+      context,
+      this.name,
+      this.knownSecrets,
+    );
+    if (response.body === null) {
+      throw protocolError("Provider returned an empty response body.");
     }
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    const pending = new Map<
-      number,
-      { id?: string; name?: string; arguments: string }
-    >();
-
-    let buffer = "";
+    const pending = new Map<number, PendingToolCall>();
     let rawFinishReason: string | null = null;
-    let finished = false;
+    let terminatedByDone = false;
+    let sawEvent = false;
 
-    try {
-      while (!finished) {
-        const { done, value } = await reader.read();
-        if (done) {
-          break;
-        }
-
-        buffer += decoder.decode(value, { stream: true });
-        let newlineIndex = buffer.indexOf("\n");
-
-        while (newlineIndex !== -1) {
-          const line = buffer.slice(0, newlineIndex).trimEnd();
-          buffer = buffer.slice(newlineIndex + 1);
-          newlineIndex = buffer.indexOf("\n");
-
-          if (line === "" || line.startsWith(":")) {
-            continue;
-          }
-          if (!line.startsWith("data:")) {
-            continue;
-          }
-
-          const data = line.slice(5).trim();
-          if (data === "[DONE]") {
-            finished = true;
-            break;
-          }
-
-          let chunk: ChatCompletionChunk;
-          try {
-            chunk = JSON.parse(data) as ChatCompletionChunk;
-          } catch {
-            continue;
-          }
-
-          const reason = chunk.choices?.find(
-            (choice) =>
-              typeof choice.finish_reason === "string" &&
-              choice.finish_reason !== "",
-          )?.finish_reason;
-          if (typeof reason === "string") {
-            rawFinishReason = reason;
-          }
-
-          for (const event of handleChunk(chunk, pending)) {
-            yield event;
-          }
-
-          if (chunk.usage) {
-            yield { type: "usage", usage: normalizeUsage(chunk.usage) };
-          }
-        }
+    for await (const sseEvent of this.transport.streamSse(response, context)) {
+      sawEvent = true;
+      const data = sseEvent.data.trim();
+      if (data === "[DONE]") {
+        terminatedByDone = true;
+        break;
       }
-    } catch (error) {
-      if (request.signal?.aborted || isAbortError(error)) {
-        throw error;
+      const chunk = parseChatCompletionChunk(data, protocolError);
+      const processed = processChunk(chunk, pending, protocolError);
+      if (processed.finishReason !== undefined) {
+        rawFinishReason = processed.finishReason;
       }
-      const category: ProviderErrorCategory = isTimeoutError(error)
-        ? "timeout"
-        : "network";
-      throw new ProviderError(`Provider stream failed: ${messageOf(error)}`, {
-        category,
-        retryable: false,
-        cause: error,
-        provider: this.name,
-        model: request.model,
-        attempt: 1,
-        knownSecrets: this.knownSecrets,
-      });
-    } finally {
-      await reader.cancel().catch(() => undefined);
+      for (const event of processed.events) {
+        yield event;
+      }
+      if (processed.usage !== undefined) {
+        yield { type: "usage", usage: normalizeUsage(processed.usage) };
+      }
+    }
+
+    if (!sawEvent) {
+      throw protocolError("Provider returned an empty response body.");
     }
 
     const ordered = [...pending.entries()].sort(([a], [b]) => a - b);
@@ -286,14 +193,282 @@ export class OpenAICompatibleProvider implements LLMProvider {
     }
 
     const boundedRawFinishReason = boundRawFinishReason(rawFinishReason);
+    const normalizedFinishReason = normalizeFinishReason(rawFinishReason);
     yield {
       type: "done",
-      finishReason: normalizeFinishReason(rawFinishReason),
+      finishReason: terminatedByDone
+        ? normalizedFinishReason
+        : (normalizedFinishReason ?? "incomplete"),
       ...(boundedRawFinishReason === undefined
         ? {}
         : { rawFinishReason: boundedRawFinishReason }),
     };
   }
+}
+
+function createBareAttemptContext(
+  signal: AbortSignal | undefined,
+): ProviderAttemptContext {
+  return {
+    attempt: 1,
+    signal: signal ?? NEVER_ABORTED_SIGNAL,
+    reportResponseStart() {
+      // Bare single attempts have no execution timers to observe.
+    },
+    reportActivity() {
+      // Bare single attempts have no execution timers to observe.
+    },
+  };
+}
+
+function createProtocolErrorFactory(
+  response: ProviderHttpResponse,
+  request: ProviderRequest,
+  context: ProviderAttemptContext,
+  provider: string,
+  knownSecrets: readonly string[],
+): (message: string) => ProviderError {
+  return (message) =>
+    new ProviderError(message, {
+      category: "protocol",
+      retryable: false,
+      provider,
+      model: request.model,
+      attempt: context.attempt,
+      ...(response.requestId !== undefined
+        ? { requestId: response.requestId }
+        : {}),
+      knownSecrets,
+    });
+}
+
+function parseChatCompletionChunk(
+  data: string,
+  fail: (message: string) => ProviderError,
+): JsonRecord {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data);
+  } catch {
+    throw fail("Provider stream contained malformed JSON SSE data.");
+  }
+  if (!isRecord(parsed)) {
+    throw fail("Provider stream contained malformed JSON SSE data.");
+  }
+  return parsed;
+}
+
+function processChunk(
+  chunk: JsonRecord,
+  pending: Map<number, PendingToolCall>,
+  fail: (message: string) => ProviderError,
+): ProcessedChunk {
+  const events: ProviderEvent[] = [];
+  let finishReason: string | undefined;
+
+  const rawChoices = chunk.choices;
+  if (rawChoices !== undefined && rawChoices !== null) {
+    if (!Array.isArray(rawChoices)) {
+      throw fail("Provider stream contained an invalid choices field.");
+    }
+    for (const rawChoice of rawChoices) {
+      const choice = expectRecord(rawChoice, fail, "choice");
+      if (finishReason === undefined) {
+        const rawFinish = choice.finish_reason;
+        if (typeof rawFinish === "string" && rawFinish !== "") {
+          finishReason = rawFinish;
+        }
+      }
+      const rawDelta = choice.delta;
+      if (rawDelta === undefined || rawDelta === null) {
+        continue;
+      }
+      const delta = expectRecord(rawDelta, fail, "delta");
+      const rawContent = delta.content;
+      if (rawContent !== undefined && rawContent !== null) {
+        if (typeof rawContent !== "string") {
+          throw fail("Provider stream contained an invalid content delta.");
+        }
+        if (rawContent !== "") {
+          events.push({ type: "text_delta", text: rawContent });
+        }
+      }
+
+      const rawToolCalls = delta.tool_calls;
+      if (rawToolCalls === undefined || rawToolCalls === null) {
+        continue;
+      }
+      if (!Array.isArray(rawToolCalls)) {
+        throw fail("Provider stream contained an invalid tool_calls delta.");
+      }
+      for (const rawToolCall of rawToolCalls) {
+        events.push(processToolCallDelta(rawToolCall, pending, fail));
+      }
+    }
+  }
+
+  let usage: JsonRecord | undefined;
+  if (chunk.usage !== undefined && chunk.usage !== null) {
+    if (!isRecord(chunk.usage)) {
+      throw fail("Provider stream contained an invalid usage field.");
+    }
+    usage = chunk.usage;
+  }
+
+  return {
+    events,
+    ...(finishReason !== undefined ? { finishReason } : {}),
+    ...(usage !== undefined ? { usage } : {}),
+  };
+}
+
+function processToolCallDelta(
+  rawToolCall: unknown,
+  pending: Map<number, PendingToolCall>,
+  fail: (message: string) => ProviderError,
+): ProviderEvent {
+  const toolCall = expectRecord(rawToolCall, fail, "tool_call");
+  const rawIndex = toolCall.index;
+  let index: number;
+  if (rawIndex === undefined || rawIndex === null) {
+    index = 0;
+  } else if (
+    typeof rawIndex === "number" &&
+    Number.isSafeInteger(rawIndex) &&
+    rawIndex >= 0
+  ) {
+    index = rawIndex;
+  } else {
+    throw fail("Provider stream contained an invalid tool call index.");
+  }
+
+  const existing = pending.get(index);
+  if (existing === undefined && pending.size >= MAX_OPENAI_TOOL_CALL_INDICES) {
+    throw fail(
+      `Provider stream exceeded the maximum of ${MAX_OPENAI_TOOL_CALL_INDICES} pending tool call indices.`,
+    );
+  }
+  const entry: PendingToolCall = existing ?? {
+    arguments: "",
+    argumentBytes: 0,
+  };
+
+  const id = readOptionalString(toolCall.id, fail, "tool call id");
+  const fn = readOptionalRecord(toolCall.function, fail, "tool call function");
+  const name =
+    fn === undefined
+      ? undefined
+      : readOptionalString(fn.name, fail, "tool call function name");
+  const argumentsDelta =
+    fn === undefined
+      ? undefined
+      : readOptionalString(fn.arguments, fail, "tool call function arguments");
+
+  if (id !== undefined && id !== "") {
+    entry.id = id;
+  }
+  if (name !== undefined && name !== "") {
+    entry.name = name;
+  }
+  if (argumentsDelta !== undefined && argumentsDelta !== "") {
+    const deltaBytes = UTF8_ENCODER.encode(argumentsDelta).byteLength;
+    if (
+      entry.argumentBytes + deltaBytes >
+      MAX_OPENAI_TOOL_CALL_ARGUMENT_BYTES
+    ) {
+      throw fail(
+        `Provider stream exceeded the maximum accumulated tool call arguments of ${MAX_OPENAI_TOOL_CALL_ARGUMENT_BYTES} bytes.`,
+      );
+    }
+    entry.argumentBytes += deltaBytes;
+    entry.arguments += argumentsDelta;
+  }
+  pending.set(index, entry);
+
+  return {
+    type: "tool_call_delta",
+    index,
+    ...(id !== undefined && id !== "" ? { id } : {}),
+    ...(name !== undefined && name !== "" ? { name } : {}),
+    ...(argumentsDelta !== undefined && argumentsDelta !== ""
+      ? { argumentsDelta }
+      : {}),
+  };
+}
+
+function isRecord(value: unknown): value is JsonRecord {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function expectRecord(
+  value: unknown,
+  fail: (message: string) => ProviderError,
+  label: string,
+): JsonRecord {
+  if (!isRecord(value)) {
+    throw fail(`Provider stream contained an invalid ${label} field.`);
+  }
+  return value;
+}
+
+function readOptionalRecord(
+  value: unknown,
+  fail: (message: string) => ProviderError,
+  label: string,
+): JsonRecord | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  return expectRecord(value, fail, label);
+}
+
+function readOptionalString(
+  value: unknown,
+  fail: (message: string) => ProviderError,
+  label: string,
+): string | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== "string") {
+    throw fail(`Provider stream contained an invalid ${label} field.`);
+  }
+  return value;
+}
+
+function normalizeUsage(usage: JsonRecord): Usage {
+  const inputTokens = readTokenCount(usage.prompt_tokens);
+  const outputTokens = readTokenCount(usage.completion_tokens);
+  const promptDetails = isRecord(usage.prompt_tokens_details)
+    ? usage.prompt_tokens_details
+    : undefined;
+  const completionDetails = isRecord(usage.completion_tokens_details)
+    ? usage.completion_tokens_details
+    : undefined;
+  const cacheReadInputTokens = promptDetails?.cached_tokens;
+  const reasoningTokens = completionDetails?.reasoning_tokens;
+  const totalTokens = usage.total_tokens;
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens:
+      typeof totalTokens === "number" && Number.isFinite(totalTokens)
+        ? totalTokens
+        : inputTokens + outputTokens,
+    ...(isNonNegativeSafeInteger(cacheReadInputTokens)
+      ? { cacheReadInputTokens }
+      : {}),
+    ...(isNonNegativeSafeInteger(reasoningTokens) ? { reasoningTokens } : {}),
+    source: "provider",
+  };
+}
+
+function readTokenCount(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 function buildRequestBody(request: ProviderRequest): Record<string, unknown> {
@@ -381,123 +556,4 @@ function toOpenAITools(tools: ToolDefinition[]): unknown[] {
       parameters: tool.parameters,
     },
   }));
-}
-
-function handleChunk(
-  chunk: ChatCompletionChunk,
-  pending: Map<number, { id?: string; name?: string; arguments: string }>,
-): ProviderEvent[] {
-  const events: ProviderEvent[] = [];
-
-  for (const choice of chunk.choices ?? []) {
-    const delta = choice.delta;
-    if (!delta) {
-      continue;
-    }
-
-    if (delta.content) {
-      events.push({ type: "text_delta", text: delta.content });
-    }
-
-    for (const toolCall of delta.tool_calls ?? []) {
-      const index = toolCall.index ?? 0;
-      const entry = pending.get(index) ?? { arguments: "" };
-      const argumentsDelta = toolCall.function?.arguments;
-
-      if (toolCall.id) {
-        entry.id = toolCall.id;
-      }
-      if (toolCall.function?.name) {
-        entry.name = toolCall.function.name;
-      }
-      if (argumentsDelta) {
-        entry.arguments += argumentsDelta;
-      }
-      pending.set(index, entry);
-
-      events.push({
-        type: "tool_call_delta",
-        index,
-        ...(toolCall.id ? { id: toolCall.id } : {}),
-        ...(toolCall.function?.name ? { name: toolCall.function.name } : {}),
-        ...(argumentsDelta ? { argumentsDelta } : {}),
-      });
-    }
-  }
-
-  return events;
-}
-
-function normalizeUsage(
-  usage: NonNullable<ChatCompletionChunk["usage"]>,
-): Usage {
-  const inputTokens = usage.prompt_tokens ?? 0;
-  const outputTokens = usage.completion_tokens ?? 0;
-  const cacheReadInputTokens = usage.prompt_tokens_details?.cached_tokens;
-  const reasoningTokens = usage.completion_tokens_details?.reasoning_tokens;
-  return {
-    inputTokens,
-    outputTokens,
-    totalTokens: usage.total_tokens ?? inputTokens + outputTokens,
-    ...(isNonNegativeSafeInteger(cacheReadInputTokens)
-      ? { cacheReadInputTokens }
-      : {}),
-    ...(isNonNegativeSafeInteger(reasoningTokens) ? { reasoningTokens } : {}),
-    source: "provider",
-  };
-}
-
-function isNonNegativeSafeInteger(value: number | undefined): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function extractRequestId(headers: Headers): string | undefined {
-  for (const name of REQUEST_ID_HEADERS) {
-    const value = headers.get(name)?.trim();
-    if (value) {
-      return value;
-    }
-  }
-  return undefined;
-}
-
-function boundRequestIdForMessage(
-  requestId: string,
-  knownSecrets: readonly string[],
-): string {
-  const sanitized = sanitizeProviderErrorText(requestId, { knownSecrets });
-  if (sanitized.length <= MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH) {
-    return sanitized;
-  }
-  return `${sanitized.slice(0, MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH - 1)}…`;
-}
-
-function parseRetryAfter(value: string | null): number | undefined {
-  if (!value) {
-    return undefined;
-  }
-
-  const seconds = Number(value);
-  if (Number.isFinite(seconds)) {
-    return Math.max(0, seconds * 1_000);
-  }
-
-  const date = Date.parse(value);
-  if (!Number.isNaN(date)) {
-    return Math.max(0, date - Date.now());
-  }
-
-  return undefined;
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
-function isTimeoutError(error: unknown): boolean {
-  return error instanceof Error && error.name === "TimeoutError";
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
