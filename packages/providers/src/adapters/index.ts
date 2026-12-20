@@ -15,6 +15,7 @@ export {
 export {
   hasControlCharacters,
   isPlainRecord,
+  isProviderAuthStrategyId,
   MAX_PROVIDER_CREDENTIAL_BYTES,
   MAX_PROVIDER_HEADER_NAME_LENGTH,
   MAX_PROVIDER_HEADER_VALUE_BYTES,
@@ -39,7 +40,6 @@ export {
   MAX_PROVIDER_PROBE_DETAIL_LENGTH,
   PROVIDER_AUTH_STRATEGY_IDS,
   PROVIDER_PROBE_CHECK_STATUSES,
-  type ProviderAdapterCreateInput,
   type ProviderAdapterDefinition,
   type ProviderAdapterDiagnosticContext,
   type ProviderAdapterIssue,

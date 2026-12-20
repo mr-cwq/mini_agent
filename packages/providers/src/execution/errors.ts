@@ -3,13 +3,14 @@ import {
   type ProviderErrorCategory,
   type ProviderErrorOptions,
 } from "@mini-agent/core";
-import type { ProviderAttemptSurface } from "./attempt-engine.js";
 import type { ProviderTimeoutsPolicy } from "./policy.js";
 import type { ProviderTimeoutKind } from "./runtime.js";
 
 /** Categories that the pipeline may retry before any ProviderEvent is emitted. */
 export const RETRYABLE_PROVIDER_ERROR_CATEGORIES: ReadonlySet<ProviderErrorCategory> =
   new Set(["rate_limit", "network", "timeout", "server", "overloaded"]);
+
+export type ProviderAttemptSurface = "stream" | "operation";
 
 export interface ProviderErrorContext {
   adapter: string;

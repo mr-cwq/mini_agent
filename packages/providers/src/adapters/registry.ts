@@ -130,13 +130,9 @@ class ProviderAdapterRegistryImpl implements ProviderAdapterRegistry {
 
   list(): readonly StoredAdapter[] {
     return Object.freeze(
-      this.ids().map((id) => {
-        const adapter = this.adapters.get(id);
-        if (adapter === undefined) {
-          throw new Error(`Registered adapter "${id}" disappeared.`);
-        }
-        return adapter;
-      }),
+      [...this.adapters.values()].sort((left, right) =>
+        left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
+      ),
     );
   }
 

@@ -1,9 +1,6 @@
 import { ConfigError, ProviderError } from "@mini-agent/core";
 import type { ProviderAttemptContext } from "../attempt.js";
-import {
-  type ProviderAttemptSurface,
-  runProviderAttempts,
-} from "./attempt-engine.js";
+import { raceWithAttemptAbort, runProviderAttempts } from "./attempt-engine.js";
 import type { ProviderExecutionPolicyInput } from "./policy.js";
 import {
   type ProviderExecutionObserver,
@@ -77,7 +74,6 @@ export async function executeProviderOperation<TResult>(
   let result!: TResult;
   let completed = false;
   const bypassCircuitBreaker = input.bypassCircuitBreaker === true;
-  const surface: ProviderAttemptSurface = "operation";
   const events = runProviderAttempts<never>({
     adapter,
     connection,
@@ -86,9 +82,9 @@ export async function executeProviderOperation<TResult>(
     policy,
     ...(input.signal !== undefined ? { signal: input.signal } : {}),
     ...(bypassCircuitBreaker ? { bypassCircuitBreaker: true } : {}),
-    surface,
+    surface: "operation",
     executeAttempt: async function* (context) {
-      const value = await raceOperationWithAbort(
+      const value = await raceWithAttemptAbort(
         Promise.resolve().then(() => input.operation(context)),
         context.signal,
       );
@@ -112,54 +108,4 @@ export async function executeProviderOperation<TResult>(
     });
   }
   return result;
-}
-
-class OperationAbortedError extends Error {
-  constructor() {
-    super("Provider operation attempt aborted.");
-    this.name = "AbortError";
-  }
-}
-
-function raceOperationWithAbort<T>(
-  promise: Promise<T>,
-  signal: AbortSignal,
-): Promise<T> {
-  if (signal.aborted) {
-    promise.catch(() => undefined);
-    return Promise.reject(new OperationAbortedError());
-  }
-  return new Promise<T>((resolve, reject) => {
-    let settled = false;
-    const cleanup = (): void => {
-      signal.removeEventListener("abort", onAbort);
-    };
-    const onAbort = (): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      cleanup();
-      reject(new OperationAbortedError());
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanup();
-        resolve(value);
-      },
-      (error: unknown) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanup();
-        reject(error);
-      },
-    );
-  });
 }

@@ -14,6 +14,7 @@ import {
   enrichProviderError,
   isRetryableProviderError,
   normalizeUnknownProviderError,
+  type ProviderAttemptSurface,
   type ProviderErrorContext,
   RETRYABLE_PROVIDER_ERROR_CATEGORIES,
 } from "./errors.js";
@@ -32,8 +33,6 @@ import type {
   ProviderTimeoutKind,
   ProviderTimerHandle,
 } from "./runtime.js";
-
-export type ProviderAttemptSurface = "stream" | "operation";
 
 /** Inputs for running one provider attempt loop against the shared runtime. */
 export interface ProviderAttemptRun<TEvent extends ProviderEvent> {
@@ -511,7 +510,10 @@ async function* runAttempt<TEvent extends ProviderEvent>(
       scheduleIdleTimer();
       let next: IteratorResult<TEvent>;
       try {
-        next = await raceWithAbort(iterator.next(), attemptController.signal);
+        next = await raceWithAttemptAbort(
+          iterator.next(),
+          attemptController.signal,
+        );
       } finally {
         awaitingProvider = false;
         stopIdleTimer();
@@ -639,7 +641,7 @@ function normalizeAttemptError(
   return normalizeUnknownProviderError(error, context, attempt);
 }
 
-function raceWithAbort<T>(
+export function raceWithAttemptAbort<T>(
   promise: Promise<T>,
   signal: AbortSignal,
 ): Promise<T> {

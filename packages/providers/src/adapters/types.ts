@@ -106,10 +106,6 @@ export interface ProviderAdapterResolution<TFields extends object> {
   readonly now?: () => number;
 }
 
-/** Inputs for constructing a provider adapter instance. */
-export type ProviderAdapterCreateInput<TFields extends object> =
-  ProviderAdapterResolution<TFields>;
-
 /** Inputs for an adapter live diagnostic operation. */
 export interface ProviderAdapterDiagnosticContext<TFields extends object>
   extends ProviderAdapterResolution<TFields> {
@@ -153,7 +149,7 @@ export interface ProviderAdapterDefinition<
     context: ProviderAdapterValidationContext,
   ): ProviderAdapterValidationResult<string>;
   /** Builds the single-attempt adapter; resilience stays in the shared wrapper. */
-  createProvider(input: ProviderAdapterCreateInput<TFields>): LLMProvider;
+  createProvider(input: ProviderAdapterResolution<TFields>): LLMProvider;
   /** Optional static metadata for a known model id. */
   getModelMetadata?(model: string): ProviderModelMetadata | undefined;
   /** Optional model discovery operation; results are later normalized by diagnostics. */

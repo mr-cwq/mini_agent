@@ -6,6 +6,11 @@ import type {
   ValidatedProviderBaseURL,
 } from "./types.js";
 import { PROVIDER_AUTH_STRATEGY_IDS } from "./types.js";
+import {
+  validationFail,
+  validationIssues,
+  validationOk,
+} from "./validation.js";
 
 export const MAX_PROVIDER_HEADERS = 64;
 export const MAX_PROVIDER_HEADER_NAME_LENGTH = 128;
@@ -55,23 +60,6 @@ export interface ValidateProviderHeadersOptions {
   reservedHeaders?: readonly string[];
 }
 
-function ok<T>(value: T): ProviderAdapterValidationResult<T> {
-  return { ok: true, value };
-}
-
-function fail<T>(
-  path: string,
-  message: string,
-): ProviderAdapterValidationResult<T> {
-  return { ok: false, issues: [{ path, message }] };
-}
-
-function issuesResult<T>(
-  issues: readonly ProviderAdapterIssue[],
-): ProviderAdapterValidationResult<T> {
-  return { ok: false, issues };
-}
-
 export function isPlainRecord(
   value: unknown,
 ): value is Record<string, unknown> {
@@ -111,15 +99,18 @@ export function validateProviderHeaders(
 ): ProviderAdapterValidationResult<Record<string, string>> {
   const path = options.path ?? "headers";
   if (value === undefined) {
-    return ok({});
+    return validationOk({});
   }
   if (!isPlainRecord(value)) {
-    return fail(path, "Headers must be a JSON object of string values.");
+    return validationFail(
+      path,
+      "Headers must be a JSON object of string values.",
+    );
   }
 
   const entries = Object.entries(value);
   if (entries.length > MAX_PROVIDER_HEADERS) {
-    return fail(
+    return validationFail(
       path,
       `At most ${MAX_PROVIDER_HEADERS} headers may be configured.`,
     );
@@ -132,7 +123,7 @@ export function validateProviderHeaders(
 
   const seenNames = new Set<string>();
   const issues: ProviderAdapterIssue[] = [];
-  const validated: Record<string, string> = {};
+  const validatedEntries: Array<[string, string]> = [];
 
   for (const [name, headerValue] of entries) {
     const issuePath = `${path}.${name}`;
@@ -185,13 +176,13 @@ export function validateProviderHeaders(
       });
       continue;
     }
-    validated[name] = headerValue;
+    validatedEntries.push([name, headerValue]);
   }
 
   if (issues.length > 0) {
-    return issuesResult(issues);
+    return validationIssues(issues);
   }
-  return ok(validated);
+  return validationOk(Object.fromEntries(validatedEntries));
 }
 
 function createAuthStrategy(
@@ -209,7 +200,9 @@ function createAuthStrategy(
   });
 }
 
-const AUTH_STRATEGIES: ReadonlyMapping = {
+const AUTH_STRATEGIES: Readonly<
+  Record<ProviderAuthStrategyId, ProviderAuthStrategy>
+> = {
   bearer: createAuthStrategy(
     "bearer",
     "authorization",
@@ -232,24 +225,19 @@ const AUTH_STRATEGIES: ReadonlyMapping = {
   ),
 };
 
-interface ReadonlyMapping {
-  readonly bearer: ProviderAuthStrategy;
-  readonly "x-api-key": ProviderAuthStrategy;
-  readonly "api-key": ProviderAuthStrategy;
-  readonly "x-goog-api-key": ProviderAuthStrategy;
+const AUTH_STRATEGY_ID_SET = new Set<string>(PROVIDER_AUTH_STRATEGY_IDS);
+
+export function isProviderAuthStrategyId(
+  value: unknown,
+): value is ProviderAuthStrategyId {
+  return typeof value === "string" && AUTH_STRATEGY_ID_SET.has(value);
 }
 
 /** Returns the shared auth strategy for an id, or undefined when unknown. */
 export function resolveProviderAuthStrategy(
   id: unknown,
 ): ProviderAuthStrategy | undefined {
-  if (
-    typeof id === "string" &&
-    (PROVIDER_AUTH_STRATEGY_IDS as readonly string[]).includes(id)
-  ) {
-    return AUTH_STRATEGIES[id as ProviderAuthStrategyId];
-  }
-  return undefined;
+  return isProviderAuthStrategyId(id) ? AUTH_STRATEGIES[id] : undefined;
 }
 
 export interface ResolveSingleStrategyAuthOptions {
@@ -275,13 +263,13 @@ export function resolveSingleStrategyAuthConfig(
     if (options.defaultStrategy !== undefined) {
       const fallback = resolveProviderAuthStrategy(options.defaultStrategy);
       if (fallback !== undefined) {
-        return ok(fallback);
+        return validationOk(fallback);
       }
     }
-    return fail(path, "Auth configuration is required.");
+    return validationFail(path, "Auth configuration is required.");
   }
   if (!isPlainRecord(value)) {
-    return fail(
+    return validationFail(
       path,
       'Auth configuration must be an object like { "strategy": "bearer" }.',
     );
@@ -303,15 +291,12 @@ export function resolveSingleStrategyAuthConfig(
       path: `${path}.strategy`,
       message: "Auth configuration requires a strategy.",
     });
-  } else if (
-    typeof strategyId !== "string" ||
-    !(PROVIDER_AUTH_STRATEGY_IDS as readonly string[]).includes(strategyId)
-  ) {
+  } else if (!isProviderAuthStrategyId(strategyId)) {
     issues.push({
       path: `${path}.strategy`,
       message: `Unknown auth strategy. Expected one of: ${PROVIDER_AUTH_STRATEGY_IDS.join(", ")}.`,
     });
-  } else if (!(allowed as readonly string[]).includes(strategyId)) {
+  } else if (!allowed.includes(strategyId)) {
     issues.push({
       path: `${path}.strategy`,
       message: `Auth strategy "${strategyId}" is not supported here. Expected one of: ${allowed.join(", ")}.`,
@@ -319,13 +304,13 @@ export function resolveSingleStrategyAuthConfig(
   }
 
   if (issues.length > 0) {
-    return issuesResult(issues);
+    return validationIssues(issues);
   }
   const strategy = resolveProviderAuthStrategy(strategyId);
   if (strategy === undefined) {
-    return fail(`${path}.strategy`, "Unknown auth strategy.");
+    return validationFail(`${path}.strategy`, "Unknown auth strategy.");
   }
-  return ok(strategy);
+  return validationOk(strategy);
 }
 
 /**
@@ -339,16 +324,17 @@ export function mergeProviderRequestHeaders(
   const adapterNames = new Set(
     Object.keys(adapterHeaders).map((name) => normalizeName(name)),
   );
-  const merged: Record<string, string> = {};
+  const merged = new Map<string, [string, string]>();
   for (const [name, value] of Object.entries(userHeaders)) {
-    if (!adapterNames.has(normalizeName(name))) {
-      merged[name] = value;
+    const normalized = normalizeName(name);
+    if (!adapterNames.has(normalized)) {
+      merged.set(normalized, [name, value]);
     }
   }
   for (const [name, value] of Object.entries(adapterHeaders)) {
-    merged[name] = value;
+    merged.set(normalizeName(name), [name, value]);
   }
-  return merged;
+  return Object.fromEntries(merged.values());
 }
 
 /** Validates a credential value before it is attached to any request header. */
@@ -358,18 +344,24 @@ export function validateProviderCredential(
 ): ProviderAdapterValidationResult<string> {
   const path = options.path ?? "credential";
   if (typeof value !== "string" || value.trim() === "") {
-    return fail(path, "Credential must be a non-empty, non-blank string.");
+    return validationFail(
+      path,
+      "Credential must be a non-empty, non-blank string.",
+    );
   }
   if (hasControlCharacters(value)) {
-    return fail(path, "Credential must not contain control characters.");
+    return validationFail(
+      path,
+      "Credential must not contain control characters.",
+    );
   }
   if (byteLength(value) > MAX_PROVIDER_CREDENTIAL_BYTES) {
-    return fail(
+    return validationFail(
       path,
       `Credential must not exceed ${MAX_PROVIDER_CREDENTIAL_BYTES} bytes.`,
     );
   }
-  return ok(value);
+  return validationOk(value);
 }
 
 export interface ValidateProviderBaseURLOptions {
@@ -422,23 +414,26 @@ export function validateProviderBaseURL(
 ): ProviderAdapterValidationResult<ValidatedProviderBaseURL> {
   const path = options.path ?? "baseURL";
   if (typeof value !== "string" || value === "") {
-    return fail(path, "Base URL must be a non-empty URL string.");
+    return validationFail(path, "Base URL must be a non-empty URL string.");
   }
   if (hasControlCharacters(value) || /\s/.test(value)) {
-    return fail(
+    return validationFail(
       path,
       "Base URL must not contain whitespace or control characters.",
     );
   }
   if (value.includes("\\")) {
-    return fail(path, "Base URL must not contain backslashes.");
+    return validationFail(path, "Base URL must not contain backslashes.");
   }
   if (value.includes("?") || value.includes("#")) {
-    return fail(path, "Base URL must not include a query string or fragment.");
+    return validationFail(
+      path,
+      "Base URL must not include a query string or fragment.",
+    );
   }
   const schemeMatch = SCHEME_PREFIX_PATTERN.exec(value);
   if (schemeMatch === null) {
-    return fail(
+    return validationFail(
       path,
       "Base URL must use https:// (or http:// only for explicit loopback hosts).",
     );
@@ -447,31 +442,28 @@ export function validateProviderBaseURL(
   const authorityEnd = rest.search(/[/?#]/);
   const authority = authorityEnd < 0 ? rest : rest.slice(0, authorityEnd);
   if (authority === "") {
-    return fail(path, "Base URL must include a host.");
+    return validationFail(path, "Base URL must include a host.");
   }
   if (authority.includes("@")) {
-    return fail(path, "Base URL must not include userinfo.");
+    return validationFail(path, "Base URL must not include userinfo.");
   }
 
   let url: URL;
   try {
     url = new URL(value);
   } catch {
-    return fail(path, "Base URL is not a valid URL.");
+    return validationFail(path, "Base URL is not a valid URL.");
   }
   if (url.username !== "" || url.password !== "") {
-    return fail(path, "Base URL must not include userinfo.");
-  }
-  if (url.protocol !== "https:" && url.protocol !== "http:") {
-    return fail(path, "Base URL must use http or https.");
+    return validationFail(path, "Base URL must not include userinfo.");
   }
   if (url.hostname === "") {
-    return fail(path, "Base URL must include a host.");
+    return validationFail(path, "Base URL must include a host.");
   }
 
   const rawPort = parsePort(authority);
   if (rawPort === "__invalid__") {
-    return fail(path, "Base URL has an invalid port.");
+    return validationFail(path, "Base URL has an invalid port.");
   }
   if (rawPort !== undefined) {
     const port = Number(rawPort);
@@ -481,14 +473,14 @@ export function validateProviderBaseURL(
       port < 1 ||
       port > 65_535
     ) {
-      return fail(path, "Base URL has an invalid port.");
+      return validationFail(path, "Base URL has an invalid port.");
     }
   }
 
   const hostname = url.hostname.toLowerCase();
   const loopback = isLoopbackHost(hostname);
   if (url.protocol === "http:" && !loopback) {
-    return fail(
+    return validationFail(
       path,
       "Base URL must use https:// except for explicit loopback HTTP hosts.",
     );
@@ -496,5 +488,5 @@ export function validateProviderBaseURL(
 
   const pathname = url.pathname === "/" ? "" : url.pathname.replace(/\/+$/, "");
   const normalized = `${url.protocol}//${url.host}${pathname}`;
-  return ok({ url, normalized, loopback });
+  return validationOk({ url, normalized, loopback });
 }

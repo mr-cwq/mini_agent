@@ -271,7 +271,7 @@ describe("openAICompatibleAdapterDefinition", () => {
     }
   });
 
-  it("lists models and probes through the shared transport with adapter headers winning", async () => {
+  it("lists models and probes through the shared transport with connection headers", async () => {
     const server = await startServer({
       responses: [
         {
@@ -298,7 +298,7 @@ describe("openAICompatibleAdapterDefinition", () => {
     const attempt = contexts();
     const base = createDiagnosticContext({
       baseURL: `${server.url}/v1`,
-      headers: { "X-Custom": "yes", Authorization: "Bearer attacker" },
+      headers: { "X-Custom": "yes" },
       attempt: attempt.attempt,
     });
 
@@ -499,5 +499,69 @@ describe("openAICompatibleAdapterDefinition", () => {
       expect(error.message, testCase.name).not.toContain("sk-secret-123");
       await server.close();
     }
+  });
+  it("rejects invalid credentials, auth strategies, and headers before diagnostic I/O", async () => {
+    let fetchCalls = 0;
+    const fetchImpl: typeof fetch = async () => {
+      fetchCalls += 1;
+      throw new Error("network must not be reached");
+    };
+
+    for (const credential of ["", "   ", "sk-bad\r\nX-Injected: 1"]) {
+      for (const operation of [
+        openAICompatibleAdapterDefinition.listModels,
+        openAICompatibleAdapterDefinition.probe,
+      ]) {
+        const caught = await captureError(() =>
+          Promise.resolve(
+            operation?.(createDiagnosticContext({ credential, fetchImpl })),
+          ),
+        );
+        expect(caught, JSON.stringify(credential)).toBeInstanceOf(ConfigError);
+        expect((caught as Error).message).toMatch(/credential/i);
+        if (credential.length > 0 && !credential.includes("\r")) {
+          expect((caught as Error).message).not.toContain(credential);
+        }
+      }
+    }
+
+    const reservedHeader = await captureError(() =>
+      Promise.resolve(
+        openAICompatibleAdapterDefinition.listModels?.(
+          createDiagnosticContext({
+            fetchImpl,
+            headers: { Authorization: "Bearer attacker" },
+          }),
+        ),
+      ),
+    );
+    expect(reservedHeader).toBeInstanceOf(ConfigError);
+    expect((reservedHeader as Error).message).toMatch(/headers/i);
+    expect(fetchCalls).toBe(0);
+
+    const auth = openAICompatibleAdapterDefinition.resolveAuth(undefined, {
+      connectionName: "primary",
+      path: "providers.primary",
+    });
+    if (!auth.ok) {
+      throw new Error("bearer auth should resolve");
+    }
+    const wrongAuth = resolveProviderAuthStrategy("x-api-key");
+    if (wrongAuth === undefined) {
+      throw new Error("x-api-key strategy should exist");
+    }
+    expect(() =>
+      openAICompatibleAdapterDefinition.createProvider({
+        ...createDiagnosticContext(),
+        auth: wrongAuth,
+      }),
+    ).toThrow(ConfigError);
+
+    expect(() =>
+      openAICompatibleAdapterDefinition.createProvider({
+        ...createDiagnosticContext(),
+        baseURL: "http://api.example.com/v1",
+      }),
+    ).toThrow(ConfigError);
   });
 });

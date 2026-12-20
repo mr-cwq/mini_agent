@@ -350,3 +350,31 @@ describe("validateProviderBaseURL", () => {
     }
   });
 });
+
+describe("prototype-key safety", () => {
+  it("preserves a valid RFC token header named __proto__ without mutating prototypes", () => {
+    const headers = JSON.parse(
+      '{"__proto__":"safe-value","X-Trace":"t-1"}',
+    ) as Record<string, string>;
+    const validated = validateProviderHeaders(headers);
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) {
+      return;
+    }
+    expect(Object.getPrototypeOf(validated.value)).toBe(Object.prototype);
+    expect(
+      Object.getOwnPropertyDescriptor(validated.value, "__proto__")?.value,
+    ).toBe("safe-value");
+    expect(validated.value["X-Trace"]).toBe("t-1");
+
+    const adapterHeaders = JSON.parse(
+      '{"__proto__":"adapter","x-trace":"t-2"}',
+    ) as Record<string, string>;
+    const merged = mergeProviderRequestHeaders(headers, adapterHeaders);
+    expect(Object.getPrototypeOf(merged)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(merged, "__proto__")?.value).toBe(
+      "adapter",
+    );
+    expect(merged["x-trace"]).toBe("t-2");
+  });
+});
