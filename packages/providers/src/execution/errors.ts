@@ -92,6 +92,32 @@ export function createTimeoutProviderError(
 }
 
 /**
+ * Fail-fast non-retryable overloaded error when the per-connection circuit is
+ * open or half-open probe capacity is exhausted.
+ */
+export function createCircuitOpenProviderError(
+  state: "open" | "half-open",
+  retryAfterMs: number,
+  context: ProviderErrorContext,
+  attempt: number,
+): ProviderError {
+  const boundedRetryAfterMs = Math.max(0, retryAfterMs);
+  const message =
+    state === "open"
+      ? `Provider connection circuit is open; retry after ${boundedRetryAfterMs}ms.`
+      : "Provider connection is recovering (half-open probe limit reached).";
+  return new ProviderError(message, {
+    category: "overloaded",
+    retryable: false,
+    retryAfterMs: boundedRetryAfterMs,
+    provider: context.adapter,
+    connection: context.connection,
+    model: context.model,
+    attempt,
+  });
+}
+
+/**
  * Fail-fast error when a provider asks to wait longer than the retry policy's
  * maximum Retry-After wait. Preserves `retryAfterMs` and the original error as
  * sanitized cause; never retried.

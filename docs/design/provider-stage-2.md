@@ -11,8 +11,11 @@ packages/providers/src/
   execution/
     policy.ts                ProviderExecutionPolicy defaults/merge, retry delay formula
     runtime.ts               ProviderExecutionRuntime, injected ports, observer types
-    errors.ts                retryability classification, enrichment, timeout/Retry-After errors
-    provider.ts              ResilientProvider decorator + retry/timeout loop
+    admission.ts             per-connection FIFO concurrency/rate permits (#175)
+    breaker.ts               per-connection circuit breaker state (#175)
+    observations.ts          bounded observation field sanitization
+    errors.ts                retryability classification, enrichment, timeout/Retry-After/breaker errors
+    provider.ts              ResilientProvider decorator + timeout/retry/permit/breaker loop
   transport/                 HTTP/JSON/SSE transport and bounded parser (#173)
   testing/manual-clock.ts    deterministic clock/timer/random test helper
 apps/cli/src/runtime.ts      per-runtime execution instance + wrapped provider factory (#176)

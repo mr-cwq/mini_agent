@@ -1,8 +1,21 @@
 import type { ProviderErrorCategory, Usage } from "@mini-agent/core";
 import {
+  ProviderConnectionAdmission,
+  type ProviderPermit,
+} from "./admission.js";
+import {
+  type ProviderCircuitGate,
+  type ProviderCircuitLease,
+  type ProviderCircuitOutcome,
+  ProviderConnectionBreaker,
+} from "./breaker.js";
+import { sanitizeObservationField } from "./observations.js";
+import {
   mergeProviderExecutionPolicy,
+  type ProviderCircuitBreakerPolicy,
   type ProviderExecutionPolicy,
   type ProviderExecutionPolicyInput,
+  type ProviderLimitsPolicy,
   resolveProviderExecutionPolicy,
 } from "./policy.js";
 
@@ -77,6 +90,13 @@ export interface ProviderExecutionRuntimeOptions {
   observer?: ProviderExecutionObserver;
 }
 
+export type {
+  ProviderCircuitGate,
+  ProviderCircuitLease,
+  ProviderCircuitOutcome,
+  ProviderPermit,
+};
+
 /** Default production ports backed by monotonic time and Node timers. */
 export function createDefaultProviderExecutionPorts(): ProviderExecutionPorts {
   return {
@@ -111,13 +131,15 @@ export function createDefaultProviderExecutionPorts(): ProviderExecutionPorts {
 
 /**
  * Process/runtime-local execution state shared by wrapped providers for one
- * connection key. Stage 2 ticket #172 provides policy, ports, isolation, and
- * observation hooks; permits and breaker state build on this runtime.
+ * connection key: policy, injected ports, observer hooks, FIFO admission
+ * permits, and circuit breaker state.
  */
 export class ProviderExecutionRuntime {
   readonly policy: ProviderExecutionPolicy;
   readonly ports: ProviderExecutionPorts;
   private readonly observer: ProviderExecutionObserver | undefined;
+  private readonly admissions = new Map<string, ProviderConnectionAdmission>();
+  private readonly breakers = new Map<string, ProviderConnectionBreaker>();
 
   constructor(options: ProviderExecutionRuntimeOptions = {}) {
     this.policy =
@@ -137,9 +159,43 @@ export class ProviderExecutionRuntime {
       : mergeProviderExecutionPolicy(this.policy, overrides);
   }
 
-  /** Read-only circuit state; ticket #175 supplies per-connection transitions. */
-  circuitState(_connection: string): ProviderCircuitState {
-    return "closed";
+  /** Acquires one FIFO concurrency/rate permit for a transport attempt. */
+  acquirePermit(
+    connection: string,
+    limits: ProviderLimitsPolicy,
+    signal?: AbortSignal,
+  ): Promise<ProviderPermit> {
+    let admission = this.admissions.get(connection);
+    if (admission === undefined) {
+      admission = new ProviderConnectionAdmission(connection, this.ports);
+      this.admissions.set(connection, admission);
+    }
+    return admission.acquire(limits, signal);
+  }
+
+  /** Checks breaker health for one attempt; rejected gates carry fast-fail metadata. */
+  beginCircuitAttempt(
+    connection: string,
+    policy: ProviderCircuitBreakerPolicy,
+  ): ProviderCircuitGate {
+    let breaker = this.breakers.get(connection);
+    if (breaker === undefined) {
+      breaker = new ProviderConnectionBreaker(
+        connection,
+        this.ports,
+        (change) => {
+          this.emitCircuitChange(change);
+        },
+      );
+      this.breakers.set(connection, breaker);
+    }
+    return breaker.begin(policy);
+  }
+
+  /** Read-only effective circuit state (derives half-open after cooldown). */
+  circuitState(connection: string): ProviderCircuitState {
+    const breaker = this.breakers.get(connection);
+    return breaker === undefined ? "closed" : breaker.currentState();
   }
 
   /** Emits one attempt observation with observer exceptions isolated. */
@@ -149,7 +205,13 @@ export class ProviderExecutionRuntime {
 
   /** Emits one breaker transition with observer exceptions isolated. */
   emitCircuitChange(change: ProviderCircuitChange): void {
-    invokeObserver(this.observer?.onCircuitChange, change);
+    invokeObserver(this.observer?.onCircuitChange, {
+      connection: sanitizeObservationField(change.connection),
+      from: change.from,
+      to: change.to,
+      reason: sanitizeObservationField(change.reason),
+      atMs: Number.isFinite(change.atMs) ? change.atMs : 0,
+    });
   }
 }
 

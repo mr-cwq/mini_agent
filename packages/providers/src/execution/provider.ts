@@ -7,7 +7,6 @@ import {
   type ProviderEvent,
   type ProviderRequest,
   ProviderRequestError,
-  sanitizeProviderErrorText,
   type Usage,
 } from "@mini-agent/core";
 import {
@@ -16,13 +15,16 @@ import {
 } from "../attempt.js";
 import {
   callerAbortError,
+  createCircuitOpenProviderError,
   createRetryAfterExceededError,
   createTimeoutProviderError,
   enrichProviderError,
   isRetryableProviderError,
   normalizeUnknownProviderError,
   type ProviderErrorContext,
+  RETRYABLE_PROVIDER_ERROR_CATEGORIES,
 } from "./errors.js";
+import { sanitizeObservationField } from "./observations.js";
 import {
   computeProviderRetryDelay,
   type ProviderExecutionPolicy,
@@ -31,14 +33,15 @@ import {
 import {
   type ProviderAttemptDecision,
   type ProviderAttemptObservation,
+  type ProviderCircuitLease,
+  type ProviderCircuitOutcome,
   type ProviderExecutionObserver,
   type ProviderExecutionPorts,
   ProviderExecutionRuntime,
+  type ProviderPermit,
   type ProviderTimeoutKind,
   type ProviderTimerHandle,
 } from "./runtime.js";
-
-const MAX_OBSERVATION_FIELD_LENGTH = 256;
 
 export interface ResilientProviderOptions {
   /** Connection key for state/observations; defaults to the inner provider name. */
@@ -122,87 +125,189 @@ export class ResilientProvider implements LLMProvider {
         };
         activeState = state;
 
-        try {
-          yield* this.runAttempt(request, state);
+        let permit: ProviderPermit | undefined;
+        let circuitLease: ProviderCircuitLease | undefined;
+        const releasePermit = (): void => {
+          if (permit !== undefined) {
+            permit.release();
+            permit = undefined;
+          }
+        };
+        const settleCircuit = (outcome: ProviderCircuitOutcome): void => {
+          if (circuitLease !== undefined) {
+            circuitLease.complete(outcome);
+            circuitLease = undefined;
+          }
+        };
+        const finishAttempt = (outcome?: ProviderCircuitOutcome): void => {
+          if (outcome !== undefined) {
+            settleCircuit(outcome);
+          }
+          releasePermit();
+        };
+        const abortIfRequested = (): void => {
+          if (!request.signal?.aborted) {
+            return;
+          }
+          finishAttempt("aborted");
           activeState = undefined;
           this.emitObservation(request, state, {
-            outcome: "success",
-            decision: "completed",
+            outcome: "error",
+            decision: "aborted",
+            retryable: false,
           });
-          return;
-        } catch (error) {
-          if (request.signal?.aborted) {
-            activeState = undefined;
-            this.emitObservation(request, state, {
-              outcome: "error",
-              decision: "aborted",
-              retryable: false,
-            });
-            throw callerAbortError(request.signal);
-          }
+          throw callerAbortError(request.signal);
+        };
 
-          if (error instanceof ProviderRequestError) {
-            activeState = undefined;
-            this.emitObservation(request, state, {
-              outcome: "error",
-              decision: "fail",
-              retryable: false,
-            });
-            throw error;
-          }
-
-          const providerError =
-            state.timeoutKind !== undefined
-              ? createTimeoutProviderError(
-                  state.timeoutKind,
-                  policy.timeouts,
-                  errorContext,
-                  state.attempt,
-                  state.emitted,
-                )
-              : normalizeAttemptError(error, errorContext, state.attempt);
-
-          const retryAfterMs = providerError.retryAfterMs;
-          if (
-            !state.emitted &&
-            retryAfterMs !== undefined &&
-            retryAfterMs > policy.retry.maxRetryAfterMs
-          ) {
-            const failFast = createRetryAfterExceededError(
-              providerError,
-              policy.retry.maxRetryAfterMs,
-              errorContext,
-              state.attempt,
+        try {
+          try {
+            permit = await this.runtime.acquirePermit(
+              this.connection,
+              policy.limits,
+              request.signal,
             );
+          } catch (error) {
             activeState = undefined;
-            this.emitProviderErrorObservation(
-              request,
-              state,
-              failFast,
-              "fail_fast",
-            );
-            throw failFast;
-          }
-
-          const canRetry =
-            !state.emitted &&
-            state.attempt < policy.retry.maxAttempts &&
-            isRetryableProviderError(providerError);
-
-          if (!canRetry) {
-            activeState = undefined;
+            if (request.signal?.aborted) {
+              this.emitObservation(request, state, {
+                outcome: "error",
+                decision: "aborted",
+                retryable: false,
+              });
+              throw callerAbortError(request.signal);
+            }
+            const providerError =
+              error instanceof ProviderError
+                ? enrichProviderError(error, errorContext, state.attempt)
+                : normalizeAttemptError(error, errorContext, state.attempt);
             this.emitProviderErrorObservation(
               request,
               state,
               providerError,
-              "fail",
+              providerError.category === "overloaded" &&
+                !providerError.retryable
+                ? "queue_full"
+                : "fail",
             );
             throw providerError;
           }
 
-          if (retryAfterMs !== undefined) {
-            const waitMs = Math.max(0, retryAfterMs);
+          state.startedAt = ports.now();
+          abortIfRequested();
+
+          const gate = this.runtime.beginCircuitAttempt(
+            this.connection,
+            policy.circuitBreaker,
+          );
+          if (gate.allowed) {
+            circuitLease = gate.lease;
+          }
+          abortIfRequested();
+          if (!gate.allowed) {
+            finishAttempt();
             activeState = undefined;
+            const breakerError = createCircuitOpenProviderError(
+              gate.state,
+              gate.retryAfterMs,
+              errorContext,
+              state.attempt,
+            );
+            this.emitProviderErrorObservation(
+              request,
+              state,
+              breakerError,
+              "breaker_open",
+            );
+            throw breakerError;
+          }
+
+          try {
+            yield* this.runAttempt(request, state);
+          } catch (error) {
+            activeState = undefined;
+            abortIfRequested();
+
+            if (error instanceof ProviderRequestError) {
+              finishAttempt("non_retryable_failure");
+              this.emitObservation(request, state, {
+                outcome: "error",
+                decision: "fail",
+                retryable: false,
+              });
+              throw error;
+            }
+
+            const providerError =
+              state.timeoutKind !== undefined
+                ? createTimeoutProviderError(
+                    state.timeoutKind,
+                    policy.timeouts,
+                    errorContext,
+                    state.attempt,
+                    state.emitted,
+                  )
+                : normalizeAttemptError(error, errorContext, state.attempt);
+
+            finishAttempt(
+              RETRYABLE_PROVIDER_ERROR_CATEGORIES.has(providerError.category)
+                ? "retryable_failure"
+                : "non_retryable_failure",
+            );
+
+            const retryAfterMs = providerError.retryAfterMs;
+            if (
+              !state.emitted &&
+              retryAfterMs !== undefined &&
+              retryAfterMs > policy.retry.maxRetryAfterMs
+            ) {
+              const failFast = createRetryAfterExceededError(
+                providerError,
+                policy.retry.maxRetryAfterMs,
+                errorContext,
+                state.attempt,
+              );
+              this.emitProviderErrorObservation(
+                request,
+                state,
+                failFast,
+                "fail_fast",
+              );
+              throw failFast;
+            }
+
+            const canRetry =
+              !state.emitted &&
+              state.attempt < policy.retry.maxAttempts &&
+              isRetryableProviderError(providerError);
+
+            if (!canRetry) {
+              this.emitProviderErrorObservation(
+                request,
+                state,
+                providerError,
+                "fail",
+              );
+              throw providerError;
+            }
+
+            if (retryAfterMs !== undefined) {
+              const waitMs = Math.max(0, retryAfterMs);
+              this.emitProviderErrorObservation(
+                request,
+                state,
+                providerError,
+                "retry",
+                waitMs,
+              );
+              await this.waitForRetry(waitMs, request.signal);
+              continue;
+            }
+
+            const waitMs = computeProviderRetryDelay(
+              policy.retry,
+              state.attempt,
+              ports.random(),
+            );
             this.emitProviderErrorObservation(
               request,
               state,
@@ -214,20 +319,15 @@ export class ResilientProvider implements LLMProvider {
             continue;
           }
 
-          const waitMs = computeProviderRetryDelay(
-            policy.retry,
-            state.attempt,
-            ports.random(),
-          );
           activeState = undefined;
-          this.emitProviderErrorObservation(
-            request,
-            state,
-            providerError,
-            "retry",
-            waitMs,
-          );
-          await this.waitForRetry(waitMs, request.signal);
+          finishAttempt("success");
+          this.emitObservation(request, state, {
+            outcome: "success",
+            decision: "completed",
+          });
+          return;
+        } finally {
+          finishAttempt("aborted");
         }
       }
     } finally {
@@ -254,7 +354,7 @@ export class ResilientProvider implements LLMProvider {
       outcome: fields.outcome,
       decision: fields.decision,
       latencyMs: Math.max(0, this.runtime.ports.now() - state.startedAt),
-      breakerState: "closed",
+      breakerState: this.runtime.circuitState(this.connection),
     };
 
     if (fields.category !== undefined) {
@@ -562,7 +662,7 @@ export function createResilientProvider(
 
 interface AttemptState {
   readonly attempt: number;
-  readonly startedAt: number;
+  startedAt: number;
   emitted: boolean;
   timeoutKind?: ProviderTimeoutKind;
   usage?: Usage;
@@ -636,13 +736,4 @@ function raceWithAbort<T>(
       },
     );
   });
-}
-
-function sanitizeObservationField(value: string): string {
-  const sanitized = sanitizeProviderErrorText(value).trim();
-  const characters = Array.from(sanitized);
-  if (characters.length <= MAX_OBSERVATION_FIELD_LENGTH) {
-    return sanitized;
-  }
-  return `${characters.slice(0, MAX_OBSERVATION_FIELD_LENGTH - 1).join("")}…`;
 }
