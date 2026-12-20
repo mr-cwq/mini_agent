@@ -1,4 +1,3 @@
-import { setTimeout as sleep } from "node:timers/promises";
 import type {
   ApprovalPreview,
   ApprovalRequest,
@@ -13,7 +12,6 @@ import {
   type DelegationRecordSink,
   DelegationRuntime,
 } from "./delegation/runtime.js";
-import { ProviderError } from "./errors.js";
 import type { AgentEvent, CompactionEvent } from "./events.js";
 import type {
   DelegationContext,
@@ -51,8 +49,6 @@ import type {
 import { addUsage, emptyUsage } from "./usage.js";
 
 const DEFAULT_MAX_STEPS = 50;
-const DEFAULT_MAX_ATTEMPTS = 3;
-const DEFAULT_RETRY_BASE_DELAY_MS = 500;
 const MAX_CONCURRENT_READ_ONLY_TOOLS = 4;
 const MAX_TOOL_RESULT_CHARS = 100_000;
 
@@ -88,10 +84,6 @@ export interface AgentRunResult {
   reason: "completed" | "max_steps" | "cancelled";
   usage: Usage;
   system?: string;
-}
-
-interface StreamState {
-  emitted: boolean;
 }
 
 interface ToolCallEntry {
@@ -145,12 +137,6 @@ export async function runAgent(
 ): Promise<AgentRunResult> {
   const { execution } = options;
   const maxSteps = execution.maxSteps ?? DEFAULT_MAX_STEPS;
-  const maxAttempts = Math.max(
-    1,
-    execution.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
-  );
-  const retryBaseDelayMs =
-    execution.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
 
   const messages: Message[] = [...(options.initialMessages ?? [])];
   let system = options.system;
@@ -220,39 +206,13 @@ export async function runAgent(
         options.onUsage?.(result.usage);
       }
 
-      const state: StreamState = { emitted: false };
-      let outcome: { message: Message; usage: Usage } | undefined;
-      let attempt = 0;
-
-      while (!outcome) {
-        try {
-          outcome = await streamOnce(
-            options,
-            messages,
-            toolDefinitions,
-            system,
-            emit,
-            state,
-          );
-        } catch (error) {
-          attempt += 1;
-          const canRetry =
-            attempt < maxAttempts &&
-            !state.emitted &&
-            !options.signal?.aborted &&
-            isRetryable(error);
-
-          if (!canRetry) {
-            throw error;
-          }
-
-          await sleep(
-            retryDelay(error, attempt, retryBaseDelayMs),
-            undefined,
-            options.signal ? { signal: options.signal } : {},
-          );
-        }
-      }
+      const outcome = await streamOnce(
+        options,
+        messages,
+        toolDefinitions,
+        system,
+        emit,
+      );
 
       usage = addUsage(usage, outcome.usage);
       lastInputTokens = outcome.usage.inputTokens;
@@ -307,10 +267,8 @@ async function streamOnce(
   toolDefinitions: ToolDefinition[],
   system: string | undefined,
   emit: (event: AgentEvent) => void,
-  state: StreamState,
 ): Promise<{ message: Message; usage: Usage }> {
   const emitEvent = (event: AgentEvent): void => {
-    state.emitted = true;
     emit(event);
   };
 
@@ -436,9 +394,6 @@ async function streamOnce(
         break;
       }
       case "citations": {
-        // Citations are semantic output for retry safety even if every entry
-        // is dropped during normalization.
-        state.emitted = true;
         const normalized = normalizeCitations(event.citations, {
           limit: MAX_CITATIONS_PER_MESSAGE - citations.length,
         });
@@ -975,23 +930,6 @@ function estimateUsage(
     totalTokens: inputTokens + outputTokens,
     source: "estimated",
   };
-}
-
-function isRetryable(error: unknown): boolean {
-  return error instanceof ProviderError && error.retryable;
-}
-
-function retryDelay(
-  error: unknown,
-  attempt: number,
-  baseDelay: number,
-): number {
-  if (error instanceof ProviderError && error.retryAfterMs !== undefined) {
-    return error.retryAfterMs;
-  }
-  const exponential = baseDelay * 2 ** (attempt - 1);
-  const jitter = Math.floor(Math.random() * baseDelay);
-  return Math.min(10_000, exponential + jitter);
 }
 
 function isAbortError(error: unknown): boolean {

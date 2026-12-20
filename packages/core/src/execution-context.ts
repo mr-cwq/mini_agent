@@ -47,8 +47,6 @@ export interface RunExecutionContext {
   checkpoint?: RunCheckpoint;
   compaction?: Compaction;
   maxSteps?: number;
-  maxAttempts?: number;
-  retryBaseDelayMs?: number;
   temperature?: number;
   maxOutputTokens?: number;
   /** Delegation policy resolved from configuration. */

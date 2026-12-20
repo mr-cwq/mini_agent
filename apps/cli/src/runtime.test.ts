@@ -7,6 +7,7 @@ import {
   ApprovalRuleStore,
   CheckpointManager,
   Compaction,
+  ConfigError,
   createEmptyCapabilityDescriptor,
   createPermissionPolicy,
   createProviderIdentity,
@@ -21,11 +22,15 @@ import {
   SessionStore,
 } from "@mini-agent/core";
 import {
+  DEFAULT_PROVIDER_EXECUTION_POLICY,
   FakeProvider,
   OPENAI_COMPATIBLE_CAPABILITIES,
+  ProviderExecutionRuntime,
+  ResilientProvider,
 } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  createProviderForProfile,
   createRunSession,
   loadRuntime,
   providerIdentityForRuntime,
@@ -121,21 +126,27 @@ async function createStore(meta?: {
 }
 
 async function configureWorkspace(model: string): Promise<void> {
+  await configureWorkspaceConfig({
+    models: {
+      main: {
+        baseURL: "https://example.com/v1",
+        model,
+        apiKeyEnv: "TEST_KEY",
+      },
+    },
+    roles: { orchestrator: "main" },
+    permissions: "ask",
+  });
+}
+
+async function configureWorkspaceConfig(
+  configValue: Record<string, unknown>,
+): Promise<void> {
   const directory = path.join(workspace, ".mini-agent");
   await mkdir(directory, { recursive: true });
   await writeFile(
     path.join(directory, "config.json"),
-    JSON.stringify({
-      models: {
-        main: {
-          baseURL: "https://example.com/v1",
-          model,
-          apiKeyEnv: "TEST_KEY",
-        },
-      },
-      roles: { orchestrator: "main" },
-      permissions: "ask",
-    }),
+    JSON.stringify(configValue),
     "utf8",
   );
 }
@@ -843,6 +854,209 @@ describe("createRunSession", () => {
     expect(records.some((record) => record.type === "graph_finished")).toBe(
       false,
     );
+  });
+});
+
+describe("loadRuntime provider execution pipeline", () => {
+  async function withTestKey<T>(action: () => Promise<T>): Promise<T> {
+    const previous = process.env.TEST_KEY;
+    process.env.TEST_KEY = "test-secret";
+    try {
+      return await action();
+    } finally {
+      if (previous === undefined) {
+        delete process.env.TEST_KEY;
+      } else {
+        process.env.TEST_KEY = previous;
+      }
+    }
+  }
+
+  it("reuses one wrapped provider for same-profile roles and one execution runtime", async () => {
+    await configureWorkspaceConfig({
+      models: {
+        main: {
+          baseURL: "https://example.com/v1",
+          model: "main-model",
+          apiKeyEnv: "TEST_KEY",
+        },
+      },
+      roles: { orchestrator: "main", compact: "main", subagent: "main" },
+      permissions: "ask",
+    });
+
+    await withTestKey(async () => {
+      const runtime = await loadRuntime({
+        cwd: workspace,
+        persistSession: false,
+      });
+
+      expect(runtime.executionRuntime).toBeInstanceOf(ProviderExecutionRuntime);
+      expect(runtime.provider).toBeInstanceOf(ResilientProvider);
+      const wrapped = runtime.provider as ResilientProvider;
+      expect(wrapped.runtime).toBe(runtime.executionRuntime);
+      expect(wrapped.connection).toBe("main");
+      expect(wrapped.policy).toEqual(DEFAULT_PROVIDER_EXECUTION_POLICY);
+      expect(wrapped.name).toBe("openai-compatible");
+      expect(wrapped.capabilities).toBe(OPENAI_COMPATIBLE_CAPABILITIES);
+      expect(runtime.subagentProvider).toBe(runtime.provider);
+    });
+  });
+
+  it("shares one execution runtime across different profile connections", async () => {
+    await configureWorkspaceConfig({
+      models: {
+        main: {
+          baseURL: "https://example.com/v1",
+          model: "main-model",
+          apiKeyEnv: "TEST_KEY",
+        },
+        worker: {
+          baseURL: "https://example.com/v2",
+          model: "worker-model",
+          apiKeyEnv: "TEST_KEY",
+        },
+      },
+      roles: { orchestrator: "main", compact: "worker", subagent: "worker" },
+      permissions: "ask",
+    });
+
+    await withTestKey(async () => {
+      const runtime = await loadRuntime({
+        cwd: workspace,
+        persistSession: false,
+      });
+
+      expect(runtime.provider).toBeInstanceOf(ResilientProvider);
+      expect(runtime.subagentProvider).toBeInstanceOf(ResilientProvider);
+      const mainProvider = runtime.provider as ResilientProvider;
+      const workerProvider = runtime.subagentProvider as ResilientProvider;
+      expect(mainProvider).not.toBe(workerProvider);
+      expect(mainProvider.connection).toBe("main");
+      expect(workerProvider.connection).toBe("worker");
+      expect(mainProvider.runtime).toBe(runtime.executionRuntime);
+      expect(workerProvider.runtime).toBe(runtime.executionRuntime);
+      expect(mainProvider.policy).toEqual(DEFAULT_PROVIDER_EXECUTION_POLICY);
+      expect(workerProvider.policy).toEqual(DEFAULT_PROVIDER_EXECUTION_POLICY);
+    });
+  });
+
+  it("wraps the compact-role provider through the shared execution pipeline", async () => {
+    await configureWorkspaceConfig({
+      models: {
+        main: {
+          baseURL: "https://example.com/v1",
+          model: "main-model",
+          apiKeyEnv: "TEST_KEY",
+          contextWindow: 1000,
+        },
+        worker: {
+          baseURL: "https://example.com/v2",
+          model: "worker-model",
+          apiKeyEnv: "TEST_KEY",
+        },
+      },
+      roles: { orchestrator: "main", compact: "worker", subagent: "main" },
+      compaction: { threshold: 0.1, keepMessages: 2 },
+      permissions: "ask",
+    });
+    const summary = {
+      goal: "compact through the wrapper",
+      decisions: [],
+      files: [],
+      pending: [],
+      errors: [],
+    };
+    const summaryBody = `data: ${JSON.stringify({
+      choices: [
+        {
+          delta: { content: JSON.stringify(summary) },
+          finish_reason: "stop",
+        },
+      ],
+    })}\n\ndata: [DONE]\n\n`;
+    let fetchCalls = 0;
+    const fetchStub = vi.fn(async () => {
+      fetchCalls += 1;
+      if (fetchCalls === 1) {
+        return new Response("rate limited", {
+          status: 429,
+          headers: { "retry-after": "0" },
+        });
+      }
+      return new Response(summaryBody, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchStub);
+
+    try {
+      await withTestKey(async () => {
+        const runtime = await loadRuntime({
+          cwd: workspace,
+          persistSession: false,
+        });
+        runtime.provider = new FakeProvider([{ text: "done" }]);
+        const events: AgentEvent[] = [];
+        const initialMessages: Message[] = [
+          ...Array.from({ length: 4 }, (_, index) => ({
+            role: "user" as const,
+            parts: [
+              {
+                type: "text" as const,
+                text: `old ${index} ${"x".repeat(1000)}`,
+              },
+            ],
+          })),
+          ...Array.from({ length: 4 }, (_, index) => ({
+            role: "user" as const,
+            parts: [{ type: "text" as const, text: `recent ${index}` }],
+          })),
+        ];
+
+        const result = await runOnce(runtime, "go", {
+          initialMessages,
+          onEvent: (event) => events.push(event),
+        });
+
+        expect(result.reason).toBe("completed");
+        expect(events.some((event) => event.type === "compaction")).toBe(true);
+        expect(fetchCalls).toBe(2);
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("creates isolated execution state when no runtime is supplied directly", () => {
+    const env = { TEST_KEY: "test-secret" };
+    const first = createProviderForProfile(profile, env);
+    const second = createProviderForProfile(profile, env);
+
+    expect(first).toBeInstanceOf(ResilientProvider);
+    expect(second).toBeInstanceOf(ResilientProvider);
+    expect(first.runtime).not.toBe(second.runtime);
+    expect(first.connection).toBe("openai-compatible");
+    expect(first.policy).toEqual(DEFAULT_PROVIDER_EXECUTION_POLICY);
+    expect(first.name).toBe("openai-compatible");
+    expect(first.capabilities).toBe(OPENAI_COMPATIBLE_CAPABILITIES);
+
+    const shared = new ProviderExecutionRuntime();
+    const sharedFirst = createProviderForProfile(profile, env, {
+      executionRuntime: shared,
+      connection: "worker",
+    });
+    const sharedSecond = createProviderForProfile(profile, env, {
+      executionRuntime: shared,
+      connection: "worker",
+    });
+    expect(sharedFirst.runtime).toBe(shared);
+    expect(sharedSecond.runtime).toBe(shared);
+    expect(sharedFirst.connection).toBe("worker");
+    expect(() =>
+      createProviderForProfile(profile, env, { executionRuntime: shared }),
+    ).toThrow(ConfigError);
   });
 });
 

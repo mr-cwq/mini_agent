@@ -38,7 +38,7 @@ import {
   type InteractiveSession,
   type SessionSnapshot,
 } from "./interactive-session.js";
-import { createProviderForProfile, type Runtime } from "./runtime.js";
+import type { Runtime } from "./runtime.js";
 
 export interface TranscriptEntry {
   id: number;
@@ -379,17 +379,17 @@ export function approvalDecisionForKey(
 
 export interface AppProps {
   runtime: Runtime;
-  /** Test seam for `/model`; defaults to building a real provider. */
-  createProvider?: (profile: ModelProfile) => LLMProvider;
+  /** Test seam for `/model`; defaults to the runtime's execution pipeline. */
+  createProvider?: (profile: ModelProfile, profileName: string) => LLMProvider;
 }
 
-export function App({
-  runtime,
-  createProvider = createProviderForProfile,
-}: AppProps): React.ReactElement {
+export function App({ runtime, createProvider }: AppProps): React.ReactElement {
   const { exit } = useApp();
   const [session] = useState<InteractiveSession>(() =>
-    createInteractiveSession({ runtime, createProvider }),
+    createInteractiveSession({
+      runtime,
+      ...(createProvider !== undefined ? { createProvider } : {}),
+    }),
   );
   const [entries, setEntries] = useState<TranscriptEntry[]>(() =>
     transcriptEntriesFromMessages(session.context().messages),

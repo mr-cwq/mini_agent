@@ -1,3 +1,7 @@
+import {
+  ProviderExecutionRuntime,
+  ResilientProvider,
+} from "@mini-agent/providers";
 import { describe, expect, it } from "vitest";
 import { runCli } from "./cli.ts";
 import {
@@ -5,6 +9,7 @@ import {
   DEFAULT_LIVE_API_KEY_ENV,
   DEFAULT_LIVE_BASE_URL,
   DEFAULT_LIVE_MODEL,
+  LIVE_EVAL_EXECUTION_POLICY,
   liveSkipMessage,
   requireLiveEnvironment,
   resolveLiveEnvironment,
@@ -72,13 +77,30 @@ describe("live environment resolution", () => {
     );
   });
 
-  it("builds a provider without making a request", () => {
+  it("builds a wrapped provider with explicit execution policy without making a request", () => {
     const environment = requireLiveEnvironment({
       MINI_AGENT_API_KEY: "test-key",
     });
     const provider = createLiveProvider(environment);
 
+    expect(provider).toBeInstanceOf(ResilientProvider);
     expect(provider.name).toBe("live-openai-compatible");
+    expect(provider.connection).toBe("live-eval");
+    expect(provider.runtime).toBeInstanceOf(ProviderExecutionRuntime);
+    expect(provider.policy.retry).toEqual(LIVE_EVAL_EXECUTION_POLICY.retry);
+
+    const other = createLiveProvider(environment);
+    expect(other.runtime).not.toBe(provider.runtime);
+
+    const sharedRuntime = new ProviderExecutionRuntime();
+    const overridden = createLiveProvider(environment, {
+      runtime: sharedRuntime,
+      connection: "live-test",
+      policy: { retry: { maxAttempts: 1 } },
+    });
+    expect(overridden.runtime).toBe(sharedRuntime);
+    expect(overridden.connection).toBe("live-test");
+    expect(overridden.policy.retry.maxAttempts).toBe(1);
   });
 });
 

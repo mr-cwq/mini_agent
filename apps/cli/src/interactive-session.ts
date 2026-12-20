@@ -33,8 +33,8 @@ import {
 } from "./graph-resume-core.js";
 import { renderGraphShowText } from "./graph-show-text.js";
 import {
-  createProviderForProfile,
   createRunSession,
+  createRuntimeProviderFactory,
   providerIdentityForRuntime,
   type RunSession,
   type Runtime,
@@ -104,8 +104,8 @@ export interface SessionSnapshot {
 
 export interface InteractiveSessionOptions {
   runtime: Runtime;
-  /** Test seam for `/model`; defaults to building a real provider. */
-  createProvider?: (profile: ModelProfile) => LLMProvider;
+  /** Test seam for `/model`; defaults to the runtime's execution pipeline. */
+  createProvider?: (profile: ModelProfile, profileName: string) => LLMProvider;
   /** Test seam for the CLI Run interface; defaults to the runtime recorder. */
   runSession?: RunSession;
 }
@@ -173,7 +173,10 @@ export function createInteractiveSession(
 
 class CliInteractiveSession implements InteractiveSession {
   private readonly runtime: Runtime;
-  private readonly createProvider: (profile: ModelProfile) => LLMProvider;
+  private readonly createProvider: (
+    profile: ModelProfile,
+    profileName: string,
+  ) => LLMProvider;
   private readonly runSession: RunSession;
   private readonly listeners = new Set<(snapshot: SessionSnapshot) => void>();
 
@@ -191,8 +194,7 @@ class CliInteractiveSession implements InteractiveSession {
   constructor(options: InteractiveSessionOptions) {
     this.runtime = options.runtime;
     this.createProvider =
-      options.createProvider ??
-      ((profile) => createProviderForProfile(profile));
+      options.createProvider ?? createRuntimeProviderFactory(options.runtime);
     this.runSession = options.runSession ?? createRunSession(options.runtime);
     this.contextState = {
       messages: options.runtime.initialMessages ?? [],
@@ -695,7 +697,10 @@ class CliInteractiveSession implements InteractiveSession {
     const requested = command.args[0] ?? "";
     try {
       const resolved = resolveModelProfile(this.runtime.config, requested);
-      const provider = this.createProvider(resolved.profile);
+      const provider = this.createProvider(
+        resolved.profile,
+        resolved.profileName,
+      );
       const nextCompaction = this.runtime.compaction?.withContextWindow(
         resolved.profile.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
       );

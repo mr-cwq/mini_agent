@@ -1,5 +1,12 @@
 import process from "node:process";
-import { OpenAICompatibleProvider } from "@mini-agent/providers";
+import {
+  createResilientProvider,
+  DEFAULT_PROVIDER_EXECUTION_POLICY,
+  OpenAICompatibleProvider,
+  type ProviderExecutionPolicyInput,
+  ProviderExecutionRuntime,
+  type ResilientProvider,
+} from "@mini-agent/providers";
 
 /** Default environment variable that holds the provider credential. */
 export const DEFAULT_LIVE_API_KEY_ENV = "MINI_AGENT_API_KEY";
@@ -77,15 +84,42 @@ export function requireLiveEnvironment(
   return resolution.environment;
 }
 
-/** Builds the real provider for a resolved live environment. */
+/** Explicit base policy for wrapped live eval providers. */
+export const LIVE_EVAL_EXECUTION_POLICY: ProviderExecutionPolicyInput = {
+  retry: { ...DEFAULT_PROVIDER_EXECUTION_POLICY.retry },
+};
+
+export interface LiveProviderOptions {
+  fetchImpl?: typeof fetch;
+  /** Policy overrides for this live provider. */
+  policy?: ProviderExecutionPolicyInput;
+  /** Shared execution runtime; omitted creates isolated live-provider state. */
+  runtime?: ProviderExecutionRuntime;
+  connection?: string;
+}
+
+/**
+ * Builds the wrapped real provider for a resolved live environment. Live
+ * scenarios can override the policy or execution runtime explicitly.
+ */
 export function createLiveProvider(
   environment: LiveEnvironment,
-  fetchImpl?: typeof fetch,
-): OpenAICompatibleProvider {
-  return new OpenAICompatibleProvider({
+  options: LiveProviderOptions = {},
+): ResilientProvider {
+  const executionRuntime =
+    options.runtime ??
+    new ProviderExecutionRuntime({ policy: LIVE_EVAL_EXECUTION_POLICY });
+  const adapter = new OpenAICompatibleProvider({
     baseURL: environment.baseURL,
     apiKey: environment.apiKey,
     name: "live-openai-compatible",
-    ...(fetchImpl ? { fetchImpl } : {}),
+    ...(options.fetchImpl !== undefined
+      ? { fetchImpl: options.fetchImpl }
+      : {}),
+  });
+  return createResilientProvider(adapter, {
+    runtime: executionRuntime,
+    connection: options.connection ?? "live-eval",
+    ...(options.policy !== undefined ? { policy: options.policy } : {}),
   });
 }
