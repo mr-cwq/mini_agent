@@ -19,6 +19,10 @@ import {
   registerGraphCommands,
 } from "./graph-command.js";
 import { parsePermissionMode } from "./options.js";
+import {
+  ProviderCliExitSignal,
+  registerProviderCommands,
+} from "./provider-command.js";
 import { createRenderer, OUTPUT_FORMATS, type OutputFormat } from "./render.js";
 import { createRunSession, loadRuntime } from "./runtime.js";
 import { startTui } from "./tui.js";
@@ -74,6 +78,7 @@ program
   );
 
 registerGraphCommands(program);
+registerProviderCommands(program);
 
 async function main(): Promise<void> {
   const options = program.opts<CliOptions>();
@@ -291,6 +296,10 @@ function parsePositiveInteger(value: string): number {
 }
 
 program.parseAsync().catch((error) => {
+  if (error instanceof ProviderCliExitSignal) {
+    process.exitCode = error.exitCode;
+    return;
+  }
   const code =
     error instanceof GraphResumeCommandError ||
     error instanceof GraphRollbackCommandError ||

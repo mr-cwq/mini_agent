@@ -44,9 +44,11 @@ export function defaultProjectConfigPath(cwd: string): string {
   return path.join(cwd, ".mini-agent", "config.json");
 }
 
-export function formatProviderConfigWarning(
-  warning: ProviderConfigWarning,
-): string {
+export function formatProviderConfigWarning(warning: {
+  readonly code: string;
+  readonly path: string;
+  readonly message: string;
+}): string {
   return `${warning.code} at ${warning.path}: ${warning.message}`;
 }
 
@@ -120,17 +122,84 @@ async function readConfigFile(
     );
   }
 
+  return parseConfigText(raw, filePath);
+}
+
+function describeJsonSyntaxError(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  const position = /at position (\d+)/i.exec(message);
+  if (position !== null) {
+    return `invalid JSON at position ${position[1]}.`;
+  }
+  return "invalid JSON syntax.";
+}
+
+/**
+ * Parses one JSON config document, failing closed on syntax or root shape.
+ * Syntax errors never echo raw file content.
+ */
+export function parseConfigText(
+  raw: string,
+  filePath: string,
+): Record<string, unknown> {
+  let value: unknown;
   try {
-    const value: unknown = JSON.parse(raw);
-    if (!isPlainRecord(value)) {
-      throw new Error("configuration must be a JSON object");
-    }
-    return value;
+    value = JSON.parse(raw);
   } catch (error) {
     throw new ConfigError(
-      `Invalid JSON in ${filePath}: ${(error as Error).message}`,
+      `Invalid JSON in ${filePath}: ${describeJsonSyntaxError(error)}`,
     );
   }
+  if (!isPlainRecord(value)) {
+    throw new ConfigError(
+      `Invalid configuration in ${filePath}: configuration must be a JSON object.`,
+    );
+  }
+  return value;
+}
+
+/** Rejects unknown top-level keys in a merged or single config document. */
+export function validateConfigRootKeys(
+  document: Record<string, unknown>,
+): void {
+  const knownTopLevel = new Set<string>([
+    ...APP_CONFIG_KEYS,
+    ...PROVIDER_CONFIG_KEYS,
+  ]);
+  const unknownKeys = Object.keys(document).filter(
+    (key) => !knownTopLevel.has(key),
+  );
+  if (unknownKeys.length > 0) {
+    throw new ConfigError(
+      `Invalid configuration: ${unknownKeys
+        .map((key) => `${key}: Unrecognized key "${key}".`)
+        .join("; ")}`,
+    );
+  }
+}
+
+export interface SplitConfigSections {
+  appRaw: Record<string, unknown>;
+  providerRaw: Record<string, unknown>;
+}
+
+/** Splits a root document into app and provider sections, keeping presence. */
+export function splitConfigSections(
+  document: Record<string, unknown>,
+): SplitConfigSections {
+  const appRaw: Record<string, unknown> = {};
+  for (const key of APP_CONFIG_KEYS) {
+    if (Object.hasOwn(document, key)) {
+      appRaw[key] = document[key];
+    }
+  }
+  const providerRaw: Record<string, unknown> = {};
+  for (const key of PROVIDER_CONFIG_KEYS) {
+    if (Object.hasOwn(document, key)) {
+      providerRaw[key] = document[key];
+    }
+  }
+  return { appRaw, providerRaw };
 }
 
 /**
@@ -160,27 +229,8 @@ export async function loadConfig(
     merged = mergeConfigObjects(merged, file);
   }
 
-  const knownTopLevel = new Set<string>([
-    ...APP_CONFIG_KEYS,
-    ...PROVIDER_CONFIG_KEYS,
-  ]);
-  const unknownKeys = Object.keys(merged).filter(
-    (key) => !knownTopLevel.has(key),
-  );
-  if (unknownKeys.length > 0) {
-    throw new ConfigError(
-      `Invalid configuration: ${unknownKeys
-        .map((key) => `${key}: Unrecognized key "${key}".`)
-        .join("; ")}`,
-    );
-  }
-
-  const appRaw = Object.fromEntries(
-    APP_CONFIG_KEYS.filter((key) => Object.hasOwn(merged, key)).map((key) => [
-      key,
-      merged[key],
-    ]),
-  );
+  validateConfigRootKeys(merged);
+  const { appRaw, providerRaw } = splitConfigSections(merged);
   const appConfig = normalizeAppConfig(appRaw, {
     env,
     ...(options.overrides !== undefined
@@ -188,14 +238,10 @@ export async function loadConfig(
       : {}),
   });
 
-  const providerResult = normalizeProviderConfig(
-    {
-      providers: merged.providers,
-      models: merged.models,
-      roles: merged.roles,
-    },
-    { registry, env },
-  );
+  const providerResult = normalizeProviderConfig(providerRaw, {
+    registry,
+    env,
+  });
 
   const config: RuntimeConfig = {
     ...appConfig,

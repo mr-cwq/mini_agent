@@ -1,3 +1,9 @@
+export {
+  type CanonicalProviderConfigSections,
+  type MigrateProviderConfigOptions,
+  type MigrateProviderConfigResult,
+  migrateProviderConfig,
+} from "./migrate.js";
 export { normalizeProviderConfig } from "./normalize.js";
 export {
   profileCapabilities,
