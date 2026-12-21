@@ -215,15 +215,33 @@ describe("loadConfig combined layers", () => {
     ).rejects.toThrow(/mystery/);
 
     const invalidJson = path.join(root, "invalid.json");
-    await writeFile(invalidJson, "{not json", "utf8");
-    await expect(
-      loadConfig({
-        cwd: root,
-        env: {},
-        globalConfigPath: globalMissing(),
-        projectConfigPath: invalidJson,
-      }),
-    ).rejects.toThrow(ConfigError);
+    const secret = "plain-secret-value-without-pattern";
+    await writeFile(invalidJson, `{not json "${secret}"`, "utf8");
+    const syntaxError = await loadConfig({
+      cwd: root,
+      env: {},
+      globalConfigPath: globalMissing(),
+      projectConfigPath: invalidJson,
+    }).catch((error: unknown) => error);
+    expect(syntaxError).toBeInstanceOf(ConfigError);
+    expect((syntaxError as Error).message).not.toContain(secret);
+  });
+
+  it("rejects non-object JSON roots without echoing file contents", async () => {
+    const secret = "plain-secret-root-value";
+    const arrayFile = path.join(root, "array.json");
+    await writeFile(arrayFile, `["${secret}"]`, "utf8");
+
+    const error = await loadConfig({
+      cwd: root,
+      env: {},
+      globalConfigPath: globalMissing(),
+      projectConfigPath: arrayFile,
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ConfigError);
+    expect((error as Error).message).toMatch(/JSON object/);
+    expect((error as Error).message).not.toContain(secret);
   });
 
   it("fails closed when legacy inline fields meet canonical fields across layers", async () => {
