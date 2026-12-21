@@ -1,25 +1,21 @@
-# Configuration
+# 配置
 
-mini-agent reads JSON configuration from three layers and applies CLI flags on
-top. Secrets come from environment variables, never from configuration files.
+mini-agent 从三层 JSON 配置读取，并叠加 CLI flags。Secrets 只来自环境变量，永不来自配置文件。
 
-## Layers and precedence
+## 层与优先级
 
-From lowest to highest precedence:
+从低到高：
 
 1. `~/.config/mini-agent/config.json`
 2. `<workspace>/.mini-agent/config.json`
-3. `MINI_AGENT_*` environment variables
+3. `MINI_AGENT_*` 环境变量
 4. CLI flags
 
-Files are merged, not replaced: `models` merges per profile, `roles` merges per
-role, and `compaction` and `subagents` merge per key. Other top-level keys take
-the higher layer's value.
+文件是合并而非替换：`models` 按 profile 合并，`roles` 按 role 合并，`compaction` 与 `subagents` 按 key 合并；其他顶层 key 取高层值。
 
-A missing file is not an error. Invalid JSON, an unknown shape, or a failed
-validation produces a readable error that names the offending path.
+文件缺失不是错误。无效 JSON、未知 shape 或校验失败需给出可读错误并指出路径。
 
-## Full schema
+## 完整 Schema（压缩）
 
 ```json
 {
@@ -65,165 +61,100 @@ validation produces a readable error that names the offending path.
 
 ### `models`
 
-A record of named **model profiles**. Every profile uses the
-`openai-compatible` provider.
+命名 model profile 的记录；v1 每个 profile 都使用 `openai-compatible` provider。
 
-| Key               | Type    | Default                | Meaning                                                                                                                                                                |
-| ----------------- | ------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`        | string  | `openai-compatible`    | The only v1 wire format.                                                                                                                                               |
-| `baseURL`         | URL     | required               | API base URL, for example `https://api.deepseek.com`.                                                                                                                  |
-| `model`           | string  | required               | Model name sent to the provider.                                                                                                                                       |
-| `apiKeyEnv`       | string  | `MINI_AGENT_API_KEY`   | Environment variable that holds the API key.                                                                                                                           |
-| `headers`         | object  | none                   | Extra HTTP headers.                                                                                                                                                    |
-| `contextWindow`   | integer | 128000 when compacting | The model's hard context limit, in tokens.                                                                                                                             |
-| `temperature`     | number  | provider default       | 0 to 2.                                                                                                                                                                |
-| `maxOutputTokens` | integer | provider default       | Output token cap per response.                                                                                                                                         |
-| `pricing`         | object  | none                   | Optional cost display: `inputPerMillion`, `outputPerMillion`, optional `cacheReadPerMillion` and `cacheWritePerMillion` (currency per million tokens), and `currency`. |
+| Key | 类型 | 默认 | 含义 |
+|---|---|---|---|
+| `provider` | string | `openai-compatible` | v1 唯一 wire format。 |
+| `baseURL` | URL | 必填 | API base URL。 |
+| `model` | string | 必填 | 发送给 provider 的模型名。 |
+| `apiKeyEnv` | string | `MINI_AGENT_API_KEY` | 保存 API key 的环境变量名。 |
+| `headers` | object | 无 | 额外 HTTP headers。 |
+| `contextWindow` | integer | compaction 时 128000 | 模型硬上下文上限（tokens）。 |
+| `temperature` | number | provider 默认 | 0–2。 |
+| `maxOutputTokens` | integer | provider 默认 | 单次响应输出 token 上限。 |
+| `pricing` | object | 无 | 可选成本显示：`inputPerMillion`、`outputPerMillion`、可选 `cacheReadPerMillion`/`cacheWritePerMillion`、`currency`。 |
 
-The API key itself is never read from JSON. `apiKeyEnv` names the environment
-variable; a missing variable fails startup with a clear error.
+API key 本身永不从 JSON 读取；`apiKeyEnv` 指定环境变量，缺失时启动失败并给出清晰错误。
 
 ### `roles`
 
-Maps three roles to profile names:
+三个 role 映射到 profile 名：
 
-| Role           | Used for              | Fallback                                           |
-| -------------- | --------------------- | -------------------------------------------------- |
-| `orchestrator` | The top-level agent.  | `models.main`, else first profile                  |
-| `subagent`     | Delegated subagents.  | The orchestrator profile                           |
-| `compact`      | Compaction summaries. | The `subagent` role, then the orchestrator profile |
+| Role | 用途 | Fallback |
+|---|---|---|
+| `orchestrator` | 顶层 agent | `models.main`，否则第一个 profile |
+| `subagent` | 委派 subagent | orchestrator profile |
+| `compact` | compaction 摘要 | `subagent` role，再 orchestrator profile |
 
-A reviewer is a subagent **type**, not a model role.
+Reviewer 是 subagent **type**，不是 model role。
 
-### Other keys
+### 其他 key
 
-| Key                             | Default    | Meaning                                                  |
-| ------------------------------- | ---------- | -------------------------------------------------------- |
-| `maxSteps`                      | `50`       | Maximum model steps in one Run.                          |
-| `permissions`                   | `plan`     | `plan`, `ask`, or `auto`.                                |
-| `compaction.threshold`          | `0.8`      | Fraction of the context window that triggers compaction. |
-| `compaction.keepMessages`       | `6`        | Recent messages kept after compaction.                   |
-| `subagents.maxTokens`           | `100000`   | Token budget for one subagent.                           |
-| `subagents.timeoutMs`           | `600000`   | Time budget for one subagent, in milliseconds.           |
-| `delegation.nonGitImplementers` | `reject`   | `reject` or `serial-unisolated` in a non-git workspace.  |
-| `delegation.graphMaxTokens`     | `500000`   | Token allowance for all nodes in one graph.              |
-| `delegation.graphTimeoutMs`     | `1800000`  | Admission window for one graph, in milliseconds.         |
-| `delegation.applyMaxPatchBytes` | `10485760` | Maximum gzip-compressed `change.patch` bytes per apply.  |
-| `delegation.applyMaxPatchFiles` | `5000`     | Maximum files changed per apply patch.                   |
+| Key | 默认 | 含义 |
+|---|---|---|
+| `maxSteps` | `50` | 单 Run 最大模型步数。 |
+| `permissions` | `plan` | `plan`、`ask` 或 `auto`。 |
+| `compaction.threshold` | `0.8` | 触发 compaction 的 context window 比例。 |
+| `compaction.keepMessages` | `6` | compaction 后保留的近期消息数。 |
+| `subagents.maxTokens` | `100000` | 单个 subagent token 预算。 |
+| `subagents.timeoutMs` | `600000` | 单个 subagent 时间预算（ms）。 |
+| `delegation.nonGitImplementers` | `reject` | 非 git workspace 中 `reject` 或 `serial-unisolated`。 |
+| `delegation.graphMaxTokens` | `500000` | 单 graph 所有节点 token 额度。 |
+| `delegation.graphTimeoutMs` | `1800000` | 单 graph admission window（ms）。 |
+| `delegation.applyMaxPatchBytes` | `10485760` | 每次 apply 的 gzip 压缩 `change.patch` 最大字节数。 |
+| `delegation.applyMaxPatchFiles` | `5000` | 每次 apply patch 最大变更文件数。 |
 
-## Environment variables
+## 环境变量
 
-| Variable                                      | Effect                                                  |
-| --------------------------------------------- | ------------------------------------------------------- |
-| `MINI_AGENT_PERMISSION_MODE`                  | Overrides `permissions`.                                |
-| `MINI_AGENT_MAX_STEPS`                        | Overrides `maxSteps`.                                   |
-| `MINI_AGENT_SUBAGENT_MAX_TOKENS`              | Overrides `subagents.maxTokens`.                        |
-| `MINI_AGENT_SUBAGENT_TIMEOUT_MS`              | Overrides `subagents.timeoutMs`.                        |
-| `MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS`  | Overrides `delegation.nonGitImplementers`.              |
-| `MINI_AGENT_DELEGATION_GRAPH_MAX_TOKENS`      | Overrides `delegation.graphMaxTokens`.                  |
-| `MINI_AGENT_DELEGATION_GRAPH_TIMEOUT_MS`      | Overrides `delegation.graphTimeoutMs`.                  |
-| `MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_BYTES` | Overrides `delegation.applyMaxPatchBytes`.              |
-| `MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_FILES` | Overrides `delegation.applyMaxPatchFiles`.              |
-| `MINI_AGENT_BASE_URL`                         | Sets `models.main.baseURL`.                             |
-| `MINI_AGENT_MODEL`                            | Sets `models.main.model`.                               |
-| `MINI_AGENT_API_KEY_ENV`                      | Sets `models.main.apiKeyEnv`.                           |
-| `<apiKeyEnv>`                                 | The API key read by the selected profile.               |
-| `BASH`                                        | Overrides the `bash` executable used by the shell tool. |
+| 变量 | 作用 |
+|---|---|
+| `MINI_AGENT_PERMISSION_MODE` | 覆盖 `permissions`。 |
+| `MINI_AGENT_MAX_STEPS` | 覆盖 `maxSteps`。 |
+| `MINI_AGENT_SUBAGENT_MAX_TOKENS` | 覆盖 `subagents.maxTokens`。 |
+| `MINI_AGENT_SUBAGENT_TIMEOUT_MS` | 覆盖 `subagents.timeoutMs`。 |
+| `MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS` | 覆盖 `delegation.nonGitImplementers`。 |
+| `MINI_AGENT_DELEGATION_GRAPH_MAX_TOKENS` | 覆盖 `delegation.graphMaxTokens`。 |
+| `MINI_AGENT_DELEGATION_GRAPH_TIMEOUT_MS` | 覆盖 `delegation.graphTimeoutMs`。 |
+| `MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_BYTES` | 覆盖 `delegation.applyMaxPatchBytes`。 |
+| `MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_FILES` | 覆盖 `delegation.applyMaxPatchFiles`。 |
+| `MINI_AGENT_BASE_URL` | 设置 `models.main.baseURL`。 |
+| `MINI_AGENT_MODEL` | 设置 `models.main.model`。 |
+| `MINI_AGENT_API_KEY_ENV` | 设置 `models.main.apiKeyEnv`。 |
+| `<apiKeyEnv>` | 所选 profile 读取的 API key。 |
+| `BASH` | 覆盖 shell 工具使用的 `bash` 可执行文件。 |
 
-`MINI_AGENT_BASE_URL`, `MINI_AGENT_MODEL`, and `MINI_AGENT_API_KEY_ENV` create or
-update the `main` profile. That makes a configuration file optional when those
-three variables are set.
+设置 `MINI_AGENT_BASE_URL`、`MINI_AGENT_MODEL`、`MINI_AGENT_API_KEY_ENV` 会创建/更新 `main` profile，因此三者齐备时配置文件可选。
 
-## Delegation
+## Delegation（压缩）
 
-`delegation.nonGitImplementers` decides whether `task_plan` may run implementer
-nodes in a non-git workspace. The default, `reject`, refuses the whole plan with
-`isolation_unavailable`; `serial-unisolated` runs implementers serially and
-directly in the workspace, reports apply `not_applicable`, and adds the
-isolation warning to the Graph result. A git-top-level workspace always uses
-worktree isolation and ignores this opt-in; a repository subdirectory or a
-failed repository probe rejects implementers. The policy is config-only:
-plans, prompts, and model input cannot enable it.
+- `delegation.nonGitImplementers` 决定 `task_plan` 能否在非 git workspace 运行 implementer 节点。默认 `reject` 以 `isolation_unavailable` 拒绝整个 plan；`serial-unisolated` 串行直接在工作区运行 implementer，apply 报 `not_applicable`，并在 Graph 结果加 isolation warning。git top-level 始终使用 worktree isolation 并忽略该 opt-in；仓库子目录或 repository probe 失败则拒绝 implementer。该策略仅由配置控制，plans/prompts/model 不能启用。
+- 每个 graph 有 token 预算与 admission window（`graphMaxTokens`/`graphTimeoutMs`）。节点额度仍来自 `subagents.maxTokens`/`timeoutMs`；graph 限制决定可准入多少节点。无法资助的节点不启动，报 `budget_exceeded` + `graph_budget_exceeded` 与耗尽维度（`tokens`/`time`）；已准入节点完成，未启动节点不阻塞下游。
+- Admission 并发且公平：最多 3 个只读节点同时运行；implementer 在 in-flight 只读工作排空后单独运行；plan 顺序打破平局且不越序。graph 与 `task` 共享一个容量 gate。graph 时间限制是 admission deadline，不是硬 kill：每个已准入节点启动前仍须容纳完整 `subagents.timeoutMs`，因此其 timer 在 deadline 前或等于 deadline 到期。模型不能调整这些限制，只能来自配置和环境变量。
+- git top-level implementer plan 使用有序 apply。`applyMaxPatchBytes`（默认 `10485760`，gzip 压缩 `change.patch` 字节）与 `applyMaxPatchFiles`（默认 `5000`）限制每次 apply patch；超限为 materialization 前 `conflict(patch_too_large)`；无效值 fail closed 为正整数。`ask` 要求每次 apply 专用 approval preview/attribution，且不读写 approval rules；`auto` 要求每次 graph attempt 一个完整 parent safety checkpoint。`graph rollback` 是显式 terminal-graph 审计动作，无 apply approval 或 rollback checkpoint。
+- Stage 5 证据（AP-01..07、F-13..16、CR-03）记录在 `delegation-evaluation.md`。限制：无自动冲突解决；`task` 或非 git `serial-unisolated` implementer 无 apply/rollback。Apply/rollback 证据与保留 worktrees 直到显式 Graph GC。
+- Stage 6 observability 不新增配置 key 或环境变量。Dependency digest bounds、Graph report fields、Graph lifecycle events、`GraphResult.transcriptIndexPath`、Transcript index artifact、TUI graph panel 是固定契约与引擎生成值；model/plans/prompts 不能改变。证据记录在 `delegation-evaluation.md` 与 `delegation-threat-model.md`，含 ubuntu/windows 离线 `delegation-observability` eval。
+- Stage 7 不新增配置 key 或环境变量。Graph GC 通过 `mini-agent graph gc` 显式调用（默认 dry-run；`--apply` 需 `--plan` 或 `--older-than` 并持有 Run lock；保留 worktrees 需 `--include-worktrees`）。live `live-graph` eval 使用现有 live 环境变量（`MINI_AGENT_API_KEY`/`MINI_AGENT_API_KEY_ENV`、`MINI_AGENT_BASE_URL`、`MINI_AGENT_MODEL`）。Failure injection、crash tests、performance bounds、security checks 是固定契约，不是运行时配置。证据记录在 `delegation-evaluation.md`、`delegation-threat-model.md`、`docs/releases/0.2.0.md`。
 
-Each graph also has a token budget and an admission window
-(`delegation.graphMaxTokens` / `delegation.graphTimeoutMs`). A node's allowance
-still comes from `subagents.maxTokens` and `subagents.timeoutMs`; the graph
-limits decide how many nodes may be admitted. A node the graph cannot fund never
-starts and reports `budget_exceeded` with `graph_budget_exceeded` and the
-exhausted dimension (`tokens` or `time`); admitted nodes finish and unstarted
-nodes do not block downstream.
+## CLI 覆盖
 
-Admission is concurrent and fair: up to three read-only nodes run at once, an
-implementer runs alone after in-flight read-only work drains, and plan order
-breaks ties without overtaking. The graph and `task` share one capacity gate.
-The graph time limit is an admission deadline, not a hard kill: every admitted
-node must still fit its full `subagents.timeoutMs` before it starts, so admitted
-node timers expire at or before the deadline. The model cannot raise or lower
-these limits; they come only from configuration and environment variables.
-
-Git-top-level implementer plans also use ordered apply. `delegation.applyMaxPatchBytes`
-(default `10485760`, gzip-compressed `change.patch` bytes) and
-`delegation.applyMaxPatchFiles` (default `5000`) cap each apply patch; exceeding
-either is a pre-materialization `conflict(patch_too_large)`, and invalid values
-fail closed as positive integers. `ask` requires a dedicated per-apply approval
-preview/attribution and never reads or writes approval rules; `auto` requires
-one complete parent safety checkpoint per graph attempt. `graph rollback` is an
-explicit terminal-graph audit action with no apply approval or rollback
-checkpoint. Stage 5 evidence for AP-01..07, F-13..16, and CR-03 is recorded in
-[delegation-evaluation.md](design/delegation-evaluation.md): `config.test.ts`
-apply caps, `patch.test.ts` patch/file-type/symlink/mode caps,
-`apply.test.ts`/`apply-service.test.ts` clean/conflict/drift/race/I/O,
-`graph-engine.apply.test.ts` and `task-plan-isolation.test.ts`
-approval/checkpoint/ordering, `reconstruct.apply.test.ts`/`resume-apply.test.ts`
-CR-03 recovery, `rollback.test.ts`/`rollback.property.test.ts` and
-`apps/cli/src/graph-rollback.test.ts` suffix/conflict/audit, plus the offline
-`delegation-apply` eval. Stage 5 limits: no
-automatic conflict resolution and no apply/rollback for `task` or non-git
-`serial-unisolated` implementers. Apply/rollback evidence and preserved
-worktrees are retained until explicit Graph GC.
-
-Stage 6 observability adds **no configuration keys or environment variables**.
-Dependency digest bounds, Graph report fields, Graph lifecycle events,
-`GraphResult.transcriptIndexPath`, the Transcript index artifact, and the TUI
-graph panel are fixed contracts and engine-generated values; the model, plans,
-and prompts cannot change them. Stage 6 evidence (DG-01..03, EV-01..08,
-GR-01..02, TI-01..02, PS-01) is recorded in
-[delegation-evaluation.md](design/delegation-evaluation.md) and
-[delegation-threat-model.md](design/delegation-threat-model.md), including the
-offline `delegation-observability` eval on ubuntu and windows.
-
-Stage 7 adds **no configuration keys or environment variables**. Graph GC is
-invoked explicitly with `mini-agent graph gc` (dry-run by default; `--apply`
-requires `--plan` or `--older-than` and holds the Run lock; preserved worktrees
-require `--include-worktrees`), and the live `live-graph` eval uses the existing
-live environment variables (`MINI_AGENT_API_KEY` / `MINI_AGENT_API_KEY_ENV`,
-`MINI_AGENT_BASE_URL`, `MINI_AGENT_MODEL`). Failure injection, crash tests,
-performance bounds, and security checks are fixed contracts, not runtime
-configuration. Stage 7 evidence (GC-01..08, F-01..F-18 gaps, PERF-01..03,
-T1–T16, cross-platform, live EVAL-02) is recorded in
-[delegation-evaluation.md](design/delegation-evaluation.md),
-[delegation-threat-model.md](design/delegation-threat-model.md), and
-[docs/releases/0.2.0.md](releases/0.2.0.md).
-
-## CLI overrides
-
-These flags win over every configuration layer:
+这些 flags 优先于所有配置层：
 
 - `--permission-mode <plan|ask|auto>`
 - `--max-steps <n>`
 - `--model <profile>`
 
-See [cli.md](cli.md).
+见 `cli.md`。
 
-## Permissions and approval rules
+## 权限与审批规则
 
-Permission modes:
+权限模式：
 
-- `plan` — read-only tools only.
-- `ask` — state-changing calls need approval.
-- `auto` — state-changing calls run after the run checkpoint.
+- `plan`：仅只读工具。
+- `ask`：状态变更调用需审批。
+- `auto`：状态变更调用在 run checkpoint 后运行。
 
-Workspace approval rules persist in `.mini-agent/permissions.json`:
+Workspace 审批规则持久化在 `.mini-agent/permissions.json`：
 
 ```json
 {
@@ -236,46 +167,40 @@ Workspace approval rules persist in `.mini-agent/permissions.json`:
 }
 ```
 
-- `path` matches one exact workspace-relative file path.
-- `command` matches one exact trimmed command string.
-- `tool` matches every call to one tool.
+- `path` 匹配一个精确的 workspace 相对文件路径。
+- `command` 匹配一个精确的 trim 后命令字符串。
+- `tool` 匹配对某工具的所有调用。
 
-A matching rule skips the approval prompt. Rules created with the “session”
-scope live in memory only; “workspace” scope rewrites this file. A malformed
-rules file is ignored with a warning rather than failing the run.
+匹配规则跳过 approval prompt。`session` scope 规则仅在内存；`workspace` scope 重写该文件。规则文件格式错误时忽略并 warning，不使 run 失败。
 
-## Agent state and on-disk layout
+## Agent 状态与磁盘布局
 
-All generated state lives under `.mini-agent/` in the workspace:
+所有生成状态位于 workspace 的 `.mini-agent/`：
 
-| Path                                                               | Contents                                                |
-| ------------------------------------------------------------------ | ------------------------------------------------------- |
-| `sessions/<timestamp>-<id>.jsonl`                                  | Session records                                         |
-| `checkpoints/<checkpoint-id>/`                                     | File snapshots and manifests                            |
-| `permissions.json`                                                 | Workspace approval rules                                |
-| `run.lock`                                                         | Marker for an active Run                                |
-| `subagents/<session-id>/<tool-call-id>.jsonl`                      | Per-delegation transcripts                              |
-| `subagents/<session-id>/<plan-id>/<node-id>/attempt-<n>.jsonl`     | Graph node transcripts                                  |
-| `worktrees/<plan-id>/node-<node-id>/attempt-<n>/`                  | Isolated implementer worktrees                          |
-| `delegation/<plan-id>/baseline.json`                               | Graph baseline manifest (`0600`)                        |
-| `delegation/<plan-id>/node-<node-id>/attempt-<n>/transcript.jsonl` | Archived node transcripts                               |
-| `delegation/<plan-id>/transcript-index.json`                       | Derived Transcript index artifact (`0600`, dir `0700`)  |
-| `delegation/<plan-id>/node-<node-id>/attempt-<n>/apply-<m>/`       | Apply patch/manifest/log/conflict artifacts (`0600`)    |
-| `delegation/<plan-id>/rollback/<rollback-id>/`                     | Rollback manifest/reverse patches/log/conflict (`0600`) |
-| `tool-output/<session-id>/<tool-call-id>.*.log`                    | Full shell output                                       |
-| `repo-map.json`                                                    | Cached repo map                                         |
+| 路径 | 内容 |
+|---|---|
+| `sessions/<timestamp>-<id>.jsonl` | Session records |
+| `checkpoints/<checkpoint-id>/` | 文件快照与 manifests |
+| `permissions.json` | Workspace approval rules |
+| `run.lock` | 活跃 Run 标记 |
+| `subagents/<session-id>/<tool-call-id>.jsonl` | 每次 delegation transcript |
+| `subagents/<session-id>/<plan-id>/<node-id>/attempt-<n>.jsonl` | Graph 节点 transcripts |
+| `worktrees/<plan-id>/node-<node-id>/attempt-<n>/` | 隔离 implementer worktrees |
+| `delegation/<plan-id>/baseline.json` | Graph baseline manifest（`0600`） |
+| `delegation/<plan-id>/node-<node-id>/attempt-<n>/transcript.jsonl` | 归档节点 transcripts |
+| `delegation/<plan-id>/transcript-index.json` | 派生 Transcript index artifact（`0600`，目录 `0700`） |
+| `delegation/<plan-id>/node-<node-id>/attempt-<n>/apply-<m>/` | Apply patch/manifest/log/conflict artifacts（`0600`） |
+| `delegation/<plan-id>/rollback/<rollback-id>/` | Rollback manifest/reverse patches/log/conflict（`0600`） |
+| `tool-output/<session-id>/<tool-call-id>.*.log` | 完整 shell 输出 |
+| `repo-map.json` | 缓存 repo map |
 
-These files are agent state, not source content. They are excluded from
-checkpoint snapshots and the repo map. The Transcript index artifact is a
-derived convenience copy; durable session records remain authoritative.
+这些文件是 agent state，不是源码内容；从 checkpoint snapshots 与 repo map 排除。Transcript index artifact 是派生便利副本；持久 session records 仍为权威。
 
 ## Secrets
 
-- Accept model API keys only from environment variables.
-- The shell tool removes environment variables whose names look like secrets
-  (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`) from child processes.
-- Known secret values are redacted from shell output.
-- Configuration files must not contain credentials.
+- 模型 API keys 只接受环境变量。
+- shell 工具从子进程移除名称疑似 secret 的环境变量（`KEY`、`TOKEN`、`SECRET`、`PASSWORD`、`CREDENTIAL`）。
+- 已知 secret 值从 shell 输出脱敏。
+- 配置文件不得包含凭据。
 
-This is secret containment, not a guarantee that a determined command cannot
-read a secret. See [ADR-0008](adr/0008-secret-containment.md).
+这是 secret containment，不保证有决心的命令无法读取 secret。见 `ADR-0008`。

@@ -1,429 +1,191 @@
-# Architecture
+# 架构
 
-This guide explains how mini-agent is put together, what one Run does, and
-where to change it. Decisions with lasting consequences live in
-[`docs/adr/`](adr/); domain terms live in [`GLOSSARY.md`](../GLOSSARY.md).
+本指南说明 mini-agent 的组装方式、一次 Run 做什么，以及在哪里修改。持久决策见 [`docs/adr/`](adr/)；领域术语见 [`GLOSSARY.md`](../GLOSSARY.md)。
 
-## Repository map
+## 仓库地图
 
 ```
-apps/cli                 mini-agent: argument parsing, TUI, runtime assembly, Run recording
-packages/core            agent loop, execution context, tools contract, permissions,
-                         sessions, compaction, checkpoints, delegation, subagents
-packages/providers       LLMProvider, OpenAI-compatible adapter, FakeProvider
-packages/tools           built-in tools and the workspace jail
-evals                    private fixture eval suite; not part of the product build
+apps/cli                 mini-agent：参数解析、TUI、运行时组装、Run 记录
+packages/core            代理循环、执行上下文、工具契约、权限、
+                         会话、压缩、检查点、委托、子代理
+packages/providers       LLMProvider、OpenAI 兼容适配器、FakeProvider
+packages/tools           内置工具与工作区路径监狱
+evals                    私有夹具评估套件；不属于产品构建
 ```
 
-Dependency direction is `apps/cli → packages/tools, packages/providers →
-packages/core`. `packages/core` does not depend on a wire format or on any
-concrete tool.
+依赖方向：`apps/cli → packages/tools, packages/providers → packages/core`。`packages/core` 不依赖线格式或具体工具。
 
-The CLI is distributed as one self-contained tarball: `@mini-agent/*` packages
-are inlined at build time, and prompt files are copied next to the bundle. The
-internal packages remain separate source modules, not separate release
-artifacts. See [ADR-0014](adr/0014-m5-distribution-eval-and-release.md).
+CLI 分发为单个自包含 tarball：`@mini-agent/*` 在构建时内联，提示文件复制到 bundle 旁。内部包仍是独立源码模块，不是独立发布工件。见 [ADR-0014](adr/0014-m5-distribution-eval-and-release.md)。
 
-## One Run
+## 一次 Run
 
-A Run starts from a prompt and ends at a terminal outcome. `runAgent` in
-`packages/core/src/loop.ts` is the integration seam.
+一次 Run 从提示开始，到终止结果结束。`packages/core/src/loop.ts` 中的 `runAgent` 是集成接缝。
 
-1. **Assemble the runtime** (`apps/cli/src/runtime.ts`). Load configuration,
-   resolve the orchestrator profile and API key, build the provider, load
-   approval rules, create the checkpoint manager, and create or resume the
-   Session.
-2. **Start the Run record.** The CLI Run interface writes `run_start` and owns
-   every later session write.
-3. **Build context.** Compose the system prompt from project instructions and
-   the permission mode. Append the prompt.
-4. **Step loop** (up to `maxSteps`):
-   - Compact first when the context budget is exhausted.
-   - Ask the provider to stream one response.
-   - Collect text and tool calls. The loop pairs every call with exactly one
-     result in the message history.
-   - For each call: parse arguments, evaluate the permission policy, prepare
-     state-changing calls, request approval when needed, create the shared
-     checkpoint, execute the prepared call, and append a tool result. Tool
-     failures become `is_error` results instead of crashing the loop.
-   - Run independent read-only calls concurrently and state-changing calls
-     serially.
-5. **Terminate** on no tool calls (`completed`), the step limit
-   (`max_steps`), cancellation, budget exhaustion, or an unrecoverable error.
-6. **Finish the Run record.** The CLI Run interface writes `run_end`, awaits one
-   flush, and returns the final messages, usage, and system prompt.
+1. **组装运行时**（`apps/cli/src/runtime.ts`）：加载配置，解析编排器配置档和 API key，构建提供者，加载审批规则，创建检查点管理器，创建或恢复 Session。
+2. **启动 Run 记录**：CLI Run 接口写入 `run_start`，并拥有之后所有会话写入。
+3. **构建上下文**：根据项目指令和权限模式组合系统提示，追加提示。
+4. **步骤循环**（最多 `maxSteps`）：
+   - 上下文预算耗尽时先压缩。
+   - 要求提供者流式返回一个响应。
+   - 收集文本和工具调用；每个调用与恰好一个结果配对。
+   - 对每个调用：解析参数、评估权限、准备状态变更调用、必要时请求审批、创建共享检查点、执行预备调用、追加工具结果。工具失败变为 `is_error` 结果，不崩溃。
+   - 独立只读调用并发，状态变更调用串行。
+5. **终止**于无工具调用（`completed`）、步骤上限（`max_steps`）、取消、预算耗尽或不可恢复错误。
+6. **完成 Run 记录**：CLI Run 接口写入 `run_end`，等待一次刷新，返回最终消息、用量和系统提示。
 
-Retries wrap provider calls: 429, 5xx, and timeouts retry with exponential
-backoff and jitter, honoring `Retry-After`, up to three attempts by default.
+重试包裹提供者调用：429、5xx、超时以指数退避加抖动重试，遵守 `Retry-After`，默认最多三次。
 
-### Prepared state-changing calls
+### 预备的状态变更调用
 
-A state-changing tool (`write_file`, `edit_file`, `shell`) exposes
-`prepare(args, context)` and returns an approval preview plus an executor bound
-to the state that produced the preview. The loop prepares once, shows that
-preview to approval rules and the user, creates the checkpoint, then invokes the
-executor. `edit_file` refuses if the file changed after preparation, and
-writable tools re-confine paths at execution. A read-only or control tool
-exposes `execute` instead; a tool cannot declare both. See
-[ADR-0013](adr/0013-m4-architecture-deepening.md).
+状态变更工具（`write_file`、`edit_file`、`shell`）暴露 `prepare(args, context)`，返回审批预览和绑定到该预览状态的执行器。循环准备一次，将预览展示给审批规则和用户，创建检查点，然后调用执行器。`edit_file` 在准备后文件变化时拒绝；可写工具在执行时重新限制路径。只读或控制工具暴露 `execute`；工具不能同时声明两者。见 [ADR-0013](adr/0013-m4-architecture-deepening.md)。
 
-## Context and compaction
+## 上下文与压缩
 
-- `packages/core/src/compaction.ts` owns the context budget. It compacts at 80%
-  of the profile's `contextWindow` (128k when unspecified) by default.
-- The `compact` role produces a structured summary: goal, settled decisions,
-  relevant files, pending work, and errors.
-- After compaction the loop keeps the system prompt, the summary, and the last
-  six messages, and never splits a tool call from its result.
-- A failed summary aborts the Run instead of silently truncating context.
-- A `compaction` event carries the summary, covered count, and kept messages.
-  Resume reconstructs the compacted context from that event.
+- `packages/core/src/compaction.ts` 拥有上下文预算，默认在 `contextWindow` 的 80% 处压缩（未指定时 128k）。
+- `compact` 角色生成结构化摘要：目标、已定决策、相关文件、待办、错误。
+- 压缩后保留系统提示、摘要和最后六条消息，从不拆分工具调用与结果。
+- 摘要失败中止 Run，不静默截断上下文。
+- `compaction` 事件携带摘要、覆盖计数和保留消息；恢复从该事件重建压缩上下文。
 
-## Sessions and resume
+## 会话与恢复
 
-- One Session is one JSONL file under `.mini-agent/sessions/`. A file has one
-  `session_start`, then one `run_start`/`run_end` pair per Run, interleaved with
-  messages, usage, approvals, todos, checkpoints, and compaction records.
-- `SessionStore` only appends. One Session reader scans a file once and produces
-  the header, records, warnings, usage, compaction context, and mismatch data.
-  Listing, resume, and id resolution all compose that reader.
-- `--resume` validates the workspace, model, and profile recorded in the
-  Session and refuses on mismatch unless `--force` is passed.
-- Malformed records become warnings; they do not change what listing or id
-  resolution do.
+- 一个 Session 是 `.mini-agent/sessions/` 下的一个 JSONL 文件：一个 `session_start`，每次 Run 一个 `run_start`/`run_end` 对，与消息、用量、审批、待办、检查点、压缩记录交错。
+- `SessionStore` 只追加。一个读取器扫描一次，产生头部、记录、警告、用量、压缩上下文和不匹配数据；列表、恢复、id 解析都组合它。
+- `--resume` 验证工作区、模型和配置档，不匹配时拒绝，除非 `--force`。
+- 畸形记录变为警告，不改变列表或 id 解析行为。
 
-## Delegation
+## 委托
 
-The orchestrator delegates through the `task` tool.
+编排器通过 `task` 委托，通过 `task_plan` 运行计划。Core 从不导入工具。
 
-- `packages/tools/src/delegation.ts` owns one delegation: budget accounting,
-  cancellation, scheduling, the missing-`submit_result` reminder, transcripts,
-  and the tagged result envelope.
-- `packages/tools/src/task.ts` is only a schema-and-result adapter.
-- Built-in subagent types: `explore`, `reviewer`, and `planner` are read-only;
-  `implementer` may write and run commands.
-- Read-only subagents run concurrently (maximum 3). An implementer waits for
-  active read-only delegations and blocks new ones until it finishes.
-- A child Run receives a derived `RunExecutionContext`; per-run values (signal,
-  tools, system prompt, callbacks, approval attribution) stay beside it.
-- Each delegation writes its own transcript under
-  `.mini-agent/subagents/<session-id>/<tool-call-id>.jsonl`. The parent Session
-  records only the `task` call and its result.
-- Nesting depth is 1: a subagent cannot delegate further.
+### 子代理委托（`task`）
 
-The orchestrator runs plans through `task_plan`.
+- `packages/tools/src/delegation.ts` 拥有单次委托：预算核算、取消、调度、缺失 `submit_result` 提醒、转录和结果信封；`task.ts` 只是模式与结果适配器。
+- 内置类型：`explore`、`reviewer`、`planner` 只读；`implementer` 可写并运行命令。
+- 只读子代理并发（最多 3）；实现者等待活跃只读委托，并阻止新只读直到完成。
+- 子 Run 接收派生的 `RunExecutionContext`；每次运行的值（信号、工具、系统提示、回调、审批归属）保留在其旁。
+- 每次委托在 `.mini-agent/subagents/<session-id>/<tool-call-id>.jsonl` 写转录；父 Session 只记录 `task` 调用及结果。
+- 嵌套深度为 1：子代理不能进一步委托。
 
-- `packages/core/src/delegation/` owns the protocol, engine-minted plan ids,
-  all-at-once validation, graph state, the pure admission scheduler, the token
-  ledger, the concurrent engine, baseline capture and worktree isolation
-  services, the bounded Graph result, durable graph records and the fail-closed
-  recorder, tolerant reconstruction, the seeded resume engine, implementer
-  preflight, patch/apply primitives and evidence, CR-03 apply recovery,
-  terminal-graph rollback, the dependency digest, Graph report, Transcript
-  index, and graph lifecycle event projection. Core never imports tools.
-- `packages/tools/src/task-plan.ts` adapts the tool: control checks, the Run's
-  single graph lease, preflight/baseline capture, and the executor that wraps
-  subagent execution (forwarding the engine-resolved worktree execution root).
-- One graph per Run. Up to three read-only nodes run concurrently; an
-  implementer runs alone, waits for in-flight read-only work, and blocks new
-  read-only starts. Admission follows plan order without overtaking, and
-  same-turn completions commit in plan order.
-- Every node acquires a lease on the Run's shared delegation gate before it is
-  `running`, so `task` and `task_plan` share the same capacity. A failed node
-  blocks its dependents while independent branches continue.
-- Graph budgets bound admissions: each node reserves its full allowance against
-  `delegation.graphMaxTokens` and must fit a full node timeout before
-  `delegation.graphTimeoutMs` (or the `MINI_AGENT_DELEGATION_GRAPH_*` variables).
-  A node the graph cannot fund never starts and reports `budget_exceeded` with
-  `graph_budget_exceeded` and the exhausted dimension.
-- The Run's abort stops admissions, drains in-flight nodes with their partial
-  usage and transcripts, cancels unstarted nodes, and preserves completed work.
-- The engine writes `plan_started`, `node_ready`, `node_started`,
-  `node_finished`, `graph_resumed`, `cancel_requested`, and `graph_finished` to
-  the session
-  through a fail-closed recorder; a validation or preflight rejection writes
-  only `plan_rejected`. Every append is awaited; a failed append stops
-  admissions, cancels in-flight children, appends nothing further, and reports
-  `session_not_durable` without `graph_finished`. Node finishes keep a bounded
-  envelope for later reconstruction.
-- `scanDelegationRecords` and `reconstructGraph` derive graph state from
-  records alone. `interrupted` is derived, never live; torn tails stay
-  resumable while gaps, conflicting duplicates, contradictory finals, illegal
-  ordering, and unsupported record versions fail closed. Prompts, transcripts,
-  and envelopes never determine state; old sessions without delegation records
-  reconstruct `none` with no new warnings.
-- `graph show` and `graph list` are offline and lock-free, reporting a live Run
-  lock only as a hint. `graph resume` re-validates the recorded plan, takes and
-  verifies the Run lock for the whole attempt, continues `graphSeq` and
-  `graphAttempt`, preserves terminal nodes, accumulates prior token usage while
-  resetting the admission deadline and node allowance, and appends only graph
-  records to the same session. Lock loss cancels in-flight children, writes no
-  `graph_finished`, and surfaces `run_lock_lost`. Resume uses recorded budgets,
-  permission mode, and isolation mode as the accepted plan contract while the
-  current runtime supplies provider, model, node allowance, permission mode,
-  approvals, and checkpoints; implementer approvals and checkpoint creation
-  follow the current runtime's permission mode (headless `ask` denies state
-  changes, `auto` creates one), and resume creates or restores no checkpoint of
-  its own. For worktree-mode graphs with pending implementers, resume
-  re-validates repository, worktree capability, full baseline capture, and
-  baseline metadata compatibility before `graph_resumed`/starts; resumed
-  implementers run in fresh `attempt-<n+1>` worktrees from fresh node baselines,
-  leaving old `attempt-<n>` worktrees untouched (missing old worktrees add a
-  durable warning).
-- Implementers require worktree isolation. In a git-top-level workspace,
-  preflight captures a dirty/untracked graph baseline (excluding agent state,
-  secret-like, ignored, and oversized paths) and rejects the whole plan with
-  `isolation_unavailable` and a specific reason when capture is unsupported or
-  incomplete. Each implementer attempt gets an engine-provisioned worktree from
-  a fresh node baseline; file tools, repo map, shell cwd, child prompt, live
-  transcript, and a lazily created node checkpoint resolve against the
-  worktree while parent session records stay parent-scoped. Worktree children
-  inherit no parent approval rules: `ask` requires explicit plan/node-attributed
-  approval per state-changing call, and `auto` uses the node checkpoint.
-  Transcripts archive under `.mini-agent/delegation/<planId>/node-<nodeId>/attempt-<n>/`
-  before cleanup; only completed unchanged archived worktrees are removed, and
-  dirty/failed/cancelled/budget-exceeded/interrupted worktrees are preserved
-  with evidence. `graph resume` re-validates isolation and provisions fresh
-  `attempt-<n+1>` worktrees while leaving old ones untouched. A non-git
-  workspace rejects implementers unless configuration opts into serial,
-  unisolated execution; `task` implementers stay in the parent workspace.
-- Completed implementer worktrees land in ordered apply. While an apply is
-  `pending`, the engine generates and validates the result patch, enforces
-  compressed-byte/file caps, skips empty diffs, runs the first drift check, asks
-  for per-node apply approval in `ask`, and obtains one complete parent safety
-  checkpoint per graph attempt in `auto` (incomplete is a conflict; `ask` treats
-  it as advisory). Apply approval uses a `kind: "apply"` preview and
-  plan/node/apply attribution, never reads or writes approval rules, and treats
-  approver session/workspace scopes as `once`; denial records `skipped` and
-  blocks dependents. Passing gates assigns monotonic `applySequence`, writes
-  `apply_started`/`apply_prepared`, runs the cached three-way merge in a private
-  temp index, retains pre/post tree refs, writes immutable `change.patch`,
-  manifest, and log artifacts (`0600`), materializes only differing paths, and
-  verifies the post-fingerprint. Conflicts preserve the worktree, patch,
-  manifest, log, transcript, and `conflictRef`; `applied` and
-  `skipped(empty_patch)` remove the worktree only after evidence is archived.
-  Dependents wait for a successful apply; cancellation skips pending applies but
-  lets a running apply settle. `plan_started.applyMode: "pending"` marks Stage 5
-  plans; old sessions reconstruct applies as `not_applicable`.
-- `apply_recovered` and CR-03 resume resolve interrupted applies against the
-  parent fingerprint: post-fingerprint becomes recovered `applied` and never
-  reapplies; pre-fingerprint becomes recovered `pending` and retries as
-  `applyAttempt + 1` with the validated stored patch and a new `applyId`; an
-  ambiguous parent restores the recorded complete safety checkpoint only through
-  an owner-aware live-lock check, replays already-applied patches in sequence,
-  and retries, or records an `apply_interrupted` conflict when evidence or
-  restore/replay is missing. Owner-aware restore never runs implicitly outside
-  CR-03 recovery.
-- `graph rollback <planId> --session <ref> [--from <nodeId>]` is an offline,
-  lock-held audit action over terminal graphs. It rolls back active applied
-  nodes in reverse `applySequence` order (or a suffix from `--from`) with
-  post-fingerprint checks, validated reverse patches/stage-then-land, and
-  pre-fingerprint post-checks; reverse conflicts replay already-reversed steps
-  forward, restoring the pre-rollback state when possible or preserving state
-  and evidence. A durable manifest and `0600` artifacts make interrupted
-  rollback alignable by parent fingerprint (completed audited, initial
-  discarded, otherwise refused). Post-terminal `apply_rollback_finished` records
-  append after `graph_finished` with contiguous `graphSeq` and unchanged
-  `graphAttempt`, never change graph/apply state, and are exposed by
-  reconstruction and `graph show`. Rollback needs no apply approval or rollback
-  checkpoint.
-- Stage 5 limits: one graph per Run, no automatic conflict resolution, no apply
-  or per-node rollback for `task` or non-git `serial-unisolated` implementers,
-  and no automatic artifact retention/GC, live-graph evidence, performance
-  limits, or full security review yet.
-- Stage 6 observability: dependent child prompts append a bounded untrusted
-  Dependency digest of direct dependencies in plan order (no `next_steps`,
-  errors, or transcripts); `GraphResult.summary` stays deterministic while a
-  diagnostic Graph report is derived from live or reconstructed facts; the
-  Transcript index is derived from records and written atomically as a private
-  per-plan artifact only after durable `graph_finished` (an optional
-  `GraphResult.transcriptIndexPath` warns without changing graph status on
-  failure). A unified commit sequence emits one public event per committed
-  lifecycle record with matching `planId`/`graphAttempt`/`graphSeq`/`at`
-  (no-sink runs sequence contiguously); additive `node_ready`,
-  `apply_prepared`/`apply_recovered`, and `graph_resumed` keep streams aligned,
-  while `graph_result` is a no-`graphSeq` payload emitted after
-  `graph_finished` and before the `task_plan` tool result. Stream-json emits
-  graph events unchanged with the outer Run `result` unchanged; text stderr
-  prints compact lifecycle and report summaries; the TUI adds an event-driven
-  frozen graph panel, interrupted banner, `Ctrl+G`, and `/graph list|show|resume`
-  over the active session. Stage 6 adds no configuration keys.
-- Stage 7 hardening: explicit offline `mini-agent graph gc` provides dry-run
-  inventory (session/plan/older-than filters, text/JSON) and Run-locked
-  `--apply` for terminal plans' managed archives and plan-scoped private refs;
-  preserved worktrees are removed only with `--include-worktrees`; unrecorded
-  orphans are warning-only; `graph rollback` fails closed with
-  `rollback_evidence_missing`/`rollback_evidence_mismatch`. Failure-injection
-  tests (`failure-injection.test.ts`, `task-plan-failure-injection.test.ts`),
-  the built-CLI crash/restart suite (`crash.graph.test.ts` via `pnpm test:crash`
-  after Build in CI/release), PERF-01..03 (`graph-performance.perf.test.ts`),
-  `graph-security.*` suites (with reconstruction and protected `.git`/
-  `.mini-agent` path hardening), and the live-only `live-graph` scenario
-  (`evals/fixtures/live-graph`). Stage 7 adds no configuration keys.
-- Stage 5 evidence: `patch.test.ts`, `apply.test.ts`, `apply-service.test.ts`,
-  `graph-engine.apply.test.ts`, `reconstruct.apply.test.ts`,
-  `apply-reconstruction.property.test.ts`, `resume-apply.test.ts`,
-  `rollback.test.ts`, `rollback.property.test.ts`,
-  `task-plan-isolation.test.ts`, and `apps/cli/src/graph-rollback.test.ts`
-  cover AP-01..07, F-13..16, and CR-03; the offline `delegation-apply` eval runs
-  on ubuntu and windows.
-- Stage 6 evidence: `dependency-digest.test.ts`, `graph-report.test.ts`,
-  `transcript-index.test.ts`, `transcript-index.artifact.test.ts`,
-  `graph-events.test.ts`, `graph-result.test.ts`,
-  `packages/tools/src/task-plan.test.ts`, `apps/cli/src/render.test.ts`,
-  `graph-event-text.test.ts`, `graph-report-text.test.ts`,
-  `transcript-index-text.test.ts`, `graph-resume.test.ts`, `graph-command.test.ts`,
-  `graph-panel.test.tsx`, `tui-graph.test.tsx`, and
-  `interactive-session-graph.test.ts` cover DG-01..03, EV-01..08, GR-01..02,
-  TI-01..02, and PS-01; the offline `delegation-observability` eval runs on
-  ubuntu and windows. See [delegation-evaluation.md](design/delegation-evaluation.md)
-  and [delegation-threat-model.md](design/delegation-threat-model.md).
-- Stage 7 evidence: `graph-gc.test.ts`, `graph-gc-delete.ts`,
-  `apps/cli/src/graph-gc-command.test.ts`, `graph-security.*.test.ts`,
-  `graph-performance.perf.test.ts`, `failure-injection.test.ts`,
-  `apps/cli/src/crash.graph.test.ts`, and the live EVAL-02 scenario cover
-  GC-01..08, F-01..F-18 gaps, PERF-01..03, T1–T16, cross-platform boundaries,
-  and live results recorded in [0.2.0 release notes](releases/0.2.0.md).
-  Remaining: none; Stage 7 is accepted and parent #54 closes with the `0.2.0`
-  release.
+### 计划图（`task_plan`）
 
-## Permissions, checkpoints, and the workspace
+`packages/core/src/delegation/` 拥有协议、计划 id、一次性验证、图状态、准入调度器、令牌账本、并发引擎、基线捕获与工作树隔离、有界结果、持久记录与故障关闭记录器、容错重建、种子恢复引擎、实现者预检、补丁/应用原语与证据、应用恢复、终态回滚、依赖摘要、图报告、转录索引和图事件投影。`packages/tools/src/task-plan.ts` 适配工具：控制检查、Run 的单图租约、预检/基线捕获，以及包装子代理执行的执行器。
 
-- `plan` allows read-only tools; `ask` requires approval for state-changing
-  calls; `auto` allows them after a checkpoint.
-- Approval scopes are once, session, workspace-persistent, and deny. A workspace
-  rule matches one exact path, one exact command, or one tool, and persists in
-  `.mini-agent/permissions.json`.
-- The checkpoint manager takes one run-level file snapshot before the first
-  state-changing call. The orchestrator and every delegated child share that
-  snapshot. Restore returns the workspace to the snapshot, takes a safety
-  checkpoint first, and refuses while a run lock is live.
-- Checkpoint snapshots and the repo map share one workspace walker for ignore,
-  symlink, cap, and abort policy. Symlinks are skipped.
-- Every file path is realpath-normalized and must stay inside the workspace.
-  This is a path jail, not an OS sandbox.
-- Shell output is capped, secret values are redacted, and child processes get a
-  filtered environment.
+关键约束：
 
-## Provider boundary
+- **并发与准入**：每 Run 一图。最多三个只读节点并发；实现者单独运行，等待进行中只读，阻止新只读。准入按计划顺序不超越；同轮完成按计划顺序提交。每个节点在 `running` 前获取 Run 共享委托门租约，`task` 与 `task_plan` 共享容量。失败节点阻塞依赖项，独立分支继续。
+- **预算**：每节点针对 `delegation.graphMaxTokens` 预留完整额度，并须在 `delegation.graphTimeoutMs`（或 `MINI_AGENT_DELEGATION_GRAPH_*`）前容纳完整节点超时。无法资助的节点不启动，报告 `budget_exceeded`、`graph_budget_exceeded` 和耗尽维度。Run 中止停止准入，排空进行中节点并保留部分用量与转录，取消未启动节点，保留已完成工作。
+- **持久记录**：引擎通过故障关闭记录器写生命周期事件（`plan_started`、`node_ready`、`node_started`、`node_finished`、`graph_resumed`、`cancel_requested`、`graph_finished`）；验证/预检拒绝只写 `plan_rejected`。每次追加等待；追加失败停止准入、取消进行中子代、不再追加，报告 `session_not_durable` 且无 `graph_finished`。节点完成保留有界信封供重建。
+- **重建**：`scanDelegationRecords` 与 `reconstructGraph` 仅从记录推导状态。`interrupted` 是推导的，从非实时；撕裂尾部可恢复，缺口、冲突重复、矛盾终态、非法顺序、不支持版本故障关闭。提示、转录、信封不决定状态；无委托记录的旧会话重建为 `none`，无新警告。
+- **离线命令**：`graph show`/`graph list` 离线无锁，仅将活跃 Run 锁报告为提示。`graph resume` 重新验证计划，整次尝试持有并验证 Run 锁，延续 `graphSeq`/`graphAttempt`，保留终态节点，累积先前令牌用量并重置截止时间与节点额度，只向同一会话追加图记录。锁丢失取消进行中子代，不写 `graph_finished`，暴露 `run_lock_lost`。
+- **工作树隔离**：实现者要求工作树隔离。git 顶层工作区预检捕获脏/未跟踪基线（排除代理状态、类秘密、忽略、超大路径），捕获不支持或不完整时以 `isolation_unavailable` 和具体原因拒绝整个计划。每次实现者尝试获得引擎提供的工作树，来自新节点基线；文件工具、仓库地图、shell cwd、子提示、实时转录、惰性节点检查点针对工作树解析，父会话记录保持父作用域。工作树子代不继承父审批规则：`ask` 要求每个状态变更调用获得显式计划/节点归属审批，`auto` 使用节点检查点。转录归档到 `.mini-agent/delegation/<planId>/node-<nodeId>/attempt-<n>/` 后再清理；仅已完成且未变化的已归档工作树移除，脏/失败/取消/超预算/中断工作树连同证据保留。非 git 工作区拒绝实现者，除非配置选择串行非隔离；`task` 实现者留在父工作区。
+- **有序应用**：完成的工作树进入有序应用。应用为 `pending` 时，引擎生成并验证结果补丁，执行压缩字节/文件上限，跳过空差异，运行首次漂移检查，在 `ask` 请求逐节点审批，在 `auto` 为每次图尝试获取一个完整父安全检查点（不完整为冲突；`ask` 视为建议性）。应用审批用 `kind: "apply"` 预览和计划/节点/应用归属，不读写审批规则，审批者会话/工作区作用域视为 `once`；拒绝记录 `skipped` 并阻塞依赖项。通过门禁后分配单调 `applySequence`，写 `apply_started`/`apply_prepared`，在私有临时索引运行缓存的三方合并，保留前/后树引用，写不可变 `change.patch`、清单和日志工件（`0600`），仅物化不同路径，验证后指纹。冲突保留工作树、补丁、清单、日志、转录和 `conflictRef`；`applied` 和 `skipped(empty_patch)` 仅在证据归档后移除工作树。依赖项等待成功应用；取消跳过待处理应用，但让运行中应用完成。
+- **应用恢复**：`apply_recovered` 与恢复针对父指纹解决中断应用：后指纹成为恢复的 `applied` 且不重应用；前指纹成为恢复的 `pending`，以验证过的存储补丁和新 `applyId` 重试为 `applyAttempt + 1`；歧义父状态仅通过所有者感知活锁检查恢复记录的完整安全检查点，按序重放已应用补丁并重试，或在证据或恢复/重放缺失时记录 `apply_interrupted` 冲突。
+- **回滚**：`graph rollback <planId> --session <ref> [--from <nodeId>]` 是对终态图的离线持锁审计操作。按反向 `applySequence`（或 `--from` 起的尾段）回滚活跃已应用节点，执行后指纹检查、验证过的反向补丁/先暂存后落地、前指纹后检查；反向冲突向前重放已反向步骤，尽可能恢复回滚前状态，或保留状态与证据。终态后 `apply_rollback_finished` 记录在 `graph_finished` 后追加，连续 `graphSeq`、不变 `graphAttempt`，不改变图/应用状态，由重建和 `graph show` 暴露。回滚不需要应用审批或回滚检查点。
+- **GC 与加固**：`mini-agent graph gc` 提供试运行清单和针对终态计划受管归档与计划作用域私有引用的持 Run 锁 `--apply`；保留工作树仅在 `--include-worktrees` 时移除；未记录孤儿仅警告；`graph rollback` 以 `rollback_evidence_missing`/`rollback_evidence_mismatch` 故障关闭。
+- **可观测性**：依赖子提示按计划顺序追加直接依赖的有界不可信依赖摘要；`GraphResult.summary` 保持确定性，诊断图报告从实时或重建事实推导；转录索引从记录推导，仅在持久 `graph_finished` 后原子写为每计划私有工件；统一提交序列为每个已提交生命周期记录发出一个公共事件；stream-json 原样发出图事件，外层 Run `result` 不变；TUI 增加事件驱动冻结图面板、中断横幅、`Ctrl+G` 和 `/graph list|show|resume`。
 
-`LLMProvider.stream(request)` is the only model entry point. It yields
-normalized events: text deltas, tool-call deltas and ends, usage, and done. The
-OpenAI-compatible adapter owns HTTP, streaming, retries, and wire-format
-translation. `FakeProvider` scripts turns for tests and evals.
+剩余限制：每 Run 一图，无自动冲突解决，`task` 或非 git `serial-unisolated` 实现者无应用或逐节点回滚，尚无自动工件保留/GC、实时图证据、性能限制或完整安全审查。失败注入、崩溃/重启、安全和性能套件位于测试树；见 [delegation-evaluation.md](design/delegation-evaluation.md) 和 [delegation-threat-model.md](design/delegation-threat-model.md)。
 
-Prompts are versioned Markdown files under `packages/core/prompts/` and load
-through `loadPrompt`, never as scattered string literals.
+## 权限、检查点与工作区
 
-## Eval architecture
+- `plan` 允许只读工具；`ask` 要求状态变更调用审批；`auto` 在检查点后允许。
+- 审批作用域：一次、会话、工作区持久、拒绝。工作区规则匹配一个精确路径、一个精确命令或一个工具，持久化在 `.mini-agent/permissions.json`。
+- 检查点管理器在第一个状态变更调用前拍摄一个运行级文件快照；编排器和每个被委托子代理共享。恢复将工作区返回到快照，先拍摄安全检查点，运行锁活跃时拒绝。
+- 检查点快照与仓库地图共享一个工作区遍历器（忽略、符号链接、上限、中止策略）；符号链接跳过。
+- 每个文件路径经 realpath 规范化，必须留在工作区内。这是路径监狱，不是 OS 沙箱。
+- Shell 输出有上限，秘密值脱敏，子进程获得过滤环境。
 
-`evals/` is a private workspace package:
+## 提供者边界
 
-- A fixture loader copies a pinned fixture repository into a temporary
-  workspace and removes it afterward.
-- A scenario registry runs offline scenarios by default and live scenarios only
-  when `--live` is explicit.
-- Assertions are semantic: event order, tool-call sequences, file contents,
-  permission outcomes, session records, and delegation envelopes.
-- Golden expectations cover stable structures only; timestamps, ids, and the
-  workspace path are stripped before comparison.
-- Most offline scenarios drive `runAgent` or the CLI Run interface;
-  configuration and session-format scenarios exercise `loadConfig` and the
-  Session reader directly. The installed binary is exercised by installing the
-  packed artifact and running it against a local mock provider.
-- `delegation-graph` covers dependency order and records; `delegation-concurrency`
-  observes real read-only overlap, implementer exclusivity, plan-order records,
-  and a graph-budget refusal; `delegation-isolation` isolates implementers and
-  archives worktree evidence; `delegation-apply` verifies approval-gated clean
-  apply, dependent observation of landed state, archived apply evidence, and
-  reconstructed apply records; `delegation-resume` resumes a committed interrupted
-  session through reconstruction and the seeded engine; `delegation-observability`
-  verifies the dependency digest in the dependent request, unified graph events,
-  `graph_result`/Graph report, stored Transcript index, and reconstruction;
-  `delegation-limits` covers `task` outcomes. Live `live-graph` (EVAL-02) runs
-  the fixed four-node graph against a real provider manually; `pnpm test:crash`
-  exercises built-CLI crash/restart through the separate `vitest.crash.config.ts`.
+`LLMProvider.stream(request)` 是唯一模型入口，产出规范化事件：文本增量、工具调用增量与结束、用量、完成。OpenAI 兼容适配器拥有 HTTP、流式、重试和线格式转换。`FakeProvider` 为测试和评估脚本化轮次。
 
-The offline suite is deterministic and never retries. Live scenarios run only
-with `--live`, are manual, and are not a CI gate. See
-[ADR-0014](adr/0014-m5-distribution-eval-and-release.md).
+提示是 `packages/core/prompts/` 下的版本化 Markdown，通过 `loadPrompt` 加载，从不作为散落字符串字面量。
 
-## Extension points
+## 评估架构
 
-### Add a tool
+`evals/` 是私有工作区包：
 
-1. Create the tool under `packages/tools/src/`.
-2. Choose one execution shape: `readOnly: true` with `execute`, or
-   `readOnly: false` with `prepare`.
-3. Re-confine every path inside the execution function. Return a tool result,
-   not a thrown error, for ordinary failures.
-4. Export it and register it in `createBuiltinTools` or a subagent tool set.
-5. Add an outcome test through `runAgent` or the tool's public interface.
+- 夹具加载器将固定夹具仓库复制到临时工作区，之后移除。
+- 场景注册表默认运行离线场景，仅显式 `--live` 时运行实时场景。
+- 断言语义化：事件顺序、工具调用序列、文件内容、权限结果、会话记录、委托信封。
+- 黄金期望仅覆盖稳定结构；时间戳、id、工作区路径比较前剥离。
+- 多数离线场景驱动 `runAgent` 或 CLI Run 接口；配置和会话格式场景直接检验 `loadConfig` 和 Session 读取器。已安装二进制通过安装打包产物并针对本地模拟提供者运行来检验。
+- 离线委托场景覆盖图依赖顺序与记录、并发与预算、工作树隔离与归档、审批门控应用、通过重建恢复、可观测性和限制。实时 `live-graph` 手动针对真实提供者运行固定四节点图；`pnpm test:crash` 检验已构建 CLI 崩溃/重启。见 [ADR-0014](adr/0014-m5-distribution-eval-and-release.md)。
 
-### Add a provider
+离线套件确定性且从不重试。实时场景仅 `--live` 运行，手动，不是 CI 门禁。
 
-1. Implement `LLMProvider.stream` and normalize the wire format to provider
-   events.
-2. Keep HTTP, retries, and authentication inside the adapter.
-3. Add the adapter to `packages/providers` and select it from `ModelProfile`.
-4. Test it with a local mock server; never call a real provider in CI.
+## 扩展点
 
-### Add a subagent type
+### 添加工具
 
-1. Add a prompt under `packages/core/prompts/`.
-2. Add the type to the subagent registry with its tool set and read-only flag.
-3. Keep delegation mechanics in `packages/tools/src/delegation.ts`; the type
-   only fixes a prompt and a tool set.
-4. Cover the type through the `task` tool.
+1. 在 `packages/tools/src/` 创建工具。
+2. 选择执行形态：`readOnly: true` 配 `execute`，或 `readOnly: false` 配 `prepare`。
+3. 执行函数内重新限制每个路径；普通失败返回工具结果而非抛出错误。
+4. 导出并在 `createBuiltinTools` 或子代理工具集中注册。
+5. 通过 `runAgent` 或工具公共接口添加结果测试。
 
-### Add a slash command
+### 添加提供者
 
-1. Add its usage and description to `apps/cli/src/slash.ts`.
-2. Implement the effect in `apps/cli/src/interactive-session.ts`, not in the
-   TUI view.
-3. Update `docs/cli.md` and the slash-command tests.
+1. 实现 `LLMProvider.stream`，将线格式规范化为提供者事件。
+2. HTTP、重试、认证保留在适配器内。
+3. 适配器加入 `packages/providers`，从 `ModelProfile` 选择。
+4. 用本地模拟服务器测试；绝不在 CI 调用真实提供者。
 
-## Where to start reading
+### 添加子代理类型
 
-- `packages/core/src/loop.ts` — the loop and prepared-call lifecycle
-- `packages/core/src/execution-context.ts` — what a Run shares with its children
-- `packages/core/src/session.ts` and `session-reader.ts` — persistence and resume
-- `packages/core/src/compaction.ts` — context budgeting
-- `packages/tools/src/delegation.ts` — subagent execution
-- `packages/core/src/delegation/` — protocol, validation, graph engine, durable records/recorder, reconstruction, resume, apply/recovery, rollback, Graph GC inventory/deletion, dependency digest, Graph report, Transcript index, and graph events
-- `packages/core/src/run-lock.ts` — workspace Run lock ownership and verification
-- `packages/tools/src/task-plan.ts` — the `task_plan` tool adapter
-- `apps/cli/src/graph-command.ts` and `graph-gc-command.ts`/`graph-gc-text.ts` — offline `graph list`/`show`, `graph resume`, `graph rollback`, and `graph gc`
-- `apps/cli/src/graph-event-text.ts`, `graph-report-text.ts`, and `transcript-index-text.ts` — compact lifecycle, Graph report, and Transcript index text rendering
-- `apps/cli/src/graph-show-text.ts` — shared graph show/resume/result text rendering
-- `apps/cli/src/graph-resume-core.ts` — shared CLI/TUI resume lock, validation, seed, and event core
-- `apps/cli/src/graph-panel.tsx` — pure graph-event reducer, TUI panel, and interrupted banner
-- `apps/cli/src/runtime.ts` — runtime assembly and Run recording
-- `apps/cli/src/interactive-session.ts` — TUI commands, `/graph` session commands, and session state
+1. 在 `packages/core/prompts/` 添加提示。
+2. 类型加入子代理注册表，附带工具集和只读标志。
+3. 委托机制保留在 `packages/tools/src/delegation.ts`；类型只固定提示和工具集。
+4. 通过 `task` 工具覆盖该类型。
 
-## ADR index
+### 添加斜杠命令
 
-| ADR                                                        | Decision                                       |
-| ---------------------------------------------------------- | ---------------------------------------------- |
-| [0001](adr/0001-from-scratch-agent-loop.md)                | Build the agent loop from scratch              |
-| [0002](adr/0002-openai-chat-completions-wire-format.md)    | OpenAI Chat Completions is the v1 wire format  |
-| [0003](adr/0003-monorepo-layout.md)                        | Four-package monorepo                          |
-| [0004](adr/0004-subagent-execution-model.md)               | Orchestrator plus typed subagents              |
-| [0005](adr/0005-permissions-and-checkpoints.md)            | Permission modes and checkpoints               |
-| [0006](adr/0006-run-level-file-snapshots.md)               | One run-level file snapshot                    |
-| [0007](adr/0007-approval-rules.md)                         | Approval scopes and matching rules             |
-| [0008](adr/0008-secret-containment.md)                     | Filtered environment and output redaction      |
-| [0009](adr/0009-approval-and-todo-events.md)               | Approval and todo events                       |
-| [0010](adr/0010-checkpoints-and-run-locks.md)              | Checkpoints and run locks                      |
-| [0011](adr/0011-subagent-task-contract.md)                 | The task tool and result contract              |
-| [0012](adr/0012-session-continuity-compaction-resume.md)   | Session continuity, compaction, resume         |
-| [0013](adr/0013-m4-architecture-deepening.md)              | Prepared tools and M4 module boundaries        |
-| [0014](adr/0014-m5-distribution-eval-and-release.md)       | Distribution, eval gating, 0.1 release         |
-| [0015](adr/0015-delegation-engine.md)                      | Delegation Engine for v0.2.0                   |
-| [0016](adr/0016-delegation-protocol-bounds.md)             | Bounded delegation rejections, v1 field names  |
-| [0017](adr/0017-concurrent-admission-and-graph-budgets.md) | Concurrent admission and graph budgets         |
-| [0018](adr/0018-durable-graph-records-and-resume.md)       | Durable graph records, reconstruction, resume  |
-| [0019](adr/0019-worktree-isolation-boundary.md)            | Worktree isolation execution boundary          |
-| [0020](adr/0020-apply-and-rollback-boundary.md)            | Ordered apply, conflict, and rollback boundary |
-| [0021](adr/0021-graph-observability-boundary.md)           | Graph observability and report/index boundary  |
-| [0022](adr/0022-graph-retention-and-hardening-boundary.md) | Graph retention, GC, and hardening boundary    |
+1. 用法和描述加入 `apps/cli/src/slash.ts`。
+2. 效果在 `apps/cli/src/interactive-session.ts` 实现，不在 TUI 视图。
+3. 更新 `docs/cli.md` 和斜杠命令测试。
+
+## 从哪里开始阅读
+
+- `packages/core/src/loop.ts` — 循环与预备调用生命周期
+- `packages/core/src/execution-context.ts` — Run 与子代共享的内容
+- `packages/core/src/session.ts`、`session-reader.ts` — 持久化与恢复
+- `packages/core/src/compaction.ts` — 上下文预算
+- `packages/tools/src/delegation.ts` — 子代理执行
+- `packages/core/src/delegation/` — 协议、验证、图引擎、记录/记录器、重建、恢复、应用/恢复、回滚、GC、依赖摘要、报告、转录索引、图事件
+- `packages/core/src/run-lock.ts` — 工作区 Run 锁所有权与验证
+- `packages/tools/src/task-plan.ts` — `task_plan` 工具适配器
+- `apps/cli/src/graph-command.ts`、`graph-gc-command.ts`、`graph-gc-text.ts` — `graph list`/`show`、`resume`、`rollback`、`gc`
+- `apps/cli/src/graph-event-text.ts`、`graph-report-text.ts`、`transcript-index-text.ts` — 生命周期、报告、索引文本渲染
+- `apps/cli/src/graph-show-text.ts` — 共享 graph show/resume/result 文本渲染
+- `apps/cli/src/graph-resume-core.ts` — 共享 CLI/TUI 恢复核心
+- `apps/cli/src/graph-panel.tsx` — 图事件 reducer、TUI 面板、中断横幅
+- `apps/cli/src/runtime.ts` — 运行时组装与 Run 记录
+- `apps/cli/src/interactive-session.ts` — TUI 命令、`/graph` 命令、会话状态
+
+## ADR 索引
+
+| ADR | 决定 |
+|---|---|
+| [0001](adr/0001-from-scratch-agent-loop.md) | 从零构建代理循环 |
+| [0002](adr/0002-openai-chat-completions-wire-format.md) | OpenAI Chat Completions 为 v1 线格式 |
+| [0003](adr/0003-monorepo-layout.md) | 四包 monorepo |
+| [0004](adr/0004-subagent-execution-model.md) | 编排器加类型化子代理 |
+| [0005](adr/0005-permissions-and-checkpoints.md) | 权限模式与检查点 |
+| [0006](adr/0006-run-level-file-snapshots.md) | 一个运行级文件快照 |
+| [0007](adr/0007-approval-rules.md) | 审批作用域与匹配规则 |
+| [0008](adr/0008-secret-containment.md) | 过滤环境与输出脱敏 |
+| [0009](adr/0009-approval-and-todo-events.md) | 审批与待办事件 |
+| [0010](adr/0010-checkpoints-and-run-locks.md) | 检查点与运行锁 |
+| [0011](adr/0011-subagent-task-contract.md) | task 工具与结果契约 |
+| [0012](adr/0012-session-continuity-compaction-resume.md) | 会话连续性、压缩、恢复 |
+| [0013](adr/0013-m4-architecture-deepening.md) | 预备工具与 M4 模块边界 |
+| [0014](adr/0014-m5-distribution-eval-and-release.md) | 分发、评估门禁、0.1 发布 |
+| [0015](adr/0015-delegation-engine.md) | v0.2.0 委托引擎 |
+| [0016](adr/0016-delegation-protocol-bounds.md) | 有界委托拒绝、v1 字段名 |
+| [0017](adr/0017-concurrent-admission-and-graph-budgets.md) | 并发准入与图预算 |
+| [0018](adr/0018-durable-graph-records-and-resume.md) | 持久图记录、重建、恢复 |
+| [0019](adr/0019-worktree-isolation-boundary.md) | 工作树隔离执行边界 |
+| [0020](adr/0020-apply-and-rollback-boundary.md) | 有序应用、冲突与回滚边界 |
+| [0021](adr/0021-graph-observability-boundary.md) | 图可观测性与报告/索引边界 |
+| [0022](adr/0022-graph-retention-and-hardening-boundary.md) | 图保留、GC 与加固边界 |

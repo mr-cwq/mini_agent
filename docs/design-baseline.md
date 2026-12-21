@@ -1,293 +1,134 @@
-# mini-agent Design Baseline
+# mini-agent 设计基线
 
-Status: agreed 2026-12-14, extended for M5 on 2026-12-16. This document
-captures the decisions that the implementation must follow. Changes to
-architecture or protocol require an ADR. M5 implementation is tracked in issue
-#40 and its sub-issues.
+> 压缩版，保留关键决策与约束；架构/协议变更仍需 ADR，细节以原文与 `docs/adr/` 为准。状态：2026-12-14 达成，2026-12-16 为 M5 扩展；M5 由 issue #40 及子 issue 跟踪。
 
-## 1. Positioning
+## 1. 定位
 
-- Production-grade, long-term maintained multi-agent coding agent.
-- CLI first; optional web/IDE surfaces later.
-- From-scratch agent loop and orchestration (no LangGraph/CrewAI/AutoGen).
-- Private repository (owner decision 2026-12-16), MIT license, English
-  documentation. Nothing is published to a public registry.
-- Every milestone must be CI-green, demoable, documented, and shipped with a changeset.
-- Documentation set: README, `docs/architecture.md`, `docs/configuration.md`,
-  `docs/cli.md`, and `CONTRIBUTING.md`. ADRs and `GLOSSARY.md` remain the
-  sources for decisions and vocabulary.
+- 生产级、长期维护的多 Agent 编码 Agent；CLI 优先，后续可选 Web/IDE。
+- 从零实现 Agent loop 与编排，不使用 LangGraph/CrewAI/AutoGen。
+- 私有仓库（2026-12-16 决定），MIT 许可，英文文档；不发布到任何公共 registry。
+- 每个里程碑必须 CI 绿、可演示、有文档、有 changeset。
+- 文档集：README、`docs/architecture.md`、`docs/configuration.md`、`docs/cli.md`、`CONTRIBUTING.md`；ADR 与 `GLOSSARY.md` 是决策和术语来源。
 
-## 2. Stack and repository shape
+## 2. 技术栈与仓库形态
 
-- Node `>=26` (LTS), TypeScript strict, ESM, pnpm 12.
-- Monorepo:
+- Node `>=26` LTS、TypeScript strict、ESM、pnpm 12。
+- Monorepo：
+  - `apps/cli` → `mini-agent`
+  - `packages/core` → `@mini-agent/core`：loop、context、permissions、tool registry、subagents、prompts
+  - `packages/providers` → `@mini-agent/providers`：`LLMProvider` + adapters/provider gateway（v0.3.0 扩展；ADR-0023）+ fake provider
+  - `packages/tools` → `@mini-agent/tools`：内置工具
+- 工具链：TS typecheck、tsdown 构建、vitest 测试、Biome lint/format、zod 校验、Changesets 发布。
+- Windows/Linux 为一等支持并在 CI 测试；macOS 尽力支持但不测试。Windows 无法验证 symlink/Unix mode 保证，相关测试跳过且边界需文档化。
+- 分发：一个自包含 CLI tarball；内部 workspace 包构建期内联并移出运行时依赖；`commander`、`ink`、`react` 保留为普通运行时依赖。
+- Trunk-based：保护 `main`（当前 `master`），短生命周期 `feat/*`，PR、squash merge、conventional commits。
+- 架构/协议变更需 `docs/adr/` ADR；领域术语在 `GLOSSARY.md`。
 
-```
-apps/cli                 -> package name: mini-agent
-packages/core            -> @mini-agent/core: loop, context, permissions, tool registry, subagents, prompts
-packages/providers       -> @mini-agent/providers: LLMProvider + adapters/provider gateway (v0.3.0 extends; ADR-0023) + fake provider
-packages/tools           -> @mini-agent/tools: built-in tools
-```
+## 3. 协议
 
-- TypeScript project typecheck, tsdown builds, vitest tests, Biome lint/format,
-  zod validation, Changesets releases.
-- Supported platforms: Windows and Linux are first-class and tested in CI.
-  macOS is best-effort and untested. Windows cannot exercise symlink- and
-  Unix-mode-dependent guarantees; those tests are skipped there, and the
-  boundary is documented rather than hidden.
-- Distribution: one self-contained CLI tarball. Internal workspace packages are
-  inlined at build time and moved out of the published runtime dependencies;
-  `commander`, `ink`, and `react` remain ordinary runtime dependencies.
-- Trunk-based development: protected `main` (currently `master`), short-lived
-  `feat/*` branches, pull requests, squash merges, conventional commits.
-- Architecture/protocol changes require an ADR in `docs/adr/`; domain terms live
-  in `GLOSSARY.md`.
+- v1 wire format：OpenAI Chat Completions，支持 streaming 与 `tool_calls`；v0.3.0 经 ADR-0023 扩展为 provider gateway，增加 adapters 与 capabilities。
+- 可配置 `baseURL`、API key env、model、extra headers；开发端点为 DeepSeek OpenAI-compatible API。
+- 内部模型 provider-independent：`Message { role, parts }`，parts 为 text/tool call/tool result；v0.3.0 经 ADR-0023 增加 reasoning、multimodal、citations、opaque metadata。
+- 归一化事件流：`text_delta`、`tool_call_*`、`tool_result`、`usage`、`approval_requested`、`approval_resolved`、`todo_updated`、`checkpoint_created`、`error`、`compaction`、`subagent_event`、`done`；v0.3.0 增加 reasoning/provider events。
+- `LLMProvider.stream(request): AsyncIterable<ProviderEvent>` 是唯一模型入口。
+- 终止条件：无 tool calls、`max_steps`（默认 50）、用户取消、预算耗尽、不可恢复 provider 错误。
+- 重试：429/5xx/timeout 指数退避 + jitter，遵守 `Retry-After`；v0.3.0 将重试归属移至 provider execution pipeline（ADR-0023）；工具失败转为 `is_error` tool result，不崩溃 loop。
+- Prompts 放在 `packages/core/prompts/` 的版本化 `.md` 文件，禁止散落字符串。
 
-## 3. Protocol
+## 4. 工具
 
-- v1 wire format: OpenAI Chat Completions with streaming and `tool_calls`.
-  v0.3.0 extends this into a provider gateway with additional adapters and
-  capabilities; see [ADR-0023](adr/0023-provider-gateway-boundary.md).
-- `baseURL`, API key env var, model, and extra headers are configurable.
-- Development endpoint: DeepSeek via its OpenAI-compatible API.
-- Internal model is provider-independent: `Message { role, parts }` where parts
-  are text, tool call, or tool result (v0.3.0 adds reasoning, multimodal,
-  citations, and opaque metadata via ADR-0023).
-- Normalized event stream: `text_delta`, `tool_call_*`, `tool_result`, `usage`,
-  `approval_requested`, `approval_resolved`, `todo_updated`,
-  `checkpoint_created`, `error`, `compaction`, `subagent_event`, `done`
-  (v0.3.0 adds reasoning/provider events via ADR-0023).
-- `LLMProvider.stream(request): AsyncIterable<ProviderEvent>` is the only model entry point.
-- Termination: no tool calls, `max_steps` (default 50), user cancellation,
-  budget exhaustion, unrecoverable provider error.
-- Retries: 429/5xx/timeouts with exponential backoff and jitter honoring
-  `Retry-After` (v0.3.0 moves retry ownership to the provider execution pipeline;
-  see ADR-0023); tool failures become `is_error` tool results rather than loop
-  crashes.
-- Prompts live as versioned `.md` files under `packages/core/prompts/`, never as
-  scattered string literals.
+- Tool 只有一种执行形态：状态变更工具声明 `prepare(args, ctx)`，返回 approval preview 与绑定 prepared state 的 executor；只读/控制工具声明 `execute(args, ctx)`；二者不可同时声明。
+- v1 工具：`read_file`、`write_file`、`edit_file`、`list_dir`/`glob`、`grep`（优先 ripgrep，内置 fallback）、`shell`、`todo_write`、`task`。
+- 暂缓：`web_fetch`/`web_search`、`apply_patch`、LSP diagnostics、interactive commands。
+- 同一 assistant message 中只读工具并发（最多 4）；写和 shell 串行。
+- 超大输出截断；shell 输出每流最多落盘 10 MB，7 天或总量 100 MB 后清理，清理前脱敏已知 secret；模型收到 head、tail 和路径。
+- Windows 上 `shell` 使用 Git Bash；工作目录 jailed，有 timeout/output cap，无 TTY。
 
-## 4. Tools
+## 5. 权限与安全
 
-- Interface: a Tool has exactly one execution shape. A state-changing tool
-  declares `prepare(args, ctx)` and returns an approval preview plus an
-  executor bound to that prepared state; a read-only or control tool declares
-  `execute(args, ctx)`. A tool cannot declare both.
-- v1 tools: `read_file`, `write_file`, `edit_file`, `list_dir`/`glob`, `grep`
-  (ripgrep when available, built-in fallback), `shell`, `todo_write`, `task`.
-- Deferred: `web_fetch`/`web_search`, `apply_patch`, LSP diagnostics, interactive commands.
-- Read-only tool calls in one assistant message run concurrently (max 4);
-  write and shell calls run serially.
-- Oversized output is truncated; shell output is retained on disk up to 10 MB
-  per stream, pruned after 7 days or 100 MB total, after redacting known secret
-  values. The model receives head, tail, and the paths.
-- On Windows, `shell` uses Git Bash; working directory is jailed, timeouts and
-  output caps apply, and no TTY is provided.
+- 模式：`plan` 只读；`ask` 写/命令需审批；`auto` 自动但先 checkpoint。
+- 审批范围：once、session、workspace-persistent、deny；规则匹配精确 workspace path（文件工具共享）、精确 command 或单个 tool；持久化到 `.mini-agent/permissions.json`。
+- 非交互运行必须显式指定模式；默认 `plan`。
+- 所有路径 realpath-normalized；逃逸 workspace（含 symlink escape）拒绝。
+- 子进程使用过滤环境；已知 secret 从输出脱敏。
+- 首次状态变更调用前做一次 run-level 文件快照 checkpoint，存于 `.mini-agent/checkpoints/`；遵守根 `.gitignore`，排除 secret-like 与超大文件；`auto` 无法完整快照时 fail closed。Restore 恢复整个 workspace，先取 safety checkpoint，不重写用户 git 历史。
+- 灾难性命令 deny list 是纵深防御，不是 sandbox 声明。
 
-## 5. Permissions and safety
+## 6. 多 Agent 模型
 
-- Modes: `plan` (read-only), `ask` (writes/commands require approval), `auto`
-  (automatic, checkpoint first).
-- Approval scopes: once, session, workspace-persistent, deny. Rules match an
-  exact workspace path (shared by file tools), an exact command, or one tool,
-  and persist locally in `.mini-agent/permissions.json`.
-- Non-interactive runs must specify the mode explicitly; default is `plan`.
-- All paths are realpath-normalized; paths escaping the workspace (including
-  symlink escapes) are rejected.
-- Child processes get a filtered environment; known secrets are redacted from output.
-- One run-level file-snapshot checkpoint before the first state-changing call
-  under `.mini-agent/checkpoints/`; it honors the root `.gitignore` and excludes
-  secret-like files and oversized files. `auto` fails closed if a complete
-  snapshot cannot be taken. Restore returns the whole workspace to the
-  checkpoint and takes a safety checkpoint first, so the user's git history is
-  never rewritten.
-- Catastrophic-command deny list is defense in depth, not a sandbox claim.
+- Orchestrator 通过 `task` 工具 spawn subagents；输入 `{ type, prompt }`；相关路径写入 prompt，预算来自配置而非模型。
+- Subagent 使用 fresh context 和过滤后的工具集。Orchestrator 与每个 delegated child Run 共享一个 Run execution context，用于 provider/model 选择、预算、权限、审批、checkpoint、compaction、limits；per-run 值（signal、tools、session、system prompt、callbacks、approval attribution）另置。
+- 内置类型：`explore`、`reviewer`、`planner` 只读；`implementer` 可写。
+- 只读三类获得 `read_file`、`list_dir`、`glob`、`grep`、`repo_map`；`implementer` 另加 `write_file`、`edit_file`、`shell`。Subagent 不得使用 `todo_write` 或 `task`；todo 与 delegation 归 orchestrator。
+- 只有只读 subagent 可并行；可写 subagent 串行。最大嵌套深度 1，并发 3。
+- 每个 subagent 有 token/time 预算，默认 100k tokens、10 分钟，可配置；耗尽停止并返回部分结果，`status: budget_exceeded`。
+- Delegation 结果 tagged：`completed`、`budget_exceeded`、`cancelled`、`error`；非 completed envelope 作为 tool error 携带 partial payload。
+- Subagent 失败返回结构化错误给 orchestrator，由 orchestrator 决定继续方式。
+- Subagent 继承 run 权限模式与审批规则；审批归属 subagent。
+- Subagent 通过 `submit_result` 结束，schema：`{ summary, findings[], files_touched?, next_steps? }`；未调用则提醒一次，之后返回结构化错误。
+- 取消经 AbortSignal 传播。每次 delegation 写独立 JSONL：`.mini-agent/subagents/<session-id>/<tool-call-id>.jsonl`；父 session 只记录 `task` 调用与结果。
 
-## 6. Multi-agent model
+## 7. 上下文与持久化
 
-- The orchestrator spawns subagents through the `task` tool. Its input is
-  `{ type, prompt }`; relevant paths go in the prompt, and budgets come from
-  configuration rather than the model.
-- Subagents get a fresh context and a filtered tool set. The orchestrator and
-  every delegated child Run take one Run execution context for provider and
-  model selection, budgets, permissions, approvals, checkpoint, compaction,
-  and limits; per-run values (signal, tools, session, system prompt, callbacks,
-  and approval attribution) sit beside it.
-- Built-in types: `explore`, `reviewer`, `planner` (read-only), `implementer` (writable).
-- `explore`, `reviewer`, and `planner` get `read_file`, `list_dir`, `glob`,
-  `grep`, and `repo_map`. `implementer` gets the read-only tools plus
-  `write_file`, `edit_file`, and `shell`. No subagent gets `todo_write` or
-  `task`; the orchestrator owns the todo list and delegation.
-- Only read-only subagents may run in parallel; writable subagents are serialized.
-- Maximum nesting depth 1, concurrency 3.
-- Each subagent has a token and time budget, default 100k tokens and 10 minutes,
-  configurable. Exhaustion stops the subagent and returns partial results with
-  `status: budget_exceeded`.
-- Delegation results are tagged `completed`, `budget_exceeded`, `cancelled`, or
-  `error`; non-completed envelopes are tool errors with the partial payload.
-- A subagent failure returns a structured error result to the orchestrator; the
-  orchestrator decides how to continue.
-- Subagents inherit the run's permission mode and approval rules; approvals are
-  attributed to the subagent.
-- A subagent finishes by calling `submit_result` with
-  `{ summary, findings[], files_touched?, next_steps? }`, validated against a
-  schema. If it ends without calling it, it gets one reminder, then returns a
-  structured error.
-- Cancellation propagates through AbortSignal. Each delegation writes its own
-  JSONL under `.mini-agent/subagents/<session-id>/<tool-call-id>.jsonl`; the
-  parent session records only the `task` call and result.
+- 一个 session 可含多个 runs，共享 message history；新 prompt 延续旧消息。`runAgent` 接受 initial messages，TUI 与 `--resume` 共用路径。
+- Token accounting 来自 provider usage，带 estimation fallback。
+- 自动 compaction 在模型 context window 80% 触发（可配置；profile 未指定默认 128k），使用 `compact` role 生成结构化摘要（goal、settled decisions、relevant files、pending work、errors）。保留 system prompt、summary、最后 6 条消息；不得拆分 tool call 与其 result。
+- 摘要失败中止 run，不静默截断 context。
+- Compaction 记录 `compaction` 事件，含 summary、covered message count、kept messages；`--resume` 从该事件重建 compacted context，不重新摘要；原始消息仍在 JSONL。
+- Run 返回最终 system prompt 与 messages，供 TUI 将 compaction summary 带入后续 run。
+- Session 持久化为 `.mini-agent/sessions/` 下 JSONL；每文件一个 `session_start`，每 run 一对 `run_start`/`run_end`。`--resume <session-id|path>` 加载旧消息，校验 workspace 与 model profile，不匹配则拒绝，除非 `--force`。
+- 一个 Session reader 负责 resume、listing、id resolution 的 JSONL 解码；每个候选文件只扫描一次；`SessionStore` 只追加。
+- Checkpoint snapshots 与 repo map 共用 workspace walker，统一 ignore、symlink、cap、abort 策略；跳过 symlink 条目。
+- 启动加载 `AGENTS.md` 与 `CLAUDE.md`。
+- Repo map 是只读 `repo_map` 工具，不自动注入 prompt；懒扫描，缓存 `.mini-agent/repo-map.json`，返回文件树 + 顶层导出 TS/JS symbols（regex 近似），遵守 `.gitignore`，排除 `node_modules`、`dist`、`.mini-agent`，输出上限 2–4k tokens；system prompt 仅提及工具存在。
+- 检索为 glob + grep + repo map；v1 无 vector store，learned memory 后续。
 
-## 7. Context and persistence
+## 8. CLI 与配置
 
-- One session may contain multiple runs that share one message history; each new
-  prompt continues the prior messages. `runAgent` accepts initial messages so the
-  TUI and `--resume` share the same path.
-- Token accounting from provider usage with an estimation fallback.
-- Automatic compaction at 80% of the model's context window (configurable;
-  default 128k when a profile does not specify one), using the `compact` role to
-  produce a structured summary (goal, settled decisions, relevant files, pending
-  work, errors). Keep the system prompt, the summary, and the last 6 messages;
-  never split a tool call from its result.
-- A failed summary aborts the run rather than truncating context silently.
-- Compaction records a `compaction` event carrying the summary, the covered
-  message count, and the kept messages. `--resume` reconstructs the compacted
-  context from that event instead of summarizing again; the original messages
-  remain in the JSONL.
-- A run returns its final system prompt with its messages so the TUI can carry a
-  compaction summary into later runs.
-- Sessions persist as JSONL under `.mini-agent/sessions/`. One file has one
-  `session_start`, then a `run_start`/`run_end` pair per run. `--resume
-  <session-id|path>` loads prior messages, validates the workspace and model
-  profile, and refuses on mismatch unless `--force`.
-- One Session reader decodes JSONL for resume, listing, and id resolution;
-  each candidate file is scanned once, and `SessionStore` only appends.
-- Checkpoint snapshots and the repo map share one workspace walker for ignore,
-  symlink, cap, and abort policy. Symlinked entries are skipped.
-- `AGENTS.md` and `CLAUDE.md` load at startup.
-- The repo map is a read-only `repo_map` tool, not automatic prompt injection.
-  It scans lazily, caches to `.mini-agent/repo-map.json`, returns a file tree
-  plus top-level exported TS/JS symbols (regex-based approximation), respects
-  `.gitignore`, excludes `node_modules`, `dist`, and `.mini-agent`, and caps
-  output at 2–4k tokens. The system prompt only mentions that the tool exists.
-- Retrieval is glob + grep + repo map. No vector store in v1; learned memory later.
+- Ink TUI + `-p/--print` headless + `--output-format text|json|stream-json`。
+- CLI Run interface 负责 Run recording，暴露单一 flush point；TUI/headless 只传 view inputs：signal、approver、system、initial messages、event listener。
+- Slash commands：`/help /model /permissions /compact /resume`；仅 idle 运行，未知命令显示帮助。`/model`、`/permissions` 影响后续 runs（roles 固定）；`/compact` 压缩当前对话；`/resume` 用加载 session 替换当前对话。
+- Approval dialog 默认 deny；`Esc` deny；审批中 `Ctrl+C` deny，streaming 中 `Ctrl+C` 取消 run。
+- `Ctrl+C` 中止当前工具但保留 session。
+- 配置层：全局 `~/.config/mini-agent/config.json` < 项目 `.mini-agent/config.json` < `MINI_AGENT_*` env < CLI flags。
+- Model profiles 与 role mapping（`orchestrator`、`subagent`、`compact`）指向 `main` 或 `cheap` profile；reviewer 是 subagent type，不是 model role。
+- Secrets 来自 env 或 OS keychain，永不写入 config 文件。
 
-## 8. CLI and configuration
+## 9. 测试与 CI
 
-- Ink TUI plus `-p/--print` headless mode and `--output-format text|json|stream-json`.
-- The CLI Run interface owns Run recording and exposes one flush point. The TUI
-  and headless mode pass only view inputs: signal, approver, system, initial
-  messages, and an event listener.
-- Slash commands: `/help /model /permissions /compact /resume`. They run only
-  while idle; unknown commands show help. `/model` and `/permissions` affect
-  later runs (roles stay fixed), `/compact` compacts the current conversation,
-  and `/resume` replaces it with a loaded session.
-- Approval dialogs default to deny; `Esc` denies and `Ctrl+C` denies during
-  approval or cancels the run during streaming.
-- Ctrl+C aborts the current tool but keeps the session.
-- Configuration layers: global `~/.config/mini-agent/config.json` < project
-  `.mini-agent/config.json` < `MINI_AGENT_*` environment variables < CLI flags.
-- Model profiles and role mapping (`orchestrator`, `subagent`, `compact`) point
-  at `main` or `cheap` profiles. A reviewer is a subagent type, not a model role.
-- Secrets come from environment variables or the OS keychain, never config files.
+- vitest；core 纯逻辑单测；scripted fake provider 集成测试；fixture repos + golden JSONL transcripts；`-p` CLI smoke。
+- M3 seams：`runAgent` 主集成 seam；`Compaction`、`SessionStore`、`RepoMap` 模块 seam；slash commands 与 approval dialogs 经 TUI 组件测试。
+- M4 seams：`runAgent` 验证 prepared tool calls；CLI Run interface 验证 recording/flush；`SessionStore.load` 与 listing 验证 Session reader；workspace walker 与 checkpoint/repo map 结果验证遍历。Interactive Session 与 Delegation interfaces 落地后成为 seam。
+- M5 seams：多数 eval 经 `runAgent` 或 CLI Run interface；配置/session-format 可直接测 `loadConfig` 与 Session reader；packed-artifact smoke 安装 release artifact 并对本地 mock OpenAI-compatible server 跑 headless `-p`。
+- Eval suite：私有 `evals/` workspace package 拥有 fixture repos、scripted providers、semantic assertions、selected golden expectations、`pnpm eval --update`。离线 12 个跨模块场景，gate CI；live 5 场景对 DeepSeek，需凭证，手动运行，不 gate。
+- 离线 eval 确定性：不重试，flake 即 bug；离线 ≤2 分钟；live ≤15 分钟。
+- CI 拓扑：`verify` matrix 在 `ubuntu-latest` 与 `windows-latest`（Node 26，typecheck + Biome + test + build + pack）；独立 `eval` job 在 ubuntu 跑离线套件；packed-artifact smoke 在两 OS 安装并运行 tarball；tag 触发 `release` workflow 发布 GitHub Release。
+- CI 不访问真实模型 provider；live evals env-gated。允许依赖安装访问 registry。
+- 0.1 仅报告 coverage，不设阈值 gate；v1.1 再议。
 
-## 9. Testing and CI
+## 10. 里程碑
 
-- vitest; pure-logic unit tests for core; scripted fake provider for integration
-  tests; fixture repositories with golden JSONL transcripts; `-p` CLI smoke tests.
-- M3 test seams: `runAgent` remains the primary integration seam; `Compaction`,
-  `SessionStore`, and `RepoMap` get module seams; slash commands and approval
-  dialogs are tested through TUI components.
-- M4 test seams: `runAgent` verifies prepared tool calls; the CLI Run interface
-  verifies recording and flush; `SessionStore.load` and listing verify the
-  Session reader; the workspace walker and the checkpoint/repo map outcomes
-  verify traversal. The interactive Session and Delegation interfaces become
-  seams when those slices land.
-- M5 test seams: most eval scenarios run through `runAgent` or the CLI Run
-  interface; configuration and session-format scenarios may exercise
-  `loadConfig` and the Session reader directly. The packed-artifact smoke
-  installs the release artifact and runs a headless `-p` run against a local
-  mock OpenAI-compatible server.
-- Eval suite: a private `evals/` workspace package owns fixture repositories,
-  scripted providers, semantic assertions, selected golden expectations, and
-  `pnpm eval --update`. The offline suite covers 12 cross-module scenarios and
-  gates CI. The live suite covers 5 scenarios against DeepSeek, requires
-  credentials, runs manually, and is not a CI gate.
-- Offline eval is deterministic: it does not retry, and any flake is a bug. The
-  offline suite must finish within 2 minutes; a live run within 15 minutes.
-- CI topology: the `verify` matrix stays on `ubuntu-latest` and
-  `windows-latest` (Node 26, typecheck + Biome + test + build + pack); a
-  separate `eval` job runs the offline suite on `ubuntu-latest`; a
-  packed-artifact smoke installs and runs the tarball on both operating
-  systems; a tag-triggered `release` workflow publishes the GitHub Release.
-- CI never accesses a real model provider; live evals are env-gated. Registry
-  access for dependency installation is allowed.
-- Coverage is reported for information only in 0.1. No coverage threshold
-  gates CI; thresholds are revisited in v1.1.
+| 里程碑 | 范围 |
+|---|---|
+| M1 只读 loop | Scaffold、core loop、OpenAI-compatible + fake providers、只读工具、`-p`、streaming、session 持久化、配置、CI |
+| M2 写入与安全 | 写工具、权限模式 + approval UI、checkpoints/restore、基础 TUI、`todo_write` |
+| M3 多 Agent 与上下文 | `task` + 四类 subagent、compaction、`--resume`、repo map、slash commands、subagent transcripts |
+| M4 架构加固 | Prepared tool calls、统一 CLI Run recording、统一 Session reader、统一 workspace walker、interactive Session、Delegation runner |
+| M5 生产化 | 离线/live eval、自包含 CLI tarball + packed-artifact smoke、五文档集、Windows/Linux 支持矩阵、0.1.0 GitHub Release |
 
-## 10. Milestones
+**M1 DoD（压缩）**：Windows/Linux CI 上 `pnpm build/test/typecheck` 绿；fixture repo 上 `mini-agent -p "..." --permission-mode plan` 仅用只读工具、stream、exit 0、写 session；fake-provider 集成覆盖多轮 tool pairing、tool error feedback、429 retries、`max_steps`、stream cancellation；`plan` 下写尝试被清晰 tool result 拒绝并有测试；配置校验错误可读，`--help/--version` 可用。
 
-| Milestone                  | Scope                                                                                                                                                     |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| M1 Read-only loop          | Scaffold, core loop, OpenAI-compatible + fake providers, read-only tools, `-p`, streaming, session persistence, config, CI                                |
-| M2 Writes and safety       | Write tools, permission modes + approval UI, checkpoints/restore, basic TUI, `todo_write`                                                                 |
-| M3 Multi-agent and context | `task` and four subagent types, compaction, `--resume`, repo map, slash commands, subagent transcripts                                                    |
-| M4 Architecture hardening  | Prepared tool calls, one CLI Run recording interface, one Session reader, one workspace walker, interactive Session, Delegation runner                    |
-| M5 Productionization       | Offline and live eval suites, self-contained CLI tarball and packed-artifact smoke, five-document set, Windows/Linux support matrix, 0.1.0 GitHub Release |
+**M5 DoD（压缩）**：`master` 在 ubuntu/windows 验证通过；离线 eval 为独立 CI job 通过；release tarball 在两 OS 安装，`--version/--help` 可用，对本地 mock provider 的 headless `-p` exit 0；README、architecture、configuration、cli、CONTRIBUTING 完整，README 无过期里程碑状态；支持矩阵与 Windows 能力边界文档化；四包均为 `0.1.0` 且 CHANGELOG 生成；tag `v0.1.0` 存在，GitHub Release 携带 tarball、`SHA256SUMS`、`docs/releases/0.1.0.md` notes；无 M5 issue 未关闭，父 issue 关闭；release 前 live eval 至少手动跑过一次，否则 release notes 说明。
 
-M1 Definition of Done:
+## 11. 发布
 
-1. `pnpm build`, `pnpm test`, `pnpm typecheck` green on Windows and Linux CI.
-2. `mini-agent -p "..." --permission-mode plan` on a fixture repo uses only
-   read-only tools, streams, exits 0, and writes a session file.
-3. Fake-provider integration tests cover multi-turn tool pairing, tool error
-   feedback, 429 retries, `max_steps`, and stream cancellation.
-4. In `plan` mode every write attempt is rejected with a clear tool result
-   (covered by a test).
-5. Configuration validation errors are readable; `--help` and `--version` work.
+- 不公开出版（2026-12-14 决定）；不 npm publish，不发布任何 registry。
+- 四个包属于同一 Changesets `fixed` group，共享版本。现有 changesets 为 `minor`，故 `0.0.0` 在一个 version PR（`chore: release 0.1.0`）中升至 `0.1.0`，并生成 CHANGELOG。
+- 唯一 release artifact：一个自包含 CLI tarball；内部 workspace 包构建期内联，prompts 作为 CLI 包文件发布，内部依赖移出 published runtime dependency list。
+- Release notes 在 `docs/releases/0.1.0.md`，可在仓库 review；首行声明 0.1 为 experimental。
+- version PR 合并后由维护者手动 push tag `v0.1.0`；tag-triggered workflow 校验 tag 与包版本一致，跑完整验证，构建打包，写 `SHA256SUMS`，创建正常 GitHub Release（tarball、checksums、notes）。
+- 安装文档基于下载 artifact：`npm i -g ./mini-agent-0.1.0.tgz`。
 
-M5 Definition of Done:
+## 12. 延后到 v1.1 / v2
 
-1. `master` passes verification on `ubuntu-latest` and `windows-latest`.
-2. The offline eval suite passes as its own CI job.
-3. The release tarball installs on both operating systems, `--version` and
-   `--help` work, and a headless `-p` run against the local mock provider
-   completes with exit code 0.
-4. README, `docs/architecture.md`, `docs/configuration.md`, `docs/cli.md`, and
-   `CONTRIBUTING.md` are complete; README carries no stale milestone status.
-5. The support matrix and the Windows capability boundary are documented.
-6. All four packages are versioned `0.1.0` and their CHANGELOGs are generated.
-7. Tag `v0.1.0` exists and its GitHub Release carries the tarball,
-   `SHA256SUMS`, and release notes from `docs/releases/0.1.0.md`.
-8. No M5 issue remains open; the M5 parent issue is closed.
-9. The live eval suite has been run manually at least once before release. If
-   it cannot run, the release notes say so.
-
-## 11. Release
-
-- Not published publicly (owner decision 2026-12-14); no npm publish and no
-  registry of any kind.
-- All four packages form one Changesets `fixed` group and share one version.
-  Existing changesets are `minor`, so `0.0.0` bumps to `0.1.0` in one version
-  PR (`chore: release 0.1.0`), together with generated CHANGELOGs.
-- The only release artifact is one self-contained CLI tarball. Internal
-  workspace packages are inlined at build time, prompts ship as files in the
-  CLI package, and internal dependencies leave the published runtime
-  dependency list.
-- Release notes live in `docs/releases/0.1.0.md` so they are reviewable in the
-  repository. The first line states that 0.1 is experimental.
-- A maintainer pushes tag `v0.1.0` manually after the version PR merges. A
-  tag-triggered workflow verifies the tag matches the package version, runs the
-  full verification, builds and packs the artifact, writes `SHA256SUMS`, and
-  creates a normal GitHub Release with the tarball, checksums, and notes.
-- Installation is documented from the downloaded artifact:
-  `npm i -g ./mini-agent-0.1.0.tgz`.
-
-## 12. Deferred to v1.1 / v2
-
-MCP client (stdio then HTTP/SSE), hooks, `web_fetch`, learned memory,
-skills/plugins, worktree isolation, web UI/IDE, OpenTelemetry tracing, vector
-retrieval, larger evaluation suites, macOS CI, coverage thresholds,
-SBOM/provenance/signing, registry publishing, and model-quality scoring in
-live evals. The Anthropic and OpenAI Responses adapters deferred here are now
-scheduled for v0.3.0 by [ADR-0023](adr/0023-provider-gateway-boundary.md),
-together with the full provider gateway program.
+MCP client（先 stdio 后 HTTP/SSE）、hooks、`web_fetch`、learned memory、skills/plugins、worktree isolation、Web UI/IDE、OpenTelemetry tracing、vector retrieval、更大 eval suite、macOS CI、coverage thresholds、SBOM/provenance/signing、registry publishing、live eval 的 model-quality scoring。Anthropic 与 OpenAI Responses adapters 已由 ADR-0023 排入 v0.3.0，与完整 provider gateway 计划一起推进。

@@ -1,441 +1,118 @@
-# CLI reference
+# mini-agent CLI 参考
 
-```
-mini-agent [options]
-mini-agent restore <checkpoint-id> [--dry-run] [--force]
-mini-agent graph list [--session <ref>] [--output-format text|json]
-mini-agent graph show <plan-id> --session <ref> [--output-format text|json]
-mini-agent graph resume <plan-id> --session <ref> [--cancel] [--force] [--output-format text|json|stream-json]
-mini-agent graph rollback <plan-id> --session <ref> [--from <node-id>] [--output-format text|json]
-mini-agent graph gc [--session <ref>] [--plan <plan-id>] [--older-than <days>] [--apply] [--include-worktrees] [--output-format text|json]
-```
+## 命令
 
-Without `-p/--print`, mini-agent starts the interactive terminal UI. It requires
-both stdin and stdout to be a TTY; otherwise it exits with code 2 and points at
-`-p`. With `-p`, the prompt runs headlessly, streams output, and exits when the
-Run reaches a terminal outcome.
+- `mini-agent [options]`
+- `mini-agent restore <checkpoint-id> [--dry-run] [--force]`
+- `mini-agent graph list [--session <ref>] [--output-format text|json]`
+- `mini-agent graph show <plan-id> --session <ref> [--output-format text|json]`
+- `mini-agent graph resume <plan-id> --session <ref> [--cancel] [--force] [--output-format text|json|stream-json]`
+- `mini-agent graph rollback <plan-id> --session <ref> [--from <node-id>] [--output-format text|json]`
+- `mini-agent graph gc [--session <ref>] [--plan <plan-id>] [--older-than <days>] [--apply] [--include-worktrees] [--output-format text|json]`
 
-## Options
+无 `-p/--print` 时启动交互 TUI；要求 stdin 和 stdout 均为 TTY，否则退出码 2 并提示使用 `-p`。使用 `-p` 时无头运行、流式输出，Run 到达终态后退出。
 
-| Option                     | Default                | Meaning                                                               |
-| -------------------------- | ---------------------- | --------------------------------------------------------------------- |
-| `-p, --print <prompt>`     | none                   | Run one prompt non-interactively.                                     |
-| `--permission-mode <mode>` | config, else `plan`    | `plan`, `ask`, or `auto`.                                             |
-| `--model <profile>`        | orchestrator role      | Select a named model profile for the orchestrator.                    |
-| `--output-format <format>` | `text`                 | `text`, `json`, or `stream-json`.                                     |
-| `--session-dir <dir>`      | `.mini-agent/sessions` | Session transcript directory.                                         |
-| `--no-session`             | sessions enabled       | Disable session persistence for this process.                         |
-| `--resume <session>`       | none                   | Resume by full id, unique id prefix, or `.jsonl` path.                |
-| `--force`                  | off                    | Resume despite a workspace or model profile mismatch. Only with `-p`. |
-| `--max-steps <n>`          | config, else `50`      | Maximum model steps.                                                  |
-| `-V, --version`            |                        | Print the version.                                                    |
-| `-h, --help`               |                        | Print help.                                                           |
+## 选项
 
-`--force` requires `--resume` and `--print`; interactive resume refuses a
-mismatch instead of overriding it.
+| 选项 | 默认 | 含义 |
+|---|---|---|
+| `-p, --print <prompt>` | 无 | 非交互运行一个 prompt |
+| `--permission-mode <mode>` | config，否则 `plan` | `plan`/`ask`/`auto` |
+| `--model <profile>` | orchestrator role | 为 orchestrator 选择模型 profile |
+| `--output-format <format>` | `text` | `text`/`json`/`stream-json` |
+| `--session-dir <dir>` | `.mini-agent/sessions` | 会话转录目录 |
+| `--no-session` | 启用会话 | 本进程禁用会话持久化 |
+| `--resume <session>` | 无 | 按完整 id、唯一 id 前缀或 `.jsonl` 路径恢复 |
+| `--force` | 关 | 忽略 workspace/model profile 不匹配；仅配合 `-p` |
+| `--max-steps <n>` | config，否则 `50` | 最大模型步数 |
+| `-V, --version` | | 版本 |
+| `-h, --help` | | 帮助 |
 
-## Permission modes
+`--force` 必须同时有 `--resume` 和 `--print`；交互式 resume 遇到不匹配会拒绝而非覆盖。
 
-| Mode   | Read-only tools | State-changing tools                        |
-| ------ | --------------- | ------------------------------------------- |
-| `plan` | Allowed         | Denied with a tool error                    |
-| `ask`  | Allowed         | Approval required                           |
-| `auto` | Allowed         | Allowed after the run checkpoint is created |
+## 权限模式
 
-Headless runs without a TTY have no approver. In `ask` mode, a state-changing
-call is then denied. In `auto` mode it runs after the checkpoint. In `plan` mode
-it is always denied.
+| 模式 | 只读工具 | 状态变更工具 |
+|---|---|---|
+| `plan` | 允许 | 以工具错误拒绝 |
+| `ask` | 允许 | 需要批准 |
+| `auto` | 允许 | Run 检查点创建后允许 |
 
-When `-p` runs in a TTY, approval prompts appear on stderr:
+无 TTY 的 headless：`ask` 无审批者，状态变更调用被拒；`auto` 在检查点后运行；`plan` 始终拒绝。`-p` 在 TTY 中审批提示输出到 stderr：`[o] once [s] session [w] workspace [d] deny (default: deny):`
 
-```
-[o] once  [s] session  [w] workspace  [d] deny (default: deny):
-```
+## 委托计划
 
-## Delegation plans
+- orchestrator 可调用 `task_plan`，最多 8 个子代理节点。节点含 kebab-case id、type、prompt、`dependsOn`；依赖完成后才启动。Graph 结果按计划顺序报告每个节点状态、usage、耗时、转录路径、错误、有界结果，并给出确定性 summary。
+- 被接受的计划即使 graph 为 `partial`/`failed` 也返回 `isError: false`；拒绝或参数格式错误才是工具错误。
+- 独立只读节点可并发，每个 Run 最多 3 个。implementer 等待在途只读节点，单独运行并阻塞新只读启动；准入按计划顺序，后节点不能越过同类更早 ready 节点。`task` 与 `task_plan` 共享容量门。同 turn 完成按计划顺序提交；节点耗时不含门队列等待。
+- 每个 graph 有 token 预算和准入窗口。节点必须按 `subagents.maxTokens` 预留全额，并满足 `delegation.graphMaxTokens`；且完整 `subagents.timeoutMs` 仍能放入 `delegation.graphTimeoutMs`。配置或环境变量 `MINI_AGENT_DELEGATION_GRAPH_MAX_TOKENS`、`MINI_AGENT_DELEGATION_GRAPH_TIMEOUT_MS`。无法资助的节点不启动，报 `budget_exceeded`，含 `graph_budget_exceeded` 与 `details.dimension` 为 `tokens` 或 `time`；已准入节点完成，无阻塞级联。
+- 取消 Run 停止准入，排空在途节点并保留部分 usage/转录，取消未启动节点，保留已完成工作。计划本身不能通过工具修改或取消。
+- 计划/节点记录通过 fail-closed 的 per-plan recorder 追加到 session JSONL：`plan_started`、`plan_rejected`、`node_ready`、`node_started`、`node_finished`、`graph_resumed`、`cancel_requested`、`graph_finished`。每次追加 await；持久取消意图先于清理；追加失败则停止准入、取消在途子节点、不再追加、暴露 `session_not_durable` 且无 `graph_finished`。节点转录位于 `.mini-agent/subagents/<session-id>/<plan-id>/<node-id>/attempt-<n>.jsonl`。父中止且 recorder 持久时先写 `cancel_requested` 再清理；`graph resume --cancel` 只用 `graph_resumed(resumeAction:"cancel")`。
+- 含 implementer 的计划需要 worktree 隔离。git 顶层 workspace 中 preflight 捕获 graph baseline；每个 implementer attempt 在 `.mini-agent/worktrees/<plan-id>/node-<node-id>/attempt-<n>/` 独立 worktree 运行；文件工具、shell cwd、repo map、prompt、转录、节点检查点均解析到该处。脏的 completed/failed/cancelled/budget-exceeded/interrupted worktree 保留供审查；仅 completed 且无变更且转录已归档的 worktree 删除。记录和 Graph 结果含有限 worktree 证据；转录归档到 `.mini-agent/delegation/<plan-id>/node-<node-id>/attempt-<n>/transcript.jsonl`。
+- baseline/worktree 失败在节点启动前拒绝计划：`isolation_unavailable` + 具体 `details.reason`，如 `non_git_workspace`、`git_subdirectory`、`baseline_unborn`、`baseline_incomplete`、`baseline_unsupported`、`worktree_unavailable`、`worktree_path_too_long`。非 git 默认拒绝 implementer，可用 `delegation.nonGitImplementers: "serial-unisolated"` 或 `MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS` 选择串行无隔离；`task` implementer 留在父 workspace。
+- 已完成 implementer worktree 通过引擎有序 apply 落地。补丁生成/校验、压缩大小/文件上限、空补丁检测、首次 drift 检查、`ask` apply 批准、`auto` 安全检查点在 apply 为 `pending` 时进行。apply 批准使用专用 `kind:"apply"` 预览（补丁指针、变更文件、插入/删除、警告、baseline 指纹），归因到 `planId`、`nodeId`、`applyId`、`taskCallId`；不读写批准规则，审批者 session/workspace 范围计为 `once`。`auto` 每个 graph attempt 需要一个完整父安全检查点；`ask` 将不完整检查点视为警告。通过门后分配单调 `applySequence`，写 `apply_started`/`apply_prepared`，在私有临时 index 合并，仅物化有差异路径，验证 post-fingerprint。冲突保留 worktree、`change.patch`、manifest、log、transcript、`conflictRef`（存在则 `conflict.json`）并阻塞依赖节点；`applied` 和 `skipped(empty_patch)` 仅在证据归档后清理 worktree。
+- `graph resume` 按父指纹解决中断 apply：post → 恢复为 `applied`，不重放；pre → 恢复 `pending`，用已校验存储补丁重试；歧义 → 完整时按 owner-aware 安全检查点恢复并有序补丁重放，否则 `apply_interrupted` 冲突。旧 Stage 4 会话将 apply 重建为 `not_applicable`。
+- Stage 5 限制：每个 Run 一个 graph；无自动冲突解决；`task` 或非 git `serial-unisolated` implementer 无 apply/逐节点 rollback。apply/rollback 证据、私有 tree refs、保留 worktree、归档转录由显式 `graph gc` 保留策略管理。
+- Stage 6 增加依赖摘要、Graph report 与 Transcript index、统一 graph 生命周期事件和 `graph_result`、stream-json/text 可观测性、TUI graph 面板、`/graph` 命令；无新配置键。
+- Stage 7 增加显式 `graph gc` 保留、rollback 证据 fail-closed 检查、故障注入/崩溃重启套件、PERF 规模检查、`graph-security.*` 加固、跨平台验证、live `live-graph` 场景；无新配置键。
 
-The orchestrator can call `task_plan` with up to eight subagent nodes. Each node
-has a kebab-case id, a type, a prompt, and `dependsOn` ids; a node starts only
-after its dependencies complete. The Graph result follows plan order and reports
-every node's status, usage, timings, transcript path, error, and bounded result,
-with a deterministic summary. Accepted plans return `isError: false` even when
-the graph is `partial` or `failed`; a rejection or malformed arguments are tool
-errors.
+## Graph 历史与 resume
 
-Independent read-only nodes run concurrently, up to three per Run. An implementer
-waits for in-flight read-only nodes, runs alone, and blocks new read-only starts;
-admission follows plan order, so a later node never overtakes an earlier ready
-node of its class. `task` and `task_plan` share one capacity gate. Same-turn
-completions commit in plan order, and node timings exclude gate queueing.
+- `graph list` 与 `graph show <planId> --session <ref>` 离线从 session 记录重建 graph；无需 provider、凭据或 Run lock；仅支持 `text|json`。live Run lock 只作为 `liveRun` 提示，不改变状态。派生状态：`completed`、`partial`、`failed`、`cancelled`、`interrupted`、`rejected`、`unsupported`、`none`。无有效最终记录即 `interrupted`；损坏/冲突记录设 `resumable:false`，`reason` 为 `record_corrupt` 或 `record_conflict`。尾部撕裂/畸形行仍可 resume；后续记录前有畸形记录则 sequence gap 并 fail closed。`recordVersion > 1` 为 `unsupported`。旧 session 无 delegation 记录时不变并重建为 `none`。
+- `graph show` 还报告终态后的 `apply_rollback_finished` 审计事实（JSON 的 `rollbacks`，text 的 `Rollbacks:` 块），不改变 graph/apply 状态。派生诊断 Graph report 和 Transcript index：JSON 增加可选 `report`、`transcriptIndex`；text 渲染 Graph summary、report、rollbacks、transcript index。per-plan 的 `.mini-agent/delegation/<planId>/transcript-index.json` 仅在持久 `graph_finished` 后原子写为私有 `0600` 状态（目录 `0700`）；写失败仅警告，记录为准，缺失/过期 artifact 不改变重建状态。`GraphResult.summary` 确定性；Graph 结果内不嵌入 `report`。
+- `graph resume <planId> --session <ref> [--cancel] [--force]`：加载当前 runtime，重新校验记录计划（当前配置必须允许记录的隔离模式；`plan` 权限下拒绝 implementer 计划；workspace/model 不匹配遵循 session `--resume` + `--force` 规则），整个 attempt 获取 workspace Run lock。新 attempt 记录追加到同一 session，不写 `run_start`/`run_end`、messages、usage，并打印结果。completed/failed/blocked/cancelled/budget-exceeded 节点保持终态且不重跑；interrupted 和从未启动节点用下一 node attempt 运行。记录的 budgets、permission mode、isolation mode 作为已接受计划契约；当前 runtime 提供 provider、model、节点 allowance、permission mode、approval rules、checkpoints。implementer 批准和检查点遵循当前 runtime 权限模式：headless `ask` 拒绝状态变更，`auto` 在状态变更工具调用时创建检查点。resume 本身不创建/恢复检查点；原 Run 检查点仍用于 apply 恢复。lock 在 attempt 前、每个节点准入前、等待子节点时、finalization 前验证；lock 丢失则取消在途子节点、不写 `graph_finished`、非零退出 `run_lock_lost`。
+- 记录 graph 使用 worktree 模式且存在 pending/interrupted implementer 时，resume 在写 `graph_resumed` 或启动节点前重新校验 repository、worktree 能力、完整 baseline 捕获、baseline metadata 兼容性、下一 attempt 路径；校验捕获为每次 attempt 定义新节点 baseline，不替换 `plan_started`。每个 resumed implementer 在新 `attempt-<n+1>` worktree 运行；旧 `attempt-<n>` worktree 原地不动；旧 worktree 缺失则给 `graph_resumed` 记录和结果加警告。`--cancel`、持久 `cancel_requested`、或 resume 仅有终态 implementer 时跳过隔离校验。
+- `--cancel` 或持久 `cancel_requested` 不启动节点，保留已启动 interrupted attempt，取消从未启动节点，最终化为 `cancelled`。拒绝非零退出，稳定码：`graph_not_resumable`、`record_schema_unsupported`、`graph_lock_held`、`isolation_unavailable`、`session_not_durable`、`run_lock_lost`、`session_mismatch`。`isolation_unavailable` 包含具体 baseline/worktree 原因及失败门 details。
 
-Each graph has a token budget and an admission window. A node must reserve its
-full allowance (`subagents.maxTokens`) against `delegation.graphMaxTokens` and
-still fit a full `subagents.timeoutMs` before `delegation.graphTimeoutMs`. Set
-them in configuration or with `MINI_AGENT_DELEGATION_GRAPH_MAX_TOKENS` and
-`MINI_AGENT_DELEGATION_GRAPH_TIMEOUT_MS`. A node the graph cannot fund never
-starts and reports `budget_exceeded` with `graph_budget_exceeded` and
-`details.dimension` of `tokens` or `time`; admitted nodes finish, and there is no
-blocked cascade for the graph budget. See [configuration.md](configuration.md).
+## Graph rollback
 
-Cancelling the Run stops admissions, drains in-flight nodes with their partial
-usage and transcripts, cancels unstarted nodes, and preserves completed work.
-The plan itself cannot be amended or cancelled through the tool.
+- `graph rollback <planId> --session <ref> [--from <nodeId>] [--output-format text|json]` 离线重建终态 graph，整个 attempt 获取 workspace Run lock，按 `applySequence` 逆序回滚活跃 applied 节点，使用父 `postFingerprint` 检查、校验的 reverse patches、stage-then-land 物化、`preFingerprint` 后检查。
+- 无 `--from` 目标为所有活跃 applied 节点；`--from` 目标为该有效 applied implementer 及其后所有活跃 apply（后缀）。
+- 持久 `0600` manifest 和 artifacts 位于 `.mini-agent/delegation/<planId>/rollback/<rollbackId>/`（`reverse.patch`、`rollback-manifest.json`、`rollback.log`、可选 `conflict.json`）。
+- 中断 manifest 下次 rollback 按父指纹对齐：已完成则审计并 finalize；初始指纹则丢弃 manifest；其他状态拒绝 `rollback_conflict`。reverse 冲突时正向重放已回滚步骤；成功恢复 rollback 前状态，失败保留当前状态和全部证据。
+- session `apply_rollback_finished` 记录在 `graph_finished` 后追加，连续 `graphSeq`、不变 `graphAttempt`；不改变 graph/apply 状态（`applied` 保持）。rollback 不需要 apply 批准或额外安全检查点。
+- 拒绝/冲突非零退出，稳定码：`graph_not_rollbackable`、`nothing_to_rollback`、`rollback_conflict`、`graph_lock_held`、`session_mismatch`、`run_lock_lost`。`graph_not_rollbackable` 带 `details.reason`，含 `rollback_evidence_missing`（私有 pre/post tree refs 被清除或从未存在）与 `rollback_evidence_mismatch`（保留 ref 被改动）。
 
-Plan and node records (`plan_started`, `plan_rejected`, `node_ready`,
-`node_started`, `node_finished`, `graph_resumed`, `cancel_requested`,
-`graph_finished`) are
-appended to the session JSONL through a fail-closed per-plan recorder: each
-append is awaited, durable cancellation intent precedes its sweep, and a failed
-append stops admissions, cancels in-flight children, appends nothing further,
-and surfaces `session_not_durable` without `graph_finished`. Node transcripts
-live under
-`.mini-agent/subagents/<session-id>/<plan-id>/<node-id>/attempt-<n>.jsonl`.
-A parent abort with a durable recorder writes `cancel_requested` before the
-cancellation sweep; `graph resume --cancel` uses `graph_resumed(resumeAction:
-"cancel")` only.
+## Graph GC 与保留
 
-A plan with implementer nodes requires worktree isolation. In a git-top-level
-workspace, preflight captures the graph baseline and each implementer attempt
-runs in its own worktree under
-`.mini-agent/worktrees/<plan-id>/node-<node-id>/attempt-<n>/`; its file tools,
-shell cwd, repo map, prompt, transcript, and node checkpoint resolve there.
-Dirty completed, failed, cancelled, budget-exceeded, and interrupted
-worktrees are preserved for review; only completed unchanged worktrees with an
-archived transcript are removed. Records and Graph results carry bounded
-worktree evidence, and transcripts archive under
-`.mini-agent/delegation/<plan-id>/node-<node-id>/attempt-<n>/transcript.jsonl`.
-Baseline or worktree failures reject the plan before any node starts with
-`isolation_unavailable` and a specific `details.reason` (for example
-`non_git_workspace`, `git_subdirectory`, `baseline_unborn`,
-`baseline_incomplete`, `baseline_unsupported`, `worktree_unavailable`, or
-`worktree_path_too_long`). A non-git workspace rejects implementers by default
-and may opt into serial, unisolated execution with
-`delegation.nonGitImplementers: "serial-unisolated"` or
-`MINI_AGENT_DELEGATION_NON_GIT_IMPLEMENTERS`; `task` implementers stay in the
-parent workspace. See [configuration.md](configuration.md).
+- `graph gc [--session <ref>] [--plan <planId>] [--older-than <days>] [--apply] [--include-worktrees] [--output-format text|json]` 是显式离线保留命令。默认 dry-run：扫描 workspace session 目录所有 session 文件（或仅 `--session`，但仍将其他 session 的记录计划分类为非 orphan），按 `--plan` 和/或 `--older-than <非负整数天>` 基于计划最后持久记录时间戳（含终态后 rollback 审计）选择，打印 eligible terminal graphs（`completed`、`partial`、`failed`、`cancelled`）及 managed archive files/bytes、Transcript index、plan-scoped private refs、保留 worktrees、rollback manifests/audit、totals、orphan warnings。
+- interrupted、rejected、unsupported、corrupt、incomplete/ambiguous rollback 计划不合格；未记录 orphan 目录/refs 仅警告且永不删除。dry-run 不修改 sessions、artifacts、refs、worktrees，不获取 Run lock；live lock 仅提示。
+- `--apply` 必须带 `--plan` 或 `--older-than`，获取 workspace Run lock，删除选中 eligible 计划的 `.mini-agent/delegation/<planId>/` 归档目录和 plan-scoped private refs `refs/mini-agent/delegation/<planId>/*`。保留 worktrees 默认保留，仅 `--include-worktrees` 删除 `.mini-agent/worktrees/<planId>/...` 下 identity-derived managed worktrees；使用安全 managed-path 检查、symlink/未知目录拒绝、Windows 清理重试、admin prune、空父目录清理。dry-run 报告可回收 worktrees 和脏状态警告；apply 输出 removed counts。
+- 删除 best-effort、幂等、从不重写 session 记录；失败收集并非零退出（`graph_lock_held`、`run_lock_lost`、`gc_incomplete`）。purge 后 `graph rollback` 对受影响计划拒绝 `rollback_evidence_missing`。无自动/后台 GC、TUI GC 命令或新配置键。
 
-Completed implementer worktrees land through the engine's ordered apply. Patch
-generation/validation, compressed size/file caps, empty-patch detection, the
-first drift check, `ask` apply approval, and the `auto` safety checkpoint happen
-while an apply is `pending`. Apply approval uses a dedicated `kind: "apply"`
-preview (patch pointer, changed files, insertions/deletions, warnings, baseline
-fingerprint) attributed to `planId`, `nodeId`, `applyId`, and `taskCallId`; it
-never reads or writes approval rules, and approver session/workspace scopes
-count as `once`. `auto` requires one complete parent safety checkpoint per graph
-attempt; `ask` treats an incomplete checkpoint as a warning. Passing gates
-assigns monotonic `applySequence`, writes `apply_started`/`apply_prepared`,
-merges in a private temp index, materializes only differing paths, and verifies
-the post-fingerprint. Conflicts preserve the worktree, `change.patch`, manifest,
-log, transcript, and `conflictRef` (`conflict.json` when present) and block
-dependents; `applied` and `skipped(empty_patch)` clean up the worktree only after
-evidence is archived. `graph resume` resolves interrupted applies by parent
-fingerprint (post → recovered `applied`, never reapplied; pre → recovered
-`pending` retry with the validated stored patch; ambiguous → owner-aware
-safety-checkpoint restore and ordered patch replay when complete, otherwise
-`apply_interrupted` conflict). Legacy Stage 4 sessions reconstruct applies as
-`not_applicable`.
+## 输出格式
 
-Stage 5 limits: one graph per Run, no automatic conflict resolution, and no
-apply or per-node rollback for `task` or non-git `serial-unisolated`
-implementers. Apply/rollback evidence, private tree refs, preserved worktrees,
-and archived transcripts are now managed by explicit `graph gc` retention.
-Stage 5 evidence (AP-01..07, F-13..16, CR-03) lives in
-`packages/core/src/delegation/patch.test.ts`, `apply.test.ts`,
-`apply-service.test.ts`, `graph-engine.apply.test.ts`,
-`reconstruct.apply.test.ts`, `apply-reconstruction.property.test.ts`,
-`resume-apply.test.ts`, `rollback.test.ts`, `rollback.property.test.ts`,
-`packages/tools/src/task-plan-isolation.test.ts`,
-`apps/cli/src/graph-rollback.test.ts`, and the offline `delegation-apply` eval
-on ubuntu and windows; see [delegation-evaluation.md](design/delegation-evaluation.md).
+- `text`：assistant 文本到 stdout；工具、审批、todo、checkpoint、graph 生命周期（`[graph]`、`[node]`、`[apply]`）、完成摘要到 stderr；`graph_result` 打印最终 Graph report summary。最终 stderr 行报告 terminal reason、token usage、session id。示例：`mini-agent -p "Summarize src/loop.ts" --permission-mode plan`
+- `json`：Run 后 stdout 为一个 JSON 对象：`{ "text": "...", "reason": "completed", "usage": { "inputTokens": 1200, "outputTokens": 300, "totalTokens": 1500 }, "sessionId": "…", "sessionPath": ".mini-agent/sessions/…jsonl" }`。错误为 `{ "error": "message" }`。
+- `stream-json`：stdout 为 NDJSON，每个 agent event 一个对象，最后一条 `{ "type": "result", ... }`。事件类型含 `text_delta`、`tool_call_start`、`tool_call_end`、`tool_result`、`usage`、`todo_updated`、`checkpoint_created`、`approval_requested`、`approval_resolved`、`subagent_event`、`compaction`、`graph_started`、`graph_rejected`、`graph_resumed`、`graph_cancel_requested`、`node_ready`、`node_started`、`node_finished`、`apply_started`、`apply_prepared`、`apply_finished`、`apply_recovered`、`graph_finished`、`graph_result`、`error`、`done`。Graph 生命周期事件共享已提交记录的 `planId`、`graphAttempt`、`graphSeq`、`at`；`graph_result` 是无 `graphSeq` 的 payload 事件，携带 `result` 和 `report`。外层 `result` 不变。`graph resume --output-format stream-json` 输出相同 graph 事件流加 `graph_result`（无外层 Run `result` 行）。
 
-Stage 6 adds dependency digests, the Graph report and Transcript index, unified
-graph lifecycle events and `graph_result`, stream-json/text observability, the
-TUI graph panel, and `/graph` commands, with no new configuration keys.
-Conformance evidence (DG-01..03, EV-01..08, GR-01..02, TI-01..02, PS-01) lives
-in the core/CLI/TUI suites and the offline `delegation-observability` eval
-(`delegation-project`, ubuntu and windows); see
-[delegation-evaluation.md](design/delegation-evaluation.md) and
-[delegation-threat-model.md](design/delegation-threat-model.md).
+## 退出码
 
-Stage 7 adds explicit `graph gc` retention, rollback evidence fail-closed
-checks, failure-injection and real crash/restart suites, PERF scale checks,
-`graph-security.*` hardening, cross-platform verification, and the live
-`live-graph` scenario; no new configuration keys are added. See
-[delegation-evaluation.md](design/delegation-evaluation.md),
-[delegation-threat-model.md](design/delegation-threat-model.md), and
-[docs/releases/0.2.0.md](releases/0.2.0.md).
+| 码 | 含义 |
+|---|---|
+| `0` | Run 完成 |
+| `1` | 配置、provider 或不可恢复执行错误 |
+| `2` | 达到 `max_steps`，或请求交互模式但无 TTY |
+| `130` | 用户取消，或 restore 批准被拒绝 |
 
-## Delegation graph history and resume
+## Sessions 与 resume
 
-`mini-agent graph list [--session <ref>]` and
-`mini-agent graph show <planId> --session <ref>` reconstruct graphs from session
-records offline: no provider, credentials, or Run lock. They support
-`--output-format text|json` only. A live Run lock is reported only as a
-`liveRun` hint, never relabeling the status. Derived statuses are `completed`,
-`partial`, `failed`, `cancelled`, `interrupted`, `rejected`, `unsupported`, and
-`none`. `interrupted` is derived whenever no valid final record exists; corrupt
-or conflicting records set `resumable: false` with `reason: "record_corrupt"` or
-`"record_conflict"`. A torn or malformed trailing line stays resumable; a
-malformed record before later records leaves a sequence gap and fails closed.
-`recordVersion` above 1 is `unsupported`. Old sessions without delegation
-records load unchanged and reconstruct `none`. `graph show` also reports
-post-terminal `apply_rollback_finished` audit facts (`rollbacks` in JSON and a
-`Rollbacks:` block in text) without changing graph or apply status. It derives
-the diagnostic Graph report and Transcript index from records: JSON adds
-optional `report` and `transcriptIndex`, and text renders the Graph summary,
-report, rollbacks, and transcript index. The per-plan
-`.mini-agent/delegation/<planId>/transcript-index.json` artifact is written
-atomically as private `0600` state (`0700` directory) only after durable
-`graph_finished`; write failures warn only, records remain authoritative, and a
-missing or stale artifact never changes reconstructed state. `GraphResult.summary`
-stays deterministic; no `report` field is embedded in the Graph result.
+- Session 默认是 `.mini-agent/sessions/` 下 JSONL；一个文件含一个 `session_start`，每个 Run 一对 `run_start`/`run_end`。
+- 示例：`mini-agent -p "Continue the refactor" --resume 1a2b3c4d --permission-mode ask`；`mini-agent -p "Continue" --resume .mini-agent/sessions/2026-12-16T10-00-00.000Z-1a2b3c4d.jsonl`
+- Resume 校验记录的 workspace root、model、profile；不匹配可读错误，除非 `--force`。`--force` 仍加载上下文并记录警告。
+- `--no-session` 不读写 session；`--session-dir` 同时改变查找和写入位置。Session resume 不自动恢复 delegation graph；必须显式 `graph resume`。交互 `/resume` 列出最近 session 并加载到当前 session context。
 
-`mini-agent graph resume <planId> --session <ref> [--cancel] [--force]` loads
-the current runtime, re-validates the recorded plan (current config must permit
-the recorded isolation mode; implementer plans are refused under `plan`
-permission; workspace/model mismatch follows the session `--resume` + `--force`
-rule), and acquires the workspace Run lock for the whole attempt. It appends the
-new attempt's records to the same session with no `run_start`/`run_end`,
-messages, or usage writes, and prints the result. Completed, failed, blocked,
-cancelled, and budget-exceeded nodes stay terminal and never re-run; interrupted
-and never-started nodes run with the next node attempt. Recorded budgets,
-permission mode, and isolation mode are used as the accepted plan contract; the
-current runtime supplies provider, model, node allowance, permission mode,
-approval rules, and checkpoints. Implementer approvals and checkpoint creation
-follow the current runtime's permission mode: headless `ask` denies state
-changes, and `auto` creates a checkpoint on a state-changing tool call. Resume
-itself creates and restores no checkpoint; the original Run checkpoint remains
-for apply recovery. The lock is verified before the attempt, before each node
-admission, while waiting for children, and before finalization; lock loss
-cancels in-flight children, writes no `graph_finished`, and exits non-zero
-(`run_lock_lost`).
-When the recorded graph uses worktree mode and any implementer is pending or
-interrupted, resume re-validates the repository, worktree capability, full
-baseline capture, baseline metadata compatibility, and the next-attempt path
-before writing `graph_resumed` or starting any node; validation capture defines
-a fresh node baseline per attempt and does not replace `plan_started`. Each
-resumed implementer runs in a new `attempt-<n+1>` worktree; the old
-`attempt-<n>` worktree stays untouched in place, and a missing old worktree adds
-a warning to the `graph_resumed` record and result. `--cancel`, durable
-`cancel_requested`, or a resume with only terminal implementers skips isolation
-validation.
-`--cancel` or durable `cancel_requested` starts no nodes, keeps started
-interrupted attempts, cancels never-started nodes, and finalizes `cancelled`.
-Refusals exit non-zero with stable codes: `graph_not_resumable`,
-`record_schema_unsupported`, `graph_lock_held`, `isolation_unavailable`,
-`session_not_durable`, `run_lock_lost`, `session_mismatch`. An
-`isolation_unavailable` refusal includes the specific baseline/worktree reason
-and details for the failing gate.
+## 交互 TUI
 
-`mini-agent graph rollback <planId> --session <ref> [--from <nodeId>] [--output-format text|json]`
-reconstructs a terminal graph offline, takes the workspace Run lock for the whole
-attempt, and rolls back active applied nodes in reverse `applySequence` order
-with parent `postFingerprint` checks, validated reverse patches, stage-then-land
-materialization, and `preFingerprint` post-checks. Without `--from` it targets
-all active applied nodes; `--from` targets that effective applied implementer
-and every later active apply (suffix). A durable `0600` manifest and artifacts
-live under `.mini-agent/delegation/<planId>/rollback/<rollbackId>/`
-(`reverse.patch`, `rollback-manifest.json`, `rollback.log`, optional
-`conflict.json`). An interrupted manifest is aligned on the next rollback by
-parent fingerprint: completed rollback is audited and finalized, initial
-fingerprint discards the manifest, any other state refuses with
-`rollback_conflict`. On a reverse conflict the command replays already-reversed
-steps forward; success restores the pre-rollback state, failure preserves the
-current state and all evidence. Session `apply_rollback_finished` records append
-after `graph_finished` with contiguous `graphSeq` and unchanged `graphAttempt`;
-they never change graph/apply state (`applied` remains). Rollback needs no apply
-approval or additional safety checkpoint. Refusals and conflicts exit non-zero with
-stable codes `graph_not_rollbackable`, `nothing_to_rollback`,
-`rollback_conflict`, `graph_lock_held`, `session_mismatch`, and `run_lock_lost`.
-`graph_not_rollbackable` carries `details.reason` including
-`rollback_evidence_missing` when private pre/post tree refs were purged (or never
-existed) and `rollback_evidence_mismatch` when a retained ref was altered.
-
-## Delegation Graph GC and retention
-
-`mini-agent graph gc [--session <ref>] [--plan <planId>] [--older-than <days>] [--apply] [--include-worktrees] [--output-format text|json]`
-is the explicit offline retention command. Dry-run is the default: it scans all
-session files in the workspace session directory (or only `--session`, while
-still classifying other sessions' recorded plans as non-orphans), selects with
-`--plan` and/or `--older-than <non-negative integer days>` based on the plan's
-last durable record timestamp (including post-terminal rollback audit), and
-prints eligible terminal graphs (`completed`, `partial`, `failed`, `cancelled`)
-with managed archive files/bytes, Transcript index, plan-scoped private refs,
-preserved worktrees, rollback manifests/audit, totals, and orphan warnings.
-Interrupted, rejected, unsupported, corrupt, and incomplete/ambiguous rollback
-plans are ineligible; unrecorded orphan directories/refs are warnings and are
-never deleted. Dry-run never mutates sessions, artifacts, refs, or worktrees and
-acquires no Run lock; a live lock is only reported as a hint.
-
-`--apply` requires `--plan` or `--older-than`, acquires the workspace Run lock,
-and removes selected eligible plans' `.mini-agent/delegation/<planId>/` archive
-directory and plan-scoped private refs `refs/mini-agent/delegation/<planId>/*`.
-Preserved worktrees are retained by default and removed only with
-`--include-worktrees`; that flag deletes only identity-derived managed worktrees
-under `.mini-agent/worktrees/<planId>/...`, using safe managed-path checks,
-symlink/unknown-directory refusal, Windows cleanup retries, admin prune, and
-empty-parent cleanup. Dry-run reports reclaimable worktrees and dirty-state
-warnings; applied output reports removed counts. Deletion is best-effort,
-idempotent, and never rewrites session records; failures are collected and exit
-non-zero (`graph_lock_held`, `run_lock_lost`, `gc_incomplete`). After a purge,
-`graph rollback` refuses affected plans with `rollback_evidence_missing`.
-There is no automatic/background GC, TUI GC command, or new configuration key.
-
-## Output formats
-
-### `text`
-
-Assistant text goes to stdout. Tool, approval, todo, checkpoint, graph
-lifecycle (`[graph]`, `[node]`, `[apply]`), and completion summaries go to
-stderr; `graph_result` prints the final Graph report summary. The final stderr
-line reports the terminal reason, token usage, and session id.
-
-```bash
-mini-agent -p "Summarize src/loop.ts" --permission-mode plan
-```
-
-### `json`
-
-Stdout is one JSON object after the Run:
-
-```json
-{
-  "text": "final text response",
-  "reason": "completed",
-  "usage": { "inputTokens": 1200, "outputTokens": 300, "totalTokens": 1500 },
-  "sessionId": "…",
-  "sessionPath": ".mini-agent/sessions/…jsonl"
-}
-```
-
-Errors produce `{ "error": "message" }`.
-
-### `stream-json`
-
-Stdout is newline-delimited JSON: one object per agent event, then one
-`{ "type": "result", ... }` record. Event types include `text_delta`,
-`tool_call_start`, `tool_call_end`, `tool_result`, `usage`, `todo_updated`,
-`checkpoint_created`, `approval_requested`, `approval_resolved`,
-`subagent_event`, `compaction`, `graph_started`, `graph_rejected`,
-`graph_resumed`, `graph_cancel_requested`, `node_ready`, `node_started`,
-`node_finished`, `apply_started`, `apply_prepared`, `apply_finished`,
-`apply_recovered`, `graph_finished`, `graph_result`, `error`, and `done`.
-Graph lifecycle events share the committed records' `planId`, `graphAttempt`,
-`graphSeq`, and `at`; `graph_result` is a payload event without `graphSeq`
-carrying `result` and `report`. The outer `result` stays unchanged.
-`graph resume --output-format stream-json` emits the same graph event stream plus
-`graph_result` (no outer Run `result` line).
-
-## Exit codes
-
-| Code  | Meaning                                                                   |
-| ----- | ------------------------------------------------------------------------- |
-| `0`   | The Run completed.                                                        |
-| `1`   | Configuration, provider, or unrecoverable execution error.                |
-| `2`   | The Run hit `max_steps`, or interactive mode was requested without a TTY. |
-| `130` | The user cancelled or a restore approval was declined.                    |
-
-## Sessions and resume
-
-Sessions are JSONL files under `.mini-agent/sessions/` by default. One file
-holds one `session_start` and one `run_start`/`run_end` pair per Run.
-
-```bash
-mini-agent -p "Continue the refactor" --resume 1a2b3c4d --permission-mode ask
-mini-agent -p "Continue" --resume .mini-agent/sessions/2026-12-16T10-00-00.000Z-1a2b3c4d.jsonl
-```
-
-Resume validates the recorded workspace root, model, and profile. A mismatch
-fails with a readable error unless `--force` is passed. `--force` applies the
-loaded context anyway and records a warning.
-
-`--no-session` runs without reading or writing a session. `--session-dir`
-changes both the lookup and the write location. Session resume never resumes a
-delegation graph automatically; use `graph resume` explicitly.
-
-The interactive `/resume` command lists recent sessions and loads one into the
-current session context.
-
-## Interactive TUI
-
-- Type a prompt and press Enter to submit.
-- `Ctrl+C` cancels the active Run; during `/graph resume` it cancels the graph
-  and denies an open approval dialog; in other approval dialogs it denies the
-  request.
-- `Ctrl+D` exits.
-- `Ctrl+G` toggles the graph panel; it is ignored while an approval dialog is
-  open.
-- While idle, `/help`, `/model`, `/permissions`, `/resume`, `/compact`, and
-  `/graph` are available. Unknown slash commands show help instead of running
-  as a prompt.
-- The status bar shows the active profile, permission mode, token usage,
-  optional cost, and session id.
-- The approval dialog shows the prepared file preview or command and defaults to
-  deny: `a` once, `s` session, `p` workspace, `d` or `Esc` deny.
-
-Slash commands and their effects:
-
-| Command        | Effect                                                                     |
-| -------------- | -------------------------------------------------------------------------- |
-| `/help`        | Show command help.                                                         |
-| `/model`       | List profiles; `/model <name>` switches the orchestrator profile.          |
-| `/permissions` | Show the mode; `/permissions <mode>` switches it.                          |
-| `/resume`      | List recent sessions; `/resume <id                                         | path>` loads one. |
-| `/compact`     | Compact the current session context immediately.                           |
-| `/graph`       | Show graph help; `list`, `show <planId>`, or `resume <planId> [--cancel]`. |
-
-Commands run only while idle. `/model` and `/permissions` affect later Runs;
-roles stay fixed. `/compact` records a `compaction` event in the session.
-
-The graph panel sits above the input and below the transcript and todos. Its
-header shows the short plan id, attempt, status, live elapsed time from event
-timestamps, tokens/budget, and counts. Plan-order rows show the dependency
-marker, node type, status, apply badge, duration, tokens, reason/error code, and
-a truncated transcript pointer. It freezes on `graph_result` and shows the
-Graph report summary. On TUI start and after runs or resumes, interrupted
-graphs in the active session show a banner with the `/graph resume <planId>`
-hint when resumable (non-resumable interruptions are marked without a hint);
-scan failures only warn as system lines.
-
-`/graph list` and `/graph show <planId>` read only the active persisted session
-and never mutate session state. `/graph resume <planId> [--cancel]` runs on the
-active session, holds the workspace Run lock, reuses the CLI resume validation,
-seed, apply, cancellation, and error-code semantics, routes approvals through
-the approval dialog, blocks concurrent input/commands, and aborts on `Ctrl+C`
-with graph cancellation. TUI resume has no `--session` selector, transcript
-viewer, or TUI rollback.
+- 输入 prompt 回车提交；`Ctrl+C` 取消活跃 Run；在 `/graph resume` 中取消 graph 并拒绝打开的审批对话框；其他审批对话框拒绝请求。`Ctrl+D` 退出。`Ctrl+G` 切换 graph 面板；审批对话框打开时忽略。
+- 空闲时可用 `/help`、`/model`、`/permissions`、`/resume`、`/compact`、`/graph`。未知 slash 命令显示帮助而非作为 prompt 运行。
+- 状态栏显示 active profile、permission mode、token usage、可选 cost、session id。审批对话框显示已准备文件预览或命令，默认 deny：`a` once、`s` session、`p` workspace、`d`/`Esc` deny。
+- `/help` 帮助；`/model` 列 profiles，`/model <name>` 切换 orchestrator profile；`/permissions` 显示模式，`/permissions <mode>` 切换；`/resume` 列最近 session，`/resume <id|path>` 加载；`/compact` 立即压缩当前 session context；`/graph` 显示 graph 帮助，支持 `list`、`show <planId>`、`resume <planId> [--cancel]`。
+- 命令仅空闲运行；`/model`、`/permissions` 影响后续 Run，roles 固定；`/compact` 在 session 记录 `compaction` 事件。
+- Graph 面板位于输入上方、转录和 todos 下方；header 显示短 plan id、attempt、status、基于事件时间戳的 live elapsed、tokens/budget、counts。计划顺序行显示依赖标记、节点类型、状态、apply badge、耗时、tokens、reason/error code、截断转录指针。在 `graph_result` 冻结并显示 Graph report summary。TUI 启动及 runs/resumes 后，活跃 session 中 interrupted graph 若可 resume 显示 `/graph resume <planId>` banner；不可 resume 标记但无提示；扫描失败仅警告为系统行。
+- `/graph list` 和 `/graph show <planId>` 只读活跃持久 session，不修改状态。`/graph resume <planId> [--cancel]` 在活跃 session 运行，持有 workspace Run lock，复用 CLI resume 校验、seed、apply、取消、错误码语义，审批走审批对话框，阻塞并发输入/命令，`Ctrl+C` 中止并取消 graph。TUI resume 无 `--session` 选择器、转录查看器或 TUI rollback。
 
 ## Restore
 
-Checkpoint ids appear in `[checkpoint] …` output and in session records.
-
-```bash
-mini-agent restore 1f3c9a2b --dry-run
-mini-agent restore 1f3c9a2b
-```
-
-- Restore previews the diff counts first.
-- Without `--force`, an interactive approval is required. A non-TTY
-  restore refuses to proceed without `--force`.
-- Restore takes a safety checkpoint first, so it can be undone.
-- Restore refuses while a Run lock is live.
-- Gitignored, secret-like, and oversized files are not restored.
-
-## Examples
-
-```bash
-# Read-only investigation
-mini-agent -p "Where is the session reader used?" --permission-mode plan
-
-# Approve writes interactively
-mini-agent -p "Fix the failing test" --permission-mode ask
-
-# Unattended run with a checkpoint
-mini-agent -p "Apply the migration" --permission-mode auto
-
-# Machine-readable stream
-mini-agent -p "Review this change" --output-format stream-json
-
-# Resume with a different profile
-mini-agent -p "Continue" --resume 1a2b3c4d --model cheap
-```
+- Checkpoint ids 出现在 `[checkpoint] …` 输出和 session 记录中。示例：`mini-agent restore 1f3c9a2b --dry-run`、`mini-agent restore 1f3c9a2b`
+- Restore 先预览 diff counts。无 `--force` 时需交互批准；非 TTY restore 无 `--force` 拒绝继续。Restore 先取安全检查点以便撤销。Run lock 活跃时拒绝 restore。Gitignored、疑似 secret、超大文件不恢复。
