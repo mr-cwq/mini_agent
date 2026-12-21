@@ -7,16 +7,11 @@ import {
   ApprovalRuleStore,
   CheckpointManager,
   Compaction,
-  ConfigError,
   createEmptyCapabilityDescriptor,
   createPermissionPolicy,
   createProviderIdentity,
-  DEFAULT_APPLY_MAX_PATCH_BYTES,
-  DEFAULT_APPLY_MAX_PATCH_FILES,
   type LLMProvider,
   type Message,
-  type MiniAgentConfig,
-  type ModelProfile,
   type ProviderEvent,
   type ProviderRequest,
   SessionStore,
@@ -24,41 +19,38 @@ import {
 import {
   DEFAULT_PROVIDER_EXECUTION_POLICY,
   FakeProvider,
+  type ModelProfile,
   OPENAI_COMPATIBLE_CAPABILITIES,
   ProviderExecutionRuntime,
+  ProviderFactory,
   ResilientProvider,
 } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RuntimeConfig } from "./config.js";
 import {
-  createProviderForProfile,
+  createRunExecutionContext,
   createRunSession,
   loadRuntime,
   providerIdentityForRuntime,
   type Runtime,
   type RunView,
 } from "./runtime.js";
+import { makeLegacyRuntimeConfig, makeRuntimeConfig } from "./test-support.js";
 
-const config: MiniAgentConfig = {
-  models: {},
-  roles: {},
-  maxSteps: 5,
-  permissions: "ask",
-  compaction: { threshold: 0.8, keepMessages: 6 },
-  subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
-  delegation: {
-    nonGitImplementers: "reject",
-    graphMaxTokens: 500_000,
-    graphTimeoutMs: 1_800_000,
-    applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
-    applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
+const config: RuntimeConfig = makeLegacyRuntimeConfig(
+  {
+    main: {
+      baseURL: "https://example.com/v1",
+      model: "test-model",
+      apiKeyEnv: "TEST_KEY",
+    },
   },
-};
+  { orchestrator: "main" },
+);
 
 const profile: ModelProfile = {
-  provider: "openai-compatible",
-  baseURL: "https://example.com/v1",
+  connection: "main",
   model: "test-model",
-  apiKeyEnv: "TEST_KEY",
 };
 
 /** Routes orchestrator requests (which expose `task`) away from subagents. */
@@ -92,7 +84,7 @@ async function readRecords(
 async function createRuntime(
   provider: LLMProvider,
   sessionStore?: SessionStore,
-  runtimeConfig: MiniAgentConfig = config,
+  runtimeConfig: RuntimeConfig = config,
 ): Promise<Runtime> {
   return {
     cwd: workspace,
@@ -898,7 +890,7 @@ describe("loadRuntime provider execution pipeline", () => {
       expect(wrapped.connection).toBe("main");
       expect(wrapped.policy).toEqual(DEFAULT_PROVIDER_EXECUTION_POLICY);
       expect(wrapped.name).toBe("openai-compatible");
-      expect(wrapped.capabilities).toBe(OPENAI_COMPATIBLE_CAPABILITIES);
+      expect(wrapped.capabilities).toEqual(OPENAI_COMPATIBLE_CAPABILITIES);
       expect(runtime.subagentProvider).toBe(runtime.provider);
     });
   });
@@ -1029,34 +1021,214 @@ describe("loadRuntime provider execution pipeline", () => {
     }
   });
 
-  it("creates isolated execution state when no runtime is supplied directly", () => {
+  it("creates isolated execution state without a shared runtime", async () => {
     const env = { TEST_KEY: "test-secret" };
-    const first = createProviderForProfile(profile, env);
-    const second = createProviderForProfile(profile, env);
+    const directConfig = makeRuntimeConfig({
+      providers: {
+        main: {
+          adapter: "openai-compatible",
+          baseURL: "https://example.com/v1",
+          apiKeyEnv: "TEST_KEY",
+        },
+      },
+      models: { main: profile },
+    });
+    const first = await new ProviderFactory({
+      config: directConfig,
+      env,
+    }).createProvider("main");
+    const second = await new ProviderFactory({
+      config: directConfig,
+      env,
+    }).createProvider("main");
 
     expect(first).toBeInstanceOf(ResilientProvider);
     expect(second).toBeInstanceOf(ResilientProvider);
     expect(first.runtime).not.toBe(second.runtime);
-    expect(first.connection).toBe("openai-compatible");
+    expect(first.connection).toBe("main");
     expect(first.policy).toEqual(DEFAULT_PROVIDER_EXECUTION_POLICY);
     expect(first.name).toBe("openai-compatible");
-    expect(first.capabilities).toBe(OPENAI_COMPATIBLE_CAPABILITIES);
+    expect(first.capabilities).toEqual(OPENAI_COMPATIBLE_CAPABILITIES);
 
     const shared = new ProviderExecutionRuntime();
-    const sharedFirst = createProviderForProfile(profile, env, {
+    const sharedFactory = new ProviderFactory({
+      config: directConfig,
+      env,
       executionRuntime: shared,
-      connection: "worker",
     });
-    const sharedSecond = createProviderForProfile(profile, env, {
-      executionRuntime: shared,
-      connection: "worker",
-    });
+    const sharedFirst = await sharedFactory.createProvider("main");
+    const sharedSecond = await sharedFactory.createProvider("main");
     expect(sharedFirst.runtime).toBe(shared);
     expect(sharedSecond.runtime).toBe(shared);
-    expect(sharedFirst.connection).toBe("worker");
-    expect(() =>
-      createProviderForProfile(profile, env, { executionRuntime: shared }),
-    ).toThrow(ConfigError);
+    expect(sharedFirst.connection).toBe("main");
+  });
+});
+
+describe("loadRuntime canonical provider config", () => {
+  async function withTestKey<T>(action: () => Promise<T>): Promise<T> {
+    const previous = process.env.TEST_KEY;
+    process.env.TEST_KEY = "test-secret";
+    try {
+      return await action();
+    } finally {
+      if (previous === undefined) {
+        delete process.env.TEST_KEY;
+      } else {
+        process.env.TEST_KEY = previous;
+      }
+    }
+  }
+
+  it("uses canonical connection identity, connection policy, and effective capabilities", async () => {
+    await configureWorkspaceConfig({
+      providers: {
+        primary: {
+          adapter: "openai-compatible",
+          baseURL: "https://example.com/v1",
+          apiKeyEnv: "TEST_KEY",
+          headers: { "X-Trace": "1" },
+          retry: { maxAttempts: 5 },
+          limits: { maxConcurrent: 2, rateLimit: null },
+        },
+      },
+      models: {
+        main: {
+          connection: "primary",
+          model: "main-model",
+          capabilityOverrides: { tools: false },
+          generation: { topP: 0.5, stop: ["END"] },
+        },
+        worker: { connection: "primary", model: "worker-model" },
+      },
+      roles: {
+        orchestrator: { candidates: ["main"] },
+        subagent: { candidates: ["worker"] },
+      },
+      permissions: "ask",
+    });
+
+    await withTestKey(async () => {
+      const runtime = await loadRuntime({
+        cwd: workspace,
+        persistSession: true,
+      });
+      expect(runtime.profileName).toBe("main");
+      expect(runtime.connectionName).toBe("primary");
+      expect(runtime.profile.model).toBe("main-model");
+      expect(runtime.warnings).toEqual([]);
+
+      const wrapped = runtime.provider as ResilientProvider;
+      expect(wrapped).toBeInstanceOf(ResilientProvider);
+      expect(wrapped.connection).toBe("primary");
+      expect(wrapped.runtime).toBe(runtime.executionRuntime);
+      expect(wrapped.policy.retry.maxAttempts).toBe(5);
+      expect(wrapped.policy.limits).toEqual({
+        maxConcurrent: 2,
+        maxQueued: DEFAULT_PROVIDER_EXECUTION_POLICY.limits.maxQueued,
+        rateLimit: null,
+      });
+      expect(wrapped.policy.timeouts).toEqual(
+        DEFAULT_PROVIDER_EXECUTION_POLICY.timeouts,
+      );
+      expect(wrapped.capabilities).toMatchObject({
+        streaming: true,
+        tools: false,
+        inputModalities: { text: true },
+      });
+      expect(createRunExecutionContext(runtime).generation).toEqual({
+        topP: 0.5,
+        stop: ["END"],
+      });
+
+      const subagent = runtime.subagentProvider as ResilientProvider;
+      expect(subagent).toBeInstanceOf(ResilientProvider);
+      expect(subagent).not.toBe(wrapped);
+      expect(subagent.connection).toBe("primary");
+      expect(subagent.runtime).toBe(runtime.executionRuntime);
+      expect(subagent.policy).toEqual(wrapped.policy);
+      expect(subagent.capabilities?.tools).toBe(true);
+
+      const records = await readRecords(runtime.sessionStore?.path ?? "");
+      expect(records[0]).toMatchObject({
+        type: "session_start",
+        provider: createProviderIdentity({
+          connection: "primary",
+          adapter: "openai-compatible",
+          model: "main-model",
+          capabilities: wrapped.capabilities as NonNullable<
+            ResilientProvider["capabilities"]
+          >,
+        }),
+      });
+    });
+  });
+
+  it("filters role candidates by require while explicit model selection bypasses it", async () => {
+    await configureWorkspaceConfig({
+      providers: {
+        primary: {
+          adapter: "openai-compatible",
+          baseURL: "https://example.com/v1",
+          apiKeyEnv: "TEST_KEY",
+        },
+      },
+      models: {
+        main: {
+          connection: "primary",
+          model: "main-model",
+          capabilityOverrides: { tools: false },
+        },
+        rich: { connection: "primary", model: "rich-model" },
+      },
+      roles: {
+        orchestrator: { candidates: ["main", "rich"], require: ["tools"] },
+      },
+      permissions: "ask",
+    });
+
+    await withTestKey(async () => {
+      const roleRuntime = await loadRuntime({
+        cwd: workspace,
+        persistSession: false,
+      });
+      expect(roleRuntime.profileName).toBe("rich");
+      expect(roleRuntime.profile.model).toBe("rich-model");
+      expect(roleRuntime.connectionName).toBe("primary");
+      expect(roleRuntime.provider.capabilities?.tools).toBe(true);
+
+      const explicitRuntime = await loadRuntime({
+        cwd: workspace,
+        persistSession: false,
+        modelProfile: "main",
+      });
+      expect(explicitRuntime.profileName).toBe("main");
+      expect(explicitRuntime.profile.model).toBe("main-model");
+      expect(explicitRuntime.provider.capabilities?.tools).toBe(false);
+    });
+  });
+
+  it("surfaces legacy normalization warnings through runtime warnings", async () => {
+    await configureWorkspace(profile.model);
+    await withTestKey(async () => {
+      const runtime = await loadRuntime({
+        cwd: workspace,
+        persistSession: false,
+      });
+      expect(
+        runtime.warnings.some(
+          (warning) =>
+            warning.includes("legacy_profile_normalized") &&
+            warning.includes("models.main"),
+        ),
+      ).toBe(true);
+      expect(runtime.warnings.join("\n")).not.toContain("test-secret");
+      expect(runtime.configWarnings).toContainEqual(
+        expect.objectContaining({
+          code: "legacy_profile_normalized",
+          path: "models.main",
+        }),
+      );
+    });
   });
 });
 
@@ -1074,6 +1246,44 @@ describe("loadRuntime with resume", () => {
       }
     }
   }
+
+  it("resumes a pre-Stage-3 legacy provider identity session without force", async () => {
+    await configureWorkspace(profile.model);
+    const legacyIdentity = createProviderIdentity({
+      connection: "main",
+      adapter: "openai-compatible",
+      model: profile.model,
+      capabilities: OPENAI_COMPATIBLE_CAPABILITIES,
+    });
+    const store = await SessionStore.create(
+      path.join(workspace, ".mini-agent", "sessions"),
+      {
+        model: profile.model,
+        profile: "main",
+        permissionMode: "ask",
+        workspaceRoot: workspace,
+        cwd: workspace,
+        provider: legacyIdentity,
+      },
+    );
+    await store.recordMessage(textMessage("user", "prior legacy prompt"));
+
+    await withTestKey(async () => {
+      const runtime = await loadRuntime({
+        cwd: workspace,
+        persistSession: true,
+        resume: store.id,
+      });
+      expect(runtime.sessionStore?.id).toBe(store.id);
+      expect(runtime.warnings.join("\n")).not.toMatch(/mismatch/i);
+      expect(runtime.configWarnings).toContainEqual(
+        expect.objectContaining({
+          code: "legacy_profile_normalized",
+          path: "models.main",
+        }),
+      );
+    });
+  });
 
   it("writes formatVersion 2 and provider identity for new sessions and runs", async () => {
     await configureWorkspace(profile.model);

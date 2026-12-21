@@ -11,6 +11,7 @@ import type { DelegationRuntime } from "./delegation/runtime.js";
 import type { AgentEvent } from "./events.js";
 import type { PermissionPolicy } from "./permissions.js";
 import type { LLMProvider } from "./provider.js";
+import type { GenerationOptions } from "./provider-schemas.js";
 import type { SubagentBudget } from "./subagent.js";
 
 /** The Run's single checkpoint, created on first state change. */
@@ -49,6 +50,7 @@ export interface RunExecutionContext {
   maxSteps?: number;
   temperature?: number;
   maxOutputTokens?: number;
+  generation?: GenerationOptions;
   /** Delegation policy resolved from configuration. */
   delegationPolicy?: DelegationConfig;
 }

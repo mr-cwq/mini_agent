@@ -26,7 +26,6 @@ import {
   type LiveGraphStatus,
   type LLMProvider,
   type MiniAgentConfig,
-  type ModelProfile,
   type NodeEnvelope,
   type NodeError,
   type NodeStatus,
@@ -40,24 +39,24 @@ import {
   type Usage,
   WorktreeIsolation,
 } from "@mini-agent/core";
-import { FakeProvider } from "@mini-agent/providers";
+import { FakeProvider, type ModelProfile } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RuntimeConfig } from "./config.js";
 import {
   type GraphCommandIO,
   type GraphResumeOutputFormat,
   graphResumeCommand,
 } from "./graph-command.js";
 import type { Runtime, RuntimeOptions } from "./runtime.js";
+import { makeRuntimeConfig } from "./test-support.js";
 
 const PLAN_ID = "plan_0123456789ABCDEFGHJKMNPQRS";
 const USAGE: Usage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
 const OLD_START = "2026-12-15T10:00:00.000Z";
 const OLD_FINISH = "2026-12-15T10:00:01.234Z";
 const PROFILE: ModelProfile = {
-  provider: "openai-compatible",
-  baseURL: "https://example.com/v1",
+  connection: "main",
   model: "test-model",
-  apiKeyEnv: "TEST_KEY",
 };
 
 const NODES: PlanStartedNode[] = [
@@ -396,24 +395,32 @@ async function makeRuntime(
   store: SessionStore,
   overrides: RuntimeConfigOverrides = {},
 ): Promise<Runtime> {
-  const config: MiniAgentConfig = {
-    models: {},
-    roles: {},
-    maxSteps: 5,
-    permissions: overrides.permissions ?? "ask",
-    compaction: { threshold: 0.8, keepMessages: 6 },
-    subagents: {
-      maxTokens: overrides.subagentMaxTokens ?? 100_000,
-      timeoutMs: overrides.subagentTimeoutMs ?? 600_000,
+  const config: RuntimeConfig = makeRuntimeConfig({
+    providers: {
+      main: {
+        adapter: "openai-compatible",
+        baseURL: "https://example.com/v1",
+        apiKeyEnv: "TEST_KEY",
+      },
     },
-    delegation: {
-      nonGitImplementers: overrides.nonGitImplementers ?? "reject",
-      graphMaxTokens: overrides.graphMaxTokens ?? 500_000,
-      graphTimeoutMs: overrides.graphTimeoutMs ?? 1_800_000,
-      applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
-      applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
+    models: { main: PROFILE },
+    app: {
+      maxSteps: 5,
+      permissions: overrides.permissions ?? "ask",
+      compaction: { threshold: 0.8, keepMessages: 6 },
+      subagents: {
+        maxTokens: overrides.subagentMaxTokens ?? 100_000,
+        timeoutMs: overrides.subagentTimeoutMs ?? 600_000,
+      },
+      delegation: {
+        nonGitImplementers: overrides.nonGitImplementers ?? "reject",
+        graphMaxTokens: overrides.graphMaxTokens ?? 500_000,
+        graphTimeoutMs: overrides.graphTimeoutMs ?? 1_800_000,
+        applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
+        applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
+      },
     },
-  };
+  });
   return {
     cwd: workspace,
     config,

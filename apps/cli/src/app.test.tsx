@@ -6,36 +6,31 @@ import {
   CheckpointManager,
   Compaction,
   createPermissionPolicy,
-  DEFAULT_APPLY_MAX_PATCH_BYTES,
-  DEFAULT_APPLY_MAX_PATCH_FILES,
   type LLMProvider,
   type Message,
-  type MiniAgentConfig,
-  type ModelProfile,
   SessionStore,
 } from "@mini-agent/core";
 import {
   FakeProvider,
+  type ModelProfile,
   ProviderExecutionRuntime,
   ResilientProvider,
 } from "@mini-agent/providers";
 import { render } from "ink-testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RuntimeConfig } from "./config.js";
 import type { Runtime } from "./runtime.js";
+import { makeLegacyRuntimeConfig } from "./test-support.js";
 import { App } from "./tui.js";
 
 const mainProfile: ModelProfile = {
-  provider: "openai-compatible",
-  baseURL: "https://example.com/v1",
+  connection: "main",
   model: "main-model",
-  apiKeyEnv: "APP_TEST_KEY",
 };
 
 const cheapProfile: ModelProfile = {
-  provider: "openai-compatible",
-  baseURL: "https://example.com/v2",
+  connection: "cheap",
   model: "cheap-model",
-  apiKeyEnv: "APP_TEST_KEY",
 };
 
 let workspace: string;
@@ -50,28 +45,34 @@ afterEach(async () => {
   await rm(workspace, { recursive: true, force: true });
 });
 
-function makeConfig(overrides: Partial<MiniAgentConfig> = {}): MiniAgentConfig {
-  return {
-    models: { main: mainProfile, cheap: cheapProfile },
-    roles: {},
-    maxSteps: 5,
-    permissions: "plan",
-    compaction: { threshold: 0.8, keepMessages: 2 },
-    subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
-    delegation: {
-      nonGitImplementers: "reject",
-      graphMaxTokens: 500_000,
-      graphTimeoutMs: 1_800_000,
-      applyMaxPatchBytes: DEFAULT_APPLY_MAX_PATCH_BYTES,
-      applyMaxPatchFiles: DEFAULT_APPLY_MAX_PATCH_FILES,
+function makeConfig(overrides: Partial<RuntimeConfig> = {}): RuntimeConfig {
+  const base = makeLegacyRuntimeConfig(
+    {
+      main: {
+        baseURL: "https://example.com/v1",
+        model: "main-model",
+        apiKeyEnv: "APP_TEST_KEY",
+      },
+      cheap: {
+        baseURL: "https://example.com/v2",
+        model: "cheap-model",
+        apiKeyEnv: "APP_TEST_KEY",
+      },
     },
-    ...overrides,
-  };
+    {},
+    {
+      maxSteps: 5,
+      permissions: "plan",
+      compaction: { threshold: 0.8, keepMessages: 2 },
+      subagents: { maxTokens: 100_000, timeoutMs: 600_000 },
+    },
+  );
+  return { ...base, ...overrides };
 }
 
 interface RuntimeOptions {
   provider: LLMProvider;
-  config?: MiniAgentConfig;
+  config?: RuntimeConfig;
   profileName?: string;
   sessionStore?: SessionStore;
   compaction?: Compaction;

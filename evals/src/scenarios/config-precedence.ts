@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
-import { ConfigError, loadConfig } from "@mini-agent/core";
+import { ConfigError } from "@mini-agent/core";
+import { loadConfig } from "../../../apps/cli/src/config.ts";
 import type { EvalScenario } from "../scenario.ts";
 
 /**
@@ -30,7 +31,7 @@ export const configPrecedenceScenario: EvalScenario = {
     assert.equal(fileLayer.config.permissions, "plan");
     assert.equal(fileLayer.config.models.main?.model, "project-model");
     assert.equal(
-      fileLayer.config.models.main?.baseURL,
+      fileLayer.config.providers.main?.baseURL,
       "https://global.example/v1",
     );
     assert.deepEqual(fileLayer.sources, [globalConfigPath, projectConfigPath]);
@@ -56,7 +57,7 @@ export const configPrecedenceScenario: EvalScenario = {
     assert.equal(cliLayer.config.permissions, "auto");
     assert.equal(cliLayer.config.models.main?.model, "project-model");
     assert.equal(
-      cliLayer.config.models.main?.baseURL,
+      cliLayer.config.providers.main?.baseURL,
       "https://global.example/v1",
     );
 

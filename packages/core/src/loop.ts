@@ -331,6 +331,9 @@ async function streamOnce(
     system,
     temperature: options.execution.temperature,
     maxOutputTokens: options.execution.maxOutputTokens,
+    ...(options.execution.generation !== undefined
+      ? { generation: options.execution.generation }
+      : {}),
     signal: options.signal,
   };
 

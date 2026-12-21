@@ -1,6 +1,3 @@
-import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import path from "node:path";
 import { z } from "zod";
 import {
   DEFAULT_COMPACTION_THRESHOLD,
@@ -20,30 +17,6 @@ import {
   DEFAULT_SUBAGENT_MAX_TOKENS,
   DEFAULT_SUBAGENT_TIMEOUT_MS,
 } from "./subagent.js";
-
-export const pricingSchema = z.object({
-  inputPerMillion: z.number().nonnegative(),
-  outputPerMillion: z.number().nonnegative(),
-  cacheReadPerMillion: z.number().nonnegative().optional(),
-  cacheWritePerMillion: z.number().nonnegative().optional(),
-  currency: z.string().min(1),
-});
-
-export type Pricing = z.infer<typeof pricingSchema>;
-
-export const modelProfileSchema = z.object({
-  provider: z.literal("openai-compatible").default("openai-compatible"),
-  baseURL: z.string().url(),
-  model: z.string().min(1),
-  apiKeyEnv: z.string().min(1).default("MINI_AGENT_API_KEY"),
-  headers: z.record(z.string(), z.string()).optional(),
-  contextWindow: z.number().int().positive().optional(),
-  temperature: z.number().min(0).max(2).optional(),
-  maxOutputTokens: z.number().int().positive().optional(),
-  pricing: pricingSchema.optional(),
-});
-
-export type ModelProfile = z.infer<typeof modelProfileSchema>;
 
 export const compactionConfigSchema = z
   .object({
@@ -116,9 +89,18 @@ export const delegationConfigSchema = z
 
 export type DelegationConfig = z.infer<typeof delegationConfigSchema>;
 
-export const configSchema = z.object({
-  models: z.record(z.string(), modelProfileSchema).default({}),
-  roles: z.record(z.string(), z.string()).default({}),
+/** Application-level configuration keys owned by core. */
+export const APP_CONFIG_KEYS = [
+  "maxSteps",
+  "permissions",
+  "compaction",
+  "subagents",
+  "delegation",
+] as const;
+
+export type AppConfigKey = (typeof APP_CONFIG_KEYS)[number];
+
+export const configSchema = z.strictObject({
   maxSteps: z.number().int().positive().default(50),
   permissions: z.enum(["plan", "ask", "auto"]).default("plan"),
   compaction: compactionConfigSchema,
@@ -133,17 +115,9 @@ export interface ConfigOverrides {
   maxSteps?: number;
 }
 
-export interface LoadConfigOptions {
-  cwd: string;
+export interface NormalizeAppConfigOptions {
   env?: Record<string, string | undefined>;
-  globalConfigPath?: string;
-  projectConfigPath?: string;
   overrides?: ConfigOverrides;
-}
-
-export interface LoadedConfig {
-  config: MiniAgentConfig;
-  sources: string[];
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -152,77 +126,43 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
-function formatIssues(error: z.ZodError): string {
-  return error.issues
-    .map((issue) => {
-      const issuePath = issue.path.join(".");
-      return `${issuePath === "" ? "(root)" : issuePath}: ${issue.message}`;
-    })
-    .join("; ");
-}
-
-async function readConfigFile(
-  filePath: string,
-): Promise<Record<string, unknown>> {
-  let raw: string;
-  try {
-    raw = await readFile(filePath, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return {};
+function formatIssues(error: {
+  issues: readonly {
+    path: readonly PropertyKey[];
+    message: string;
+    code?: string;
+    keys?: readonly string[];
+  }[];
+}): string {
+  const formatted: string[] = [];
+  for (const issue of error.issues) {
+    const basePath = issue.path.map((part) => String(part));
+    if (
+      issue.code === "unrecognized_keys" &&
+      Array.isArray(issue.keys) &&
+      issue.keys.length > 0
+    ) {
+      for (const key of issue.keys) {
+        const path = [...basePath, key].filter(Boolean).join(".");
+        formatted.push(
+          `${path === "" ? "(root)" : path}: Unrecognized key "${key}".`,
+        );
+      }
+      continue;
     }
-    throw new ConfigError(
-      `Failed to read config at ${filePath}: ${(error as Error).message}`,
+    const issuePath = basePath.join(".");
+    formatted.push(
+      `${issuePath === "" ? "(root)" : issuePath}: ${issue.message}`,
     );
   }
-
-  try {
-    const value: unknown = JSON.parse(raw);
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
-      throw new Error("configuration must be a JSON object");
-    }
-    return value as Record<string, unknown>;
-  } catch (error) {
-    throw new ConfigError(
-      `Invalid JSON in ${filePath}: ${(error as Error).message}`,
-    );
-  }
+  return formatted.join("; ");
 }
 
-function mergeConfig(
-  base: Record<string, unknown>,
-  next: Record<string, unknown>,
-): Record<string, unknown> {
-  const models = { ...asRecord(base.models) };
-  for (const [name, profile] of Object.entries(asRecord(next.models))) {
-    models[name] = { ...asRecord(models[name]), ...asRecord(profile) };
-  }
-
-  return {
-    ...base,
-    ...next,
-    models,
-    roles: { ...asRecord(base.roles), ...asRecord(next.roles) },
-    compaction: {
-      ...asRecord(base.compaction),
-      ...asRecord(next.compaction),
-    },
-    subagents: {
-      ...asRecord(base.subagents),
-      ...asRecord(next.subagents),
-    },
-    delegation: {
-      ...asRecord(base.delegation),
-      ...asRecord(next.delegation),
-    },
-  };
-}
-
-function applyEnvironment(
+function applyAppEnvironment(
   raw: Record<string, unknown>,
   env: Record<string, string | undefined>,
 ): Record<string, unknown> {
-  const merged = structuredClone(raw) as Record<string, unknown>;
+  const merged = { ...raw };
 
   if (env.MINI_AGENT_PERMISSION_MODE) {
     merged.permissions = env.MINI_AGENT_PERMISSION_MODE;
@@ -285,132 +225,30 @@ function applyEnvironment(
     };
   }
 
-  const baseURL = env.MINI_AGENT_BASE_URL;
-  const model = env.MINI_AGENT_MODEL;
-  const apiKeyEnv = env.MINI_AGENT_API_KEY_ENV;
-  if (baseURL || model || apiKeyEnv) {
-    const models = asRecord(merged.models);
-    models.main = {
-      ...asRecord(models.main),
-      ...(baseURL ? { baseURL } : {}),
-      ...(model ? { model } : {}),
-      ...(apiKeyEnv ? { apiKeyEnv } : {}),
-    };
-    merged.models = models;
-  }
-
   return merged;
 }
 
-export async function loadConfig(
-  options: LoadConfigOptions,
-): Promise<LoadedConfig> {
-  const env = options.env ?? process.env;
-  const globalPath =
-    options.globalConfigPath ??
-    path.join(homedir(), ".config", "mini-agent", "config.json");
-  const projectPath =
-    options.projectConfigPath ??
-    path.join(options.cwd, ".mini-agent", "config.json");
-
-  const sources: string[] = [];
-  let raw: Record<string, unknown> = {};
-
-  for (const filePath of [globalPath, projectPath]) {
-    const file = await readConfigFile(filePath);
-    if (Object.keys(file).length > 0) {
-      sources.push(filePath);
-    }
-    raw = mergeConfig(raw, file);
-  }
-
-  raw = applyEnvironment(raw, env);
-
+/**
+ * Applies app-level environment variables and CLI overrides to a raw
+ * application config object, then validates it strictly. Provider sections are
+ * owned by the providers package and composed by the CLI loader.
+ */
+export function normalizeAppConfig(
+  raw: Record<string, unknown>,
+  options: NormalizeAppConfigOptions = {},
+): MiniAgentConfig {
+  const merged = applyAppEnvironment(raw, options.env ?? {});
   if (options.overrides?.permissionMode !== undefined) {
-    raw.permissions = options.overrides.permissionMode;
+    merged.permissions = options.overrides.permissionMode;
   }
   if (options.overrides?.maxSteps !== undefined) {
-    raw.maxSteps = options.overrides.maxSteps;
+    merged.maxSteps = options.overrides.maxSteps;
   }
-
-  const parsed = configSchema.safeParse(raw);
+  const parsed = configSchema.safeParse(merged);
   if (!parsed.success) {
     throw new ConfigError(
       `Invalid configuration: ${formatIssues(parsed.error)}`,
     );
   }
-
-  return { config: parsed.data, sources };
-}
-
-export interface ResolvedModelProfile {
-  profileName: string;
-  profile: ModelProfile;
-}
-
-export function resolveModelProfile(
-  config: MiniAgentConfig,
-  requestedProfile?: string,
-): ResolvedModelProfile {
-  const configuredNames = Object.keys(config.models);
-  const profileName =
-    requestedProfile ??
-    config.roles.orchestrator ??
-    (config.models.main ? "main" : configuredNames[0]);
-
-  if (profileName === undefined) {
-    throw new ConfigError(
-      "No model profiles are configured. Add a models.main entry or set MINI_AGENT_BASE_URL and MINI_AGENT_MODEL.",
-    );
-  }
-
-  const profile = config.models[profileName];
-  if (!profile) {
-    const available =
-      configuredNames.length > 0 ? configuredNames.join(", ") : "(none)";
-    throw new ConfigError(
-      `Unknown model profile "${profileName}". Available profiles: ${available}.`,
-    );
-  }
-
-  return { profileName, profile };
-}
-
-/**
- * Resolves the model profile used for compaction summaries. The compact role
- * falls back to the subagent and orchestrator roles.
- */
-export function resolveCompactionProfile(
-  config: MiniAgentConfig,
-  orchestratorProfile?: string,
-): ResolvedModelProfile {
-  const roleName = config.roles.compact ?? config.roles.subagent;
-  return resolveModelProfile(config, roleName ?? orchestratorProfile);
-}
-
-/**
- * Resolves the model profile used for delegated subagents. The subagent role
- * falls back to the selected orchestrator profile.
- */
-export function resolveSubagentProfile(
-  config: MiniAgentConfig,
-  orchestratorProfile?: string,
-): ResolvedModelProfile {
-  return resolveModelProfile(
-    config,
-    config.roles.subagent ?? orchestratorProfile,
-  );
-}
-
-export function resolveApiKey(
-  profile: ModelProfile,
-  env: Record<string, string | undefined> = process.env,
-): string {
-  const value = env[profile.apiKeyEnv];
-  if (!value) {
-    throw new ConfigError(
-      `Environment variable "${profile.apiKeyEnv}" is not set.`,
-    );
-  }
-  return value;
+  return parsed.data;
 }

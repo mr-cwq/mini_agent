@@ -77,23 +77,23 @@ describe("live environment resolution", () => {
     );
   });
 
-  it("builds a wrapped provider with explicit execution policy without making a request", () => {
+  it("builds a wrapped provider with explicit execution policy without making a request", async () => {
     const environment = requireLiveEnvironment({
       MINI_AGENT_API_KEY: "test-key",
     });
-    const provider = createLiveProvider(environment);
+    const provider = await createLiveProvider(environment);
 
     expect(provider).toBeInstanceOf(ResilientProvider);
-    expect(provider.name).toBe("live-openai-compatible");
+    expect(provider.name).toBe("openai-compatible");
     expect(provider.connection).toBe("live-eval");
     expect(provider.runtime).toBeInstanceOf(ProviderExecutionRuntime);
     expect(provider.policy.retry).toEqual(LIVE_EVAL_EXECUTION_POLICY.retry);
 
-    const other = createLiveProvider(environment);
+    const other = await createLiveProvider(environment);
     expect(other.runtime).not.toBe(provider.runtime);
 
     const sharedRuntime = new ProviderExecutionRuntime();
-    const overridden = createLiveProvider(environment, {
+    const overridden = await createLiveProvider(environment, {
       runtime: sharedRuntime,
       connection: "live-test",
       policy: { retry: { maxAttempts: 1 } },

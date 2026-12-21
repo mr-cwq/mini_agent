@@ -25,6 +25,7 @@ import {
   WorktreeApplyService,
 } from "@mini-agent/core";
 import {
+  connectionNameForRuntime,
   createGraphNodeExecution,
   createResumeIsolation,
   providerIdentityForRuntime,
@@ -110,7 +111,7 @@ export async function resumeSessionGraph(
         profile: runtime.profileName,
         provider: providerIdentityForRuntime(
           runtime.provider,
-          runtime.profileName,
+          connectionNameForRuntime(runtime),
           runtime.profile.model,
         ),
       });

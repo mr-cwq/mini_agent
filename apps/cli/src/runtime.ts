@@ -15,41 +15,43 @@ import {
   createEmptyCapabilityDescriptor,
   createPermissionPolicy,
   createProviderIdentity,
-  DEFAULT_CONTEXT_WINDOW,
   type DelegationGate,
   DelegationRuntime,
   ensurePrivateDirectory,
   errorMessage,
   type GraphRecord,
   type LLMProvider,
-  loadConfig,
   type Message,
-  type MiniAgentConfig,
-  type ModelProfile,
   type NodeExecutor,
   type PermissionMode,
   type PermissionPolicy,
   type ProviderIdentity,
   type RunExecutionContext,
-  resolveApiKey,
-  resolveCompactionProfile,
-  resolveModelProfile,
-  resolveSubagentProfile,
   runAgent,
   SessionStore,
   WorktreeIsolation,
 } from "@mini-agent/core";
 import {
-  createResilientProvider,
-  OpenAICompatibleProvider,
+  createDefaultProviderRegistry,
+  type ModelProfile,
+  type ProviderAdapterRegistry,
+  type ProviderConfigWarning,
   ProviderExecutionRuntime,
-  type ResilientProvider,
+  ProviderFactory,
+  resolveCompactionProfile,
+  resolveModelProfile,
+  resolveSubagentProfile,
 } from "@mini-agent/providers";
 import {
   createBuiltinTools,
   pruneToolOutput,
   runDelegationExecution,
 } from "@mini-agent/tools";
+import {
+  formatProviderConfigWarning,
+  loadConfig,
+  type RuntimeConfig,
+} from "./config.ts";
 
 export interface RuntimeOptions {
   cwd: string;
@@ -64,9 +66,15 @@ export interface RuntimeOptions {
 
 export interface Runtime {
   cwd: string;
-  config: MiniAgentConfig;
+  config: RuntimeConfig;
   profileName: string;
   profile: ModelProfile;
+  /** Canonical provider connection for the active profile, when resolved. */
+  connectionName?: string;
+  /** Shared provider factory for runtime-owned provider creation. */
+  providerFactory?: ProviderFactory;
+  /** Adapter registry used to validate and construct providers. */
+  registry?: ProviderAdapterRegistry;
   provider: LLMProvider;
   subagentProvider?: LLMProvider;
   subagentModel?: string;
@@ -83,67 +91,62 @@ export interface Runtime {
   compaction?: Compaction;
   /** Shared provider execution pipeline; optional so test literals remain valid. */
   executionRuntime?: ProviderExecutionRuntime;
+  /** Structured provider-config normalization warnings from the loader. */
+  configWarnings?: readonly ProviderConfigWarning[];
   warnings: string[];
 }
 
-export interface CreateProviderOptions {
-  /** Shared execution pipeline state; omitted creates isolated state for direct calls. */
-  executionRuntime?: ProviderExecutionRuntime;
-  /** Connection key for execution state; defaults to the adapter name. */
-  connection?: string;
-}
-
-/**
- * Builds the resilient provider for one model profile. Callers inside one
- * runtime share its execution runtime; direct callers without one get isolated
- * execution state. Slash commands reuse this to replace only the orchestrator
- * provider.
- */
-export function createProviderForProfile(
-  profile: ModelProfile,
-  env: Record<string, string | undefined> = process.env,
-  options: CreateProviderOptions = {},
-): ResilientProvider {
-  if (
-    options.executionRuntime !== undefined &&
-    (options.connection === undefined || options.connection.trim() === "")
-  ) {
-    throw new ConfigError(
-      "A non-empty connection name is required when sharing a provider execution runtime.",
-    );
-  }
-  const adapter = new OpenAICompatibleProvider({
-    baseURL: profile.baseURL,
-    apiKey: resolveApiKey(profile, env),
-    ...(profile.headers ? { headers: profile.headers } : {}),
-  });
-  const executionRuntime =
-    options.executionRuntime ?? new ProviderExecutionRuntime();
-  return createResilientProvider(adapter, {
-    runtime: executionRuntime,
-    ...(options.connection !== undefined
-      ? { connection: options.connection }
+function profileRequestOptions(profile: ModelProfile): {
+  temperature?: number;
+  maxOutputTokens?: number;
+  generation?: NonNullable<ModelProfile["generation"]>;
+} {
+  return {
+    ...(profile.temperature !== undefined
+      ? { temperature: profile.temperature }
       : {}),
-  });
+    ...(profile.maxOutputTokens !== undefined
+      ? { maxOutputTokens: profile.maxOutputTokens }
+      : {}),
+    ...(profile.generation !== undefined
+      ? { generation: profile.generation }
+      : {}),
+  };
 }
 
-/** Builds profiles for one runtime while sharing its execution pipeline. */
+/** Returns the canonical connection name for provider identity. */
+export function connectionNameForRuntime(
+  runtime: Pick<Runtime, "connectionName" | "profileName">,
+): string {
+  return runtime.connectionName ?? runtime.profileName;
+}
+
+/** Builds providers for one runtime while sharing its execution pipeline. */
 export function createRuntimeProviderFactory(
-  runtime: Pick<Runtime, "executionRuntime">,
-): (profile: ModelProfile, profileName: string) => LLMProvider {
-  return (profile, profileName) =>
-    createProviderForProfile(profile, process.env, {
+  runtime: Pick<
+    Runtime,
+    "config" | "executionRuntime" | "providerFactory" | "registry"
+  >,
+): (profile: ModelProfile, profileName: string) => Promise<LLMProvider> {
+  return async (_profile, profileName) => {
+    if (runtime.providerFactory !== undefined) {
+      return runtime.providerFactory.createProvider(profileName);
+    }
+    const factory = new ProviderFactory({
+      config: runtime.config,
+      registry: runtime.registry ?? createDefaultProviderRegistry(),
       ...(runtime.executionRuntime !== undefined
         ? { executionRuntime: runtime.executionRuntime }
         : {}),
-      connection: profileName,
+      env: process.env,
     });
+    return factory.createProvider(profileName);
+  };
 }
 
 /**
- * Computes the persisted provider identity for a runtime provider. Legacy
- * config only has model profiles, so the profile name stands in for the named
- * connection until Stage 3 introduces canonical connections.
+ * Computes the persisted provider identity for a runtime provider using the
+ * canonical connection name and effective capability descriptor.
  */
 export function providerIdentityForRuntime(
   provider: LLMProvider,
@@ -227,12 +230,7 @@ export function createRunExecutionContext(
     checkpoint: runtime.checkpoints,
     ...(runtime.compaction ? { compaction: runtime.compaction } : {}),
     ...(options.approver ? { approver: options.approver } : {}),
-    ...(runtime.profile.temperature !== undefined
-      ? { temperature: runtime.profile.temperature }
-      : {}),
-    ...(runtime.profile.maxOutputTokens !== undefined
-      ? { maxOutputTokens: runtime.profile.maxOutputTokens }
-      : {}),
+    ...profileRequestOptions(runtime.profile),
   };
 }
 
@@ -319,7 +317,7 @@ class CliRunSession implements RunSession {
         permissionMode: this.runtime.config.permissions,
         provider: providerIdentityForRuntime(
           this.runtime.provider,
-          this.runtime.profileName,
+          connectionNameForRuntime(this.runtime),
           this.runtime.profile.model,
         ),
       }),
@@ -438,9 +436,11 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
   await ensurePrivateDirectory(path.join(cwd, ".mini-agent"));
   await pruneToolOutput(cwd).catch(() => undefined);
 
-  const { config } = await loadConfig({
+  const registry = createDefaultProviderRegistry();
+  const { config, warnings: configWarnings } = await loadConfig({
     cwd,
     env: process.env,
+    registry,
     overrides: {
       ...(options.permissionMode
         ? { permissionMode: options.permissionMode }
@@ -449,58 +449,53 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     },
   });
 
-  const { profileName, profile } = resolveModelProfile(
+  const orchestrator = resolveModelProfile(
     config,
+    registry,
     options.modelProfile,
   );
 
   const executionRuntime = new ProviderExecutionRuntime();
-  const createProfileProvider = createRuntimeProviderFactory({
+  const providerFactory = new ProviderFactory({
+    config,
+    registry,
     executionRuntime,
+    env: process.env,
   });
-  const providersByProfile = new Map<string, LLMProvider>();
-  const providerFor = (
-    name: string,
-    targetProfile: ModelProfile,
-  ): LLMProvider => {
-    let existing = providersByProfile.get(name);
-    if (existing === undefined) {
-      existing = createProfileProvider(targetProfile, name);
-      providersByProfile.set(name, existing);
-    }
-    return existing;
-  };
 
-  const provider = providerFor(profileName, profile);
+  const provider = await providerFactory.createProvider(
+    orchestrator.profileName,
+  );
   const providerIdentity = providerIdentityForRuntime(
     provider,
-    profileName,
-    profile.model,
+    orchestrator.connectionName,
+    orchestrator.profile.model,
   );
 
-  const compactProfile = resolveCompactionProfile(config, profileName);
-  const compactProvider = providerFor(
-    compactProfile.profileName,
-    compactProfile.profile,
+  const compactProfile = resolveCompactionProfile(
+    config,
+    registry,
+    orchestrator.profileName,
   );
-  const subagentProfile = resolveSubagentProfile(config, profileName);
-  const subagentProvider = providerFor(
+  const compactProvider = await providerFactory.createProvider(
+    compactProfile.profileName,
+  );
+  const subagentProfile = resolveSubagentProfile(
+    config,
+    registry,
+    orchestrator.profileName,
+  );
+  const subagentProvider = await providerFactory.createProvider(
     subagentProfile.profileName,
-    subagentProfile.profile,
   );
 
   const compaction = new Compaction({
     provider: compactProvider,
     model: compactProfile.profile.model,
-    contextWindow: profile.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+    contextWindow: orchestrator.contextWindow,
     threshold: config.compaction.threshold,
     keepMessages: config.compaction.keepMessages,
-    ...(compactProfile.profile.temperature !== undefined
-      ? { temperature: compactProfile.profile.temperature }
-      : {}),
-    ...(compactProfile.profile.maxOutputTokens !== undefined
-      ? { maxOutputTokens: compactProfile.profile.maxOutputTokens }
-      : {}),
+    ...profileRequestOptions(compactProfile.profile),
   });
 
   const permissions = createPermissionPolicy({
@@ -530,8 +525,8 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     const loaded = await SessionStore.load(sessionDirectory, options.resume, {
       cwd,
       workspaceRoot: cwd,
-      model: profile.model,
-      profile: profileName,
+      model: orchestrator.profile.model,
+      profile: orchestrator.profileName,
       provider: providerIdentity,
       ...(options.force ? { force: true } : {}),
     });
@@ -543,8 +538,8 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     resumeWarnings.push(...loaded.warnings);
   } else if (options.persistSession) {
     sessionStore = await SessionStore.create(sessionDirectory, {
-      model: profile.model,
-      profile: profileName,
+      model: orchestrator.profile.model,
+      profile: orchestrator.profileName,
       permissionMode: config.permissions,
       workspaceRoot: cwd,
       cwd,
@@ -561,8 +556,11 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
   return {
     cwd,
     config,
-    profileName,
-    profile,
+    profileName: orchestrator.profileName,
+    profile: orchestrator.profile,
+    connectionName: orchestrator.connectionName,
+    providerFactory,
+    registry,
     provider,
     subagentProvider,
     subagentModel: subagentProfile.profile.model,
@@ -576,6 +574,11 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     initialMessages,
     compaction,
     executionRuntime,
-    warnings: [...approvalRules.warnings, ...resumeWarnings],
+    configWarnings,
+    warnings: [
+      ...configWarnings.map(formatProviderConfigWarning),
+      ...approvalRules.warnings,
+      ...resumeWarnings,
+    ],
   };
 }

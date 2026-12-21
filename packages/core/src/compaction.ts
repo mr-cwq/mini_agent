@@ -3,6 +3,7 @@ import { CompactionError, errorMessage } from "./errors.js";
 import { describeMediaPart } from "./media-artifacts.js";
 import { loadPrompt } from "./prompts.js";
 import type { LLMProvider, ProviderRequest } from "./provider.js";
+import type { GenerationOptions } from "./provider-schemas.js";
 import {
   isMediaContentPart,
   projectMessagesForProvider,
@@ -45,6 +46,7 @@ export interface CompactionOptions {
   keepMessages?: number;
   temperature?: number;
   maxOutputTokens?: number;
+  generation?: GenerationOptions;
 }
 
 export interface CompactionContext {
@@ -304,6 +306,9 @@ export class Compaction {
         : {}),
       ...(this.options.maxOutputTokens !== undefined
         ? { maxOutputTokens: this.options.maxOutputTokens }
+        : {}),
+      ...(this.options.generation !== undefined
+        ? { generation: this.options.generation }
         : {}),
       ...(signal ? { signal } : {}),
     };
