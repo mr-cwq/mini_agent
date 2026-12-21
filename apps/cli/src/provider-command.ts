@@ -240,17 +240,18 @@ export function registerProviderCommands(
   const check = provider
     .command("check [target]")
     .description(
-      "Run offline provider configuration, capability, role, and credential checks",
+      "Run provider configuration, capability, role, and credential checks (offline unless --live)",
     )
     .option(
       "--capability <path>",
       "required capability leaf path (repeatable)",
       collectCapability,
     )
+    .option("--live", "run explicit live adapter probe checks")
     .action(
       async (
         target: string | undefined,
-        commandOptions: { capability?: string[] },
+        commandOptions: { capability?: string[]; live?: boolean },
         command: Command,
       ): Promise<void> => {
         await executeProviderCommand(createContext, command, (context) =>
@@ -259,6 +260,7 @@ export function registerProviderCommands(
             ...(commandOptions.capability !== undefined
               ? { capabilities: commandOptions.capability }
               : {}),
+            ...(commandOptions.live === true ? { live: true } : {}),
           }),
         );
       },
@@ -267,15 +269,23 @@ export function registerProviderCommands(
 
   const models = provider
     .command("models [connection]")
-    .description("List configured model profiles without network access")
+    .description(
+      "List configured model profiles offline or discover models with --live",
+    )
+    .option(
+      "--live",
+      "discover models from configured provider connections over the network",
+    )
     .action(
       async (
         connection: string | undefined,
-        _options: unknown,
+        commandOptions: { live?: boolean },
         command: Command,
       ): Promise<void> => {
         await executeProviderCommand(createContext, command, (context) =>
-          providerModelsCommand(context, connection),
+          providerModelsCommand(context, connection, {
+            ...(commandOptions.live === true ? { live: true } : {}),
+          }),
         );
       },
     );

@@ -4,6 +4,11 @@ export {
   type ProviderDiagnosticTargetErrorCode,
 } from "./errors.js";
 export { listProviderDiagnostics } from "./list.js";
+export {
+  checkProviderDiagnosticsLive,
+  discoverProviderModels,
+  providerCheckFailureKind,
+} from "./live.js";
 export { listProviderModels } from "./models.js";
 export {
   type ProviderCheckTarget,
@@ -12,6 +17,7 @@ export {
 } from "./targets.js";
 export type {
   ProviderCheckEntry,
+  ProviderCheckFailureKind,
   ProviderCheckOptions,
   ProviderCheckReport,
   ProviderCheckStatus,
@@ -20,6 +26,10 @@ export type {
   ProviderCredentialStatusReader,
   ProviderKnownSecrets,
   ProviderListReport,
+  ProviderLiveCheckOptions,
+  ProviderLiveConnectionModels,
+  ProviderLiveModelsOptions,
+  ProviderLiveModelsReport,
   ProviderModelEntry,
   ProviderProfileSummary,
   ProviderRoleCheckResult,

@@ -1,11 +1,11 @@
 import {
   type CapabilityDescriptor,
-  ConfigError,
   type LLMProvider,
   type ProviderEvent,
   type ProviderRequest,
   preflightProviderRequest,
 } from "@mini-agent/core";
+import { resolveProviderConnectionAuth } from "./adapters/connection.js";
 import {
   createDefaultProviderRegistry,
   type ProviderAdapterDefinition,
@@ -20,18 +20,15 @@ import {
   type ResolvedProviderProfile,
   resolveProviderProfile,
 } from "./config/resolve.js";
-import type {
-  ProviderConfig,
-  ProviderConnectionConfig,
-} from "./config/schema.js";
+import type { ProviderConfig } from "./config/schema.js";
 import {
   createProviderCredentialService,
   type ProviderCredentialResolver,
 } from "./credentials/index.js";
 import {
   createResilientProvider,
-  type ProviderExecutionPolicyInput,
   ProviderExecutionRuntime,
+  providerConnectionExecutionPolicyInput,
   type ResilientProvider,
 } from "./execution/index.js";
 
@@ -44,17 +41,6 @@ export interface ProviderFactoryOptions {
   /** Environment used by the default credential service. */
   readonly env?: Record<string, string | undefined>;
   readonly fetchImpl?: typeof fetch;
-}
-
-function connectionPolicy(
-  connection: ProviderConnectionConfig,
-): ProviderExecutionPolicyInput {
-  return {
-    timeouts: connection.timeouts,
-    retry: connection.retry,
-    limits: connection.limits,
-    circuitBreaker: connection.circuitBreaker,
-  };
 }
 
 class CapabilityScopedProvider implements LLMProvider {
@@ -154,7 +140,7 @@ export class ProviderFactory {
     const provider = createResilientProvider(scoped, {
       runtime: this.executionRuntime,
       connection: resolved.connectionName,
-      policy: connectionPolicy(resolved.connection),
+      policy: providerConnectionExecutionPolicyInput(resolved.connection),
     });
     this.providers.set(profileName, provider);
     return provider;
@@ -168,17 +154,11 @@ export class ProviderFactory {
       return existing;
     }
     const adapterDef: ProviderAdapterDefinition<object> = resolved.adapter;
-    const authResult = adapterDef.resolveAuth(resolved.connection.auth, {
-      connectionName: resolved.connectionName,
-      path: `providers.${resolved.connectionName}`,
-    });
-    if (!authResult.ok) {
-      throw new ConfigError(
-        `Invalid auth configuration for provider connection "${resolved.connectionName}": ${authResult.issues
-          .map((issue) => `${issue.path}: ${issue.message}`)
-          .join("; ")}`,
-      );
-    }
+    const auth = resolveProviderConnectionAuth(
+      adapterDef,
+      resolved.connectionName,
+      resolved.connection.auth,
+    );
     const credential = await this.credentialResolver.resolve(
       resolved.connectionName,
       resolved.connection,
@@ -188,7 +168,7 @@ export class ProviderFactory {
       baseURL: resolved.connection.baseURL,
       fields: resolved.connection.fields,
       headers: resolved.connection.headers,
-      auth: authResult.value,
+      auth,
       credential,
       ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
     });

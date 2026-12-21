@@ -17,6 +17,7 @@ export {
   type ProviderRetryDelayInput,
   type ProviderRetryPolicy,
   type ProviderTimeoutsPolicy,
+  providerConnectionExecutionPolicyInput,
   resolveProviderExecutionPolicy,
 } from "./policy.js";
 export {

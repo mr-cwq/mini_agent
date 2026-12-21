@@ -1,4 +1,8 @@
 export {
+  normalizeProviderDiscoveredModels,
+  ProviderDiscoveryError,
+} from "./discovery.js";
+export {
   OPENAI_COMPATIBLE_ADAPTER_ID,
   OPENAI_COMPATIBLE_DEFAULT_CREDENTIAL_ENV,
   openAICompatibleAdapterDefinition,
@@ -38,6 +42,7 @@ export {
   MAX_PROVIDER_DISCOVERED_MODELS,
   MAX_PROVIDER_PROBE_CHECKS,
   MAX_PROVIDER_PROBE_DETAIL_LENGTH,
+  MAX_PROVIDER_PROBE_ID_LENGTH,
   PROVIDER_AUTH_STRATEGY_IDS,
   PROVIDER_PROBE_CHECK_STATUSES,
   type ProviderAdapterDefinition,
