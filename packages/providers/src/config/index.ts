@@ -11,6 +11,7 @@ export {
   resolveCompactionProfile,
   resolveModelProfile,
   resolveProviderProfile,
+  resolveProviderRole,
   resolveSubagentProfile,
 } from "./resolve.js";
 export {

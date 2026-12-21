@@ -16,6 +16,11 @@ import {
   type ProviderCliOutputFormat,
   writeProviderCliFailure,
 } from "./provider-cli.js";
+import {
+  providerCheckCommand,
+  providerListCommand,
+  providerModelsCommand,
+} from "./provider-diagnostics.js";
 import { providerMigrateCommand } from "./provider-migrate.js";
 
 export type ProviderCliContextFactory = (
@@ -120,6 +125,13 @@ async function executeProviderCommand(
   process.exitCode = await handler(context);
 }
 
+function collectCapability(
+  value: string,
+  previous: string[] | undefined,
+): string[] {
+  return [...(previous ?? []), value];
+}
+
 /** Registers `mini-agent provider` and its subcommands. */
 export function registerProviderCommands(
   program: Command,
@@ -214,4 +226,58 @@ export function registerProviderCommands(
       },
     );
   attachExitOverride(authStatus, createContext);
+
+  const list = provider
+    .command("list")
+    .description("List provider connections, model profiles, and roles")
+    .action(async (_options: unknown, command: Command): Promise<void> => {
+      await executeProviderCommand(createContext, command, (context) =>
+        providerListCommand(context),
+      );
+    });
+  attachExitOverride(list, createContext);
+
+  const check = provider
+    .command("check [target]")
+    .description(
+      "Run offline provider configuration, capability, role, and credential checks",
+    )
+    .option(
+      "--capability <path>",
+      "required capability leaf path (repeatable)",
+      collectCapability,
+    )
+    .action(
+      async (
+        target: string | undefined,
+        commandOptions: { capability?: string[] },
+        command: Command,
+      ): Promise<void> => {
+        await executeProviderCommand(createContext, command, (context) =>
+          providerCheckCommand(context, {
+            ...(target !== undefined ? { target } : {}),
+            ...(commandOptions.capability !== undefined
+              ? { capabilities: commandOptions.capability }
+              : {}),
+          }),
+        );
+      },
+    );
+  attachExitOverride(check, createContext);
+
+  const models = provider
+    .command("models [connection]")
+    .description("List configured model profiles without network access")
+    .action(
+      async (
+        connection: string | undefined,
+        _options: unknown,
+        command: Command,
+      ): Promise<void> => {
+        await executeProviderCommand(createContext, command, (context) =>
+          providerModelsCommand(context, connection),
+        );
+      },
+    );
+  attachExitOverride(models, createContext);
 }

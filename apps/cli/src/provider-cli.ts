@@ -142,6 +142,8 @@ export interface ProviderCliCommandResult<T> {
   /** Human-readable output used only in text mode. */
   readonly text: string;
   readonly warnings?: readonly ProviderCliWarning[];
+  /** Command-level exit code; defaults to 0 for a completed command result. */
+  readonly exitCode?: ProviderCliExitCode;
 }
 
 export function parseProviderCliOutputFormat(
@@ -361,7 +363,7 @@ export async function runProviderCliCommand<T>(
     } else {
       context.io.stdout(result.text);
     }
-    return PROVIDER_CLI_EXIT_CODES.success;
+    return result.exitCode ?? PROVIDER_CLI_EXIT_CODES.success;
   } catch (error) {
     return writeProviderCliFailure(context.io, context.outputFormat, error, {
       knownSecrets: context.knownSecrets(),
