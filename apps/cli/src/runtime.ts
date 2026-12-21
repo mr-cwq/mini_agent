@@ -33,9 +33,11 @@ import {
 } from "@mini-agent/core";
 import {
   createDefaultProviderRegistry,
+  createProviderCredentialService,
   type ModelProfile,
   type ProviderAdapterRegistry,
   type ProviderConfigWarning,
+  type ProviderCredentialService,
   ProviderExecutionRuntime,
   ProviderFactory,
   resolveCompactionProfile,
@@ -62,6 +64,8 @@ export interface RuntimeOptions {
   persistSession: boolean;
   resume?: string;
   force?: boolean;
+  /** Injectable credential service for runtime provider creation (tests). */
+  credentialService?: ProviderCredentialService;
 }
 
 export interface Runtime {
@@ -73,6 +77,8 @@ export interface Runtime {
   connectionName?: string;
   /** Shared provider factory for runtime-owned provider creation. */
   providerFactory?: ProviderFactory;
+  /** Shared env -> keychain credential service for runtime provider creation. */
+  credentialService?: ProviderCredentialService;
   /** Adapter registry used to validate and construct providers. */
   registry?: ProviderAdapterRegistry;
   provider: LLMProvider;
@@ -125,22 +131,31 @@ export function connectionNameForRuntime(
 export function createRuntimeProviderFactory(
   runtime: Pick<
     Runtime,
-    "config" | "executionRuntime" | "providerFactory" | "registry"
+    | "config"
+    | "credentialService"
+    | "executionRuntime"
+    | "providerFactory"
+    | "registry"
   >,
 ): (profile: ModelProfile, profileName: string) => Promise<LLMProvider> {
+  let fallbackFactory: ProviderFactory | undefined;
   return async (_profile, profileName) => {
     if (runtime.providerFactory !== undefined) {
       return runtime.providerFactory.createProvider(profileName);
     }
-    const factory = new ProviderFactory({
-      config: runtime.config,
-      registry: runtime.registry ?? createDefaultProviderRegistry(),
-      ...(runtime.executionRuntime !== undefined
-        ? { executionRuntime: runtime.executionRuntime }
-        : {}),
-      env: process.env,
-    });
-    return factory.createProvider(profileName);
+    if (fallbackFactory === undefined) {
+      fallbackFactory = new ProviderFactory({
+        config: runtime.config,
+        registry: runtime.registry ?? createDefaultProviderRegistry(),
+        ...(runtime.executionRuntime !== undefined
+          ? { executionRuntime: runtime.executionRuntime }
+          : {}),
+        credentialResolver:
+          runtime.credentialService ??
+          createProviderCredentialService({ env: process.env }),
+      });
+    }
+    return fallbackFactory.createProvider(profileName);
   };
 }
 
@@ -456,11 +471,14 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
   );
 
   const executionRuntime = new ProviderExecutionRuntime();
+  const credentialService =
+    options.credentialService ??
+    createProviderCredentialService({ env: process.env });
   const providerFactory = new ProviderFactory({
     config,
     registry,
     executionRuntime,
-    env: process.env,
+    credentialResolver: credentialService,
   });
 
   const provider = await providerFactory.createProvider(
@@ -560,6 +578,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     profile: orchestrator.profile,
     connectionName: orchestrator.connectionName,
     providerFactory,
+    credentialService,
     registry,
     provider,
     subagentProvider,

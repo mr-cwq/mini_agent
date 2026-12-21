@@ -15,12 +15,16 @@ import {
   type Usage,
 } from "@mini-agent/core";
 import {
+  createProviderCredentialService,
   DEFAULT_PROVIDER_EXECUTION_POLICY,
   FakeProvider,
   type ModelProfile,
+  type ProviderCredentialService,
   ProviderExecutionRuntime,
+  ProviderKeychainError,
   ResilientProvider,
 } from "@mini-agent/providers";
+import { FakeProviderKeychainBackend } from "@mini-agent/providers/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeConfig } from "./config.js";
 import {
@@ -88,12 +92,19 @@ interface RuntimeOptions {
   compaction?: Compaction;
   initialMessages?: Message[];
   initialSystem?: string;
+  credentialService?: ProviderCredentialService;
 }
 
 async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   const config = options.config ?? makeConfig();
   const profileName = options.profileName ?? "main";
   const profile = config.models[profileName] ?? mainProfile;
+  const credentialService =
+    options.credentialService ??
+    createProviderCredentialService({
+      env: process.env,
+      keychainBackend: new FakeProviderKeychainBackend(),
+    });
 
   return {
     cwd: workspace,
@@ -101,6 +112,7 @@ async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     profileName,
     profile,
     provider: options.provider,
+    credentialService,
     permissions: createPermissionPolicy({ mode: config.permissions }),
     system: "base system",
     approvalRules: await ApprovalRuleStore.load(
@@ -288,6 +300,49 @@ describe("interactive Session commands", () => {
         process.env.INTERACTIVE_TEST_KEY = previousKey;
       }
     }
+  });
+
+  it("switches models through the credential service without leaking secrets", async () => {
+    const backend = new FakeProviderKeychainBackend({
+      credentials: { cheap: "keychain-secret" },
+    });
+    const runtime = await createRuntime({ provider: new FakeProvider([]) });
+    runtime.credentialService = createProviderCredentialService({
+      env: {},
+      keychainBackend: backend,
+    });
+    const executionRuntime = new ProviderExecutionRuntime();
+    runtime.executionRuntime = executionRuntime;
+    const session = createInteractiveSession({ runtime });
+
+    const switched = await session.executeCommand(command("/model cheap"));
+    expect(switched.messages[0]).toBe("model: cheap (cheap-model).");
+    expect(backend.calls).toEqual([{ operation: "get", account: "cheap" }]);
+    const switchedProvider = runtime.provider as ResilientProvider;
+    expect(switchedProvider.connection).toBe("cheap");
+    expect(switchedProvider.runtime).toBe(executionRuntime);
+
+    const secret = "sk-live-secret-1234567890";
+    const failingRuntime = await createRuntime({
+      provider: new FakeProvider([]),
+    });
+    failingRuntime.credentialService = createProviderCredentialService({
+      env: {},
+      keychainBackend: new FakeProviderKeychainBackend({
+        failure: new ProviderKeychainError(
+          "failed",
+          `Keychain failed with ${secret}.`,
+        ),
+      }),
+    });
+    const failingSession = createInteractiveSession({
+      runtime: failingRuntime,
+    });
+    const failed = await failingSession.executeCommand(command("/model cheap"));
+    expect(failed.messages[0]).toContain("model:");
+    expect(failed.messages[0]).not.toContain(secret);
+    expect(failed.messages[0]).toMatch(/OS keychain lookup failed/i);
+    expect(failingRuntime.profileName).toBe("main");
   });
 
   it("lists profiles and reports unknown profiles without changing state", async () => {

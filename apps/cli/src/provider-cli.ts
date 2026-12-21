@@ -7,9 +7,9 @@ import {
 } from "@mini-agent/core";
 import {
   createDefaultProviderRegistry,
-  createEnvironmentCredentialResolver,
+  createProviderCredentialService,
   type ProviderAdapterRegistry,
-  type ProviderCredentialResolver,
+  type ProviderCredentialService,
   ProviderExecutionRuntime,
 } from "@mini-agent/providers";
 import {
@@ -21,6 +21,10 @@ import {
   nodeProviderCliFilePort,
   type ProviderCliFilePort,
 } from "./provider-cli-files.js";
+import {
+  createProcessProviderCliInput,
+  type ProviderCliInput,
+} from "./provider-input.js";
 
 export const PROVIDER_CLI_SCHEMA_VERSION = 1 as const;
 
@@ -60,9 +64,10 @@ export interface ProviderCliContext {
   readonly env: Record<string, string | undefined>;
   readonly configPaths: ProviderCliConfigPaths;
   readonly registry: ProviderAdapterRegistry;
-  readonly credentials: ProviderCredentialResolver;
-  /** Credential values resolved through this context, for error redaction. */
+  readonly credentials: ProviderCredentialService;
+  /** Credential values resolved or stored through this context, for redaction. */
   readonly knownSecrets: () => readonly string[];
+  readonly input: ProviderCliInput;
   readonly fetch: typeof fetch;
   readonly execution: ProviderExecutionRuntime;
   readonly files: ProviderCliFilePort;
@@ -75,7 +80,8 @@ export interface ProviderCliContextOverrides {
   env?: Record<string, string | undefined>;
   configPaths?: Partial<ProviderCliConfigPaths>;
   registry?: ProviderAdapterRegistry;
-  credentials?: ProviderCredentialResolver;
+  credentials?: ProviderCredentialService;
+  input?: ProviderCliInput;
   fetch?: typeof fetch;
   execution?: ProviderExecutionRuntime;
   files?: ProviderCliFilePort;
@@ -182,26 +188,54 @@ export function createProviderCliContext(
     projectConfigPath:
       overrides.configPaths?.projectConfigPath ?? defaultProjectConfigPath(cwd),
   };
+  const io = overrides.io ?? defaultProviderCliIO;
   const baseCredentials =
-    overrides.credentials ?? createEnvironmentCredentialResolver(env);
+    overrides.credentials ?? createProviderCredentialService({ env });
   const resolvedSecrets = new Set<string>();
-  const credentials: ProviderCredentialResolver = {
+  const trackSecret = (value: string): void => {
+    if (value !== "") {
+      resolvedSecrets.add(value);
+    }
+  };
+  const credentials: ProviderCredentialService = {
     async resolve(connectionName, connection) {
       const value = await baseCredentials.resolve(connectionName, connection);
-      if (value !== "") {
-        resolvedSecrets.add(value);
-      }
+      trackSecret(value);
       return value;
     },
+    async resolveWithSource(connectionName, connection) {
+      const resolved = await baseCredentials.resolveWithSource(
+        connectionName,
+        connection,
+      );
+      trackSecret(resolved.value);
+      return resolved;
+    },
+    status(connectionName, connection) {
+      return baseCredentials.status(connectionName, connection);
+    },
+    async set(connectionName, credential) {
+      trackSecret(credential);
+      await baseCredentials.set(connectionName, credential);
+    },
+    delete(connectionName) {
+      return baseCredentials.delete(connectionName);
+    },
   };
+  const input =
+    overrides.input ??
+    createProcessProviderCliInput({
+      writePrompt: (text) => io.stderr(text),
+    });
   return {
-    io: overrides.io ?? defaultProviderCliIO,
+    io,
     cwd,
     env,
     configPaths,
     registry: overrides.registry ?? createDefaultProviderRegistry(),
     credentials,
     knownSecrets: () => [...resolvedSecrets],
+    input,
     fetch: overrides.fetch ?? defaultFetch,
     execution: overrides.execution ?? new ProviderExecutionRuntime(),
     files: overrides.files ?? nodeProviderCliFilePort,

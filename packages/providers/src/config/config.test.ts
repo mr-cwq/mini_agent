@@ -1,6 +1,7 @@
 import {
   ConfigError,
   createEmptyCapabilityDescriptor,
+  ProviderError,
   type ProviderRequest,
 } from "@mini-agent/core";
 import { describe, expect, it } from "vitest";
@@ -9,11 +10,13 @@ import {
   resolveProviderAuthStrategy,
 } from "../adapters/index.js";
 import type { ProviderAdapterDefinition } from "../adapters/types.js";
+import { createProviderCredentialService } from "../credentials/service.js";
 import {
   DEFAULT_PROVIDER_EXECUTION_POLICY,
   ProviderExecutionRuntime,
 } from "../execution/index.js";
 import { FakeProvider } from "../fake.js";
+import { FakeProviderKeychainBackend } from "../testing/index.js";
 import { normalizeProviderConfig } from "./normalize.js";
 import {
   resolveCompactionProfile,
@@ -923,7 +926,7 @@ describe("ProviderFactory", () => {
     await expect(iterator.next()).rejects.toThrow();
   });
 
-  it("resolves credentials through the environment seam and fails without echoing values", async () => {
+  it("resolves credentials through the service and fails without echoing values", async () => {
     const registry = registryWithFake();
     const config = normalizeProviderConfig(
       {
@@ -942,19 +945,26 @@ describe("ProviderFactory", () => {
     const missing = new ProviderFactory({
       config,
       registry,
-      env: {},
+      credentialResolver: createProviderCredentialService({
+        env: {},
+        keychainBackend: new FakeProviderKeychainBackend(),
+      }),
     });
     await expect(missing.createProvider("main")).rejects.toThrow(/FAKE_KEY/);
 
     const invalid = new ProviderFactory({
       config,
       registry,
-      env: { FAKE_KEY: "bad\r\nvalue" },
+      credentialResolver: createProviderCredentialService({
+        env: { FAKE_KEY: "bad\r\nvalue" },
+        keychainBackend: new FakeProviderKeychainBackend(),
+      }),
     });
     const error = await invalid
       .createProvider("main")
       .catch((caught) => caught);
-    expect(error).toBeInstanceOf(ConfigError);
+    expect(error).toBeInstanceOf(ProviderError);
+    expect((error as ProviderError).category).toBe("credential");
     expect((error as Error).message).toContain("FAKE_KEY");
     expect((error as Error).message).not.toContain("bad\r\nvalue");
   });
