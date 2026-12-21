@@ -103,7 +103,8 @@ export function resolveProviderProfile(
   };
 }
 
-function resolveRoleProfile(
+/** Resolves a role using runtime candidate ordering and capability requirements. */
+export function resolveProviderRole(
   config: ProviderConfig,
   registry: ProviderAdapterRegistry,
   roleName: string,
@@ -148,7 +149,7 @@ function resolveDefaultProfile(
   registry: ProviderAdapterRegistry,
 ): ResolvedProviderProfile {
   if (config.roles.orchestrator !== undefined) {
-    return resolveRoleProfile(config, registry, "orchestrator");
+    return resolveProviderRole(config, registry, "orchestrator");
   }
   if (config.models.main !== undefined) {
     return resolveProviderProfile(config, "main", registry);
@@ -187,10 +188,10 @@ export function resolveCompactionProfile(
   orchestratorProfileName?: string,
 ): ResolvedProviderProfile {
   if (config.roles.compact !== undefined) {
-    return resolveRoleProfile(config, registry, "compact");
+    return resolveProviderRole(config, registry, "compact");
   }
   if (config.roles.subagent !== undefined) {
-    return resolveRoleProfile(config, registry, "subagent");
+    return resolveProviderRole(config, registry, "subagent");
   }
   if (orchestratorProfileName !== undefined) {
     return resolveProviderProfile(config, orchestratorProfileName, registry);
@@ -205,7 +206,7 @@ export function resolveSubagentProfile(
   orchestratorProfileName?: string,
 ): ResolvedProviderProfile {
   if (config.roles.subagent !== undefined) {
-    return resolveRoleProfile(config, registry, "subagent");
+    return resolveProviderRole(config, registry, "subagent");
   }
   if (orchestratorProfileName !== undefined) {
     return resolveProviderProfile(config, orchestratorProfileName, registry);

@@ -414,4 +414,25 @@ describe("runProviderCliCommand", () => {
       },
     });
   });
+
+  it("preserves a command result's explicit exit code in text and JSON modes", async () => {
+    for (const format of ["text", "json"] as const) {
+      const captured = captureContext(format);
+      const code = await runProviderCliCommand(captured.context, async () => ({
+        data: { status: "fail" },
+        text: "check failed\n",
+        exitCode: PROVIDER_CLI_EXIT_CODES.local,
+      }));
+      expect(code).toBe(PROVIDER_CLI_EXIT_CODES.local);
+      if (format === "json") {
+        expect(JSON.parse(captured.stdout())).toEqual({
+          schemaVersion: PROVIDER_CLI_SCHEMA_VERSION,
+          ok: true,
+          data: { status: "fail" },
+        });
+      } else {
+        expect(captured.stdout()).toBe("check failed\n");
+      }
+    }
+  });
 });

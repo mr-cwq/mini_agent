@@ -1,4 +1,3 @@
-import { ConfigError } from "@mini-agent/core";
 import {
   PROVIDER_NAME_PATTERN,
   type ProviderConnectionConfig,
@@ -6,7 +5,7 @@ import {
   stripOneTrailingNewline,
   validateProviderCredential,
 } from "@mini-agent/providers";
-import { loadConfig } from "./config.js";
+import type { LoadedConfig } from "./config.js";
 import {
   type ProviderCliCommandResult,
   type ProviderCliContext,
@@ -15,6 +14,7 @@ import {
   type ProviderCliWarning,
   runProviderCliCommand,
 } from "./provider-cli.js";
+import { loadProviderCliConfig } from "./provider-config.js";
 import { ProviderCredentialInputError } from "./provider-input.js";
 
 export interface ProviderAuthSetResult {
@@ -62,23 +62,7 @@ async function loadConfiguredConnection(
   connection: ProviderConnectionConfig;
   warnings: readonly ProviderCliWarning[];
 }> {
-  let loaded: Awaited<ReturnType<typeof loadConfig>>;
-  try {
-    loaded = await loadConfig({
-      cwd: context.cwd,
-      env: context.env,
-      globalConfigPath: context.configPaths.globalConfigPath,
-      projectConfigPath: context.configPaths.projectConfigPath,
-      registry: context.registry,
-    });
-  } catch (error) {
-    if (error instanceof ConfigError) {
-      throw new ProviderCliError("config_invalid", error.message, {
-        cause: error,
-      });
-    }
-    throw error;
-  }
+  const loaded: LoadedConfig = await loadProviderCliConfig(context);
   const connection = loaded.config.providers[connectionName];
   if (connection === undefined) {
     const available = Object.keys(loaded.config.providers).sort();

@@ -53,6 +53,33 @@ async function writeLegacyProject(): Promise<void> {
   );
 }
 
+async function writeCanonicalProject(): Promise<void> {
+  await mkdir(path.dirname(projectConfigPath), { recursive: true });
+  await writeFile(
+    projectConfigPath,
+    `${JSON.stringify(
+      {
+        providers: {
+          primary: {
+            adapter: "openai-compatible",
+            baseURL: "https://example.com/v1",
+            apiKeyEnv: "PRIMARY_KEY",
+          },
+        },
+        models: {
+          main: { connection: "primary", model: "main-model" },
+        },
+        roles: {
+          orchestrator: { candidates: ["main"], require: ["streaming"] },
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    "utf8",
+  );
+}
+
 function captureProgram(
   options: {
     env?: Record<string, string | undefined>;
@@ -61,6 +88,7 @@ function captureProgram(
       isTTY: boolean;
       readSecret(prompt: string): Promise<string>;
     };
+    fetch?: typeof fetch;
   } = {},
 ) {
   let stdout = "";
@@ -80,6 +108,7 @@ function captureProgram(
           ? { credentials: options.credentials }
           : {}),
         ...(options.input !== undefined ? { input: options.input } : {}),
+        ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
         io: {
           stdout: (text) => {
             stdout += text;
@@ -98,7 +127,7 @@ function captureProgram(
 }
 
 describe("registerProviderCommands", () => {
-  it("registers the provider command group with migrate, auth, and shared output format", () => {
+  it("registers the provider command group with migrate, auth, diagnostics, and shared output format", () => {
     const program = new Command()
       .name("mini-agent")
       .option("--output-format <format>", "text | json", "text");
@@ -110,6 +139,9 @@ describe("registerProviderCommands", () => {
     expect(provider?.commands.map((command) => command.name())).toEqual([
       "migrate",
       "auth",
+      "list",
+      "check",
+      "models",
     ]);
     expect(provider?.options.map((option) => option.long)).toContain(
       "--output-format",
@@ -129,6 +161,20 @@ describe("registerProviderCommands", () => {
       "delete",
       "status",
     ]);
+    const check = provider?.commands.find(
+      (command) => command.name() === "check",
+    );
+    expect(check?.options.map((option) => option.long)).toEqual([
+      "--capability",
+    ]);
+    const list = provider?.commands.find(
+      (command) => command.name() === "list",
+    );
+    expect(list?.options).toEqual([]);
+    const models = provider?.commands.find(
+      (command) => command.name() === "models",
+    );
+    expect(models?.options).toEqual([]);
   });
 
   it("wires provider auth set and status through Commander with injected ports", async () => {
@@ -210,6 +256,211 @@ describe("registerProviderCommands", () => {
     });
     expect(statusBackend.calls).toEqual([]);
     expect(status.stdout()).not.toContain("env-secret");
+  });
+
+  it("wires provider list, models, and check through Commander with repeatable capabilities", async () => {
+    await writeCanonicalProject();
+    const backend = new FakeProviderKeychainBackend({
+      failure: new ProviderKeychainError(
+        "unavailable",
+        "offline diagnostics must not touch keychain",
+      ),
+    });
+    const env = { PRIMARY_KEY: "commander-secret-value" };
+    const fetchStub = vi.fn(async () => {
+      throw new Error("network forbidden");
+    });
+    const credentials = createProviderCredentialService({
+      env,
+      keychainBackend: backend,
+    });
+
+    const listProgram = captureProgram({
+      env,
+      credentials,
+      fetch: fetchStub as unknown as typeof fetch,
+    });
+    await listProgram.program.parseAsync([
+      "node",
+      "mini-agent",
+      "provider",
+      "list",
+      "--output-format",
+      "json",
+    ]);
+    expect(process.exitCode).toBe(0);
+    expect(JSON.parse(listProgram.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        connections: [
+          {
+            name: "primary",
+            adapter: "openai-compatible",
+            baseURL: "https://example.com/v1",
+            apiKeyEnv: "PRIMARY_KEY",
+          },
+        ],
+        profiles: [
+          {
+            name: "main",
+            connection: "primary",
+            model: "main-model",
+          },
+        ],
+        roles: [
+          {
+            name: "orchestrator",
+            candidates: ["main"],
+            require: ["streaming"],
+          },
+        ],
+      },
+    });
+
+    const modelsProgram = captureProgram({
+      env,
+      credentials,
+      fetch: fetchStub as unknown as typeof fetch,
+    });
+    await modelsProgram.program.parseAsync([
+      "node",
+      "mini-agent",
+      "provider",
+      "models",
+      "primary",
+      "--output-format",
+      "json",
+    ]);
+    expect(process.exitCode).toBe(0);
+    expect(JSON.parse(modelsProgram.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        connection: "primary",
+        profiles: [
+          { name: "main", connection: "primary", model: "main-model" },
+        ],
+      },
+    });
+
+    const checkProgram = captureProgram({
+      env,
+      credentials,
+      fetch: fetchStub as unknown as typeof fetch,
+    });
+    await checkProgram.program.parseAsync([
+      "node",
+      "mini-agent",
+      "provider",
+      "check",
+      "main",
+      "--capability",
+      "streaming",
+      "--capability",
+      "tools",
+      "--output-format",
+      "json",
+    ]);
+    expect(process.exitCode).toBe(0);
+    const checkEnvelope = JSON.parse(checkProgram.stdout());
+    expect(checkEnvelope).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        status: "pass",
+        targets: [
+          {
+            kind: "profile",
+            name: "main",
+            status: "pass",
+            checks: [
+              { id: "config", status: "pass" },
+              { id: "capability:streaming", status: "pass" },
+              { id: "capability:tools", status: "pass" },
+              { id: "credential", status: "pass" },
+            ],
+          },
+        ],
+        roles: [
+          {
+            name: "orchestrator",
+            status: "pass",
+            selected: "main",
+          },
+        ],
+      },
+    });
+    expect(backend.calls).toEqual([]);
+    expect(fetchStub).not.toHaveBeenCalled();
+    expect(listProgram.stdout()).not.toContain("commander-secret-value");
+    expect(checkProgram.stdout()).not.toContain("commander-secret-value");
+    expect(checkProgram.stderr()).not.toContain("commander-secret-value");
+  });
+
+  it("maps provider check failures to exit code 2 while keeping the JSON result envelope", async () => {
+    await writeCanonicalProject();
+    const env = { PRIMARY_KEY: "secret" };
+    const captured = captureProgram({
+      env,
+      credentials: createProviderCredentialService({
+        env,
+        keychainBackend: new FakeProviderKeychainBackend(),
+      }),
+    });
+
+    await captured.program.parseAsync([
+      "node",
+      "mini-agent",
+      "provider",
+      "check",
+      "main",
+      "--capability",
+      "batch",
+      "--output-format",
+      "json",
+    ]);
+
+    expect(process.exitCode).toBe(2);
+    expect(JSON.parse(captured.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        status: "fail",
+        targets: [
+          {
+            checks: [
+              { id: "config", status: "pass" },
+              { id: "capability:batch", status: "fail" },
+              { id: "credential", status: "pass" },
+            ],
+          },
+        ],
+      },
+    });
+    expect(captured.stderr()).toBe("");
+  });
+
+  it("maps malformed provider check targets to exit code 2 JSON error envelopes", async () => {
+    await writeCanonicalProject();
+    const captured = captureProgram();
+
+    await captured.program.parseAsync([
+      "node",
+      "mini-agent",
+      "provider",
+      "check",
+      "not:a:target",
+      "--output-format",
+      "json",
+    ]);
+
+    expect(process.exitCode).toBe(2);
+    expect(JSON.parse(captured.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "invalid_argument", exitCode: 2 },
+    });
   });
 
   it("runs provider migrate through Commander in text mode by default", async () => {
