@@ -42,6 +42,18 @@ export interface ProviderExecutionPolicy {
   circuitBreaker: ProviderCircuitBreakerPolicy;
 }
 
+/** Lifts a full connection execution policy into per-call policy overrides. */
+export function providerConnectionExecutionPolicyInput(
+  connection: ProviderExecutionPolicy,
+): ProviderExecutionPolicyInput {
+  return {
+    timeouts: connection.timeouts,
+    retry: connection.retry,
+    limits: connection.limits,
+    circuitBreaker: connection.circuitBreaker,
+  };
+}
+
 export interface ProviderRateLimitPolicyInput {
   maxRequests?: number;
   windowMs?: number;

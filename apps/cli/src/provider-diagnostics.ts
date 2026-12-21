@@ -1,5 +1,7 @@
 import {
   checkProviderDiagnostics,
+  checkProviderDiagnosticsLive,
+  discoverProviderModels,
   isProviderCapabilityRequirementPath,
   listProviderDiagnostics,
   listProviderModels,
@@ -8,7 +10,10 @@ import {
   type ProviderCheckReport,
   ProviderDiagnosticTargetError,
   type ProviderListReport,
+  type ProviderLiveConnectionModels,
+  type ProviderLiveModelsReport,
   type ProviderModelEntry,
+  providerCheckFailureKind,
 } from "@mini-agent/providers";
 import {
   PROVIDER_CLI_EXIT_CODES,
@@ -22,17 +27,44 @@ import { loadProviderCliConfig } from "./provider-config.js";
 import {
   renderProviderCheckText,
   renderProviderListText,
+  renderProviderLiveModelsText,
   renderProviderModelsText,
 } from "./provider-diagnostics-text.js";
 
 export interface ProviderCheckCommandOptions {
   readonly target?: string;
   readonly capabilities?: readonly string[];
+  readonly live?: boolean;
 }
 
-export interface ProviderModelsCommandResult {
+export interface ProviderModelsCommandOptions {
+  readonly live?: boolean;
+}
+
+export interface ProviderModelsOfflineResult {
   readonly connection: string | null;
   readonly profiles: readonly ProviderModelEntry[];
+}
+
+export interface ProviderModelsLiveResult {
+  readonly connection: string | null;
+  readonly connections: readonly ProviderLiveConnectionModels[];
+}
+
+export type ProviderModelsCommandResult =
+  ProviderModelsOfflineResult | ProviderModelsLiveResult;
+
+/** Maps a check report to the provider CLI exit code (0/2/3). */
+export function providerCheckExitCode(
+  report: ProviderCheckReport,
+): ProviderCliExitCode {
+  const failure = providerCheckFailureKind(report);
+  if (failure === undefined) {
+    return PROVIDER_CLI_EXIT_CODES.success;
+  }
+  return failure === "local"
+    ? PROVIDER_CLI_EXIT_CODES.local
+    : PROVIDER_CLI_EXIT_CODES.live;
 }
 
 /** Validates repeatable `--capability` leaf paths before running checks. */
@@ -87,10 +119,11 @@ export function providerListCommand(
   );
 }
 
-/** `provider models [connection]`: offline configured profile listing. */
+/** `provider models [connection]`: offline profiles or explicit live discovery. */
 export function providerModelsCommand(
   context: ProviderCliContext,
   connectionName?: string,
+  options: ProviderModelsCommandOptions = {},
 ): Promise<ProviderCliExitCode> {
   return runProviderCliCommand(
     context,
@@ -98,6 +131,32 @@ export function providerModelsCommand(
       ProviderCliCommandResult<ProviderModelsCommandResult>
     > => {
       const { config, warnings } = await loadProviderCliConfig(context);
+      if (options.live === true) {
+        let report: ProviderLiveModelsReport;
+        try {
+          report = await discoverProviderModels({
+            config,
+            credentials: context.credentials,
+            registry: context.registry,
+            runtime: context.execution,
+            ...(connectionName !== undefined
+              ? { connection: connectionName }
+              : {}),
+            fetchImpl: context.fetch,
+          });
+        } catch (error) {
+          rethrowDiagnosticTargetError(error, "connection_not_found");
+        }
+        const data: ProviderModelsLiveResult = {
+          connection: report.connection,
+          connections: report.connections,
+        };
+        return {
+          data,
+          text: renderProviderLiveModelsText(report),
+          warnings,
+        };
+      }
       let profiles: readonly ProviderModelEntry[];
       try {
         profiles = listProviderModels(
@@ -107,7 +166,7 @@ export function providerModelsCommand(
       } catch (error) {
         rethrowDiagnosticTargetError(error, "connection_not_found");
       }
-      const data: ProviderModelsCommandResult = {
+      const data: ProviderModelsOfflineResult = {
         connection: connectionName ?? null,
         profiles,
       };
@@ -120,7 +179,7 @@ export function providerModelsCommand(
   );
 }
 
-/** `provider check [target] [--capability ...]`: offline diagnostics. */
+/** `provider check [target] [--capability ...] [--live]`: diagnostics. */
 export function providerCheckCommand(
   context: ProviderCliContext,
   options: ProviderCheckCommandOptions = {},
@@ -132,14 +191,30 @@ export function providerCheckCommand(
       const { config, warnings } = await loadProviderCliConfig(context);
       let report: ProviderCheckReport;
       try {
-        report = await checkProviderDiagnostics({
-          config,
-          registry: context.registry,
-          credentials: context.credentials,
-          ...(options.target !== undefined ? { target: options.target } : {}),
-          capabilities,
-          knownSecrets: () => context.knownSecrets(),
-        });
+        report =
+          options.live === true
+            ? await checkProviderDiagnosticsLive({
+                config,
+                registry: context.registry,
+                credentials: context.credentials,
+                runtime: context.execution,
+                fetchImpl: context.fetch,
+                ...(options.target !== undefined
+                  ? { target: options.target }
+                  : {}),
+                capabilities,
+                knownSecrets: () => context.knownSecrets(),
+              })
+            : await checkProviderDiagnostics({
+                config,
+                registry: context.registry,
+                credentials: context.credentials,
+                ...(options.target !== undefined
+                  ? { target: options.target }
+                  : {}),
+                capabilities,
+                knownSecrets: () => context.knownSecrets(),
+              });
       } catch (error) {
         rethrowDiagnosticTargetError(error, "target_not_found");
       }
@@ -147,10 +222,7 @@ export function providerCheckCommand(
         data: report,
         text: renderProviderCheckText(report),
         warnings,
-        exitCode:
-          report.status === "pass"
-            ? PROVIDER_CLI_EXIT_CODES.success
-            : PROVIDER_CLI_EXIT_CODES.local,
+        exitCode: providerCheckExitCode(report),
       };
     },
   );

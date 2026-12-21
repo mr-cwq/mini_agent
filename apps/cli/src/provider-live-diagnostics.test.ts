@@ -1,0 +1,801 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import {
+  createProviderCredentialService,
+  type ProviderAttemptObservation,
+  ProviderExecutionRuntime,
+  ProviderKeychainError,
+} from "@mini-agent/providers";
+import {
+  FakeProviderKeychainBackend,
+  type MockProviderServer,
+  startMockProviderServer,
+} from "@mini-agent/providers/testing";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createProviderCliContext,
+  type ProviderCliOutputFormat,
+} from "./provider-cli.js";
+import {
+  providerCheckCommand,
+  providerModelsCommand,
+} from "./provider-diagnostics.js";
+
+let root: string;
+let projectConfigPath: string;
+let globalConfigPath: string;
+const servers: MockProviderServer[] = [];
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), "mini-agent-provider-live-"));
+  projectConfigPath = path.join(root, ".mini-agent", "config.json");
+  globalConfigPath = path.join(root, "global-config.json");
+  await mkdir(path.dirname(projectConfigPath), { recursive: true });
+});
+
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((server) => server.close()));
+  await rm(root, { recursive: true, force: true });
+});
+
+async function startServer(
+  options: Parameters<typeof startMockProviderServer>[0] = {},
+): Promise<MockProviderServer> {
+  const server = await startMockProviderServer(options);
+  servers.push(server);
+  return server;
+}
+
+async function writeProjectConfig(config: unknown): Promise<void> {
+  await writeFile(
+    projectConfigPath,
+    `${JSON.stringify(config, null, 2)}\n`,
+    "utf8",
+  );
+}
+
+function providerEntry(
+  baseURL: string,
+  apiKeyEnv: string,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    adapter: "openai-compatible",
+    baseURL: `${baseURL}/v1`,
+    apiKeyEnv,
+    ...extra,
+  };
+}
+
+function listResponse(ids: readonly string[]): {
+  status: number;
+  json: unknown;
+} {
+  return {
+    status: 200,
+    json: { object: "list", data: ids.map((id) => ({ id })) },
+  };
+}
+
+interface CaptureOptions {
+  outputFormat?: ProviderCliOutputFormat;
+  env?: Record<string, string | undefined>;
+  backend?: FakeProviderKeychainBackend;
+  fetchImpl?: typeof fetch;
+  runtime?: ProviderExecutionRuntime;
+}
+
+function capture(options: CaptureOptions = {}) {
+  let stdout = "";
+  let stderr = "";
+  const env = options.env ?? {};
+  const backend = options.backend ?? new FakeProviderKeychainBackend();
+  const fetchImpl =
+    options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
+  const fetchStub = vi.fn(fetchImpl);
+  const context = createProviderCliContext({
+    cwd: root,
+    env,
+    configPaths: { globalConfigPath, projectConfigPath },
+    outputFormat: options.outputFormat ?? "text",
+    credentials: createProviderCredentialService({
+      env,
+      keychainBackend: backend,
+    }),
+    fetch: fetchStub as unknown as typeof fetch,
+    ...(options.runtime !== undefined ? { execution: options.runtime } : {}),
+    io: {
+      stdout: (text) => {
+        stdout += text;
+      },
+      stderr: (text) => {
+        stderr += text;
+      },
+    },
+  });
+  return {
+    context,
+    backend,
+    fetchStub,
+    stdout: () => stdout,
+    stderr: () => stderr,
+  };
+}
+
+function observationRecorder(): {
+  observations: ProviderAttemptObservation[];
+  runtime: ProviderExecutionRuntime;
+} {
+  const observations: ProviderAttemptObservation[] = [];
+  const runtime = new ProviderExecutionRuntime({
+    observer: {
+      onAttempt(observation) {
+        observations.push(observation);
+      },
+    },
+  });
+  return { observations, runtime };
+}
+
+describe("provider models --live", () => {
+  it("processes every configured connection sequentially in config order with JSON output", async () => {
+    const primary = await startServer({
+      responses: [
+        {
+          status: 200,
+          json: {
+            data: [
+              {
+                id: "model-b",
+                displayName: "Model B",
+                contextWindow: 64_000,
+                extra: "ignored",
+              },
+              { id: "model-a" },
+            ],
+          },
+        },
+      ],
+    });
+    const secondary = await startServer({
+      responses: [
+        {
+          status: 200,
+          json: { data: [{ id: "secondary-z" }, { id: "secondary-a" }] },
+        },
+      ],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: providerEntry(primary.url, "PRIMARY_KEY"),
+        secondary: providerEntry(secondary.url, "SECONDARY_KEY"),
+      },
+      models: {},
+      roles: {},
+    });
+    const before = await readFile(projectConfigPath, "utf8");
+    const events: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      events.push(`start:${url}`);
+      try {
+        return await globalThis.fetch(input, init);
+      } finally {
+        events.push(`end:${url}`);
+      }
+    };
+    const backend = new FakeProviderKeychainBackend({
+      failure: new ProviderKeychainError(
+        "unavailable",
+        "env credentials must not touch keychain",
+      ),
+    });
+    const captured = capture({
+      outputFormat: "json",
+      env: { PRIMARY_KEY: "primary-secret", SECONDARY_KEY: "secondary-secret" },
+      backend,
+      fetchImpl,
+    });
+
+    const code = await providerModelsCommand(captured.context, undefined, {
+      live: true,
+    });
+
+    expect(code).toBe(0);
+    expect(JSON.parse(captured.stdout())).toEqual({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        connection: null,
+        connections: [
+          {
+            connection: "primary",
+            adapter: "openai-compatible",
+            models: [
+              { id: "model-a" },
+              {
+                id: "model-b",
+                displayName: "Model B",
+                contextWindow: 64_000,
+              },
+            ],
+          },
+          {
+            connection: "secondary",
+            adapter: "openai-compatible",
+            models: [{ id: "secondary-a" }, { id: "secondary-z" }],
+          },
+        ],
+      },
+    });
+    expect(events).toEqual([
+      `start:${primary.url}/v1/models`,
+      `end:${primary.url}/v1/models`,
+      `start:${secondary.url}/v1/models`,
+      `end:${secondary.url}/v1/models`,
+    ]);
+    expect(primary.requests[0]?.header("authorization")).toBe(
+      "Bearer primary-secret",
+    );
+    expect(secondary.requests[0]?.header("authorization")).toBe(
+      "Bearer secondary-secret",
+    );
+    expect(backend.calls).toEqual([]);
+    expect(captured.stdout()).not.toContain("primary-secret");
+    expect(captured.stderr()).not.toContain("primary-secret");
+    expect(captured.stderr()).toBe("");
+    expect(await readFile(projectConfigPath, "utf8")).toBe(before);
+  });
+
+  it("filters to one connection and renders text with display metadata", async () => {
+    const primary = await startServer({
+      responses: [listResponse(["primary-model"])],
+    });
+    const secondary = await startServer({
+      responses: [
+        {
+          status: 200,
+          json: {
+            data: [
+              { id: "model-b" },
+              {
+                id: "model-a",
+                displayName: "Model A",
+                contextWindow: 8_192,
+              },
+            ],
+          },
+        },
+      ],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: providerEntry(primary.url, "PRIMARY_KEY"),
+        secondary: providerEntry(secondary.url, "SECONDARY_KEY"),
+      },
+      models: {},
+      roles: {},
+    });
+    const captured = capture({
+      env: { PRIMARY_KEY: "p", SECONDARY_KEY: "s" },
+    });
+
+    const code = await providerModelsCommand(captured.context, "secondary", {
+      live: true,
+    });
+
+    expect(code).toBe(0);
+    expect(primary.requests).toEqual([]);
+    expect(secondary.requests).toHaveLength(1);
+    expect(captured.stdout()).toBe(
+      [
+        "live models:",
+        "  secondary (openai-compatible):",
+        '    model-a displayName="Model A" contextWindow=8192',
+        "    model-b",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("rejects malformed and unknown connection filters with exit code 2 before any fetch", async () => {
+    await writeProjectConfig({
+      providers: {
+        primary: providerEntry("http://127.0.0.1:1", "PRIMARY_KEY"),
+      },
+      models: {},
+      roles: {},
+    });
+    const malformed = capture({ outputFormat: "json" });
+    expect(
+      await providerModelsCommand(malformed.context, "../escape", {
+        live: true,
+      }),
+    ).toBe(2);
+    expect(malformed.fetchStub).not.toHaveBeenCalled();
+    expect(JSON.parse(malformed.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "invalid_argument", exitCode: 2 },
+    });
+
+    const unknown = capture({ outputFormat: "json" });
+    expect(
+      await providerModelsCommand(unknown.context, "missing", { live: true }),
+    ).toBe(2);
+    expect(unknown.fetchStub).not.toHaveBeenCalled();
+    expect(JSON.parse(unknown.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "connection_not_found", exitCode: 2 },
+    });
+  });
+
+  it("maps live failure to exit code 3 JSON error envelopes with redaction", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          status: 401,
+          headers: { "x-request-id": "req_live_auth" },
+          body: "LIVE_BODY_SECRET primary-secret",
+        },
+        {
+          status: 200,
+          json: { data: [{ id: "dup" }, { id: "dup" }] },
+        },
+      ],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: providerEntry(server.url, "PRIMARY_KEY"),
+      },
+      models: {},
+      roles: {},
+    });
+    const env = { PRIMARY_KEY: "primary-secret" };
+
+    const auth = capture({ outputFormat: "json", env });
+    expect(
+      await providerModelsCommand(auth.context, "primary", { live: true }),
+    ).toBe(3);
+    const authEnvelope = JSON.parse(auth.stdout());
+    expect(authEnvelope).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "provider_authentication", exitCode: 3 },
+    });
+    expect(authEnvelope.error.message).toContain("401");
+    expect(authEnvelope.error.message).not.toContain("LIVE_BODY_SECRET");
+    expect(authEnvelope.error.message).not.toContain("primary-secret");
+    expect(auth.stdout()).not.toContain("primary-secret");
+    expect(auth.stderr()).not.toContain("primary-secret");
+
+    const duplicate = capture({ outputFormat: "json", env });
+    expect(
+      await providerModelsCommand(duplicate.context, "primary", { live: true }),
+    ).toBe(3);
+    expect(JSON.parse(duplicate.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "provider_protocol", exitCode: 3 },
+    });
+    expect(server.requests).toHaveLength(2);
+  });
+
+  it("prefers local failures over live failures while processing all connections", async () => {
+    const primary = await startServer({
+      responses: [{ status: 500, body: "PRIMARY_BODY_SECRET" }],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: providerEntry(primary.url, "PRIMARY_KEY", {
+          retry: { maxAttempts: 1, baseDelayMs: 0 },
+        }),
+        secondary: providerEntry("http://127.0.0.1:1", "SECONDARY_KEY", {
+          retry: { maxAttempts: 1, baseDelayMs: 0 },
+        }),
+      },
+      models: {},
+      roles: {},
+    });
+    const captured = capture({
+      outputFormat: "json",
+      env: { PRIMARY_KEY: "primary-secret" },
+    });
+
+    const code = await providerModelsCommand(captured.context, undefined, {
+      live: true,
+    });
+
+    expect(code).toBe(2);
+    expect(primary.requests).toHaveLength(1);
+    expect(JSON.parse(captured.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "credential_error", exitCode: 2 },
+    });
+    expect(captured.stdout()).not.toContain("PRIMARY_BODY_SECRET");
+    expect(captured.stdout()).not.toContain("primary-secret");
+  });
+
+  it("maps missing local credentials to exit code 2 without fetch or keychain writes", async () => {
+    const server = await startServer({ responses: [listResponse(["m"])] });
+    await writeProjectConfig({
+      providers: {
+        primary: providerEntry(server.url, "PRIMARY_KEY"),
+      },
+      models: {},
+      roles: {},
+    });
+    const captured = capture({ outputFormat: "json" });
+
+    const code = await providerModelsCommand(captured.context, "primary", {
+      live: true,
+    });
+
+    expect(code).toBe(2);
+    expect(captured.fetchStub).not.toHaveBeenCalled();
+    expect(server.requests).toEqual([]);
+    expect(JSON.parse(captured.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "credential_error", exitCode: 2 },
+    });
+  });
+});
+
+describe("provider check --live", () => {
+  function checkConfig(
+    baseURL: string,
+    options: {
+      capabilityOverrides?: Record<string, boolean>;
+      providerExtra?: Record<string, unknown>;
+      roles?: Record<string, unknown>;
+    } = {},
+  ): Record<string, unknown> {
+    return {
+      providers: {
+        primary: providerEntry(baseURL, "PRIMARY_KEY", options.providerExtra),
+      },
+      models: {
+        main: {
+          connection: "primary",
+          model: "main-model",
+          ...(options.capabilityOverrides !== undefined
+            ? { capabilityOverrides: options.capabilityOverrides }
+            : {}),
+        },
+      },
+      roles: options.roles ?? { orchestrator: { candidates: ["main"] } },
+    };
+  }
+
+  it("appends live probe checks with retries and shared runtime observations", async () => {
+    const server = await startServer({
+      responses: [
+        { status: 429, headers: { "retry-after": "0" }, body: "RATE_SECRET" },
+        listResponse(["a", "b"]),
+      ],
+    });
+    await writeProjectConfig(
+      checkConfig(server.url, {
+        providerExtra: {
+          limits: { rateLimit: null },
+          retry: {
+            maxAttempts: 2,
+            baseDelayMs: 1,
+            maxDelayMs: 5,
+            maxRetryAfterMs: 1_000,
+          },
+        },
+      }),
+    );
+    const { observations, runtime } = observationRecorder();
+    const captured = capture({
+      outputFormat: "json",
+      env: { PRIMARY_KEY: "primary-secret" },
+      runtime,
+    });
+
+    const code = await providerCheckCommand(captured.context, {
+      target: "main",
+      capabilities: ["streaming"],
+      live: true,
+    });
+
+    expect(code).toBe(0);
+    expect(server.requests).toHaveLength(2);
+    const envelope = JSON.parse(captured.stdout());
+    expect(envelope).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        status: "pass",
+        targets: [
+          {
+            kind: "profile",
+            name: "main",
+            status: "pass",
+          },
+        ],
+        roles: [
+          {
+            name: "orchestrator",
+            status: "pass",
+            selected: "main",
+          },
+        ],
+      },
+    });
+    expect(envelope.data.targets[0].checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "config", status: "pass" }),
+        expect.objectContaining({
+          id: "capability:streaming",
+          status: "pass",
+        }),
+        expect.objectContaining({
+          id: "credential",
+          status: "pass",
+          credential: { source: "env", envVar: "PRIMARY_KEY" },
+        }),
+        {
+          id: "live:models",
+          status: "pass",
+          detail: "Model listing reachable (2 models).",
+        },
+      ]),
+    );
+    expect(observations.map((entry) => entry.decision)).toEqual([
+      "retry",
+      "completed",
+    ]);
+    expect(observations[0]).toMatchObject({
+      connection: "primary",
+      attempt: 1,
+      category: "rate_limit",
+      waitMs: 0,
+    });
+    expect(observations[1]).toMatchObject({
+      attempt: 2,
+      decision: "completed",
+    });
+    expect(
+      observations.every((entry) => entry.breakerState === undefined),
+    ).toBe(true);
+    expect(captured.stdout()).not.toContain("primary-secret");
+    expect(captured.stderr()).not.toContain("primary-secret");
+  });
+
+  it("renders live checks in text mode and keeps offline runs network-free", async () => {
+    const server = await startServer({
+      responses: [listResponse(["a", "b"]), listResponse(["a", "b"])],
+    });
+    await writeProjectConfig(checkConfig(server.url));
+    const env = { PRIMARY_KEY: "primary-secret" };
+
+    const offlineCheck = capture({ env });
+    expect(
+      await providerCheckCommand(offlineCheck.context, { target: "main" }),
+    ).toBe(0);
+    expect(offlineCheck.fetchStub).not.toHaveBeenCalled();
+    const offlineModels = capture({ env });
+    expect(await providerModelsCommand(offlineModels.context, "primary")).toBe(
+      0,
+    );
+    expect(offlineModels.fetchStub).not.toHaveBeenCalled();
+    expect(server.requests).toEqual([]);
+
+    const live = capture({ env });
+    expect(
+      await providerCheckCommand(live.context, {
+        target: "main",
+        live: true,
+      }),
+    ).toBe(0);
+    expect(live.fetchStub).toHaveBeenCalledTimes(1);
+    expect(live.stdout()).toContain("provider check: pass\n");
+    expect(live.stdout()).toContain(
+      "  PASS live:models: Model listing reachable (2 models).\n",
+    );
+    expect(live.stderr()).toBe("");
+  });
+
+  it("maps upstream probe failures to exit code 3 check results without bodies or secrets", async () => {
+    const server = await startServer({
+      responses: [
+        { status: 500, body: "SERVER_BODY_SECRET primary-secret" },
+        { status: 500, body: "SERVER_BODY_SECRET primary-secret" },
+      ],
+    });
+    await writeProjectConfig(
+      checkConfig(server.url, {
+        providerExtra: { retry: { maxAttempts: 1, baseDelayMs: 0 } },
+      }),
+    );
+    const env = { PRIMARY_KEY: "primary-secret" };
+
+    const json = capture({ outputFormat: "json", env });
+    expect(
+      await providerCheckCommand(json.context, {
+        target: "connection:primary",
+        live: true,
+      }),
+    ).toBe(3);
+    const envelope = JSON.parse(json.stdout());
+    expect(envelope).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: { status: "fail" },
+    });
+    const liveCheck = envelope.data.targets[0].checks.find(
+      (check: { id: string }) => check.id === "live:probe",
+    );
+    expect(liveCheck).toMatchObject({
+      id: "live:probe",
+      status: "fail",
+      failureKind: "live",
+    });
+    expect(liveCheck.detail).toContain("500");
+    expect(json.stdout()).not.toContain("SERVER_BODY_SECRET");
+    expect(json.stdout()).not.toContain("primary-secret");
+    expect(json.stderr()).not.toContain("SERVER_BODY_SECRET");
+    expect(json.stderr()).not.toContain("primary-secret");
+
+    const text = capture({ env });
+    expect(
+      await providerCheckCommand(text.context, {
+        target: "connection:primary",
+        live: true,
+      }),
+    ).toBe(3);
+    expect(text.stdout()).toContain("provider check: fail\n");
+    expect(text.stdout()).toContain("  FAIL live:probe: ");
+    expect(text.stdout()).not.toContain("SERVER_BODY_SECRET");
+  });
+
+  it("keeps local failure precedence exit code 2 over live failures", async () => {
+    const server = await startServer({
+      responses: [{ status: 500, body: "SERVER_BODY_SECRET" }],
+    });
+    await writeProjectConfig(
+      checkConfig(server.url, {
+        capabilityOverrides: { tools: false },
+        providerExtra: { retry: { maxAttempts: 1, baseDelayMs: 0 } },
+        roles: {},
+      }),
+    );
+    const captured = capture({
+      outputFormat: "json",
+      env: { PRIMARY_KEY: "primary-secret" },
+    });
+
+    const code = await providerCheckCommand(captured.context, {
+      target: "main",
+      capabilities: ["tools"],
+      live: true,
+    });
+
+    expect(code).toBe(2);
+    const envelope = JSON.parse(captured.stdout());
+    expect(envelope.data.status).toBe("fail");
+    expect(envelope.data.targets[0].checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "capability:tools",
+          status: "fail",
+        }),
+        expect.objectContaining({
+          id: "live:probe",
+          status: "fail",
+          failureKind: "live",
+        }),
+      ]),
+    );
+    expect(server.requests).toHaveLength(1);
+  });
+
+  it("skips live probes on missing credentials and exits 2 without network", async () => {
+    const server = await startServer({ responses: [listResponse(["a"])] });
+    await writeProjectConfig(checkConfig(server.url));
+    const captured = capture({ outputFormat: "json" });
+
+    const code = await providerCheckCommand(captured.context, {
+      target: "connection:primary",
+      live: true,
+    });
+
+    expect(code).toBe(2);
+    expect(captured.fetchStub).not.toHaveBeenCalled();
+    expect(server.requests).toEqual([]);
+    const envelope = JSON.parse(captured.stdout());
+    expect(envelope).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: { status: "fail" },
+    });
+    expect(envelope.data.targets[0].checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "credential",
+          status: "fail",
+        }),
+        {
+          id: "live:probe",
+          status: "skip",
+          detail:
+            "Skipped because local configuration or credential checks failed.",
+        },
+      ]),
+    );
+  });
+
+  it("maps live probe timeouts to exit code 3", async () => {
+    const server = await startServer({
+      responses: [{ delayMs: 200, ...listResponse(["late"]) }],
+    });
+    await writeProjectConfig(
+      checkConfig(server.url, {
+        providerExtra: {
+          retry: { maxAttempts: 1, baseDelayMs: 0 },
+          timeouts: {
+            headersTimeoutMs: 25,
+            idleTimeoutMs: 1_000,
+            totalTimeoutMs: 1_000,
+          },
+        },
+      }),
+    );
+    const captured = capture({
+      outputFormat: "json",
+      env: { PRIMARY_KEY: "primary-secret" },
+    });
+
+    const code = await providerCheckCommand(captured.context, {
+      target: "connection:primary",
+      live: true,
+    });
+
+    expect(code).toBe(3);
+    expect(JSON.parse(captured.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: { status: "fail" },
+    });
+  });
+
+  it("routes live config warnings to stderr while keeping JSON stdout clean", async () => {
+    const server = await startServer({ responses: [listResponse(["legacy"])] });
+    await writeProjectConfig({
+      models: {
+        main: {
+          baseURL: `${server.url}/v1`,
+          model: "legacy-model",
+        },
+      },
+      roles: { orchestrator: "main" },
+    });
+    const captured = capture({
+      outputFormat: "json",
+      env: { MINI_AGENT_API_KEY: "legacy-secret" },
+    });
+
+    const code = await providerCheckCommand(captured.context, {
+      target: "main",
+      live: true,
+    });
+
+    expect(code).toBe(0);
+    expect(captured.stderr()).toContain("legacy_profile_normalized");
+    expect(captured.stderr()).toContain("legacy_role_normalized");
+    expect(captured.stdout()).not.toContain("legacy_profile_normalized");
+    expect(captured.stdout()).not.toContain("legacy-secret");
+    expect(captured.stderr()).not.toContain("legacy-secret");
+    expect(JSON.parse(captured.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: { status: "pass" },
+    });
+  });
+});

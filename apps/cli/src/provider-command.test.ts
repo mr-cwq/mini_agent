@@ -166,6 +166,7 @@ describe("registerProviderCommands", () => {
     );
     expect(check?.options.map((option) => option.long)).toEqual([
       "--capability",
+      "--live",
     ]);
     const list = provider?.commands.find(
       (command) => command.name() === "list",
@@ -174,7 +175,7 @@ describe("registerProviderCommands", () => {
     const models = provider?.commands.find(
       (command) => command.name() === "models",
     );
-    expect(models?.options).toEqual([]);
+    expect(models?.options.map((option) => option.long)).toEqual(["--live"]);
   });
 
   it("wires provider auth set and status through Commander with injected ports", async () => {
@@ -461,6 +462,101 @@ describe("registerProviderCommands", () => {
       ok: false,
       error: { code: "invalid_argument", exitCode: 2 },
     });
+  });
+
+  it("wires --live for provider check and models through Commander", async () => {
+    await writeCanonicalProject();
+    const env = { PRIMARY_KEY: "commander-live-secret" };
+    const credentials = createProviderCredentialService({
+      env,
+      keychainBackend: new FakeProviderKeychainBackend(),
+    });
+    const calls: Array<{
+      url: string;
+      redirect: RequestInit["redirect"];
+    }> = [];
+    const fetchStub: typeof fetch = async (input, init) => {
+      calls.push({
+        url: typeof input === "string" ? input : input.toString(),
+        redirect: init?.redirect,
+      });
+      return new Response(JSON.stringify({ data: [{ id: "live-model" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    const check = captureProgram({
+      env,
+      credentials,
+      fetch: fetchStub,
+    });
+    await check.program.parseAsync([
+      "node",
+      "mini-agent",
+      "provider",
+      "check",
+      "main",
+      "--live",
+      "--output-format",
+      "json",
+    ]);
+    expect(process.exitCode).toBe(0);
+    expect(JSON.parse(check.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        status: "pass",
+        targets: [
+          {
+            kind: "profile",
+            name: "main",
+            checks: expect.arrayContaining([
+              {
+                id: "live:models",
+                status: "pass",
+                detail: "Model listing reachable (1 model).",
+              },
+            ]),
+          },
+        ],
+      },
+    });
+    expect(check.stdout()).not.toContain("commander-live-secret");
+
+    const models = captureProgram({
+      env,
+      credentials,
+      fetch: fetchStub,
+    });
+    await models.program.parseAsync([
+      "node",
+      "mini-agent",
+      "provider",
+      "models",
+      "--live",
+      "--output-format",
+      "json",
+    ]);
+    expect(process.exitCode).toBe(0);
+    expect(JSON.parse(models.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        connection: null,
+        connections: [
+          {
+            connection: "primary",
+            adapter: "openai-compatible",
+            models: [{ id: "live-model" }],
+          },
+        ],
+      },
+    });
+    expect(calls).toEqual([
+      { url: "https://example.com/v1/models", redirect: "manual" },
+      { url: "https://example.com/v1/models", redirect: "manual" },
+    ]);
   });
 
   it("runs provider migrate through Commander in text mode by default", async () => {

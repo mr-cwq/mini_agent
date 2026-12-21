@@ -1,13 +1,16 @@
 import type { CapabilityDescriptor } from "@mini-agent/core";
 import type { ProviderAdapterRegistry } from "../adapters/registry.js";
+import type { ProviderDiscoveredModelCandidate } from "../adapters/types.js";
 import type {
   ProviderCapabilityRequirementPath,
   ProviderConfig,
 } from "../config/schema.js";
 import type {
+  ProviderCredentialResolver,
   ProviderCredentialService,
   ProviderCredentialStatus,
 } from "../credentials/types.js";
+import type { ProviderExecutionRuntime } from "../execution/runtime.js";
 
 /** Minimal credential reader used by offline diagnostics. */
 export type ProviderCredentialStatusReader = Pick<
@@ -52,6 +55,8 @@ export interface ProviderModelEntry {
 
 export type ProviderCheckStatus = "pass" | "fail" | "skip";
 
+export type ProviderCheckFailureKind = "local" | "live";
+
 export interface ProviderCheckEntry {
   readonly id: string;
   readonly status: ProviderCheckStatus;
@@ -60,6 +65,8 @@ export interface ProviderCheckEntry {
   readonly capability?: ProviderCapabilityRequirementPath;
   /** Source-only credential diagnostic attached to credential checks. */
   readonly credential?: ProviderCredentialStatus;
+  /** Set on failed live-origin checks to separate local exit 2 from live exit 3. */
+  readonly failureKind?: ProviderCheckFailureKind;
 }
 
 export interface ProviderCheckTargetResult {
@@ -91,4 +98,32 @@ export interface ProviderCheckOptions {
   readonly target?: string;
   readonly capabilities?: readonly ProviderCapabilityRequirementPath[];
   readonly knownSecrets?: ProviderKnownSecrets;
+}
+
+export interface ProviderLiveConnectionModels {
+  readonly connection: string;
+  readonly adapter: string;
+  readonly models: readonly ProviderDiscoveredModelCandidate[];
+}
+
+export interface ProviderLiveModelsReport {
+  readonly connection: string | null;
+  readonly connections: readonly ProviderLiveConnectionModels[];
+}
+
+export interface ProviderLiveModelsOptions {
+  readonly config: ProviderConfig;
+  readonly credentials: ProviderCredentialResolver;
+  readonly registry?: ProviderAdapterRegistry;
+  readonly runtime?: ProviderExecutionRuntime;
+  readonly connection?: string;
+  readonly fetchImpl?: typeof fetch;
+  readonly signal?: AbortSignal;
+}
+
+export interface ProviderLiveCheckOptions extends ProviderCheckOptions {
+  readonly credentials: ProviderCredentialService;
+  readonly runtime?: ProviderExecutionRuntime;
+  readonly fetchImpl?: typeof fetch;
+  readonly signal?: AbortSignal;
 }

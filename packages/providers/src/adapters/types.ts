@@ -87,6 +87,7 @@ export interface ProviderDiscoveredModelCandidate {
 }
 
 export const MAX_PROVIDER_PROBE_CHECKS = 32;
+export const MAX_PROVIDER_PROBE_ID_LENGTH = 128;
 export const MAX_PROVIDER_PROBE_DETAIL_LENGTH = 512;
 export const MAX_PROVIDER_DISCOVERED_MODELS = 1_000;
 export const MAX_PROVIDER_DISCOVERED_MODEL_ID_LENGTH = 256;

@@ -15,6 +15,7 @@ import {
 } from "./openai-compatible.js";
 import { resolveProviderAuthStrategy } from "./security.js";
 import {
+  MAX_PROVIDER_DISCOVERED_MODEL_DISPLAY_NAME_LENGTH,
   MAX_PROVIDER_DISCOVERED_MODEL_ID_LENGTH,
   MAX_PROVIDER_DISCOVERED_MODELS,
   type ProviderAdapterDiagnosticContext,
@@ -339,6 +340,38 @@ describe("openAICompatibleAdapterDefinition", () => {
     });
   });
 
+  it("normalizes discovered models with display metadata, ignored extras, and id order", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          status: 200,
+          json: {
+            object: "list",
+            data: [
+              {
+                id: "gpt-b",
+                displayName: "GPT B",
+                contextWindow: 128_000,
+                object: "model",
+                owned_by: "example",
+                extra: { ignored: true },
+              },
+              { id: "gpt-a", unknownField: "ignored" },
+            ],
+          },
+        },
+      ],
+    });
+    const base = createDiagnosticContext({ baseURL: `${server.url}/v1` });
+
+    await expect(
+      openAICompatibleAdapterDefinition.listModels?.(base),
+    ).resolves.toEqual([
+      { id: "gpt-a" },
+      { id: "gpt-b", displayName: "GPT B", contextWindow: 128_000 },
+    ]);
+  });
+
   it("sets manual redirect and non-leaking request metadata with injected fetch", async () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const fetchImpl: typeof fetch = async (input, init) => {
@@ -462,6 +495,35 @@ describe("openAICompatibleAdapterDefinition", () => {
       {
         name: "duplicate id",
         json: { data: [{ id: "dup" }, { id: "dup" }] },
+      },
+      {
+        name: "invalid displayName",
+        json: { data: [{ id: "m", displayName: 42 }] },
+      },
+      {
+        name: "control displayName",
+        json: { data: [{ id: "m", displayName: "bad\u0000name" }] },
+      },
+      {
+        name: "oversized displayName",
+        json: {
+          data: [
+            {
+              id: "m",
+              displayName: "x".repeat(
+                MAX_PROVIDER_DISCOVERED_MODEL_DISPLAY_NAME_LENGTH + 1,
+              ),
+            },
+          ],
+        },
+      },
+      {
+        name: "invalid contextWindow",
+        json: { data: [{ id: "m", contextWindow: 0 }] },
+      },
+      {
+        name: "fractional contextWindow",
+        json: { data: [{ id: "m", contextWindow: 1.5 }] },
       },
       {
         name: "too many entries",

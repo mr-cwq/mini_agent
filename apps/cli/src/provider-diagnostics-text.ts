@@ -6,6 +6,7 @@ import {
   PROVIDER_CAPABILITY_REQUIREMENT_PATHS,
   type ProviderCheckReport,
   type ProviderListReport,
+  type ProviderLiveModelsReport,
   type ProviderModelEntry,
 } from "@mini-agent/providers";
 
@@ -63,6 +64,34 @@ export function renderProviderModelsText(
     lines.push(
       `  ${profile.name}: connection=${profile.connection} model=${profile.model}`,
     );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function renderProviderLiveModelsText(
+  report: ProviderLiveModelsReport,
+): string {
+  const lines = ["live models:"];
+  if (report.connections.length === 0) {
+    lines.push("  (none)");
+  }
+  for (const connection of report.connections) {
+    lines.push(`  ${connection.connection} (${connection.adapter}):`);
+    if (connection.models.length === 0) {
+      lines.push("    (none)");
+    }
+    for (const model of connection.models) {
+      const fields: string[] = [];
+      if (model.displayName !== undefined) {
+        fields.push(`displayName=${JSON.stringify(model.displayName)}`);
+      }
+      if (model.contextWindow !== undefined) {
+        fields.push(`contextWindow=${model.contextWindow}`);
+      }
+      lines.push(
+        `    ${model.id}${fields.length > 0 ? ` ${fields.join(" ")}` : ""}`,
+      );
+    }
   }
   return `${lines.join("\n")}\n`;
 }

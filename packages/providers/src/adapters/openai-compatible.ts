@@ -9,7 +9,10 @@ import {
 } from "../transport/errors.js";
 import { ProviderHttpTransport } from "../transport/index.js";
 import {
-  hasControlCharacters,
+  normalizeProviderDiscoveredModels,
+  ProviderDiscoveryError,
+} from "./discovery.js";
+import {
   isPlainRecord,
   mergeProviderRequestHeaders,
   PROVIDER_REDIRECT_POLICY,
@@ -19,7 +22,6 @@ import {
   validateProviderHeaders,
 } from "./security.js";
 import {
-  MAX_PROVIDER_DISCOVERED_MODEL_ID_LENGTH,
   MAX_PROVIDER_DISCOVERED_MODELS,
   type ProviderAdapterDefinition,
   type ProviderAdapterDiagnosticContext,
@@ -140,34 +142,32 @@ function parseModelList(
     );
   }
 
-  const seen = new Set<string>();
-  const models: ProviderDiscoveredModelCandidate[] = [];
-  for (const entry of data) {
+  const candidates = data.map((entry): Record<string, unknown> => {
     if (!isPlainRecord(entry)) {
       throw protocolError(
         "Provider models response contained a malformed model entry.",
       );
     }
-    const id = entry.id;
-    if (
-      typeof id !== "string" ||
-      id.trim() === "" ||
-      id.length > MAX_PROVIDER_DISCOVERED_MODEL_ID_LENGTH ||
-      hasControlCharacters(id)
-    ) {
-      throw protocolError(
-        "Provider models response contained an invalid model id.",
-      );
+    const candidate: Record<string, unknown> = {};
+    if (Object.hasOwn(entry, "id")) {
+      candidate.id = entry.id;
     }
-    if (seen.has(id)) {
-      throw protocolError(
-        "Provider models response contained duplicate model ids.",
-      );
+    if (Object.hasOwn(entry, "displayName")) {
+      candidate.displayName = entry.displayName;
     }
-    seen.add(id);
-    models.push({ id });
+    if (Object.hasOwn(entry, "contextWindow")) {
+      candidate.contextWindow = entry.contextWindow;
+    }
+    return candidate;
+  });
+  try {
+    return normalizeProviderDiscoveredModels(candidates);
+  } catch (error) {
+    if (error instanceof ProviderDiscoveryError) {
+      throw protocolError(error.message);
+    }
+    throw error;
   }
-  return models;
 }
 
 async function fetchModels(

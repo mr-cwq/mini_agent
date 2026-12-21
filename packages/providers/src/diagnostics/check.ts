@@ -89,6 +89,17 @@ function targetStatus(checks: readonly ProviderCheckEntry[]): "pass" | "fail" {
   return checks.some((check) => check.status === "fail") ? "fail" : "pass";
 }
 
+/** True when a target's offline configuration or credential checks failed. */
+export function providerTargetLocalFailure(
+  target: ProviderCheckTargetResult,
+): boolean {
+  return target.checks.some(
+    (check) =>
+      (check.id === "config" || check.id === "credential") &&
+      check.status === "fail",
+  );
+}
+
 function credentialCheckEntry(
   credential: CredentialOutcome,
 ): ProviderCheckEntry {
@@ -246,7 +257,7 @@ function roleChecks(
   });
 }
 
-function sanitizeCheckReport(
+export function sanitizeCheckReport(
   report: ProviderCheckReport,
   knownSecrets: readonly string[],
 ): ProviderCheckReport {
