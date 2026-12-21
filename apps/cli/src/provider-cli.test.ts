@@ -88,6 +88,21 @@ describe("provider CLI context", () => {
         async resolve() {
           return "injected-secret";
         },
+        async resolveWithSource() {
+          return {
+            value: "injected-secret",
+            source: { kind: "keychain" as const },
+          };
+        },
+        async status() {
+          return { source: "none" as const, keychain: "missing" as const };
+        },
+        async set() {
+          return undefined;
+        },
+        async delete() {
+          return "absent" as const;
+        },
       },
       io: output,
     });
@@ -311,6 +326,21 @@ describe("runProviderCliCommand", () => {
       credentials: {
         async resolve() {
           return "opaque-credential-value";
+        },
+        async resolveWithSource() {
+          return {
+            value: "opaque-credential-value",
+            source: { kind: "keychain" as const },
+          };
+        },
+        async status() {
+          return { source: "none" as const, keychain: "missing" as const };
+        },
+        async set() {
+          return undefined;
+        },
+        async delete() {
+          return "absent" as const;
         },
       },
       io: {

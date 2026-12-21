@@ -1,6 +1,11 @@
 import process from "node:process";
 import type { Command } from "commander";
 import {
+  providerAuthDeleteCommand,
+  providerAuthSetCommand,
+  providerAuthStatusCommand,
+} from "./provider-auth.js";
+import {
   createProviderCliContext,
   defaultProviderCliIO,
   type ProviderCliContext,
@@ -85,6 +90,36 @@ function handleCommanderError(
   );
 }
 
+function attachExitOverride(
+  command: Command,
+  createContext: ProviderCliContextFactory,
+): void {
+  command.exitOverride((error) => {
+    handleCommanderError(command, createContext, error);
+  });
+}
+
+async function executeProviderCommand(
+  createContext: ProviderCliContextFactory,
+  command: Command,
+  handler: (context: ProviderCliContext) => Promise<ProviderCliExitCode>,
+): Promise<void> {
+  const format = rawOutputFormat(command);
+  let context: ProviderCliContext;
+  try {
+    context = createContext(contextDefaults(format));
+  } catch (error) {
+    const io = resolveContextIO(createContext, format);
+    process.exitCode = writeProviderCliFailure(
+      io,
+      outputFormatForRendering(format),
+      error,
+    );
+    return;
+  }
+  process.exitCode = await handler(context);
+}
+
 /** Registers `mini-agent provider` and its subcommands. */
 export function registerProviderCommands(
   program: Command,
@@ -98,9 +133,7 @@ export function registerProviderCommands(
     .description("Manage provider configuration and diagnostics")
     .option("--output-format <format>", "text | json");
   provider.configureOutput({ writeErr: () => undefined });
-  provider.exitOverride((error) => {
-    handleCommanderError(provider, createContext, error);
-  });
+  attachExitOverride(provider, createContext);
 
   const migrate = provider
     .command("migrate")
@@ -117,28 +150,68 @@ export function registerProviderCommands(
         commandOptions: { scope?: string; write?: boolean },
         command: Command,
       ): Promise<void> => {
-        const format = rawOutputFormat(command);
-        let context: ProviderCliContext;
-        try {
-          context = createContext(contextDefaults(format));
-        } catch (error) {
-          const io = resolveContextIO(createContext, format);
-          process.exitCode = writeProviderCliFailure(
-            io,
-            outputFormatForRendering(format),
-            error,
-          );
-          return;
-        }
-        process.exitCode = await providerMigrateCommand(context, {
-          ...(commandOptions.scope !== undefined
-            ? { scope: commandOptions.scope }
-            : {}),
-          ...(commandOptions.write === true ? { write: true } : {}),
-        });
+        await executeProviderCommand(createContext, command, (context) =>
+          providerMigrateCommand(context, {
+            ...(commandOptions.scope !== undefined
+              ? { scope: commandOptions.scope }
+              : {}),
+            ...(commandOptions.write === true ? { write: true } : {}),
+          }),
+        );
       },
     );
-  migrate.exitOverride((error) => {
-    handleCommanderError(migrate, createContext, error);
-  });
+  attachExitOverride(migrate, createContext);
+
+  const auth = provider
+    .command("auth")
+    .description("Manage provider credentials in the OS keychain");
+  attachExitOverride(auth, createContext);
+
+  const authSet = auth
+    .command("set <connection>")
+    .description("Store a credential for a configured provider connection")
+    .action(
+      async (
+        connection: string,
+        _options: unknown,
+        command: Command,
+      ): Promise<void> => {
+        await executeProviderCommand(createContext, command, (context) =>
+          providerAuthSetCommand(context, connection),
+        );
+      },
+    );
+  attachExitOverride(authSet, createContext);
+
+  const authDelete = auth
+    .command("delete <connection>")
+    .description("Delete a stored credential from the OS keychain")
+    .action(
+      async (
+        connection: string,
+        _options: unknown,
+        command: Command,
+      ): Promise<void> => {
+        await executeProviderCommand(createContext, command, (context) =>
+          providerAuthDeleteCommand(context, connection),
+        );
+      },
+    );
+  attachExitOverride(authDelete, createContext);
+
+  const authStatus = auth
+    .command("status <connection>")
+    .description("Show the configured credential source for a connection")
+    .action(
+      async (
+        connection: string,
+        _options: unknown,
+        command: Command,
+      ): Promise<void> => {
+        await executeProviderCommand(createContext, command, (context) =>
+          providerAuthStatusCommand(context, connection),
+        );
+      },
+    );
+  attachExitOverride(authStatus, createContext);
 }

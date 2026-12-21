@@ -274,6 +274,24 @@ describe("provider migrate command", () => {
           credentialCalls += 1;
           return "secret";
         },
+        async resolveWithSource() {
+          credentialCalls += 1;
+          return {
+            value: "secret",
+            source: { kind: "keychain" as const },
+          };
+        },
+        async status() {
+          credentialCalls += 1;
+          return { source: "none" as const, keychain: "missing" as const };
+        },
+        async set() {
+          credentialCalls += 1;
+        },
+        async delete() {
+          credentialCalls += 1;
+          return "absent" as const;
+        },
       },
       fetch: async () => {
         fetchCalls += 1;

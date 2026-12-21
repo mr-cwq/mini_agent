@@ -11,7 +11,6 @@ import {
   type ProviderAdapterDefinition,
   type ProviderAdapterRegistry,
 } from "./adapters/index.js";
-import { validateProviderCredential } from "./adapters/security.js";
 import {
   type AttemptAwareLLMProvider,
   isAttemptAwareProvider,
@@ -26,56 +25,23 @@ import type {
   ProviderConnectionConfig,
 } from "./config/schema.js";
 import {
+  createProviderCredentialService,
+  type ProviderCredentialResolver,
+} from "./credentials/index.js";
+import {
   createResilientProvider,
   type ProviderExecutionPolicyInput,
   ProviderExecutionRuntime,
   type ResilientProvider,
 } from "./execution/index.js";
 
-/** Resolves the credential for one canonical provider connection. */
-export interface ProviderCredentialResolver {
-  resolve(
-    connectionName: string,
-    connection: ProviderConnectionConfig,
-  ): Promise<string>;
-}
-
-/** Environment-only credential seam used until the credential service lands. */
-export function createEnvironmentCredentialResolver(
-  env: Record<string, string | undefined> = process.env,
-): ProviderCredentialResolver {
-  return {
-    async resolve(
-      _connectionName: string,
-      connection: ProviderConnectionConfig,
-    ): Promise<string> {
-      const value = env[connection.apiKeyEnv];
-      if (value === undefined || value === "") {
-        throw new ConfigError(
-          `Environment variable "${connection.apiKeyEnv}" is not set.`,
-        );
-      }
-      const validated = validateProviderCredential(value, {
-        path: `credential (${connection.apiKeyEnv})`,
-      });
-      if (!validated.ok) {
-        throw new ConfigError(
-          `Invalid credential from environment variable "${connection.apiKeyEnv}": ${validated.issues
-            .map((issue) => `${issue.path}: ${issue.message}`)
-            .join("; ")}`,
-        );
-      }
-      return validated.value;
-    },
-  };
-}
-
 export interface ProviderFactoryOptions {
   readonly config: ProviderConfig;
   readonly registry?: ProviderAdapterRegistry;
   readonly executionRuntime?: ProviderExecutionRuntime;
+  /** Explicit resolver/service; defaults to the full env -> keychain service. */
   readonly credentialResolver?: ProviderCredentialResolver;
-  /** Environment used by the default environment credential resolver. */
+  /** Environment used by the default credential service. */
   readonly env?: Record<string, string | undefined>;
   readonly fetchImpl?: typeof fetch;
 }
@@ -164,7 +130,7 @@ export class ProviderFactory {
       options.executionRuntime ?? new ProviderExecutionRuntime();
     this.credentialResolver =
       options.credentialResolver ??
-      createEnvironmentCredentialResolver(options.env ?? process.env);
+      createProviderCredentialService({ env: options.env ?? process.env });
     this.fetchImpl = options.fetchImpl;
   }
 
