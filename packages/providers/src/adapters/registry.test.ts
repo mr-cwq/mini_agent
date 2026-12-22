@@ -176,9 +176,14 @@ function diagnosticContext(
 }
 
 describe("provider adapter registry", () => {
-  it("builds an explicit default registry with openai-compatible registered", () => {
+  it("builds an explicit default registry with built-in adapters registered", () => {
     const registry = createDefaultProviderRegistry();
-    expect(registry.ids()).toEqual(["openai-compatible"]);
+    expect(registry.ids()).toEqual(["anthropic", "openai-compatible"]);
+    expect(registry.has("anthropic")).toBe(true);
+    const anthropic = registry.require("anthropic");
+    expect(anthropic.id).toBe("anthropic");
+    expect(anthropic.defaultCredentialEnv).toBe("ANTHROPIC_API_KEY");
+    expect(anthropic.defaultCapabilities.streaming).toBe(true);
     expect(registry.has("openai-compatible")).toBe(true);
     const adapter = registry.require("openai-compatible");
     expect(adapter.id).toBe("openai-compatible");

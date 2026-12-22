@@ -5,6 +5,7 @@ import {
   type ProviderBatchListRequest,
   type ProviderBatchListResponse,
   type ProviderBatchRequest,
+  type ProviderBatchResultRef,
   type ProviderBatchResults,
   type ProviderEmbeddingRequest,
   type ProviderEmbeddingResponse,
@@ -16,6 +17,7 @@ import {
   preflightProviderBatchId,
   preflightProviderBatchListRequest,
   preflightProviderBatchRequest,
+  preflightProviderBatchResultRef,
   preflightProviderEmbeddingRequest,
   preflightProviderRequest,
 } from "@mini-agent/core";
@@ -310,16 +312,15 @@ export class ProviderFactory {
     );
   }
 
-  /** Downloads and parses one bounded batch result file. */
+  /** Downloads and parses one bounded batch result set from a file or batch ref. */
   async downloadBatchResults(
     profileName: string,
-    fileId: string,
+    resultRef: ProviderBatchResultRef,
     options: { readonly signal?: AbortSignal } = {},
   ): Promise<ProviderBatchResults> {
     const resolved = this.resolveBatchProfile(profileName);
-    const id = preflightProviderBatchId(fileId, {
-      path: "fileId",
-      label: "file id",
+    const ref = preflightProviderBatchResultRef(resultRef, {
+      path: "resultRef",
     });
     const downloadBatchResults = resolved.adapter.downloadBatchResults;
     if (downloadBatchResults === undefined) {
@@ -332,7 +333,7 @@ export class ProviderFactory {
       resolved,
       "batch_file_download",
       options.signal,
-      (context) => downloadBatchResults(context, id),
+      (context) => downloadBatchResults(context, ref),
     );
   }
 
@@ -363,7 +364,12 @@ export class ProviderFactory {
     });
   }
 
-  /** Offline profile-scoped token counting; performs no network or keychain I/O. */
+  /**
+   * Counts profile-scoped input tokens. Provider-backed profiles execute the
+   * adapter hook through the shared pipeline with resolved credentials and
+   * connection policy; estimated-only profiles remain offline with no
+   * credential, keychain, or network I/O.
+   */
   async countTokens(
     profileName: string,
     request: ProviderTokenCountRequest,
@@ -386,7 +392,24 @@ export class ProviderFactory {
         resolved,
       );
     }
+    if (resolved.capabilities.tokenCounting.provider) {
+      return this.executeAdapterOperation(
+        resolved,
+        "count_tokens",
+        request.signal,
+        (context) =>
+          countTokens(
+            {
+              ...context,
+              execution: "provider",
+            },
+            request,
+          ),
+        request.model,
+      );
+    }
     const context = {
+      execution: "offline" as const,
       connectionName: resolved.connectionName,
       baseURL: resolved.connection.baseURL,
       fields: resolved.connection.fields,
@@ -400,6 +423,7 @@ export class ProviderFactory {
       runtime: this.executionRuntime,
       policy: providerConnectionExecutionPolicyInput(resolved.connection),
       operationKind: "count_tokens",
+      ...(request.signal !== undefined ? { signal: request.signal } : {}),
       operation: () => countTokens(context, request),
     });
   }
@@ -423,13 +447,14 @@ export class ProviderFactory {
     signal: AbortSignal | undefined,
     operation: (
       context: ProviderAdapterOperationContext<object>,
-    ) => Promise<TResult>,
+    ) => TResult | Promise<TResult>,
+    model: string = resolved.profile.model,
   ): Promise<TResult> {
     const resolution = await this.resolveOperationResolution(resolved);
     return executeProviderOperation({
       adapter: resolved.adapter.id,
       connection: resolved.connectionName,
-      model: resolved.profile.model,
+      model,
       runtime: this.executionRuntime,
       policy: providerConnectionExecutionPolicyInput(resolved.connection),
       operationKind,
@@ -438,7 +463,7 @@ export class ProviderFactory {
         operation({
           ...resolution,
           attempt,
-          model: resolved.profile.model,
+          model,
         }),
     });
   }

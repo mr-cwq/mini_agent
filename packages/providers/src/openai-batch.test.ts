@@ -338,7 +338,10 @@ describe("standard batch operations", () => {
       cancellingAt: 1_700_000_005,
     });
 
-    const results = await factory.downloadBatchResults("main", "file-output-1");
+    const results = await factory.downloadBatchResults("main", {
+      kind: "file",
+      id: "file-output-1",
+    });
     expect(server.requests[5]?.method).toBe("GET");
     expect(server.requests[5]?.path).toBe("/v1/files/file-output-1/content");
     expect(results.results).toHaveLength(2);
@@ -603,6 +606,156 @@ describe("standard batch operations", () => {
       });
     }
     expect(server.requests).toHaveLength(0);
+  });
+
+  it("rejects non-file result references before any request", async () => {
+    const server = await startServer({
+      defaultResponse: { json: { id: "unexpected" } },
+    });
+    const factory = new ProviderFactory({
+      config: configFor(`${server.url}/v1`),
+      env: { PRIMARY_KEY: SECRET },
+    });
+    const rejected = await factory
+      .downloadBatchResults("main", { kind: "batch", id: "batch_1" })
+      .catch((caught: unknown) => caught);
+    expect(rejected).toBeInstanceOf(ProviderRequestError);
+    expect(
+      (rejected as ProviderRequestError).issues.some(
+        (issue) => issue.path === "resultRef.kind",
+      ),
+    ).toBe(true);
+
+    const invalid = await factory
+      .downloadBatchResults("main", { kind: "file", id: "../escape" })
+      .catch((caught: unknown) => caught);
+    expect(invalid).toBeInstanceOf(ProviderRequestError);
+    expect(
+      (invalid as ProviderRequestError).issues.some(
+        (issue) => issue.path === "resultRef.id",
+      ),
+    ).toBe(true);
+    expect(server.requests).toHaveLength(0);
+  });
+
+  it("parses optional batch request counts and rejects invalid values", () => {
+    const metadata = { provider: "openai-compatible" };
+    const parsed = parseOpenAIBatchJob(
+      jobPayload({
+        request_counts: {
+          total: 5,
+          completed: 1,
+          failed: 1,
+          processing: 2,
+          cancelled: 1,
+          expired: 0,
+        },
+      }),
+      metadata,
+    );
+    expect(parsed.requestCounts).toEqual({
+      total: 5,
+      completed: 1,
+      failed: 1,
+      processing: 2,
+      cancelled: 1,
+      expired: 0,
+    });
+
+    for (const request_counts of [
+      { total: 1, completed: 0, failed: 0, processing: -1 },
+      { total: 1, completed: 0, failed: 0, cancelled: "1" },
+      { total: 1, completed: 0, failed: 0, expired: 1.5 },
+    ]) {
+      let caught: unknown;
+      try {
+        parseOpenAIBatchJob(jobPayload({ request_counts }), metadata);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(ProviderError);
+      expect(caught).toMatchObject({ category: "protocol", retryable: false });
+    }
+  });
+
+  it("normalizes optional reasoning and citations on batch completions", () => {
+    const metadata = { provider: "openai-compatible", knownSecrets: [SECRET] };
+    const resultLine = (message: Record<string, unknown>) =>
+      JSON.stringify({
+        id: "r1",
+        custom_id: "req-1",
+        response: {
+          status_code: 200,
+          body: {
+            id: "chatcmpl-1",
+            choices: [
+              {
+                index: 0,
+                message: { role: "assistant", ...message },
+                finish_reason: "stop",
+              },
+            ],
+          },
+        },
+        error: null,
+      });
+
+    const results = parseOpenAIBatchResults(
+      resultLine({
+        content: "answer",
+        reasoning_content: "thinking",
+        annotations: [
+          {
+            type: "url_citation",
+            url_citation: {
+              url: "https://example.com/source",
+              title: "Source",
+              start_index: 0,
+              end_index: 6,
+            },
+          },
+          { type: "url_citation", url_citation: { url: "" } },
+        ],
+      }),
+      metadata,
+    );
+    expect(results.results[0]).toMatchObject({
+      customId: "req-1",
+      status: "succeeded",
+      response: {
+        text: "answer",
+        reasoning: "thinking",
+        citations: [
+          {
+            url: "https://example.com/source",
+            title: "Source",
+            startIndex: 0,
+            endIndex: 6,
+          },
+        ],
+      },
+    });
+
+    const genericReasoning = parseOpenAIBatchResults(
+      resultLine({ content: "answer", reasoning: "generic thinking" }),
+      metadata,
+    );
+    expect(genericReasoning.results[0]).toMatchObject({
+      status: "succeeded",
+      response: { reasoning: "generic thinking" },
+    });
+
+    let caught: unknown;
+    try {
+      parseOpenAIBatchResults(
+        resultLine({ content: "answer", reasoning_content: 5 }),
+        metadata,
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ProviderError);
+    expect(caught).toMatchObject({ category: "protocol", retryable: false });
   });
 
   it("fails closed and sanitizes malformed job and result payloads", () => {

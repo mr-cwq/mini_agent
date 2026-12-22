@@ -1,4 +1,5 @@
 import { ConfigError } from "@mini-agent/core";
+import { anthropicAdapterDefinition } from "./anthropic.js";
 import { openAICompatibleAdapterDefinition } from "./openai-compatible.js";
 import type { ProviderAdapterDefinition } from "./types.js";
 
@@ -167,9 +168,10 @@ export function createProviderRegistry(): ProviderAdapterRegistry {
   return new ProviderAdapterRegistryImpl();
 }
 
-/** Creates an explicit registry with the Stage 3 built-in adapters registered. */
+/** Creates an explicit registry with built-in adapters registered. */
 export function createDefaultProviderRegistry(): ProviderAdapterRegistry {
   return new ProviderAdapterRegistryImpl([
+    anthropicAdapterDefinition as unknown as StoredAdapter,
     openAICompatibleAdapterDefinition as unknown as StoredAdapter,
   ]);
 }

@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_PROVIDER_BATCH_ID_LENGTH,
   MAX_PROVIDER_EMBEDDING_INPUTS,
   MAX_PROVIDER_EMBEDDING_TOTAL_INPUT_BYTES,
+  type ProviderBatchJob,
+  type ProviderBatchResultRef,
+  type ProviderCompletion,
   type ProviderRequest,
   ProviderRequestError,
+  preflightProviderBatchResultRef,
   preflightProviderEmbeddingRequest,
   resolveCapabilities,
+  validateProviderBatchResultRef,
   validateProviderEmbeddingRequest,
   validateProviderRequest,
 } from "./index.js";
@@ -78,6 +84,78 @@ describe("provider embedding operation validation", () => {
     expect(() =>
       preflightProviderEmbeddingRequest({ input: "x" }, { capabilities }),
     ).toThrow(ProviderRequestError);
+  });
+});
+
+describe("provider batch contract", () => {
+  it("accepts file and batch result references with safe ids", () => {
+    const refs: ProviderBatchResultRef[] = [
+      { kind: "file", id: "file-output_1" },
+      { kind: "batch", id: "msgbatch_01ABC-xyz:1" },
+    ];
+    for (const ref of refs) {
+      expect(validateProviderBatchResultRef(ref)).toEqual([]);
+      expect(preflightProviderBatchResultRef(ref)).toEqual(ref);
+    }
+  });
+
+  it("rejects malformed result references and unsafe ids with path-named issues", () => {
+    const cases: Array<{ ref: unknown; path: string }> = [
+      { ref: null, path: "resultRef" },
+      { ref: [], path: "resultRef" },
+      { ref: { kind: "other", id: "ok" }, path: "resultRef.kind" },
+      { ref: { id: "ok" }, path: "resultRef.kind" },
+      { ref: { kind: "file" }, path: "resultRef.id" },
+      { ref: { kind: "file", id: "" }, path: "resultRef.id" },
+      { ref: { kind: "file", id: "../escape" }, path: "resultRef.id" },
+      { ref: { kind: "batch", id: "batch/1" }, path: "resultRef.id" },
+      { ref: { kind: "file", id: "bad\nid" }, path: "resultRef.id" },
+      {
+        ref: { kind: "file", id: "x".repeat(MAX_PROVIDER_BATCH_ID_LENGTH + 1) },
+        path: "resultRef.id",
+      },
+      {
+        ref: { kind: "file", id: "ok", extra: true },
+        path: "resultRef.extra",
+      },
+    ];
+    for (const scenario of cases) {
+      const issues = validateProviderBatchResultRef(scenario.ref);
+      expect(issues, scenario.path).not.toEqual([]);
+      expect(
+        issues.some((issue) => issue.path === scenario.path),
+        scenario.path,
+      ).toBe(true);
+      expect(() => preflightProviderBatchResultRef(scenario.ref)).toThrow(
+        ProviderRequestError,
+      );
+    }
+  });
+
+  it("exposes optional input file ids, richer counts, and completion fields", () => {
+    const job: ProviderBatchJob = {
+      id: "batch_1",
+      status: "completed",
+      requestCounts: {
+        total: 4,
+        completed: 1,
+        failed: 1,
+        processing: 1,
+        cancelled: 1,
+        expired: 0,
+      },
+    };
+    const completion: ProviderCompletion = {
+      text: "answer",
+      reasoning: "thinking",
+      citations: [{ url: "https://example.com/source", title: "Example" }],
+      toolCalls: [],
+      finishReason: "stop",
+    };
+    expect(job.inputFileId).toBeUndefined();
+    expect(job.requestCounts?.processing).toBe(1);
+    expect(completion.reasoning).toBe("thinking");
+    expect(completion.citations).toHaveLength(1);
   });
 });
 

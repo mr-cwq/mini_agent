@@ -1,4 +1,5 @@
 export * from "./adapters/index.js";
+export * from "./anthropic.js";
 export * from "./attempt.js";
 export * from "./batch-poll.js";
 export * from "./config/index.js";

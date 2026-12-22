@@ -1,4 +1,9 @@
 export {
+  ANTHROPIC_ADAPTER_ID,
+  ANTHROPIC_DEFAULT_CREDENTIAL_ENV,
+  anthropicAdapterDefinition,
+} from "./anthropic.js";
+export {
   normalizeProviderDiscoveredModels,
   ProviderDiscoveryError,
 } from "./discovery.js";
@@ -37,6 +42,7 @@ export {
   validateProviderHeaders,
 } from "./security.js";
 export {
+  isProviderBackedTokenCountContext,
   MAX_PROVIDER_DISCOVERED_MODEL_DISPLAY_NAME_LENGTH,
   MAX_PROVIDER_DISCOVERED_MODEL_ID_LENGTH,
   MAX_PROVIDER_DISCOVERED_MODELS,
@@ -51,6 +57,8 @@ export {
   type ProviderAdapterOperationContext,
   type ProviderAdapterResolution,
   type ProviderAdapterTokenCountContext,
+  type ProviderAdapterTokenCountOfflineContext,
+  type ProviderAdapterTokenCountProviderContext,
   type ProviderAdapterValidationContext,
   type ProviderAdapterValidationResult,
   type ProviderAuthStrategy,

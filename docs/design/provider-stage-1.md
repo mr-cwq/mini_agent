@@ -149,6 +149,18 @@ apps/cli/src/
   batch shapes live in `provider-operations.ts`, with embedding caps in the
   single `limits.ts` module. `openai-compatible` connection fields
   `variant`/`dialect`/`apiVersion` stay adapter-owned fields.
+- `ProviderTokenCountRequest` adds optional `signal` (Stage 5 prefactor #210);
+  `ProviderFactory.countTokens` sends profiles declaring
+  `tokenCounting.provider` through the shared operation engine as
+  `count_tokens` (credential resolution, permits, breaker, timeouts, retries,
+  cancellation, observations, sanitized errors). Adapter hook context is a
+  discriminated union: offline contexts (`execution: "offline"`) carry
+  connection fields/model for deterministic estimated counting with no
+  credentials, keychain, or network I/O; provider contexts
+  (`execution: "provider"`) carry full auth/attempt operation context (narrow
+  with `isProviderBackedTokenCountContext`). Gating rejects profiles with
+  neither capability and adapters without the hook; `openai-compatible`
+  remains estimated-only.
 
 ## 6. Contract-test harness
 
@@ -176,3 +188,31 @@ apps/cli/src/
   compatibility.
 - Harness skeleton compiles and runs the existing OpenAI-compatible adapter +
   FakeProvider; `#149` acceptance checklist maps to these test families.
+
+## 8. Additive contract notes (Stage 5 prefactor, #209)
+
+- Batch job and result contracts stay provider-neutral in
+  `packages/core/src/provider-operations.ts`. `ProviderBatchJob.inputFileId` is
+  optional so batch jobs without a file-upload API (for example Anthropic
+  Message Batches) need no synthetic id.
+- `ProviderBatchResultRef` is `{ kind: "file" | "batch", id }`.
+  `validateProviderBatchResultRef` / `preflightProviderBatchResultRef` reuse
+  the safe batch id rules (bounded ≤256 characters; no path separators or
+  control characters) and reject unknown keys. Its `kind` selects whether
+  results are addressed by provider file id or provider batch id.
+- `ProviderAdapterDefinition.downloadBatchResults` and
+  `ProviderFactory.downloadBatchResults` accept `ProviderBatchResultRef`; the
+  factory preflights it before adapter I/O and passes it through unchanged.
+  OpenAI-compatible batch downloads require `kind: "file"` and keep using the
+  provider file-content route; adapters whose results hang off the batch use
+  `kind: "batch"`.
+- `ProviderBatchJobRequestCounts` keeps required `total`/`completed`/`failed`
+  and adds optional non-negative safe-integer `processing`/`cancelled`/`expired`.
+- `ProviderCompletion` adds optional `reasoning` (bounded reasoning text, 1 MiB
+  UTF-8 cap) and `citations` (bounded normalized `Citation` list, ≤256 per
+  message, untrusted data; URLs are never fetched). Absent fields stay omitted.
+  Malformed known fields fail closed; malformed citation entries are dropped
+  during normalization.
+- Contract tests: `packages/core/src/provider-operations.test.ts`,
+  `packages/providers/src/provider-factory.batch.test.ts`, and
+  `packages/providers/src/openai-batch.test.ts`.

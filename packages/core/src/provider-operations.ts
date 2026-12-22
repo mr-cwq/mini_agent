@@ -18,7 +18,7 @@ import {
   validateProviderRequest,
 } from "./provider.js";
 import type { CapabilityDescriptor } from "./provider-schemas.js";
-import type { ToolCallPart, Usage, UsageSource } from "./types.js";
+import type { Citation, ToolCallPart, Usage, UsageSource } from "./types.js";
 
 export {
   MAX_PROVIDER_BATCH_CUSTOM_ID_LENGTH,
@@ -55,7 +55,10 @@ export interface ProviderEmbeddingResponse {
 export type ProviderTokenCountRequest = Pick<
   ProviderRequest,
   "model" | "system" | "messages" | "tools"
->;
+> & {
+  /** Optional caller cancellation linked into the shared operation attempt. */
+  readonly signal?: AbortSignal;
+};
 
 export interface ProviderTokenCountResult {
   readonly inputTokens: number;
@@ -75,6 +78,17 @@ export const PROVIDER_BATCH_JOB_STATUSES = [
 
 export type ProviderBatchJobStatus =
   (typeof PROVIDER_BATCH_JOB_STATUSES)[number];
+
+export const PROVIDER_BATCH_RESULT_REF_KINDS = ["file", "batch"] as const;
+
+export type ProviderBatchResultRefKind =
+  (typeof PROVIDER_BATCH_RESULT_REF_KINDS)[number];
+
+/** Provider-neutral reference to batch results stored by file or batch id. */
+export interface ProviderBatchResultRef {
+  readonly kind: ProviderBatchResultRefKind;
+  readonly id: string;
+}
 
 export type ProviderBatchItemRequest = Omit<
   ProviderRequest,
@@ -101,6 +115,9 @@ export interface ProviderBatchJobRequestCounts {
   readonly total: number;
   readonly completed: number;
   readonly failed: number;
+  readonly processing?: number;
+  readonly cancelled?: number;
+  readonly expired?: number;
 }
 
 export interface ProviderBatchJobError {
@@ -111,7 +128,7 @@ export interface ProviderBatchJobError {
 export interface ProviderBatchJob {
   readonly id: string;
   readonly status: ProviderBatchJobStatus;
-  readonly inputFileId: string;
+  readonly inputFileId?: string;
   readonly outputFileId?: string;
   readonly errorFileId?: string;
   readonly createdAt?: number;
@@ -132,6 +149,8 @@ export interface ProviderBatchListResponse {
 
 export interface ProviderCompletion {
   readonly text: string;
+  readonly reasoning?: string;
+  readonly citations?: readonly Citation[];
   readonly toolCalls: readonly ToolCallPart[];
   readonly finishReason: FinishReason | null;
   readonly rawFinishReason?: string;
@@ -540,6 +559,69 @@ export function preflightProviderBatchId(
   const issues = validateProviderBatchId(value, options);
   if (issues.length === 0) {
     return value as string;
+  }
+  throw new ProviderRequestError(issues);
+}
+
+export function isValidProviderBatchResultRefKind(
+  value: unknown,
+): value is ProviderBatchResultRefKind {
+  return (
+    typeof value === "string" &&
+    (PROVIDER_BATCH_RESULT_REF_KINDS as readonly string[]).includes(value)
+  );
+}
+
+/** Validates a provider-neutral batch result reference and its safe id. */
+export function validateProviderBatchResultRef(
+  value: unknown,
+  options: { readonly path?: string } = {},
+): readonly ProviderValidationIssue[] {
+  const path = options.path ?? "resultRef";
+  if (!isRecord(value)) {
+    return [
+      {
+        path,
+        message: "Batch result reference must be an object.",
+        code: "invalid_request",
+      },
+    ];
+  }
+  const issues: ProviderValidationIssue[] = [];
+  for (const key of Object.keys(value)) {
+    if (key !== "kind" && key !== "id") {
+      issues.push({
+        path: `${path}.${key}`,
+        message: `Unrecognized batch result reference option "${key}".`,
+        code: "invalid_request",
+      });
+    }
+  }
+  const kind = value.kind;
+  const kindValid = isValidProviderBatchResultRefKind(kind);
+  if (!kindValid) {
+    issues.push({
+      path: `${path}.kind`,
+      message: `Batch result reference kind must be one of: ${PROVIDER_BATCH_RESULT_REF_KINDS.join(", ")}.`,
+      code: "invalid_request",
+    });
+  }
+  issues.push(
+    ...validateProviderBatchId(value.id, {
+      path: `${path}.id`,
+      label: kindValid ? `${kind} id` : "result id",
+    }),
+  );
+  return issues;
+}
+
+export function preflightProviderBatchResultRef(
+  value: unknown,
+  options: { readonly path?: string } = {},
+): ProviderBatchResultRef {
+  const issues = validateProviderBatchResultRef(value, options);
+  if (issues.length === 0) {
+    return value as ProviderBatchResultRef;
   }
   throw new ProviderRequestError(issues);
 }

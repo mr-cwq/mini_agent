@@ -256,8 +256,8 @@ export const openAICompatibleAdapterDefinition: ProviderAdapterDefinition<OpenAI
     async cancelBatch(context, batchId) {
       return cancelOpenAIBatch(context, batchId);
     },
-    async downloadBatchResults(context, fileId) {
-      return downloadOpenAIBatchResults(context, fileId);
+    async downloadBatchResults(context, resultRef) {
+      return downloadOpenAIBatchResults(context, resultRef);
     },
     countTokens(context, request) {
       return countProviderInputTokens({
