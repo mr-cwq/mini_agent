@@ -84,7 +84,7 @@ describe("listProviderDiagnostics", () => {
         capabilities: expect.objectContaining({
           streaming: true,
           tools: false,
-          citations: false,
+          citations: true,
         }),
       },
     ]);

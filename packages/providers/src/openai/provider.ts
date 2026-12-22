@@ -7,7 +7,9 @@ import {
 import {
   mergeProviderRequestHeaders,
   PROVIDER_REDIRECT_POLICY,
+  resolveProviderAuthStrategy,
 } from "../adapters/security.js";
+import type { ProviderAuthStrategy } from "../adapters/types.js";
 import type {
   AttemptAwareLLMProvider,
   ProviderAttemptContext,
@@ -19,6 +21,7 @@ import {
 import { ProviderHttpTransport } from "../transport/index.js";
 import {
   getDefaultOpenAICompatibleDialectRegistry,
+  type OpenAICompatibleDialectDefinition,
   type OpenAICompatibleDialectRegistry,
   type OpenAICompatibleVariant,
 } from "./dialects.js";
@@ -31,6 +34,11 @@ import {
   type OpenAICompatiblePreflightContext,
   preflightOpenAICompatibleRequest,
 } from "./request.js";
+import {
+  createOpenAICompatibleRoutes,
+  type OpenAICompatibleRoutes,
+  variantAuthPolicy,
+} from "./routes.js";
 import { streamOpenAICompatibleChat } from "./stream.js";
 
 export interface OpenAICompatibleProviderOptions {
@@ -43,6 +51,7 @@ export interface OpenAICompatibleProviderOptions {
   variant?: OpenAICompatibleVariant;
   dialect?: string;
   apiVersion?: string;
+  auth?: ProviderAuthStrategy;
   dialectRegistry?: OpenAICompatibleDialectRegistry;
 }
 
@@ -66,12 +75,13 @@ function createBareAttemptContext(
 export class OpenAICompatibleProvider implements AttemptAwareLLMProvider {
   readonly name: string;
   readonly capabilities: CapabilityDescriptor;
-  private readonly endpoint: string;
+  private readonly routes: OpenAICompatibleRoutes;
   private readonly headers: Record<string, string>;
   private readonly knownSecrets: readonly string[];
   private readonly transport: ProviderHttpTransport;
   private readonly connection: string | undefined;
   private readonly preflightContext: OpenAICompatiblePreflightContext;
+  private readonly dialect: OpenAICompatibleDialectDefinition;
 
   constructor(options: OpenAICompatibleProviderOptions) {
     const fields: OpenAICompatibleFields = {
@@ -85,9 +95,17 @@ export class OpenAICompatibleProvider implements AttemptAwareLLMProvider {
       fields,
       options.dialectRegistry ?? getDefaultOpenAICompatibleDialectRegistry(),
     );
-    if (config.variant === "azure") {
+    const policy = variantAuthPolicy(config.variant);
+    const auth =
+      options.auth ?? resolveProviderAuthStrategy(policy.defaultStrategy);
+    if (auth === undefined) {
       throw new ConfigError(
-        'The "azure" variant is not supported by this adapter slice yet.',
+        `OpenAI-compatible variant "${config.variant}" has no auth strategy.`,
+      );
+    }
+    if (!policy.allowed.includes(auth.id)) {
+      throw new ConfigError(
+        `OpenAI-compatible variant "${config.variant}" supports only ${policy.allowed.join(" or ")} auth.`,
       );
     }
     this.name = options.name ?? "openai-compatible";
@@ -97,14 +115,18 @@ export class OpenAICompatibleProvider implements AttemptAwareLLMProvider {
       capabilities: this.capabilities,
       dialect: config.dialect,
       variant: config.variant,
+      adapterName: this.name,
     };
-    this.endpoint = `${options.baseURL.replace(/\/+$/, "")}/chat/completions`;
+    this.dialect = config.dialect;
+    this.routes = createOpenAICompatibleRoutes(config, options.baseURL);
+    const authHeaders = auth.createHeaders(options.apiKey);
     this.headers = mergeProviderRequestHeaders(options.headers ?? {}, {
+      ...authHeaders,
       "content-type": "application/json",
-      authorization: `Bearer ${options.apiKey}`,
     });
     this.knownSecrets = [
       options.apiKey,
+      ...Object.values(authHeaders),
       ...Object.values(options.headers ?? {}),
     ].filter((value): value is string => value.length > 0);
     this.transport = new ProviderHttpTransport({
@@ -135,7 +157,7 @@ export class OpenAICompatibleProvider implements AttemptAwareLLMProvider {
 
     const response = await this.transport.send(
       {
-        url: this.endpoint,
+        url: this.routes.chat(request.model),
         method: "POST",
         headers: this.headers,
         body: JSON.stringify(
@@ -167,6 +189,10 @@ export class OpenAICompatibleProvider implements AttemptAwareLLMProvider {
       response,
       context,
       errorMetadata,
+      dialect: this.dialect,
+      adapterName: this.name,
+      model: request.model,
+      enableCitations: this.capabilities.citations,
     });
   }
 }

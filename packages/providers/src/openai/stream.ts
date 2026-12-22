@@ -1,6 +1,7 @@
 import {
   boundRawFinishReason,
   type FinishReason,
+  MAX_CITATIONS_PER_MESSAGE,
   normalizeFinishReason,
   type ProviderError,
   type ProviderEvent,
@@ -15,6 +16,12 @@ import type {
   ProviderHttpResponse,
   ProviderHttpTransport,
 } from "../transport/index.js";
+import { normalizeOpenAIAnnotations } from "./citations.js";
+import { OPENAI_COMPATIBLE_ADAPTER_ID } from "./constants.js";
+import type {
+  OpenAICompatibleDialectDefinition,
+  OpenAICompatibleStreamReasoningHandler,
+} from "./dialects.js";
 import {
   isJsonRecord,
   type JsonRecord,
@@ -39,6 +46,14 @@ export interface OpenAICompatibleChatStreamOptions {
   readonly response: ProviderHttpResponse;
   readonly context: ProviderAttemptContext;
   readonly errorMetadata: ProviderTransportErrorMetadata;
+  /** Dialect definition supplying streamed reasoning hooks. */
+  readonly dialect?: OpenAICompatibleDialectDefinition;
+  /** Adapter id bound into opaque reasoning metadata. */
+  readonly adapterName?: string;
+  /** Request model bound into opaque reasoning metadata. */
+  readonly model?: string;
+  /** Whether URL citation annotations are mapped for this dialect/provider. */
+  readonly enableCitations?: boolean;
 }
 
 /**
@@ -50,8 +65,19 @@ export async function* streamOpenAICompatibleChat(
   options: OpenAICompatibleChatStreamOptions,
 ): AsyncGenerator<ProviderEvent> {
   const { transport, response, context, errorMetadata } = options;
+  const adapterName = options.adapterName ?? OPENAI_COMPATIBLE_ADAPTER_ID;
+  const model = options.model ?? errorMetadata.model ?? "unknown-model";
+  const enableCitations = options.enableCitations !== false;
   const fail = (message: string): ProviderError =>
     createProtocolError(message, errorMetadata);
+  const reasoningHandler = options.dialect?.createStreamReasoningHandler?.({
+    target: {
+      adapter: adapterName,
+      model,
+      dialectId: options.dialect.id,
+    },
+    fail,
+  });
 
   const pending = new Map<number, PendingToolCall>();
   let rawFinishReason: string | undefined;
@@ -59,6 +85,33 @@ export async function* streamOpenAICompatibleChat(
   let bufferedUsage: Usage | undefined;
   let terminatedByDone = false;
   let sawEvent = false;
+  const citationBudget = { remaining: MAX_CITATIONS_PER_MESSAGE };
+
+  const takeReasoningEnd = (): ProviderEvent | undefined => {
+    if (reasoningHandler?.isActive() !== true) {
+      return undefined;
+    }
+    const end = reasoningHandler.flush();
+    if (end === undefined) {
+      return undefined;
+    }
+    return {
+      type: "reasoning_end",
+      ...(end.summary !== undefined && end.summary !== ""
+        ? { summary: end.summary }
+        : {}),
+      ...(end.providerMetadata !== undefined
+        ? { providerMetadata: end.providerMetadata }
+        : {}),
+    };
+  };
+
+  const flushInto = (events: ProviderEvent[]): void => {
+    const event = takeReasoningEnd();
+    if (event !== undefined) {
+      events.push(event);
+    }
+  };
 
   for await (const sseEvent of transport.streamSse(response, context)) {
     sawEvent = true;
@@ -75,6 +128,10 @@ export async function* streamOpenAICompatibleChat(
       pending,
       fail,
       events: chunkEvents,
+      citationBudget,
+      enableCitations,
+      reasoningHandler,
+      flushReasoning: () => flushInto(chunkEvents),
       setFinishReason: (raw, normalized) => {
         if (
           normalizedFinishReason !== undefined &&
@@ -103,6 +160,14 @@ export async function* streamOpenAICompatibleChat(
 
   if (!sawEvent) {
     throw fail("Provider stream ended without any SSE data events.");
+  }
+
+  if (reasoningHandler?.isActive() === true) {
+    const endEvents: ProviderEvent[] = [];
+    flushInto(endEvents);
+    for (const event of endEvents) {
+      yield event;
+    }
   }
 
   const ordered = [...pending.entries()].sort(
@@ -160,6 +225,10 @@ interface ProcessChunkInput {
   readonly pending: Map<number, PendingToolCall>;
   readonly fail: (message: string) => ProviderError;
   readonly events: ProviderEvent[];
+  readonly citationBudget: { remaining: number };
+  readonly enableCitations: boolean;
+  readonly reasoningHandler: OpenAICompatibleStreamReasoningHandler | undefined;
+  readonly flushReasoning: () => void;
   readonly setFinishReason: (raw: string, normalized: FinishReason) => void;
   readonly setUsage: (usage: Usage) => void;
 }
@@ -216,30 +285,82 @@ function processChoice(rawChoice: unknown, input: ProcessChunkInput): void {
   }
 
   const rawDelta = choice.delta;
-  if (rawDelta === undefined || rawDelta === null) {
-    return;
+  let messageRecord: JsonRecord | undefined;
+  const rawMessage = choice.message;
+  if (rawMessage !== undefined && rawMessage !== null) {
+    messageRecord = expectRecord(rawMessage, fail, "message");
   }
-  const delta = expectRecord(rawDelta, fail, "delta");
-  const rawContent = delta.content;
-  if (rawContent !== undefined && rawContent !== null) {
-    if (typeof rawContent !== "string") {
-      throw fail("Provider stream contained an invalid content delta.");
+  if (rawDelta !== undefined && rawDelta !== null) {
+    const delta = expectRecord(rawDelta, fail, "delta");
+    const nonReasoningEvents: ProviderEvent[] = [];
+    const rawContent = delta.content;
+    if (rawContent !== undefined && rawContent !== null) {
+      if (typeof rawContent !== "string") {
+        throw fail("Provider stream contained an invalid content delta.");
+      }
+      if (rawContent !== "") {
+        nonReasoningEvents.push({ type: "text_delta", text: rawContent });
+      }
     }
-    if (rawContent !== "") {
-      input.events.push({ type: "text_delta", text: rawContent });
-    }
-  }
 
-  const rawToolCalls = delta.tool_calls;
-  if (rawToolCalls === undefined || rawToolCalls === null) {
+    const rawToolCalls = delta.tool_calls;
+    if (rawToolCalls !== undefined && rawToolCalls !== null) {
+      if (!Array.isArray(rawToolCalls)) {
+        throw fail("Provider stream contained an invalid tool_calls delta.");
+      }
+      for (const rawToolCall of rawToolCalls) {
+        nonReasoningEvents.push(
+          processToolCallDelta(rawToolCall, pending, fail),
+        );
+      }
+    }
+
+    const deltaReasoningEvents =
+      input.reasoningHandler?.processDelta(delta) ?? [];
+    input.events.push(...deltaReasoningEvents);
+    if (messageRecord !== undefined) {
+      const messageReasoningEvents =
+        input.reasoningHandler?.processMessage?.(messageRecord) ?? [];
+      input.events.push(...messageReasoningEvents);
+    }
+    if (nonReasoningEvents.length > 0) {
+      input.flushReasoning();
+      input.events.push(...nonReasoningEvents);
+    }
+    if (delta.annotations !== undefined) {
+      input.flushReasoning();
+      appendCitations(delta.annotations, input);
+    }
+    if (messageRecord?.annotations !== undefined) {
+      input.flushReasoning();
+      appendCitations(messageRecord.annotations, input);
+    }
+  } else if (messageRecord !== undefined) {
+    const messageReasoningEvents =
+      input.reasoningHandler?.processMessage?.(messageRecord) ?? [];
+    input.events.push(...messageReasoningEvents);
+    if (messageRecord.annotations !== undefined) {
+      input.flushReasoning();
+      appendCitations(messageRecord.annotations, input);
+    }
+  }
+}
+
+function appendCitations(
+  rawAnnotations: unknown,
+  input: ProcessChunkInput,
+): void {
+  if (!input.enableCitations || rawAnnotations === undefined) {
     return;
   }
-  if (!Array.isArray(rawToolCalls)) {
-    throw fail("Provider stream contained an invalid tool_calls delta.");
+  const citations = normalizeOpenAIAnnotations(rawAnnotations, {
+    limit: input.citationBudget.remaining,
+  });
+  if (citations.length === 0) {
+    return;
   }
-  for (const rawToolCall of rawToolCalls) {
-    input.events.push(processToolCallDelta(rawToolCall, pending, fail));
-  }
+  input.citationBudget.remaining -= citations.length;
+  input.events.push({ type: "citations", citations });
 }
 
 function processToolCallDelta(

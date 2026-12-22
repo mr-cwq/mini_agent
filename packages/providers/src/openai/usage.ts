@@ -82,21 +82,43 @@ export function normalizeChatUsage(
     "completion_tokens_details",
   );
 
-  const cacheReadInputTokens = readOptionalTokenDetail(
+  const detailedCachedTokens = readOptionalTokenDetail(
     promptDetails?.cached_tokens,
     fail,
     "cached_tokens",
   );
-  const cacheWriteInputTokens = readOptionalTokenDetail(
+  const deepSeekCacheHitTokens = readOptionalTokenDetail(
+    raw.prompt_cache_hit_tokens,
+    fail,
+    "prompt_cache_hit_tokens",
+  );
+  const detailedCacheWriteTokens = readOptionalTokenDetail(
     promptDetails?.cache_write_tokens,
     fail,
     "cache_write_tokens",
   );
-  const reasoningTokens = readOptionalTokenDetail(
+  const deepSeekCacheMissTokens = readOptionalTokenDetail(
+    raw.prompt_cache_miss_tokens,
+    fail,
+    "prompt_cache_miss_tokens",
+  );
+  const detailedReasoningTokens = readOptionalTokenDetail(
     completionDetails?.reasoning_tokens,
     fail,
     "reasoning_tokens",
   );
+  const topLevelReasoningTokens = readOptionalTokenDetail(
+    raw.reasoning_tokens,
+    fail,
+    "reasoning_tokens",
+  );
+
+  const cacheReadInputTokens = detailedCachedTokens ?? deepSeekCacheHitTokens;
+  // DeepSeek reports automatic-cache misses as prompt_cache_miss_tokens; map
+  // them to cacheWriteInputTokens so callers retain cache hit/miss details.
+  const cacheWriteInputTokens =
+    detailedCacheWriteTokens ?? deepSeekCacheMissTokens;
+  const reasoningTokens = detailedReasoningTokens ?? topLevelReasoningTokens;
 
   return {
     inputTokens,

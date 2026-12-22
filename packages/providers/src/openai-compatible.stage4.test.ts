@@ -825,27 +825,10 @@ describe("OpenAICompatibleProvider stage 4 standard chat", () => {
         code: "invalid_request",
       },
       {
-        request: baseRequest({ responseFormat: "json_object" }),
-        path: "responseFormat",
-        code: "unsupported_capability",
-      },
-      {
         request: baseRequest({
           generation: { reasoning: { effort: "high" } },
         }),
         path: "generation.reasoning",
-        code: "unsupported_capability",
-      },
-      {
-        request: baseRequest({
-          messages: [
-            {
-              role: "assistant",
-              parts: [{ type: "reasoning", text: "private reasoning" }],
-            },
-          ],
-        }),
-        path: "messages.0.parts.0",
         code: "unsupported_capability",
       },
     ];

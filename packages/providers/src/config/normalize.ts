@@ -472,6 +472,13 @@ function normalizeConnection(
     path: `${path}.adapter`,
   });
   const context = { connectionName: name, path };
+  const adapterFields: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!CONNECTION_COMMON_KEYS.has(key)) {
+      adapterFields[key] = value;
+    }
+  }
+  const validationContext = { ...context, fields: adapterFields };
 
   let baseURL: string | undefined;
   const baseResult = validateProviderBaseURL(raw.baseURL, {
@@ -481,7 +488,7 @@ function normalizeConnection(
     issues.push(...baseResult.issues);
   } else {
     const endpoint = adapterDef.validateEndpoint
-      ? adapterDef.validateEndpoint(baseResult.value, context)
+      ? adapterDef.validateEndpoint(baseResult.value, validationContext)
       : { ok: true as const, value: baseResult.value.normalized };
     if (!endpoint.ok) {
       issues.push(...endpoint.issues);
@@ -519,7 +526,7 @@ function normalizeConnection(
     }
   }
 
-  const authResult = adapterDef.resolveAuth(raw.auth, context);
+  const authResult = adapterDef.resolveAuth(raw.auth, validationContext);
   let authStrategy: ProviderAuthStrategy | undefined;
   if (!authResult.ok) {
     issues.push(...authResult.issues);
@@ -538,13 +545,10 @@ function normalizeConnection(
     issues.push(...headersResult.issues);
   }
 
-  const adapterFields: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (!CONNECTION_COMMON_KEYS.has(key)) {
-      adapterFields[key] = value;
-    }
-  }
-  const fieldsResult = adapterDef.validateFields(adapterFields, context);
+  const fieldsResult = adapterDef.validateFields(
+    adapterFields,
+    validationContext,
+  );
   if (!fieldsResult.ok) {
     issues.push(...fieldsResult.issues);
   }

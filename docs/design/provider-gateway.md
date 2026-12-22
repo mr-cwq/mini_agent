@@ -161,8 +161,10 @@ candidate selection.
 
 ## 7. Adapters
 
-- Built-ins: `openai-compatible` (Chat Completions, Azure/local variants),
-  `anthropic` (Messages), `openai-responses`, `google-gemini`
+- Built-ins: `openai-compatible` (Chat Completions; explicit `variant`
+  `openai`|`azure` and `dialect` `standard`|`deepseek`|`openrouter`; see
+  [provider-stage-4.md](./provider-stage-4.md)), `anthropic` (Messages),
+  `openai-responses`, `google-gemini`
   (generateContent/streamGenerateContent). Custom adapters register
   programmatically; config never loads JavaScript.
 - Every adapter implements the full normalized contract/capability descriptor;

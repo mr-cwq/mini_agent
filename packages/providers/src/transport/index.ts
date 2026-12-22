@@ -13,3 +13,7 @@ export {
 } from "./limits.js";
 export { type ProviderSseEvent, parseProviderSseStream } from "./sse.js";
 export type { ProviderStreamParseOptions } from "./streams.js";
+export {
+  type ProviderTextParseOptions,
+  readProviderTextStream,
+} from "./text.js";

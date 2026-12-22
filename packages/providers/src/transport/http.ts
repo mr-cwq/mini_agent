@@ -26,6 +26,10 @@ import {
   releaseReader,
   throwIfAborted,
 } from "./streams.js";
+import {
+  type ProviderTextParseOptions,
+  readProviderTextStream,
+} from "./text.js";
 
 /** Redirect modes accepted by the transport; defaults to `"manual"`. */
 export type ProviderRedirectMode = "error" | "follow" | "manual";
@@ -212,6 +216,19 @@ export class ProviderHttpTransport {
       response.body,
       this.streamOptions(response, context),
     );
+  }
+
+  /** Reads a successful response body as bounded UTF-8 text. */
+  async readText(
+    response: ProviderHttpResponse,
+    context: ProviderAttemptContext,
+    options: { readonly maxBytes?: number } = {},
+  ): Promise<string> {
+    const parseOptions: ProviderTextParseOptions = {
+      ...this.streamOptions(response, context),
+      ...(options.maxBytes !== undefined ? { maxBytes: options.maxBytes } : {}),
+    };
+    return readProviderTextStream(response.body, parseOptions);
   }
 
   /** Parses a successful response body as an incremental SSE event stream. */

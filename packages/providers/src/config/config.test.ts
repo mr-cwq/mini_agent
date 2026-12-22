@@ -734,20 +734,21 @@ describe("resolveModelProfile and capabilities", () => {
             adapter: "openai-compatible",
             baseURL: "https://example.com/v1",
             apiKeyEnv: "KEY",
+            dialect: "deepseek",
           },
         },
         models: {
           main: {
             connection: "main",
             model: "m",
-            capabilityOverrides: { structuredOutput: true },
+            capabilityOverrides: { batch: true },
           },
         },
       },
       { registry, env: {} },
     ).config;
     const resolved = resolveModelProfile(narrow, registry, "main");
-    expect(resolved.capabilities.structuredOutput).toBe(false);
+    expect(resolved.capabilities.batch).toBe(false);
   });
 
   it("fails explicitly when no role candidate satisfies require", () => {

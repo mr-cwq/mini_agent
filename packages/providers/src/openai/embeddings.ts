@@ -1,5 +1,4 @@
 import {
-  ConfigError,
   type ProviderEmbeddingRequest,
   type ProviderEmbeddingResponse,
   type ProviderEmbeddingVector,
@@ -26,6 +25,10 @@ import { OPENAI_COMPATIBLE_ADAPTER_ID } from "./constants.js";
 import type { OpenAICompatibleFields } from "./fields.js";
 import { resolveOpenAICompatibleConfig } from "./fields.js";
 import {
+  createOpenAICompatibleRoutes,
+  preflightAzureDeploymentName,
+} from "./routes.js";
+import {
   isJsonRecord,
   isNonNegativeSafeInteger,
   type JsonRecord,
@@ -42,13 +45,11 @@ export async function embedOpenAICompatible(
   request: ProviderEmbeddingRequest,
 ): Promise<ProviderEmbeddingResponse> {
   const config = resolveOpenAICompatibleConfig(context.fields);
-  if (config.variant === "azure") {
-    throw new ConfigError(
-      'The "azure" variant is not supported by this adapter slice yet.',
-    );
-  }
   const capabilities = config.dialect.createCapabilities(config.variant);
   preflightProviderEmbeddingRequest(request, { capabilities });
+  if (config.variant === "azure") {
+    preflightAzureDeploymentName(context.model);
+  }
 
   const credential = requireValidProviderCredential(context.credential);
   const connectionHeaders = requireValidProviderHeaders(
@@ -67,6 +68,7 @@ export async function embedOpenAICompatible(
     "content-type": "application/json",
   });
   const baseURL = requireValidProviderBaseURL(context.baseURL);
+  const routes = createOpenAICompatibleRoutes(config, baseURL);
   const transport = new ProviderHttpTransport({
     ...(context.fetchImpl !== undefined
       ? { fetchImpl: context.fetchImpl }
@@ -93,7 +95,7 @@ export async function embedOpenAICompatible(
 
   const response = await transport.send(
     {
-      url: `${baseURL}/embeddings`,
+      url: routes.embeddings(context.model),
       method: "POST",
       headers,
       body: JSON.stringify(body),

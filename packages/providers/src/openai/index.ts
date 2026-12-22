@@ -1,12 +1,19 @@
-export { OPENAI_COMPATIBLE_CAPABILITIES } from "./capabilities.js";
+export {
+  OPENAI_COMPATIBLE_CAPABILITIES,
+  OPENAI_COMPATIBLE_DEEPSEEK_CAPABILITIES,
+  OPENAI_COMPATIBLE_OPENROUTER_CAPABILITIES,
+} from "./capabilities.js";
+export { normalizeOpenAIAnnotations } from "./citations.js";
 export {
   createOpenAICompatibleDialectRegistry,
   getDefaultOpenAICompatibleDialectRegistry,
   isOpenAICompatibleVariant,
   isValidOpenAICompatibleDialectId,
+  OPENAI_COMPATIBLE_DEEPSEEK_DIALECT,
   OPENAI_COMPATIBLE_DEFAULT_DIALECT,
   OPENAI_COMPATIBLE_DEFAULT_VARIANT,
   OPENAI_COMPATIBLE_DIALECT_ID_PATTERN,
+  OPENAI_COMPATIBLE_OPENROUTER_DIALECT,
   OPENAI_COMPATIBLE_VARIANTS,
   type OpenAICompatibleDialectDefinition,
   type OpenAICompatibleDialectRegistry,

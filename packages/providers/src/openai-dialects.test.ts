@@ -128,10 +128,11 @@ describe("openai-compatible connection fields and dialects", () => {
       tools: false,
       toolChoice: true,
       parallelToolCalls: true,
-      structuredOutput: false,
-      citations: false,
-      batch: false,
+      structuredOutput: true,
+      citations: true,
+      batch: true,
       modelListing: true,
+      promptCaching: { auto: true, explicitBreakpoints: true },
       tokenCounting: { provider: false, estimated: true },
       usageDetails: {
         cacheRead: false,
@@ -140,14 +141,14 @@ describe("openai-compatible connection fields and dialects", () => {
       },
       inputModalities: {
         text: true,
-        image: false,
-        document: false,
-        audio: false,
+        image: true,
+        document: true,
+        audio: true,
       },
     });
   });
 
-  it("accepts azure field configuration and fails closed on unsupported provider construction", () => {
+  it("accepts azure field configuration and constructs a provider with standard capabilities", () => {
     const config = providerConfig({
       primary: {
         adapter: "openai-compatible",
@@ -165,23 +166,24 @@ describe("openai-compatible connection fields and dialects", () => {
       "main",
       createDefaultProviderRegistry(),
     );
-    expect(resolved.capabilities.streaming).toBe(false);
-    expect(resolved.capabilities.embeddings).toBe(false);
-    expect(() =>
-      openAICompatibleAdapterDefinition.createProvider({
-        connectionName: "primary",
-        baseURL: "https://resource.example.com",
-        fields: config.providers.primary?.fields as Record<string, never>,
-        headers: {},
-        auth: {
-          id: "bearer",
-          headerName: "authorization",
-          reservedHeaders: ["authorization"],
-          createHeaders: () => ({ authorization: "Bearer x" }),
-        },
-        credential: "secret",
-      }),
-    ).toThrow(/azure/i);
+    expect(resolved.capabilities.streaming).toBe(true);
+    expect(resolved.capabilities.embeddings).toBe(true);
+    expect(resolved.capabilities.batch).toBe(true);
+    const provider = openAICompatibleAdapterDefinition.createProvider({
+      connectionName: "primary",
+      baseURL: "https://resource.example.com",
+      fields: config.providers.primary?.fields as Record<string, never>,
+      headers: {},
+      auth: {
+        id: "api-key",
+        headerName: "api-key",
+        reservedHeaders: ["api-key"],
+        createHeaders: () => ({ "api-key": "x" }),
+      },
+      credential: "secret",
+    });
+    expect(provider.capabilities?.streaming).toBe(true);
+    expect(provider.capabilities?.batch).toBe(true);
   });
 
   it("preserves explicit variant, dialect, and apiVersion in migration and omits defaults", () => {
@@ -232,7 +234,7 @@ describe("openai-compatible connection fields and dialects", () => {
 
   it("supports an extensible dialect registry with distinct capability and request defaults", async () => {
     const registry = getDefaultOpenAICompatibleDialectRegistry();
-    expect(registry.ids()).toEqual(["standard"]);
+    expect(registry.ids()).toEqual(["deepseek", "openrouter", "standard"]);
     expect(registry.require("standard")).toBe(registry.require("standard"));
     expect(() => registry.register(registry.require("standard"))).toThrow(
       ConfigError,
