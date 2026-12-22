@@ -28,6 +28,14 @@ export const MAX_PROVIDER_IDENTITY_MODEL_LENGTH = 1024;
 /** Reasoning text/summary cap per message (1 MiB). */
 export const MAX_REASONING_MESSAGE_BYTES = 1024 * 1024;
 
+/** Bounded JSON nesting accepted in opaque provider option values. */
+export const MAX_PROVIDER_OPTIONS_JSON_DEPTH = 256;
+
+/** Provider embedding operation bounds. */
+export const MAX_PROVIDER_EMBEDDING_INPUTS = 2_048;
+export const MAX_PROVIDER_EMBEDDING_TOTAL_INPUT_BYTES = 4 * 1024 * 1024;
+export const MAX_PROVIDER_EMBEDDING_USER_LENGTH = 256;
+
 /** Bounded raw finish reason carried by provider `done` events. */
 export const MAX_RAW_FINISH_REASON_LENGTH = 256;
 

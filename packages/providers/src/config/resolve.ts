@@ -79,8 +79,11 @@ export function resolveProviderProfile(
     registry,
   );
   const modelMetadata = adapter.getModelMetadata?.(profile.model);
+  const adapterCapabilities =
+    adapter.resolveCapabilities?.(connection.fields) ??
+    adapter.defaultCapabilities;
   const capabilities = resolveCapabilities({
-    adapterDefaults: adapter.defaultCapabilities,
+    adapterDefaults: adapterCapabilities,
     ...(modelMetadata?.capabilities !== undefined
       ? { modelMetadata: modelMetadata.capabilities }
       : {}),

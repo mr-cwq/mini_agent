@@ -69,9 +69,43 @@ export interface CompactionResult {
   usage: Usage;
 }
 
-interface ContextTokenCounts {
+export interface ContextTokenCounts {
   textChars: number;
   mediaTokens: number;
+}
+
+/**
+ * Counts the raw text characters and fixed media tokens contributed by system
+ * text and conversation content. Shared by context compaction and provider
+ * token estimation so both use the same deterministic counting rules.
+ */
+export function countContextTokenComponents(
+  system: string | undefined,
+  messages: readonly Message[],
+): ContextTokenCounts {
+  const counts: ContextTokenCounts = {
+    textChars: safeCountAdd(0, system?.length ?? 0),
+    mediaTokens: 0,
+  };
+  for (const message of messages) {
+    for (const part of message.parts) {
+      countPartTokens(part, counts);
+    }
+  }
+  return counts;
+}
+
+export function addContextTextChars(
+  counts: ContextTokenCounts,
+  chars: number,
+): void {
+  counts.textChars = safeCountAdd(counts.textChars, chars);
+}
+
+export function tokensFromContextCounts(counts: ContextTokenCounts): number {
+  const textTokens = Math.ceil(counts.textChars / 4);
+  const total = textTokens + counts.mediaTokens;
+  return Number.isSafeInteger(total) ? total : Number.MAX_SAFE_INTEGER;
 }
 
 /**
@@ -86,18 +120,7 @@ export function estimateContextTokens(
   system: string | undefined,
   messages: readonly Message[],
 ): number {
-  const counts: ContextTokenCounts = {
-    textChars: safeCountAdd(0, system?.length ?? 0),
-    mediaTokens: 0,
-  };
-  for (const message of messages) {
-    for (const part of message.parts) {
-      countPartTokens(part, counts);
-    }
-  }
-  const textTokens = Math.ceil(counts.textChars / 4);
-  const total = textTokens + counts.mediaTokens;
-  return Number.isSafeInteger(total) ? total : Number.MAX_SAFE_INTEGER;
+  return tokensFromContextCounts(countContextTokenComponents(system, messages));
 }
 
 function countPartTokens(part: ContentPart, counts: ContextTokenCounts): void {

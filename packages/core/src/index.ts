@@ -15,6 +15,7 @@ export * from "./permissions.js";
 export * from "./private-dir.js";
 export * from "./prompts.js";
 export * from "./provider.js";
+export * from "./provider-operations.js";
 export * from "./provider-schemas.js";
 export * from "./run-lock.js";
 export * from "./session.js";

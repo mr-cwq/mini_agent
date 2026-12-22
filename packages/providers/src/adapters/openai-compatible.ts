@@ -1,7 +1,16 @@
 import { ConfigError } from "@mini-agent/core";
 import {
+  OPENAI_COMPATIBLE_ADAPTER_ID,
+  OPENAI_COMPATIBLE_DEFAULT_CREDENTIAL_ENV,
+} from "../openai/constants.js";
+import { embedOpenAICompatible } from "../openai/embeddings.js";
+import { countProviderInputTokens } from "../openai/token-count.js";
+import {
   OPENAI_COMPATIBLE_CAPABILITIES,
+  type OpenAICompatibleFields,
   OpenAICompatibleProvider,
+  resolveOpenAICompatibleConfig,
+  validateOpenAICompatibleFields,
 } from "../openai-compatible.js";
 import {
   createProtocolError,
@@ -13,88 +22,28 @@ import {
   ProviderDiscoveryError,
 } from "./discovery.js";
 import {
+  requireValidProviderBaseURL,
+  requireValidProviderCredential,
+  requireValidProviderHeaders,
+} from "./resolution.js";
+import {
   isPlainRecord,
   mergeProviderRequestHeaders,
   PROVIDER_REDIRECT_POLICY,
   resolveSingleStrategyAuthConfig,
-  validateProviderBaseURL,
-  validateProviderCredential,
-  validateProviderHeaders,
 } from "./security.js";
 import {
   MAX_PROVIDER_DISCOVERED_MODELS,
   type ProviderAdapterDefinition,
   type ProviderAdapterDiagnosticContext,
-  type ProviderAdapterIssue,
-  type ProviderAdapterValidationContext,
-  type ProviderAdapterValidationResult,
   type ProviderDiscoveredModelCandidate,
 } from "./types.js";
 import { validationOk } from "./validation.js";
 
-export const OPENAI_COMPATIBLE_ADAPTER_ID = "openai-compatible";
-export const OPENAI_COMPATIBLE_DEFAULT_CREDENTIAL_ENV = "MINI_AGENT_API_KEY";
-
-type OpenAICompatibleFields = Record<string, never>;
-
-function validateOpenAICompatibleFields(
-  raw: Readonly<Record<string, unknown>>,
-  context: ProviderAdapterValidationContext,
-): ProviderAdapterValidationResult<OpenAICompatibleFields> {
-  const issues = Object.keys(raw).map((key) => ({
-    path: `${context.path}.${key}`,
-    message: `Unknown field for adapter "${OPENAI_COMPATIBLE_ADAPTER_ID}".`,
-  }));
-  if (issues.length > 0) {
-    return { ok: false, issues };
-  }
-  return validationOk(Object.freeze({}) as OpenAICompatibleFields);
-}
-
-function formatIssues(
-  prefix: string,
-  issues: readonly ProviderAdapterIssue[],
-): string {
-  return `${prefix}: ${issues
-    .map((issue) => `${issue.path}: ${issue.message}`)
-    .join("; ")}`;
-}
-
-function requireValidCredential(value: string): string {
-  const result = validateProviderCredential(value, { path: "credential" });
-  if (!result.ok) {
-    throw new ConfigError(
-      formatIssues("Invalid provider credential", result.issues),
-    );
-  }
-  return result.value;
-}
-
-function requireValidHeaders(
-  headers: Readonly<Record<string, string>>,
-  reservedHeaders: readonly string[],
-): Record<string, string> {
-  const result = validateProviderHeaders(headers, {
-    path: "headers",
-    reservedHeaders,
-  });
-  if (!result.ok) {
-    throw new ConfigError(
-      formatIssues("Invalid provider headers", result.issues),
-    );
-  }
-  return result.value;
-}
-
-function requireValidBaseURL(value: string): string {
-  const result = validateProviderBaseURL(value, { path: "baseURL" });
-  if (!result.ok) {
-    throw new ConfigError(
-      formatIssues("Invalid provider base URL", result.issues),
-    );
-  }
-  return result.value.normalized;
-}
+export {
+  OPENAI_COMPATIBLE_ADAPTER_ID,
+  OPENAI_COMPATIBLE_DEFAULT_CREDENTIAL_ENV,
+};
 
 function diagnosticKnownSecrets(
   context: ProviderAdapterDiagnosticContext<OpenAICompatibleFields>,
@@ -173,8 +122,8 @@ function parseModelList(
 async function fetchModels(
   context: ProviderAdapterDiagnosticContext<OpenAICompatibleFields>,
 ): Promise<readonly ProviderDiscoveredModelCandidate[]> {
-  const credential = requireValidCredential(context.credential);
-  const connectionHeaders = requireValidHeaders(
+  const credential = requireValidProviderCredential(context.credential);
+  const connectionHeaders = requireValidProviderHeaders(
     context.headers,
     context.auth.reservedHeaders,
   );
@@ -212,6 +161,10 @@ export const openAICompatibleAdapterDefinition: ProviderAdapterDefinition<OpenAI
     id: OPENAI_COMPATIBLE_ADAPTER_ID,
     defaultCredentialEnv: OPENAI_COMPATIBLE_DEFAULT_CREDENTIAL_ENV,
     defaultCapabilities: OPENAI_COMPATIBLE_CAPABILITIES,
+    resolveCapabilities(fields) {
+      const config = resolveOpenAICompatibleConfig(fields);
+      return config.dialect.createCapabilities(config.variant);
+    },
     validateFields: validateOpenAICompatibleFields,
     resolveAuth(auth, context) {
       return resolveSingleStrategyAuthConfig(auth, {
@@ -230,9 +183,22 @@ export const openAICompatibleAdapterDefinition: ProviderAdapterDefinition<OpenAI
         );
       }
       return new OpenAICompatibleProvider({
-        baseURL: requireValidBaseURL(input.baseURL),
-        apiKey: requireValidCredential(input.credential),
-        headers: requireValidHeaders(input.headers, input.auth.reservedHeaders),
+        baseURL: requireValidProviderBaseURL(input.baseURL),
+        apiKey: requireValidProviderCredential(input.credential),
+        headers: requireValidProviderHeaders(
+          input.headers,
+          input.auth.reservedHeaders,
+        ),
+        connection: input.connectionName,
+        ...(input.fields.variant !== undefined
+          ? { variant: input.fields.variant }
+          : {}),
+        ...(input.fields.dialect !== undefined
+          ? { dialect: input.fields.dialect }
+          : {}),
+        ...(input.fields.apiVersion !== undefined
+          ? { apiVersion: input.fields.apiVersion }
+          : {}),
         ...(input.fetchImpl !== undefined
           ? { fetchImpl: input.fetchImpl }
           : {}),
@@ -253,5 +219,14 @@ export const openAICompatibleAdapterDefinition: ProviderAdapterDefinition<OpenAI
           },
         ],
       };
+    },
+    async embed(context, request) {
+      return embedOpenAICompatible(context, request);
+    },
+    countTokens(context, request) {
+      return countProviderInputTokens({
+        ...request,
+        model: context.model,
+      });
     },
   };

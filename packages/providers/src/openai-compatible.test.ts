@@ -681,7 +681,7 @@ describe("OpenAICompatibleProvider", () => {
     });
   });
 
-  it("treats a non-string finish reason as incomplete instead of crashing", async () => {
+  it("rejects a non-string finish reason as a protocol error", async () => {
     const chunks = [
       {
         choices: [{ delta: { content: "ok" }, finish_reason: 42 }],
@@ -695,13 +695,11 @@ describe("OpenAICompatibleProvider", () => {
       fetchImpl,
     });
 
-    const events: unknown[] = [];
-    for await (const event of provider.stream(baseRequest())) {
-      events.push(event);
-    }
-    expect(events.at(-1)).toEqual({
-      type: "done",
-      finishReason: null,
+    const result = await collectFailure(provider);
+    expect(result.error).toBeInstanceOf(ProviderError);
+    expect(result.error).toMatchObject({
+      category: "protocol",
+      retryable: false,
     });
   });
 

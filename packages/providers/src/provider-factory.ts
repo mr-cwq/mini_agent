@@ -1,8 +1,14 @@
 import {
   type CapabilityDescriptor,
   type LLMProvider,
+  type ProviderEmbeddingRequest,
+  type ProviderEmbeddingResponse,
+  ProviderError,
   type ProviderEvent,
   type ProviderRequest,
+  type ProviderTokenCountRequest,
+  type ProviderTokenCountResult,
+  preflightProviderEmbeddingRequest,
   preflightProviderRequest,
 } from "@mini-agent/core";
 import { resolveProviderConnectionAuth } from "./adapters/connection.js";
@@ -27,6 +33,7 @@ import {
 } from "./credentials/index.js";
 import {
   createResilientProvider,
+  executeProviderOperation,
   ProviderExecutionRuntime,
   providerConnectionExecutionPolicyInput,
   type ResilientProvider,
@@ -95,6 +102,19 @@ function scopeProviderCapabilities(
     : new CapabilityScopedProvider(inner, adapterId, capabilities);
 }
 
+function unsupportedCapabilityError(
+  message: string,
+  resolved: ResolvedProviderProfile,
+): ProviderError {
+  return new ProviderError(message, {
+    category: "unsupported_capability",
+    retryable: false,
+    provider: resolved.adapter.id,
+    connection: resolved.connectionName,
+    model: resolved.profile.model,
+  });
+}
+
 /**
  * Builds resilient providers from canonical provider configuration. Shares one
  * execution runtime across connections, caches the inner adapter per
@@ -146,6 +166,93 @@ export class ProviderFactory {
     return provider;
   }
 
+  /**
+   * Runs a profile-scoped embeddings operation through the shared execution
+   * pipeline (permits, breaker, timeouts, retries, cancellation, observations).
+   */
+  async embed(
+    profileName: string,
+    request: ProviderEmbeddingRequest,
+  ): Promise<ProviderEmbeddingResponse> {
+    const resolved = this.resolveProfile(profileName);
+    preflightProviderEmbeddingRequest(request, {
+      capabilities: resolved.capabilities,
+    });
+    const adapterDef = resolved.adapter;
+    const embed = adapterDef.embed;
+    if (embed === undefined) {
+      throw unsupportedCapabilityError(
+        `Adapter "${adapterDef.id}" does not implement embeddings.`,
+        resolved,
+      );
+    }
+    const { auth, credential } = await this.resolveConnectionAuth(resolved);
+    const resolution = {
+      connectionName: resolved.connectionName,
+      baseURL: resolved.connection.baseURL,
+      fields: resolved.connection.fields,
+      headers: resolved.connection.headers,
+      auth,
+      credential,
+      ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
+    };
+    return executeProviderOperation({
+      adapter: adapterDef.id,
+      connection: resolved.connectionName,
+      model: resolved.profile.model,
+      runtime: this.executionRuntime,
+      policy: providerConnectionExecutionPolicyInput(resolved.connection),
+      operationKind: "embed",
+      ...(request.signal !== undefined ? { signal: request.signal } : {}),
+      operation: (attempt) =>
+        embed(
+          { ...resolution, attempt, model: resolved.profile.model },
+          request,
+        ),
+    });
+  }
+
+  /** Offline profile-scoped token counting; performs no network or keychain I/O. */
+  async countTokens(
+    profileName: string,
+    request: ProviderTokenCountRequest,
+  ): Promise<ProviderTokenCountResult> {
+    const resolved = this.resolveProfile(profileName);
+    if (
+      !resolved.capabilities.tokenCounting.estimated &&
+      !resolved.capabilities.tokenCounting.provider
+    ) {
+      throw unsupportedCapabilityError(
+        `Profile "${profileName}" does not support token counting.`,
+        resolved,
+      );
+    }
+    const adapterDef = resolved.adapter;
+    const countTokens = adapterDef.countTokens;
+    if (countTokens === undefined) {
+      throw unsupportedCapabilityError(
+        `Adapter "${adapterDef.id}" does not implement token counting.`,
+        resolved,
+      );
+    }
+    const context = {
+      connectionName: resolved.connectionName,
+      baseURL: resolved.connection.baseURL,
+      fields: resolved.connection.fields,
+      headers: resolved.connection.headers,
+      model: request.model,
+    };
+    return executeProviderOperation({
+      adapter: adapterDef.id,
+      connection: resolved.connectionName,
+      model: request.model,
+      runtime: this.executionRuntime,
+      policy: providerConnectionExecutionPolicyInput(resolved.connection),
+      operationKind: "count_tokens",
+      operation: () => countTokens(context, request),
+    });
+  }
+
   private async connectionAdapter(
     resolved: ResolvedProviderProfile,
   ): Promise<LLMProvider> {
@@ -154,15 +261,7 @@ export class ProviderFactory {
       return existing;
     }
     const adapterDef: ProviderAdapterDefinition<object> = resolved.adapter;
-    const auth = resolveProviderConnectionAuth(
-      adapterDef,
-      resolved.connectionName,
-      resolved.connection.auth,
-    );
-    const credential = await this.credentialResolver.resolve(
-      resolved.connectionName,
-      resolved.connection,
-    );
+    const { auth, credential } = await this.resolveConnectionAuth(resolved);
     const inner = adapterDef.createProvider({
       connectionName: resolved.connectionName,
       baseURL: resolved.connection.baseURL,
@@ -174,5 +273,24 @@ export class ProviderFactory {
     });
     this.connectionAdapters.set(resolved.connectionName, inner);
     return inner;
+  }
+
+  private async resolveConnectionAuth(
+    resolved: ResolvedProviderProfile,
+  ): Promise<{
+    auth: ReturnType<typeof resolveProviderConnectionAuth>;
+    credential: string;
+  }> {
+    const adapterDef: ProviderAdapterDefinition<object> = resolved.adapter;
+    const auth = resolveProviderConnectionAuth(
+      adapterDef,
+      resolved.connectionName,
+      resolved.connection.auth,
+    );
+    const credential = await this.credentialResolver.resolve(
+      resolved.connectionName,
+      resolved.connection,
+    );
+    return { auth, credential };
   }
 }

@@ -1,0 +1,2 @@
+export const OPENAI_COMPATIBLE_ADAPTER_ID = "openai-compatible";
+export const OPENAI_COMPATIBLE_DEFAULT_CREDENTIAL_ENV = "MINI_AGENT_API_KEY";

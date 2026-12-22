@@ -70,11 +70,24 @@ export type CapabilityDescriptorValidationResult =
   | { ok: true; descriptor: CapabilityDescriptor }
   | { ok: false; issues: ProviderValidationIssue[] };
 
+/** One adapter-specific providerOptions issue with a path relative to its adapter entry. */
+export interface ProviderOptionsValidationIssue {
+  /** Dot-separated path relative to `providerOptions.<adapter>`, when known. */
+  readonly path?: string;
+  readonly message: string;
+}
+
+export type ProviderOptionsValidationResult =
+  | undefined
+  | string
+  | ProviderOptionsValidationIssue
+  | readonly (string | ProviderOptionsValidationIssue)[];
+
 /** Adapter-specific validation for the receiving adapter's providerOptions entry. */
 export type ProviderOptionsValidator = (
   options: JsonObject,
   adapter: string,
-) => undefined | string | readonly string[];
+) => ProviderOptionsValidationResult;
 
 export interface ProviderRequestPreflightOptions {
   /**
@@ -410,16 +423,31 @@ function validateOwnProviderOptions(
       value as JsonObject,
       adapter,
     );
-    if (typeof result === "string" && result.length > 0) {
+    if (result === undefined) {
+      return;
+    }
+    const entries = Array.isArray(result) ? result : [result];
+    for (const entry of entries) {
+      if (typeof entry === "string") {
+        if (entry.length > 0) {
+          issues.push({
+            path,
+            message: entry,
+            code: "invalid_provider_options",
+          });
+        }
+        continue;
+      }
+      if (entry === undefined || entry === null) {
+        continue;
+      }
+      const relativePath = entry.path?.trim();
       issues.push({
-        path,
-        message: result,
-        code: "invalid_provider_options",
-      });
-    } else if (Array.isArray(result) && result.length > 0) {
-      issues.push({
-        path,
-        message: result.map(String).join("; "),
+        path:
+          relativePath !== undefined && relativePath !== ""
+            ? `${path}.${relativePath}`
+            : path,
+        message: entry.message,
         code: "invalid_provider_options",
       });
     }

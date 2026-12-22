@@ -16,6 +16,7 @@ import {
   MAX_PROVIDER_METADATA_ADAPTER_LENGTH,
   MAX_PROVIDER_METADATA_ENTRY_BYTES,
   MAX_PROVIDER_METADATA_MODEL_LENGTH,
+  MAX_PROVIDER_OPTIONS_JSON_DEPTH,
   MAX_REASONING_MESSAGE_BYTES,
 } from "./limits.js";
 
@@ -62,9 +63,13 @@ export function findInvalidJsonValue(
   value: unknown,
   path = "",
   ancestors = new Set<object>(),
+  depth = 0,
 ): string | undefined {
   if (value === null) {
     return undefined;
+  }
+  if (depth > MAX_PROVIDER_OPTIONS_JSON_DEPTH) {
+    return `${path || "value"} exceeds the maximum JSON nesting depth of ${MAX_PROVIDER_OPTIONS_JSON_DEPTH}`;
   }
   switch (typeof value) {
     case "string":
@@ -88,6 +93,7 @@ export function findInvalidJsonValue(
             value[index],
             `${path}[${index}]`,
             ancestors,
+            depth + 1,
           );
           if (error !== undefined) {
             ancestors.delete(value);
@@ -111,6 +117,7 @@ export function findInvalidJsonValue(
           child,
           path ? `${path}.${key}` : key,
           ancestors,
+          depth + 1,
         );
         if (error !== undefined) {
           ancestors.delete(value);

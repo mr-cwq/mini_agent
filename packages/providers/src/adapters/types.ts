@@ -2,6 +2,10 @@ import type {
   CapabilityDescriptor,
   CapabilityOverrides,
   LLMProvider,
+  ProviderEmbeddingRequest,
+  ProviderEmbeddingResponse,
+  ProviderTokenCountRequest,
+  ProviderTokenCountResult,
 } from "@mini-agent/core";
 import type { ProviderAttemptContext } from "../attempt.js";
 
@@ -113,6 +117,20 @@ export interface ProviderAdapterDiagnosticContext<TFields extends object>
   readonly attempt: ProviderAttemptContext;
 }
 
+/** Inputs for a non-streaming adapter operation executed by the shared engine. */
+export interface ProviderAdapterOperationContext<TFields extends object>
+  extends ProviderAdapterDiagnosticContext<TFields> {
+  readonly model: string;
+}
+
+/** Offline adapter token-counting context; credentials are not resolved. */
+export type ProviderAdapterTokenCountContext<TFields extends object> = Pick<
+  ProviderAdapterResolution<TFields>,
+  "connectionName" | "baseURL" | "fields" | "headers"
+> & {
+  readonly model: string;
+};
+
 /**
  * Pure TypeScript SPI implemented by built-in and custom provider adapters.
  * Configuration never loads JavaScript; adapters are registered explicitly.
@@ -126,6 +144,12 @@ export interface ProviderAdapterDefinition<
   readonly defaultCredentialEnv?: string;
   /** Adapter defaults before model metadata and profile overrides. */
   readonly defaultCapabilities: CapabilityDescriptor;
+  /**
+   * Optional connection-field-aware capability preset. When present, this
+   * replaces `defaultCapabilities` as the base layer for profiles using the
+   * connection.
+   */
+  resolveCapabilities?(fields: TFields): CapabilityDescriptor;
   /** Additional adapter-owned headers that connection headers may not set. */
   readonly reservedHeaders?: readonly string[];
   /**
@@ -161,4 +185,14 @@ export interface ProviderAdapterDefinition<
   probe?(
     context: ProviderAdapterDiagnosticContext<TFields>,
   ): Promise<ProviderProbeReport>;
+  /** Optional embeddings operation. */
+  embed?(
+    context: ProviderAdapterOperationContext<TFields>,
+    request: ProviderEmbeddingRequest,
+  ): Promise<ProviderEmbeddingResponse>;
+  /** Optional offline token-counting operation. */
+  countTokens?(
+    context: ProviderAdapterTokenCountContext<TFields>,
+    request: ProviderTokenCountRequest,
+  ): ProviderTokenCountResult | Promise<ProviderTokenCountResult>;
 }

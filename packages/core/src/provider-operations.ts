@@ -1,0 +1,287 @@
+import type { FinishReason } from "./events.js";
+import {
+  MAX_PROVIDER_EMBEDDING_INPUTS,
+  MAX_PROVIDER_EMBEDDING_TOTAL_INPUT_BYTES,
+  MAX_PROVIDER_EMBEDDING_USER_LENGTH,
+} from "./limits.js";
+import {
+  type ProviderRequest,
+  ProviderRequestError,
+  type ProviderValidationIssue,
+} from "./provider.js";
+import type { CapabilityDescriptor } from "./provider-schemas.js";
+import type { ToolCallPart, Usage, UsageSource } from "./types.js";
+
+export {
+  MAX_PROVIDER_EMBEDDING_INPUTS,
+  MAX_PROVIDER_EMBEDDING_TOTAL_INPUT_BYTES,
+  MAX_PROVIDER_EMBEDDING_USER_LENGTH,
+};
+
+export interface ProviderEmbeddingRequest {
+  /** Non-empty string or non-empty list of non-empty strings. */
+  readonly input: string | readonly string[];
+  readonly dimensions?: number;
+  readonly user?: string;
+  readonly signal?: AbortSignal;
+}
+
+export interface ProviderEmbeddingVector {
+  readonly index: number;
+  readonly vector: readonly number[];
+}
+
+export interface ProviderEmbeddingResponse {
+  readonly embeddings: readonly ProviderEmbeddingVector[];
+  readonly model?: string;
+  readonly usage?: Usage;
+}
+
+export type ProviderTokenCountRequest = Pick<
+  ProviderRequest,
+  "model" | "system" | "messages" | "tools"
+>;
+
+export interface ProviderTokenCountResult {
+  readonly inputTokens: number;
+  readonly source: UsageSource;
+}
+
+export const PROVIDER_BATCH_JOB_STATUSES = [
+  "validating",
+  "in_progress",
+  "finalizing",
+  "completed",
+  "expired",
+  "cancelling",
+  "cancelled",
+  "failed",
+] as const;
+
+export type ProviderBatchJobStatus =
+  (typeof PROVIDER_BATCH_JOB_STATUSES)[number];
+
+export type ProviderBatchItemRequest = Omit<
+  ProviderRequest,
+  "model" | "signal"
+>;
+
+export interface ProviderBatchItem {
+  readonly customId: string;
+  readonly request: ProviderBatchItemRequest;
+}
+
+export interface ProviderBatchRequest {
+  readonly items: readonly ProviderBatchItem[];
+}
+
+export interface ProviderBatchJobRequestCounts {
+  readonly total: number;
+  readonly completed: number;
+  readonly failed: number;
+}
+
+export interface ProviderBatchJobError {
+  readonly code?: string;
+  readonly message?: string;
+}
+
+export interface ProviderBatchJob {
+  readonly id: string;
+  readonly status: ProviderBatchJobStatus;
+  readonly inputFileId: string;
+  readonly outputFileId?: string;
+  readonly errorFileId?: string;
+  readonly createdAt?: number;
+  readonly completedAt?: number;
+  readonly expiresAt?: number;
+  readonly cancellingAt?: number;
+  readonly failedAt?: number;
+  readonly requestCounts?: ProviderBatchJobRequestCounts;
+  readonly error?: ProviderBatchJobError;
+}
+
+export interface ProviderBatchListResponse {
+  readonly jobs: readonly ProviderBatchJob[];
+  readonly hasMore?: boolean;
+  readonly firstId?: string;
+  readonly lastId?: string;
+}
+
+export interface ProviderCompletion {
+  readonly text: string;
+  readonly toolCalls: readonly ToolCallPart[];
+  readonly finishReason: FinishReason | null;
+  readonly rawFinishReason?: string;
+  readonly usage?: Usage;
+}
+
+export interface ProviderBatchResultSuccess {
+  readonly customId: string;
+  readonly status: "succeeded";
+  readonly response: ProviderCompletion;
+}
+
+export interface ProviderBatchResultError {
+  readonly customId: string;
+  readonly status: "error";
+  readonly error: ProviderBatchJobError;
+}
+
+export type ProviderBatchResult =
+  ProviderBatchResultSuccess | ProviderBatchResultError;
+
+export interface ProviderBatchResults {
+  readonly results: readonly ProviderBatchResult[];
+}
+
+export interface ProviderEmbeddingValidationResult {
+  readonly ok: boolean;
+  readonly issues: readonly ProviderValidationIssue[];
+}
+
+const EMBEDDING_REQUEST_KEYS = new Set([
+  "input",
+  "dimensions",
+  "user",
+  "signal",
+]);
+
+function hasControlCharacters(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Validates a normalized embedding request before any provider I/O. Rejects
+ * empty inputs, more than 2048 inputs, more than 4 MiB of UTF-8 input, invalid
+ * options, and requests against a capability descriptor without embeddings.
+ */
+export function validateProviderEmbeddingRequest(
+  request: unknown,
+  options: {
+    readonly capabilities?: CapabilityDescriptor;
+  } = {},
+): ProviderEmbeddingValidationResult {
+  const issues: ProviderValidationIssue[] = [];
+  const issue = (path: string, message: string, code = "invalid_request") => {
+    issues.push({ path, message, code });
+  };
+
+  if (!isRecord(request)) {
+    issue("request", "Embedding request must be an object.");
+    return { ok: false, issues };
+  }
+  for (const key of Object.keys(request)) {
+    if (!EMBEDDING_REQUEST_KEYS.has(key)) {
+      issue(key, `Unrecognized embedding request option "${key}".`);
+    }
+  }
+
+  const input = request.input;
+  if (typeof input === "string") {
+    if (input.length === 0) {
+      issue("input", "Embedding input must not be empty.");
+    } else if (
+      Buffer.byteLength(input, "utf8") >
+      MAX_PROVIDER_EMBEDDING_TOTAL_INPUT_BYTES
+    ) {
+      issue(
+        "input",
+        `Embedding input must not exceed ${MAX_PROVIDER_EMBEDDING_TOTAL_INPUT_BYTES} bytes.`,
+      );
+    }
+  } else if (Array.isArray(input)) {
+    if (input.length === 0) {
+      issue("input", "Embedding input array must not be empty.");
+    } else if (input.length > MAX_PROVIDER_EMBEDDING_INPUTS) {
+      issue(
+        "input",
+        `Embedding input must contain at most ${MAX_PROVIDER_EMBEDDING_INPUTS} entries.`,
+      );
+    } else {
+      let totalBytes = 0;
+      for (const [index, entry] of input.entries()) {
+        if (typeof entry !== "string") {
+          issue(`input[${index}]`, "Embedding input entries must be strings.");
+          continue;
+        }
+        if (entry.length === 0) {
+          issue(
+            `input[${index}]`,
+            "Embedding input entries must not be empty.",
+          );
+          continue;
+        }
+        totalBytes += Buffer.byteLength(entry, "utf8");
+      }
+      if (totalBytes > MAX_PROVIDER_EMBEDDING_TOTAL_INPUT_BYTES) {
+        issue(
+          "input",
+          `Embedding input must not exceed ${MAX_PROVIDER_EMBEDDING_TOTAL_INPUT_BYTES} bytes.`,
+        );
+      }
+    }
+  } else {
+    issue("input", "Embedding input must be a string or an array of strings.");
+  }
+
+  if (request.dimensions !== undefined) {
+    if (
+      typeof request.dimensions !== "number" ||
+      !Number.isSafeInteger(request.dimensions) ||
+      request.dimensions <= 0
+    ) {
+      issue(
+        "dimensions",
+        "Embedding dimensions must be a positive safe integer.",
+      );
+    }
+  }
+
+  if (request.user !== undefined) {
+    if (
+      typeof request.user !== "string" ||
+      request.user.length === 0 ||
+      request.user.length > MAX_PROVIDER_EMBEDDING_USER_LENGTH ||
+      hasControlCharacters(request.user)
+    ) {
+      issue(
+        "user",
+        `Embedding user must be a non-empty string of at most ${MAX_PROVIDER_EMBEDDING_USER_LENGTH} printable characters without control characters.`,
+      );
+    }
+  }
+
+  if (options.capabilities !== undefined && !options.capabilities.embeddings) {
+    issue(
+      "embeddings",
+      'Embedding request requires capability "embeddings".',
+      "unsupported_capability",
+    );
+  }
+
+  return { ok: issues.length === 0, issues };
+}
+
+export function preflightProviderEmbeddingRequest(
+  request: unknown,
+  options: {
+    readonly capabilities?: CapabilityDescriptor;
+  } = {},
+): ProviderEmbeddingRequest {
+  const result = validateProviderEmbeddingRequest(request, options);
+  if (result.ok) {
+    return request as ProviderEmbeddingRequest;
+  }
+  throw new ProviderRequestError(result.issues);
+}
