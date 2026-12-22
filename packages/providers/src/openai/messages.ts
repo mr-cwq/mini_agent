@@ -3,10 +3,16 @@ export interface OpenAIPromptCacheBreakpoint {
   readonly ttl?: "30m" | "12h";
 }
 
+export interface OpenAICacheControl {
+  readonly type: "ephemeral";
+  readonly ttl?: "1h";
+}
+
 export interface OpenAITextContentPart {
   readonly type: "text";
   readonly text: string;
   readonly prompt_cache_breakpoint?: OpenAIPromptCacheBreakpoint;
+  readonly cache_control?: OpenAICacheControl;
 }
 
 export interface OpenAIImageContentPart {
@@ -51,5 +57,7 @@ export type OpenAIMessage =
       role: "assistant";
       content: OpenAIContent | null;
       tool_calls?: OpenAIToolCall[];
+      reasoning_content?: string;
+      reasoning_details?: readonly unknown[];
     }
   | { role: "tool"; tool_call_id: string; content: OpenAIContent };

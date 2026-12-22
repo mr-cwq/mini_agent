@@ -19,6 +19,7 @@ import {
 import { ProviderHttpTransport } from "../transport/index.js";
 import {
   getDefaultOpenAICompatibleDialectRegistry,
+  type OpenAICompatibleDialectDefinition,
   type OpenAICompatibleDialectRegistry,
   type OpenAICompatibleVariant,
 } from "./dialects.js";
@@ -72,6 +73,7 @@ export class OpenAICompatibleProvider implements AttemptAwareLLMProvider {
   private readonly transport: ProviderHttpTransport;
   private readonly connection: string | undefined;
   private readonly preflightContext: OpenAICompatiblePreflightContext;
+  private readonly dialect: OpenAICompatibleDialectDefinition;
 
   constructor(options: OpenAICompatibleProviderOptions) {
     const fields: OpenAICompatibleFields = {
@@ -97,7 +99,9 @@ export class OpenAICompatibleProvider implements AttemptAwareLLMProvider {
       capabilities: this.capabilities,
       dialect: config.dialect,
       variant: config.variant,
+      adapterName: this.name,
     };
+    this.dialect = config.dialect;
     this.endpoint = `${options.baseURL.replace(/\/+$/, "")}/chat/completions`;
     this.headers = mergeProviderRequestHeaders(options.headers ?? {}, {
       "content-type": "application/json",
@@ -167,6 +171,10 @@ export class OpenAICompatibleProvider implements AttemptAwareLLMProvider {
       response,
       context,
       errorMetadata,
+      dialect: this.dialect,
+      adapterName: this.name,
+      model: request.model,
+      enableCitations: this.capabilities.citations,
     });
   }
 }

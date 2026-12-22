@@ -417,7 +417,7 @@ describe("registerProviderCommands", () => {
       "check",
       "main",
       "--capability",
-      "batch",
+      "tokenCounting.provider",
       "--output-format",
       "json",
     ]);
@@ -432,7 +432,7 @@ describe("registerProviderCommands", () => {
           {
             checks: [
               { id: "config", status: "pass" },
-              { id: "capability:batch", status: "fail" },
+              { id: "capability:tokenCounting.provider", status: "fail" },
               { id: "credential", status: "pass" },
             ],
           },

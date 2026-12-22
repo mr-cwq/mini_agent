@@ -76,6 +76,7 @@ function isMaxTokensField(
 
 export function validateOpenAICompatibleProviderOptions(
   options: JsonObject,
+  dialect?: OpenAICompatibleDialectDefinition,
 ): readonly ProviderOptionsValidationIssue[] {
   const issues: ProviderOptionsValidationIssue[] = [];
   for (const key of Object.keys(options)) {
@@ -119,6 +120,10 @@ export function validateOpenAICompatibleProviderOptions(
 
   if (options.vendorFields !== undefined) {
     validateVendorFields(options.vendorFields, issues);
+  }
+
+  if (dialect?.validateProviderOptions !== undefined) {
+    issues.push(...dialect.validateProviderOptions(options));
   }
 
   return issues;

@@ -2,6 +2,11 @@ import type {
   CapabilityDescriptor,
   CapabilityOverrides,
   LLMProvider,
+  ProviderBatchJob,
+  ProviderBatchListRequest,
+  ProviderBatchListResponse,
+  ProviderBatchRequest,
+  ProviderBatchResults,
   ProviderEmbeddingRequest,
   ProviderEmbeddingResponse,
   ProviderTokenCountRequest,
@@ -190,6 +195,31 @@ export interface ProviderAdapterDefinition<
     context: ProviderAdapterOperationContext<TFields>,
     request: ProviderEmbeddingRequest,
   ): Promise<ProviderEmbeddingResponse>;
+  /** Optional batch submit operation (upload JSONL + create job). */
+  submitBatch?(
+    context: ProviderAdapterOperationContext<TFields>,
+    request: ProviderBatchRequest,
+  ): Promise<ProviderBatchJob>;
+  /** Optional batch status/retrieve operation. */
+  getBatch?(
+    context: ProviderAdapterOperationContext<TFields>,
+    batchId: string,
+  ): Promise<ProviderBatchJob>;
+  /** Optional batch list operation. */
+  listBatches?(
+    context: ProviderAdapterOperationContext<TFields>,
+    request: ProviderBatchListRequest,
+  ): Promise<ProviderBatchListResponse>;
+  /** Optional batch cancel operation. */
+  cancelBatch?(
+    context: ProviderAdapterOperationContext<TFields>,
+    batchId: string,
+  ): Promise<ProviderBatchJob>;
+  /** Optional batch result file download/parse operation. */
+  downloadBatchResults?(
+    context: ProviderAdapterOperationContext<TFields>,
+    fileId: string,
+  ): Promise<ProviderBatchResults>;
   /** Optional offline token-counting operation. */
   countTokens?(
     context: ProviderAdapterTokenCountContext<TFields>,

@@ -1,6 +1,11 @@
 import {
   type CapabilityDescriptor,
   type LLMProvider,
+  type ProviderBatchJob,
+  type ProviderBatchListRequest,
+  type ProviderBatchListResponse,
+  type ProviderBatchRequest,
+  type ProviderBatchResults,
   type ProviderEmbeddingRequest,
   type ProviderEmbeddingResponse,
   ProviderError,
@@ -8,6 +13,9 @@ import {
   type ProviderRequest,
   type ProviderTokenCountRequest,
   type ProviderTokenCountResult,
+  preflightProviderBatchId,
+  preflightProviderBatchListRequest,
+  preflightProviderBatchRequest,
   preflightProviderEmbeddingRequest,
   preflightProviderRequest,
 } from "@mini-agent/core";
@@ -15,6 +23,7 @@ import { resolveProviderConnectionAuth } from "./adapters/connection.js";
 import {
   createDefaultProviderRegistry,
   type ProviderAdapterDefinition,
+  type ProviderAdapterOperationContext,
   type ProviderAdapterRegistry,
 } from "./adapters/index.js";
 import {
@@ -22,6 +31,10 @@ import {
   isAttemptAwareProvider,
   type ProviderAttemptContext,
 } from "./attempt.js";
+import {
+  type ProviderBatchPollOptions,
+  pollProviderBatchJob,
+} from "./batch-poll.js";
 import {
   type ResolvedProviderProfile,
   resolveProviderProfile,
@@ -34,6 +47,7 @@ import {
 import {
   createResilientProvider,
   executeProviderOperation,
+  type ProviderAttemptOperation,
   ProviderExecutionRuntime,
   providerConnectionExecutionPolicyInput,
   type ResilientProvider,
@@ -186,29 +200,166 @@ export class ProviderFactory {
         resolved,
       );
     }
-    const { auth, credential } = await this.resolveConnectionAuth(resolved);
-    const resolution = {
-      connectionName: resolved.connectionName,
-      baseURL: resolved.connection.baseURL,
-      fields: resolved.connection.fields,
-      headers: resolved.connection.headers,
-      auth,
-      credential,
-      ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
-    };
-    return executeProviderOperation({
-      adapter: adapterDef.id,
+    return this.executeAdapterOperation(
+      resolved,
+      "embed",
+      request.signal,
+      (context) => embed(context, request),
+    );
+  }
+
+  /**
+   * Submits a profile-scoped batch through the shared execution pipeline:
+   * adapter preflight/JSONL build happens before upload, create, and job
+   * normalization.
+   */
+  async submitBatch(
+    profileName: string,
+    request: ProviderBatchRequest,
+  ): Promise<ProviderBatchJob> {
+    const resolved = this.resolveProfile(profileName);
+    const validated = preflightProviderBatchRequest(request, {
+      capabilities: resolved.capabilities,
+    });
+    const submitBatch = resolved.adapter.submitBatch;
+    if (submitBatch === undefined) {
+      throw unsupportedCapabilityError(
+        `Adapter "${resolved.adapter.id}" does not implement batch submission.`,
+        resolved,
+      );
+    }
+    return this.executeAdapterOperation(
+      resolved,
+      "batch_submit",
+      validated.signal,
+      (context) => submitBatch(context, validated),
+    );
+  }
+
+  /** Retrieves one normalized batch job by id. */
+  async getBatch(
+    profileName: string,
+    batchId: string,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<ProviderBatchJob> {
+    const resolved = this.resolveBatchProfile(profileName);
+    const id = preflightProviderBatchId(batchId, {
+      path: "batchId",
+      label: "batch id",
+    });
+    const getBatch = resolved.adapter.getBatch;
+    if (getBatch === undefined) {
+      throw unsupportedCapabilityError(
+        `Adapter "${resolved.adapter.id}" does not implement batch status retrieval.`,
+        resolved,
+      );
+    }
+    return this.executeAdapterOperation(
+      resolved,
+      "batch_status",
+      options.signal,
+      (context) => getBatch(context, id),
+    );
+  }
+
+  /** Lists profile-connection batch jobs with bounded paging options. */
+  async listBatches(
+    profileName: string,
+    request: ProviderBatchListRequest = {},
+  ): Promise<ProviderBatchListResponse> {
+    const resolved = this.resolveBatchProfile(profileName);
+    const validated = preflightProviderBatchListRequest(request);
+    const listBatches = resolved.adapter.listBatches;
+    if (listBatches === undefined) {
+      throw unsupportedCapabilityError(
+        `Adapter "${resolved.adapter.id}" does not implement batch listing.`,
+        resolved,
+      );
+    }
+    return this.executeAdapterOperation(
+      resolved,
+      "batch_list",
+      validated.signal,
+      (context) => listBatches(context, validated),
+    );
+  }
+
+  /** Cancels one batch job by id. */
+  async cancelBatch(
+    profileName: string,
+    batchId: string,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<ProviderBatchJob> {
+    const resolved = this.resolveBatchProfile(profileName);
+    const id = preflightProviderBatchId(batchId, {
+      path: "batchId",
+      label: "batch id",
+    });
+    const cancelBatch = resolved.adapter.cancelBatch;
+    if (cancelBatch === undefined) {
+      throw unsupportedCapabilityError(
+        `Adapter "${resolved.adapter.id}" does not implement batch cancellation.`,
+        resolved,
+      );
+    }
+    return this.executeAdapterOperation(
+      resolved,
+      "batch_cancel",
+      options.signal,
+      (context) => cancelBatch(context, id),
+    );
+  }
+
+  /** Downloads and parses one bounded batch result file. */
+  async downloadBatchResults(
+    profileName: string,
+    fileId: string,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<ProviderBatchResults> {
+    const resolved = this.resolveBatchProfile(profileName);
+    const id = preflightProviderBatchId(fileId, {
+      path: "fileId",
+      label: "file id",
+    });
+    const downloadBatchResults = resolved.adapter.downloadBatchResults;
+    if (downloadBatchResults === undefined) {
+      throw unsupportedCapabilityError(
+        `Adapter "${resolved.adapter.id}" does not implement batch result downloads.`,
+        resolved,
+      );
+    }
+    return this.executeAdapterOperation(
+      resolved,
+      "batch_file_download",
+      options.signal,
+      (context) => downloadBatchResults(context, id),
+    );
+  }
+
+  /**
+   * Polls a batch job to completion with shared runtime timers, cancellation,
+   * connection policy through status operations, and attempt observations.
+   */
+  async waitForBatch(
+    profileName: string,
+    batchId: string,
+    options: ProviderBatchPollOptions = {},
+  ): Promise<ProviderBatchJob> {
+    const resolved = this.resolveBatchProfile(profileName);
+    preflightProviderBatchId(batchId, {
+      path: "batchId",
+      label: "batch id",
+    });
+    return pollProviderBatchJob({
+      ...options,
+      runtime: this.executionRuntime,
+      adapter: resolved.adapter.id,
       connection: resolved.connectionName,
       model: resolved.profile.model,
-      runtime: this.executionRuntime,
-      policy: providerConnectionExecutionPolicyInput(resolved.connection),
-      operationKind: "embed",
-      ...(request.signal !== undefined ? { signal: request.signal } : {}),
-      operation: (attempt) =>
-        embed(
-          { ...resolution, attempt, model: resolved.profile.model },
-          request,
-        ),
+      fetchStatus: (signal) =>
+        this.getBatch(profileName, batchId, {
+          ...(signal !== undefined ? { signal } : {}),
+        }),
     });
   }
 
@@ -251,6 +402,56 @@ export class ProviderFactory {
       operationKind: "count_tokens",
       operation: () => countTokens(context, request),
     });
+  }
+
+  private async resolveOperationResolution(resolved: ResolvedProviderProfile) {
+    const { auth, credential } = await this.resolveConnectionAuth(resolved);
+    return {
+      connectionName: resolved.connectionName,
+      baseURL: resolved.connection.baseURL,
+      fields: resolved.connection.fields,
+      headers: resolved.connection.headers,
+      auth,
+      credential,
+      ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
+    };
+  }
+
+  private async executeAdapterOperation<TResult>(
+    resolved: ResolvedProviderProfile,
+    operationKind: ProviderAttemptOperation,
+    signal: AbortSignal | undefined,
+    operation: (
+      context: ProviderAdapterOperationContext<object>,
+    ) => Promise<TResult>,
+  ): Promise<TResult> {
+    const resolution = await this.resolveOperationResolution(resolved);
+    return executeProviderOperation({
+      adapter: resolved.adapter.id,
+      connection: resolved.connectionName,
+      model: resolved.profile.model,
+      runtime: this.executionRuntime,
+      policy: providerConnectionExecutionPolicyInput(resolved.connection),
+      operationKind,
+      ...(signal !== undefined ? { signal } : {}),
+      operation: (attempt) =>
+        operation({
+          ...resolution,
+          attempt,
+          model: resolved.profile.model,
+        }),
+    });
+  }
+
+  private resolveBatchProfile(profileName: string): ResolvedProviderProfile {
+    const resolved = this.resolveProfile(profileName);
+    if (!resolved.capabilities.batch) {
+      throw unsupportedCapabilityError(
+        `Profile "${profileName}" does not support batch operations.`,
+        resolved,
+      );
+    }
+    return resolved;
   }
 
   private async connectionAdapter(

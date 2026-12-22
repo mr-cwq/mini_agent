@@ -130,7 +130,7 @@ describe("openai-compatible connection fields and dialects", () => {
       parallelToolCalls: true,
       structuredOutput: true,
       citations: true,
-      batch: false,
+      batch: true,
       modelListing: true,
       promptCaching: { auto: true, explicitBreakpoints: true },
       tokenCounting: { provider: false, estimated: true },
@@ -233,7 +233,7 @@ describe("openai-compatible connection fields and dialects", () => {
 
   it("supports an extensible dialect registry with distinct capability and request defaults", async () => {
     const registry = getDefaultOpenAICompatibleDialectRegistry();
-    expect(registry.ids()).toEqual(["standard"]);
+    expect(registry.ids()).toEqual(["deepseek", "openrouter", "standard"]);
     expect(registry.require("standard")).toBe(registry.require("standard"));
     expect(() => registry.register(registry.require("standard"))).toThrow(
       ConfigError,

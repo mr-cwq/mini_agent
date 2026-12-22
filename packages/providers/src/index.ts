@@ -1,5 +1,6 @@
 export * from "./adapters/index.js";
 export * from "./attempt.js";
+export * from "./batch-poll.js";
 export * from "./config/index.js";
 export * from "./credentials/index.js";
 export * from "./diagnostics/index.js";

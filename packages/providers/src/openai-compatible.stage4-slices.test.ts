@@ -1179,6 +1179,7 @@ describe("standard capability flags", () => {
         audio: true,
       },
       embeddings: true,
+      batch: true,
     });
     expect(provider.capabilities?.reasoning).toEqual({
       blocks: false,

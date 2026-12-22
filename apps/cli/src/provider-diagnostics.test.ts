@@ -152,10 +152,10 @@ describe("provider list command", () => {
     );
     expect(stdout).toContain("profiles:\n");
     expect(stdout).toContain(
-      "  main: connection=primary model=main-model capabilities=streaming,toolChoice,parallelToolCalls,structuredOutput,inputModalities.text,inputModalities.image,inputModalities.document,inputModalities.audio,citations,promptCaching.auto,promptCaching.explicitBreakpoints,embeddings,modelListing,tokenCounting.estimated,usageDetails.cacheRead,usageDetails.cacheWrite,usageDetails.reasoningTokens\n",
+      "  main: connection=primary model=main-model capabilities=streaming,toolChoice,parallelToolCalls,structuredOutput,inputModalities.text,inputModalities.image,inputModalities.document,inputModalities.audio,citations,promptCaching.auto,promptCaching.explicitBreakpoints,embeddings,batch,modelListing,tokenCounting.estimated,usageDetails.cacheRead,usageDetails.cacheWrite,usageDetails.reasoningTokens\n",
     );
     expect(stdout).toContain(
-      "  backup: connection=secondary model=backup-model capabilities=streaming,tools,toolChoice,parallelToolCalls,structuredOutput,inputModalities.text,inputModalities.image,inputModalities.document,inputModalities.audio,citations,promptCaching.auto,promptCaching.explicitBreakpoints,embeddings,modelListing,tokenCounting.estimated,usageDetails.cacheRead,usageDetails.cacheWrite,usageDetails.reasoningTokens\n",
+      "  backup: connection=secondary model=backup-model capabilities=streaming,tools,toolChoice,parallelToolCalls,structuredOutput,inputModalities.text,inputModalities.image,inputModalities.document,inputModalities.audio,citations,promptCaching.auto,promptCaching.explicitBreakpoints,embeddings,batch,modelListing,tokenCounting.estimated,usageDetails.cacheRead,usageDetails.cacheWrite,usageDetails.reasoningTokens\n",
     );
     expect(stdout).toContain("roles:\n");
     expect(stdout).toContain(
@@ -419,13 +419,13 @@ describe("provider check command", () => {
     expect(
       await providerCheckCommand(failed.context, {
         target: "backup",
-        capabilities: ["streaming", "batch"],
+        capabilities: ["streaming", "tokenCounting.provider"],
       }),
     ).toBe(2);
     expect(failed.stdout()).toContain("provider check: fail\n");
     expect(failed.stdout()).toContain("profile backup: fail\n");
     expect(failed.stdout()).toContain(
-      '  FAIL capability:batch: Capability "batch" is not supported.\n',
+      '  FAIL capability:tokenCounting.provider: Capability "tokenCounting.provider" is not supported.\n',
     );
     expect(failed.stderr()).toBe("");
   });

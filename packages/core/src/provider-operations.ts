@@ -1,5 +1,12 @@
 import type { FinishReason } from "./events.js";
 import {
+  MAX_PROVIDER_BATCH_CUSTOM_ID_LENGTH,
+  MAX_PROVIDER_BATCH_ID_LENGTH,
+  MAX_PROVIDER_BATCH_ITEMS,
+  MAX_PROVIDER_BATCH_JSONL_BYTES,
+  MAX_PROVIDER_BATCH_LINE_BYTES,
+  MAX_PROVIDER_BATCH_LIST_LIMIT,
+  MAX_PROVIDER_BATCH_RESULT_BYTES,
   MAX_PROVIDER_EMBEDDING_INPUTS,
   MAX_PROVIDER_EMBEDDING_TOTAL_INPUT_BYTES,
   MAX_PROVIDER_EMBEDDING_USER_LENGTH,
@@ -8,11 +15,19 @@ import {
   type ProviderRequest,
   ProviderRequestError,
   type ProviderValidationIssue,
+  validateProviderRequest,
 } from "./provider.js";
 import type { CapabilityDescriptor } from "./provider-schemas.js";
 import type { ToolCallPart, Usage, UsageSource } from "./types.js";
 
 export {
+  MAX_PROVIDER_BATCH_CUSTOM_ID_LENGTH,
+  MAX_PROVIDER_BATCH_ID_LENGTH,
+  MAX_PROVIDER_BATCH_ITEMS,
+  MAX_PROVIDER_BATCH_JSONL_BYTES,
+  MAX_PROVIDER_BATCH_LINE_BYTES,
+  MAX_PROVIDER_BATCH_LIST_LIMIT,
+  MAX_PROVIDER_BATCH_RESULT_BYTES,
   MAX_PROVIDER_EMBEDDING_INPUTS,
   MAX_PROVIDER_EMBEDDING_TOTAL_INPUT_BYTES,
   MAX_PROVIDER_EMBEDDING_USER_LENGTH,
@@ -73,6 +88,13 @@ export interface ProviderBatchItem {
 
 export interface ProviderBatchRequest {
   readonly items: readonly ProviderBatchItem[];
+  readonly signal?: AbortSignal;
+}
+
+export interface ProviderBatchListRequest {
+  readonly limit?: number;
+  readonly after?: string;
+  readonly signal?: AbortSignal;
 }
 
 export interface ProviderBatchJobRequestCounts {
@@ -284,4 +306,240 @@ export function preflightProviderEmbeddingRequest(
     return request as ProviderEmbeddingRequest;
   }
   throw new ProviderRequestError(result.issues);
+}
+
+export interface ProviderBatchValidationResult {
+  readonly ok: boolean;
+  readonly issues: readonly ProviderValidationIssue[];
+}
+
+export interface ProviderBatchValidationOptions {
+  readonly capabilities?: CapabilityDescriptor;
+  readonly maxItems?: number;
+}
+
+const BATCH_PREFLIGHT_MODEL = "batch-profile-model";
+
+const SAFE_PROVIDER_BATCH_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+
+/** True for bounded opaque provider batch/file ids without traversal characters. */
+export function isValidProviderBatchId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= MAX_PROVIDER_BATCH_ID_LENGTH &&
+    SAFE_PROVIDER_BATCH_ID_PATTERN.test(value)
+  );
+}
+
+/**
+ * Validates a normalized batch submit request before any provider I/O:
+ * items/customId shape and uniqueness, forbidden per-item model/signal, and
+ * normalized provider request options plus capabilities.
+ */
+export function validateProviderBatchRequest(
+  request: unknown,
+  options: ProviderBatchValidationOptions = {},
+): ProviderBatchValidationResult {
+  const issues: ProviderValidationIssue[] = [];
+  const issue = (path: string, message: string, code = "invalid_request") => {
+    issues.push({ path, message, code });
+  };
+  if (!isRecord(request)) {
+    issue("request", "Batch request must be an object.");
+    return { ok: false, issues };
+  }
+  for (const key of Object.keys(request)) {
+    if (key !== "items" && key !== "signal") {
+      issue(key, `Unrecognized batch request option "${key}".`);
+    }
+  }
+  const items = request.items;
+  if (!Array.isArray(items)) {
+    issue("items", "Batch request items must be an array.");
+    return { ok: false, issues };
+  }
+  if (items.length === 0) {
+    issue("items", "Batch request must contain at least one item.");
+    return { ok: false, issues };
+  }
+  const maxItems = options.maxItems ?? MAX_PROVIDER_BATCH_ITEMS;
+  if (items.length > maxItems) {
+    issue("items", `Batch request must contain at most ${maxItems} items.`);
+  }
+  const seenCustomIds = new Set<string>();
+  for (const [index, rawItem] of items.entries()) {
+    const itemPath = `items.${index}`;
+    if (!isRecord(rawItem)) {
+      issue(itemPath, "Batch item must be an object.");
+      continue;
+    }
+    for (const key of Object.keys(rawItem)) {
+      if (key !== "customId" && key !== "request") {
+        issue(`${itemPath}.${key}`, `Unrecognized batch item option "${key}".`);
+      }
+    }
+    const customId = rawItem.customId;
+    if (typeof customId !== "string" || customId.length === 0) {
+      issue(
+        `${itemPath}.customId`,
+        "Batch item customId must be a non-empty string.",
+      );
+    } else if (customId.length > MAX_PROVIDER_BATCH_CUSTOM_ID_LENGTH) {
+      issue(
+        `${itemPath}.customId`,
+        `Batch item customId must not exceed ${MAX_PROVIDER_BATCH_CUSTOM_ID_LENGTH} characters.`,
+      );
+    } else if (hasControlCharacters(customId)) {
+      issue(
+        `${itemPath}.customId`,
+        "Batch item customId must not contain control characters.",
+      );
+    } else if (seenCustomIds.has(customId)) {
+      issue(
+        `${itemPath}.customId`,
+        `Duplicate batch item customId "${customId}".`,
+      );
+    } else {
+      seenCustomIds.add(customId);
+    }
+
+    const itemRequest = rawItem.request;
+    if (!isRecord(itemRequest)) {
+      issue(`${itemPath}.request`, "Batch item request must be an object.");
+      continue;
+    }
+    if (Object.hasOwn(itemRequest, "model")) {
+      issue(
+        `${itemPath}.request.model`,
+        "Batch item requests must not set model; the profile model is used.",
+      );
+    }
+    if (Object.hasOwn(itemRequest, "signal")) {
+      issue(
+        `${itemPath}.request.signal`,
+        "Batch item requests must not set signal.",
+      );
+    }
+    const candidate: Record<string, unknown> = { ...itemRequest };
+    delete candidate.model;
+    delete candidate.signal;
+    candidate.model = BATCH_PREFLIGHT_MODEL;
+    const result = validateProviderRequest(
+      candidate as unknown as ProviderRequest,
+      {
+        ...(options.capabilities !== undefined
+          ? { capabilities: options.capabilities }
+          : {}),
+      },
+    );
+    if (!result.ok) {
+      for (const entry of result.issues) {
+        issues.push({
+          ...entry,
+          path:
+            entry.path === ""
+              ? `${itemPath}.request`
+              : `${itemPath}.request.${entry.path}`,
+        });
+      }
+    }
+  }
+  if (options.capabilities !== undefined && !options.capabilities.batch) {
+    issue(
+      "batch",
+      'Batch requests require capability "batch".',
+      "unsupported_capability",
+    );
+  }
+  return { ok: issues.length === 0, issues };
+}
+
+export function preflightProviderBatchRequest(
+  request: unknown,
+  options: ProviderBatchValidationOptions = {},
+): ProviderBatchRequest {
+  const result = validateProviderBatchRequest(request, options);
+  if (result.ok) {
+    return request as ProviderBatchRequest;
+  }
+  throw new ProviderRequestError(result.issues);
+}
+
+/** Validates batch list paging options before any provider I/O. */
+export function validateProviderBatchListRequest(
+  request: unknown,
+): ProviderBatchValidationResult {
+  const issues: ProviderValidationIssue[] = [];
+  const issue = (path: string, message: string) => {
+    issues.push({ path, message, code: "invalid_request" });
+  };
+  if (!isRecord(request)) {
+    issue("request", "Batch list request must be an object.");
+    return { ok: false, issues };
+  }
+  for (const key of Object.keys(request)) {
+    if (key !== "limit" && key !== "after" && key !== "signal") {
+      issue(key, `Unrecognized batch list option "${key}".`);
+    }
+  }
+  if (request.limit !== undefined) {
+    if (
+      typeof request.limit !== "number" ||
+      !Number.isSafeInteger(request.limit) ||
+      request.limit < 1 ||
+      request.limit > MAX_PROVIDER_BATCH_LIST_LIMIT
+    ) {
+      issue(
+        "limit",
+        `Batch list limit must be an integer from 1 to ${MAX_PROVIDER_BATCH_LIST_LIMIT}.`,
+      );
+    }
+  }
+  if (request.after !== undefined && !isValidProviderBatchId(request.after)) {
+    issue(
+      "after",
+      `Batch list cursor must be a bounded id of at most ${MAX_PROVIDER_BATCH_ID_LENGTH} safe characters.`,
+    );
+  }
+  return { ok: issues.length === 0, issues };
+}
+
+export function preflightProviderBatchListRequest(
+  request: unknown,
+): ProviderBatchListRequest {
+  const result = validateProviderBatchListRequest(request);
+  if (result.ok) {
+    return request as ProviderBatchListRequest;
+  }
+  throw new ProviderRequestError(result.issues);
+}
+
+/** Validates one batch or file id used in batch status/cancel/download paths. */
+export function validateProviderBatchId(
+  value: unknown,
+  options: { readonly path?: string; readonly label?: string } = {},
+): readonly ProviderValidationIssue[] {
+  if (isValidProviderBatchId(value)) {
+    return [];
+  }
+  const label = options.label ?? "batch id";
+  return [
+    {
+      path: options.path ?? "id",
+      message: `${label} must be a bounded id of at most ${MAX_PROVIDER_BATCH_ID_LENGTH} safe characters without path separators or control characters.`,
+      code: "invalid_request",
+    },
+  ];
+}
+
+export function preflightProviderBatchId(
+  value: unknown,
+  options: { readonly path?: string; readonly label?: string } = {},
+): string {
+  const issues = validateProviderBatchId(value, options);
+  if (issues.length === 0) {
+    return value as string;
+  }
+  throw new ProviderRequestError(issues);
 }

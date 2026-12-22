@@ -36,6 +36,15 @@ export const MAX_PROVIDER_EMBEDDING_INPUTS = 2_048;
 export const MAX_PROVIDER_EMBEDDING_TOTAL_INPUT_BYTES = 4 * 1024 * 1024;
 export const MAX_PROVIDER_EMBEDDING_USER_LENGTH = 256;
 
+/** Provider batch operation bounds. */
+export const MAX_PROVIDER_BATCH_ITEMS = 50_000;
+export const MAX_PROVIDER_BATCH_CUSTOM_ID_LENGTH = 64;
+export const MAX_PROVIDER_BATCH_ID_LENGTH = 256;
+export const MAX_PROVIDER_BATCH_LINE_BYTES = 1_048_576;
+export const MAX_PROVIDER_BATCH_JSONL_BYTES = 16_777_216;
+export const MAX_PROVIDER_BATCH_RESULT_BYTES = 16_777_216;
+export const MAX_PROVIDER_BATCH_LIST_LIMIT = 100;
+
 /** Bounded raw finish reason carried by provider `done` events. */
 export const MAX_RAW_FINISH_REASON_LENGTH = 256;
 

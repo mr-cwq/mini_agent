@@ -734,6 +734,7 @@ describe("resolveModelProfile and capabilities", () => {
             adapter: "openai-compatible",
             baseURL: "https://example.com/v1",
             apiKeyEnv: "KEY",
+            dialect: "deepseek",
           },
         },
         models: {

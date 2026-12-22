@@ -1,4 +1,9 @@
-import type { ProviderTransportErrorMetadata } from "./errors.js";
+import { ProviderError } from "@mini-agent/core";
+import {
+  createProtocolError,
+  createStreamReadError,
+  type ProviderTransportErrorMetadata,
+} from "./errors.js";
 import type { ProviderTransportLimits } from "./limits.js";
 
 /** Shared options for raw HTTP body stream parsers. */
@@ -126,4 +131,86 @@ export function concatBytes(
     offset += chunk.byteLength;
   }
   return output;
+}
+
+export interface ProviderBoundedBodyOptions extends ProviderStreamParseOptions {
+  /** Maximum accumulated raw response bytes. */
+  readonly maxBytes: number;
+}
+
+/**
+ * Reads a successful provider response body with a strict byte bound, abort
+ * handling, reader cleanup, and no body echo in errors.
+ */
+export async function readProviderBoundedBodyBytes(
+  stream: ReadableStream<Uint8Array> | null,
+  options: ProviderBoundedBodyOptions,
+): Promise<Uint8Array> {
+  if (stream === null) {
+    throw createProtocolError(
+      "Provider returned an empty response body.",
+      options,
+    );
+  }
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    reader = stream.getReader();
+  } catch {
+    if (options.signal?.aborted === true) {
+      throw abortReason(options.signal);
+    }
+    throw createProtocolError(
+      "Provider response stream is not readable.",
+      options,
+    );
+  }
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  let done = false;
+
+  try {
+    while (true) {
+      throwIfAborted(options.signal);
+      const result = await readChunkWithAbort(reader, options.signal);
+      if (result.done) {
+        done = true;
+        break;
+      }
+      const chunk = result.value;
+      options.onActivity?.();
+      if (chunk.byteLength === 0) {
+        continue;
+      }
+      if (totalBytes + chunk.byteLength > options.maxBytes) {
+        throw createProtocolError(
+          `Provider response body exceeded the maximum size of ${options.maxBytes} bytes.`,
+          options,
+        );
+      }
+      chunks.push(chunk);
+      totalBytes += chunk.byteLength;
+    }
+    throwIfAborted(options.signal);
+  } catch (error) {
+    if (options.signal?.aborted === true) {
+      throw abortReason(options.signal);
+    }
+    if (error instanceof ProviderError) {
+      throw error;
+    }
+    throw createStreamReadError(error, options, "response");
+  } finally {
+    if (done) {
+      releaseReader(reader);
+    } else {
+      await cancelReader(
+        reader,
+        options.signal?.aborted === true
+          ? abortReason(options.signal)
+          : undefined,
+      );
+    }
+  }
+
+  return concatBytes(chunks, totalBytes);
 }

@@ -1,5 +1,12 @@
 import { ConfigError } from "@mini-agent/core";
 import {
+  cancelOpenAIBatch,
+  downloadOpenAIBatchResults,
+  getOpenAIBatch,
+  listOpenAIBatches,
+  submitOpenAIBatch,
+} from "../openai/batch.js";
+import {
   OPENAI_COMPATIBLE_ADAPTER_ID,
   OPENAI_COMPATIBLE_DEFAULT_CREDENTIAL_ENV,
 } from "../openai/constants.js";
@@ -222,6 +229,21 @@ export const openAICompatibleAdapterDefinition: ProviderAdapterDefinition<OpenAI
     },
     async embed(context, request) {
       return embedOpenAICompatible(context, request);
+    },
+    async submitBatch(context, request) {
+      return submitOpenAIBatch(context, request);
+    },
+    async getBatch(context, batchId) {
+      return getOpenAIBatch(context, batchId);
+    },
+    async listBatches(context, request) {
+      return listOpenAIBatches(context, request);
+    },
+    async cancelBatch(context, batchId) {
+      return cancelOpenAIBatch(context, batchId);
+    },
+    async downloadBatchResults(context, fileId) {
+      return downloadOpenAIBatchResults(context, fileId);
     },
     countTokens(context, request) {
       return countProviderInputTokens({
