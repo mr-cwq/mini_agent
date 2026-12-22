@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-22
-- Spec: #147; Stage 4: #152, #196, #202. Builds on [ADR-0023](0023-provider-gateway-boundary.md), [ADR-0024](0024-provider-contract-and-persistence.md), and [ADR-0025](0025-provider-execution-pipeline.md).
+- Spec: #147; Stage 4: #152, #196–#205. Builds on [ADR-0023](0023-provider-gateway-boundary.md), [ADR-0024](0024-provider-contract-and-persistence.md), and [ADR-0025](0025-provider-execution-pipeline.md). Related: [provider-stage-4.md](../design/provider-stage-4.md).
 
 ## Context
 
@@ -10,11 +10,12 @@ The `openai-compatible` adapter targets OpenAI Chat Completions plus vendor-spec
 
 ## Decision
 
-- **Orthogonal variant and dialect:** connection fields are `variant` (`openai` default, `azure`; Azure requires `apiVersion` and root resource base URL) and `dialect` (`standard` default). Variants own endpoints/auth/routes; dialects own wire mappings and capability presets through a code-level registry. No hostname sniffing; unknown or invalid combinations fail closed.
-- **Capabilities derived from connection fields:** adapters may supply `resolveCapabilities(fields)`; profile/model overrides still only narrow or confirm. Dialects advertise only implemented features; unimplemented variants advertise no capabilities and fail closed on provider construction.
+- **Orthogonal variant and dialect:** connection fields are `variant` (`openai` default, `azure`; Azure requires `apiVersion` and root resource base URL) and `dialect` (`standard` default, `deepseek`, `openrouter`). Variants own endpoints/auth/routes; dialects own wire mappings and capability presets through a code-level registry. No hostname sniffing; unknown or invalid combinations fail closed. Azure supports only the `standard` dialect; DeepSeek/OpenRouter on Azure advertise no capabilities and are rejected before construction.
+- **Capabilities derived from connection fields:** adapters may supply `resolveCapabilities(fields)`; profile/model overrides still only narrow or confirm. Dialects advertise only implemented features; unsupported combinations fail closed.
 - **Bounded request extension:** `providerOptions["openai-compatible"]` accepts only `streamUsage`, `reasoningEffort`, `maxTokensField`, and top-level `vendorFields` (JSON, at most 8 KiB and 8 nesting levels). Protocol-owned top-level keys are rejected with path-named preflight issues; unsupported core options fail preflight rather than being dropped.
-- **Provider operations in core:** core owns normalized embedding request/response, token-count result with `source: "provider" | "estimated"`, and batch types. Adapter definitions expose optional `embed`/`countTokens` hooks; `ProviderFactory` executes profile-scoped operations through the shared operation engine with connection policy, credentials (network operations), observations, and cancellation. Standard embeddings use `/embeddings` with `encoding_format: "float"` and strict vector/index/length/usage validation. Token counting is deterministic, offline, and labeled estimated.
-- **Batch adapter boundary:** normalized batch items (`customId`, `request`) and job/result contracts stay in core; adapters keep JSONL in memory/streams and never touch the filesystem. Batch execution endpoints/polling continue in the Stage 4 batch slice.
+- **Provider operations in core:** core owns normalized embedding request/response, token-count result with `source: "provider" | "estimated"`, and batch types. Adapter definitions expose optional `embed`/`countTokens`/batch hooks; `ProviderFactory` executes profile-scoped operations through the shared operation engine with connection policy, credentials (network operations), observations, and cancellation. Standard embeddings use `/embeddings` with `encoding_format: "float"` and strict vector/index/length/usage validation. Token counting is deterministic, offline, and labeled estimated.
+- **Batch adapter boundary:** normalized batch items (`customId`, `request`) and job/result contracts stay in core; adapters keep JSONL in memory and never touch the filesystem. Standard/Azure batch support covers bounded JSONL, multipart upload, get/list/cancel/download, sanitized job/result parsing, and abortable polling on shared runtime timers/observations; DeepSeek/OpenRouter fail unsupported before I/O. Batch HTTP routes are `<base>/batches` or `/openai/batches`; JSONL item `url` and create `endpoint` remain `/v1/chat/completions` for both variants.
+- **Dialect wire ownership:** dialect hooks own request preflight, cache/multimodal rules, reasoning request mapping, assistant reasoning resend, and streamed reasoning handlers. DeepSeek emits `reasoning_content` with dialect-bound metadata; OpenRouter emits `reasoning`/`reasoning_details` with cumulative dedupe and 64 KiB metadata cap. Metadata carries the dialect id inside `{ adapter, model, data }` so switching dialects never reuses foreign reasoning state.
 
 ## Alternatives considered
 
@@ -26,6 +27,6 @@ The `openai-compatible` adapter targets OpenAI Chat Completions plus vendor-spec
 ## Consequences
 
 - Existing connections without new fields keep working as OpenAI variant + standard dialect; migration preserves explicitly configured fields without materializing defaults.
-- Capability fingerprints change where standard capabilities expand (structured output, caching, multimodal, embeddings, batch in later slices), so pre-existing sessions with mismatched fingerprints require `--force` on resume.
+- Capability fingerprints change because Stage 4 expands the standard descriptor (structured output, citations, caching, multimodal, embeddings, batch) and adds dialect descriptors; pre-existing sessions with mismatched fingerprints require `--force` on resume (interactive resume refuses; `--force` warns). Format-version-1 sessions without provider identity keep legacy validation.
 - Future dialects add registry entries and wire hooks without forking the adapter; Azure adds route/auth handling over the same request/streaming/operation seams.
-- Adding a provider operation extends core contracts, adapter hooks, factory APIs, and observations together; Stage 8 owns CLI surface and file-safety workflows.
+- Adding a provider operation extends core contracts, adapter hooks, factory APIs, and observations together; Stage 8 owns CLI surface (`provider embed`/`provider batch`) and file-safety workflows.

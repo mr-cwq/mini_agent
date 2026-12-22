@@ -15,7 +15,40 @@ mini-agent 从三层 JSON 配置读取，并叠加 CLI flags。Secrets 只来自
 
 文件缺失不是错误。无效 JSON、未知 shape 或校验失败需给出可读错误并指出路径。
 
-## 完整 Schema（压缩）
+## 提供方网关配置（规范形态）
+
+`providers` 定义提供方连接，`models` 定义引用连接的模型配置集，`roles` 定义模型角色候选链。旧 `models.<name>.provider`/`baseURL`/`apiKeyEnv`/`headers` 内联形态仍兼容并带 warning 归一化；`mini-agent provider migrate [--scope project|global] [--write]` 输出规范形态。字段与操作见 [provider-gateway.md](./design/provider-gateway.md) 与 [provider-stage-4.md](./design/provider-stage-4.md)。
+
+```json
+{
+  "providers": {
+    "main": {
+      "adapter": "openai-compatible",
+      "baseURL": "https://api.deepseek.com",
+      "apiKeyEnv": "DEEPSEEK_API_KEY",
+      "headers": { "X-Example": "value" },
+      "dialect": "deepseek"
+    }
+  },
+  "models": {
+    "main": {
+      "connection": "main",
+      "model": "deepseek-chat",
+      "contextWindow": 128000,
+      "temperature": 0.2,
+      "maxOutputTokens": 8192,
+      "pricing": { "inputPerMillion": 0.27, "outputPerMillion": 1.1, "currency": "USD" }
+    }
+  },
+  "roles": {
+    "orchestrator": { "candidates": ["main"], "require": ["streaming"] }
+  }
+}
+```
+
+`openai-compatible` 连接字段：`variant`（`openai` 默认，`azure`）、`dialect`（`standard` 默认，`deepseek`、`openrouter`）、`apiVersion`（Azure 必填且仅 Azure 可用）；Azure 仅支持 `standard` 方言，base URL 必须是资源根且默认 `api-key` 认证（可显式 `bearer`），OpenAI 仅 `bearer`。`providerOptions["openai-compatible"]` 与请求映射细节见 [provider-stage-4.md](./design/provider-stage-4.md)。
+
+## 完整 Schema（应用与旧内联模型兼容）
 
 ```json
 {
@@ -61,7 +94,7 @@ mini-agent 从三层 JSON 配置读取，并叠加 CLI flags。Secrets 只来自
 
 ### `models`
 
-命名 model profile 的记录；v1 每个 profile 都使用 `openai-compatible` provider。
+命名模型配置集的记录；以下为旧内联形态（兼容），规范化后生成同名 `providers.<name>` 连接。
 
 | Key | 类型 | 默认 | 含义 |
 |---|---|---|---|

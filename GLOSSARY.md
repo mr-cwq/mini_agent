@@ -83,7 +83,7 @@
 | 提供方网关 Provider gateway                 | 模型提供商模块整体，涵盖适配器、配置、凭据、传输弹性、模型网关与诊断                                  | 模型后端；供应商平台     |
 | 提供方连接 Provider connection              | 具名端点、适配器、认证策略、请求头与执行策略配置；不含模型选择或明文凭据                              | 提供方配置；账号；端点   |
 | 提供方变体 Provider variant                 | 适配器协议族的端点与认证变体，如 OpenAI 与 Azure；与方言正交，连接配置显式声明                        | 协议版本；供应商类型     |
-| 提供方方言 Provider dialect                 | 同一协议族在供应商字段映射与能力矩阵上的代码级预设，如 standard、deepseek、openrouter；不做主机名嗅探 | 厂商模式；兼容模式       |
+| 提供方方言 Provider dialect                 | 同一协议族在供应商字段映射与能力矩阵上的具名预设，如 standard、deepseek、openrouter；与变体正交，不做主机名嗅探 | 厂商模式；兼容模式       |
 | 提供方操作 Provider operation               | 经共享执行管线调用的非流式提供方能力，如嵌入、Token 计数、模型发现、探测与批处理动作                  | 辅助调用；后台任务       |
 | 适配器注册表 Adapter registry               | 按标识查找内置或程序化注册的提供方适配器的目录                                                        | 插件市场；工厂表         |
 | 模型 Model                                  | 生成单步响应的语言模型                                                                                | 大语言模型；提供方       |

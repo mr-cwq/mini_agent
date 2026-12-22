@@ -9,6 +9,13 @@
 - `mini-agent graph resume <plan-id> --session <ref> [--cancel] [--force] [--output-format text|json|stream-json]`
 - `mini-agent graph rollback <plan-id> --session <ref> [--from <node-id>] [--output-format text|json]`
 - `mini-agent graph gc [--session <ref>] [--plan <plan-id>] [--older-than <days>] [--apply] [--include-worktrees] [--output-format text|json]`
+- `mini-agent provider list [--output-format text|json]`
+- `mini-agent provider check [target] [--capability <path>...] [--live] [--output-format text|json]`
+- `mini-agent provider models [connection] [--live] [--output-format text|json]`
+- `mini-agent provider migrate [--scope project|global] [--write] [--output-format text|json]`
+- `mini-agent provider auth set|delete|status <connection> [--output-format text|json]`
+
+`--live` 显式运行实况手动探测；离线命令不联网。详见 [provider-stage-4.md](./design/provider-stage-4.md) 与 [provider-conformance.md](./design/provider-conformance.md)。
 
 无 `-p/--print` 时启动交互 TUI；要求 stdin 和 stdout 均为 TTY，否则退出码 2 并提示使用 `-p`。使用 `-p` 时无头运行、流式输出，Run 到达终态后退出。
 
@@ -94,6 +101,8 @@
 | `1` | 配置、provider 或不可恢复执行错误 |
 | `2` | 达到 `max_steps`，或请求交互模式但无 TTY |
 | `130` | 用户取消，或 restore 批准被拒绝 |
+
+Provider CLI 独立退出码（`provider list/check/models/auth/migrate`）：`0` 成功；`2` 本地配置/能力/凭据失败；`3` 显式 `--live` 实况手动探测失败（本地失败优先）；`1` 内部错误。离线命令不发起网络请求；`provider check --live` 在凭据缺失时将实况手动探测项标为 `skip` 且不联网。
 
 ## Sessions 与 resume
 

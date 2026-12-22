@@ -3,7 +3,9 @@
 - Status: accepted 2026-12-19 (Stage 0 #148; gates Stages 1–10 #149–#158).
   Program spec: #147.
 - Normative: [provider-gateway.md](./provider-gateway.md),
-  [provider-threat-model.md](./provider-threat-model.md).
+  [provider-threat-model.md](./provider-threat-model.md). Stage 4
+  implementation details and live-manual probes:
+  [provider-stage-4.md](./provider-stage-4.md).
 
 ## Test layers
 
@@ -25,29 +27,35 @@
 `unsupported_capability`; `E` estimated count labeled `estimated`; `P`
 provider-specific endpoint/variant.
 
-| Capability                      | openai-compatible               | anthropic              | openai-responses  | google-gemini                     |
-| ------------------------------- | ------------------------------- | ---------------------- | ----------------- | --------------------------------- |
-| Streaming text/tools            | ✓                               | ✓                      | ✓                 | ✓                                 |
-| Structured output (JSON Schema) | ✓ (adapter strictness)          | ✓                      | ✓                 | ✓                                 |
-| Reasoning + opaque round-trip   | ✓ when vendor exposes           | ✓ thinking+signature   | ✓ reasoning items | ✓ thought signature               |
-| Image / document / audio        | ✓ / P / P                       | ✓ / ✓ / —              | ✓ / ✓ / ✓         | ✓ / ✓ / ✓                         |
-| Citations                       | P                               | ✓                      | ✓                 | ✓                                 |
-| Prompt caching                  | P                               | ✓ explicit breakpoints | ✓ auto            | ✓ context cache                   |
-| Embeddings                      | ✓ `/embeddings`                 | —                      | ✓ `/embeddings`   | ✓ embedContent/batchEmbedContents |
-| Batch                           | ✓ when endpoint supports        | ✓                      | ✓                 | ✓                                 |
-| Model listing                   | ✓ `/models`                     | ✓                      | ✓ `/models`       | ✓ models                          |
-| Token counting                  | P (else E)                      | ✓ count_tokens         | ✓                 | ✓ countTokens                     |
-| Usage detail                    | ✓ cache/reasoning when reported | ✓ cache tokens         | ✓ reasoning/cache | ✓ cache/thought                   |
-| Health/live probe               | ✓                               | ✓                      | ✓                 | ✓                                 |
+| Capability                      | openai-compatible                                    | anthropic              | openai-responses  | google-gemini                     |
+| ------------------------------- | ---------------------------------------------------- | ---------------------- | ----------------- | --------------------------------- |
+| Streaming text/tools            | ✓ (DeepSeek: no parallel calls)                      | ✓                      | ✓                 | ✓                                 |
+| Structured output (JSON Schema) | ✓ standard/OpenRouter; DeepSeek `json_object` only   | ✓                      | ✓                 | ✓                                 |
+| Reasoning + opaque round-trip   | P (request hint standard; blocks DeepSeek/OpenRouter) | ✓ thinking+signature   | ✓ reasoning items | ✓ thought signature               |
+| Image / document / audio        | ✓ standard/OpenRouter; ✓/—/— DeepSeek                | ✓ / ✓ / —              | ✓ / ✓ / ✓         | ✓ / ✓ / ✓                         |
+| Citations                       | ✓ standard/OpenRouter; — DeepSeek                    | ✓                      | ✓                 | ✓                                 |
+| Prompt caching                  | ✓ auto + explicit standard/OpenRouter; auto DeepSeek | ✓ explicit breakpoints | ✓ auto            | ✓ context cache                   |
+| Embeddings                      | ✓ standard `/embeddings`; Azure deployment route     | —                      | ✓ `/embeddings`   | ✓ embedContent/batchEmbedContents |
+| Batch                           | ✓ standard/Azure                                     | ✓                      | ✓                 | ✓                                 |
+| Model listing                   | ✓ `/models` (Azure `/openai/models`)                 | ✓                      | ✓ `/models`       | ✓ models                          |
+| Token counting                  | E (estimated, offline)                               | ✓ count_tokens         | ✓                 | ✓ countTokens                     |
+| Usage detail                    | ✓ cache/reasoning when reported                      | ✓ cache tokens         | ✓ reasoning/cache | ✓ cache/thought                   |
+| Health/live probe               | ✓ model-listing probe                                | ✓                      | ✓                 | ✓                                 |
 
 All adapters also run shared error, cancellation, resilience, security, and CLI
 suites plus adapter-specific protocol edge cases.
 
 ## Live policy and evidence
 
-- Live runs are manual (`pnpm eval:live` or adapter live scenario), require the
-  adapter credential/endpoint, never run in CI. Missing credential prints the
-  variable and exits without network; report as skipped, never passed.
+- Live runs are manual (`pnpm eval:live`, adapter live scenario, or explicit
+  `mini-agent provider check --live`), require the adapter
+  credential/endpoint, never run in CI. Missing credential prints the
+  variable and exits without network for `pnpm eval:live`; `provider check
+  --live` reports the live probe entry `skip` after a local credential failure
+  with exit 2 and no network. Report as skipped, never passed.
+- Stage 4 live-manual probe commands, config examples, redaction, and exit
+  codes for standard, Azure, DeepSeek, and OpenRouter are in
+  [provider-stage-4.md](./provider-stage-4.md#8-live-manual-probes).
 - Use minimal bounded prompts/requests, redacted output, honest pass/fail and
   usage; no auto-retry of failed evaluations; no secrets in repo/release notes.
 - Each stage gate records evidence in the gate issue and updates the relevant
