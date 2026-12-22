@@ -26,6 +26,8 @@ import {
 import type {
   ProviderAttemptDecision,
   ProviderAttemptObservation,
+  ProviderAttemptOperation,
+  ProviderAttemptStreamStats,
   ProviderCircuitLease,
   ProviderCircuitOutcome,
   ProviderExecutionRuntime,
@@ -42,6 +44,8 @@ export interface ProviderAttemptRun<TEvent extends ProviderEvent> {
   runtime: ProviderExecutionRuntime;
   policy: ProviderExecutionPolicy;
   signal?: AbortSignal;
+  /** Operation kind recorded on attempt observations, when known. */
+  operationKind?: ProviderAttemptOperation;
   /** Skip breaker reads/updates for explicitly out-of-band operations. */
   bypassCircuitBreaker?: boolean;
   /** Wording used in timeout errors; defaults to `"stream"`. */
@@ -81,6 +85,12 @@ export async function* runProviderAttempts<TEvent extends ProviderEvent>(
         attempt,
         startedAt: ports.now(),
         emitted: false,
+        ...(run.operationKind !== undefined
+          ? { operationKind: run.operationKind }
+          : {}),
+        ...(run.operationKind === "stream"
+          ? { stats: createStreamStats() }
+          : {}),
       };
       activeState = state;
 
@@ -298,6 +308,8 @@ interface AttemptState {
   emitted: boolean;
   timeoutKind?: ProviderTimeoutKind;
   usage?: Usage;
+  readonly operationKind?: ProviderAttemptOperation;
+  readonly stats?: ProviderAttemptStreamStats;
 }
 
 interface ObservationFields {
@@ -325,6 +337,9 @@ function emitObservation<TEvent extends ProviderEvent>(
   };
   if (run.bypassCircuitBreaker !== true) {
     observation.breakerState = run.runtime.circuitState(run.connection);
+  }
+  if (state.operationKind !== undefined) {
+    observation.operation = state.operationKind;
   }
   emitOptionalObservationFields(observation, state, fields);
   run.runtime.emitAttempt(observation);
@@ -369,6 +384,9 @@ function emitOptionalObservationFields(
   }
   if (state.usage !== undefined) {
     observation.usage = { ...state.usage };
+  }
+  if (state.stats !== undefined) {
+    observation.stats = { ...state.stats };
   }
 }
 
@@ -541,6 +559,9 @@ async function* runAttempt<TEvent extends ProviderEvent>(
       if (event.type === "usage") {
         state.usage = { ...event.usage };
       }
+      if (state.stats !== undefined) {
+        recordStreamEvent(state.stats, event);
+      }
       yield event;
     }
   } finally {
@@ -566,6 +587,67 @@ async function* runAttempt<TEvent extends ProviderEvent>(
           // Cleanup is best-effort after abort/error/early return.
         }
       }
+    }
+  }
+}
+
+const MAX_OBSERVATION_COUNT = Number.MAX_SAFE_INTEGER;
+
+function createStreamStats(): ProviderAttemptStreamStats {
+  return {
+    chunks: 0,
+    textDeltas: 0,
+    reasoningDeltas: 0,
+    toolCalls: 0,
+    citations: 0,
+    events: 0,
+  };
+}
+
+function saturatingAdd(value: number, amount = 1): number {
+  if (amount <= 0) {
+    return value;
+  }
+  return amount >= MAX_OBSERVATION_COUNT - value
+    ? MAX_OBSERVATION_COUNT
+    : value + amount;
+}
+
+function recordStreamEvent(
+  stats: ProviderAttemptStreamStats,
+  event: ProviderEvent,
+): void {
+  stats.events = saturatingAdd(stats.events);
+  switch (event.type) {
+    case "text_delta": {
+      stats.chunks = saturatingAdd(stats.chunks);
+      stats.textDeltas = saturatingAdd(stats.textDeltas);
+      break;
+    }
+    case "reasoning_delta": {
+      stats.chunks = saturatingAdd(stats.chunks);
+      stats.reasoningDeltas = saturatingAdd(stats.reasoningDeltas);
+      break;
+    }
+    case "tool_call_delta": {
+      stats.chunks = saturatingAdd(stats.chunks);
+      break;
+    }
+    case "tool_call_end": {
+      stats.toolCalls = saturatingAdd(stats.toolCalls);
+      break;
+    }
+    case "citations": {
+      if (Array.isArray(event.citations)) {
+        stats.citations = saturatingAdd(
+          stats.citations,
+          event.citations.length,
+        );
+      }
+      break;
+    }
+    default: {
+      break;
     }
   }
 }

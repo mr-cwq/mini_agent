@@ -138,6 +138,121 @@ describe("executeProviderOperation", () => {
     });
   });
 
+  it("labels non-streaming operation attempts and omits stream stats", async () => {
+    const clock = new ManualProviderClock();
+    const { observations, observer } = recordingObserver();
+
+    const result = await executeProviderOperation({
+      adapter: "fake-adapter",
+      connection: "conn-1",
+      model: "embedding-model",
+      operationKind: "embed",
+      ports: clock,
+      observer,
+      operation: () => ({ vectors: [[0.1, 0.2]] }),
+    });
+
+    expect(result).toEqual({ vectors: [[0.1, 0.2]] });
+    expect(observations).toHaveLength(1);
+    expect(observations[0]).toMatchObject({
+      operation: "embed",
+      outcome: "success",
+      decision: "completed",
+    });
+    expect(observations[0]?.stats).toBeUndefined();
+  });
+
+  it("labels every retry and terminal failure observation with the operation kind", async () => {
+    const clock = new ManualProviderClock({ random: 0 });
+    const { observations, observer } = recordingObserver();
+
+    const pending = executeProviderOperation({
+      adapter: "fake-adapter",
+      connection: "conn-1",
+      operationKind: "models",
+      ports: clock,
+      observer,
+      policy: {
+        limits: { rateLimit: null },
+        retry: {
+          maxAttempts: 2,
+          baseDelayMs: 50,
+          maxDelayMs: 200,
+          maxRetryAfterMs: 1_000,
+        },
+      },
+      operation: (context) => {
+        throw networkError(`temporary-${context.attempt}`);
+      },
+    });
+    pending.catch(() => undefined);
+    await flushAsync();
+    clock.advanceBy(50);
+    await expect(pending).rejects.toMatchObject({
+      category: "network",
+      attempt: 2,
+    });
+
+    expect(observations.map((entry) => entry.operation)).toEqual([
+      "models",
+      "models",
+    ]);
+    expect(observations.map((entry) => entry.decision)).toEqual([
+      "retry",
+      "fail",
+    ]);
+    expect(observations.every((entry) => entry.stats === undefined)).toBe(true);
+  });
+
+  it("supports every non-streaming operation kind label without stats", async () => {
+    const kinds = [
+      "embed",
+      "models",
+      "probe",
+      "batch_submit",
+      "batch_status",
+      "batch_list",
+      "batch_cancel",
+      "batch_file_download",
+      "count_tokens",
+    ] as const;
+    for (const operationKind of kinds) {
+      const { observations, observer } = recordingObserver();
+      await executeProviderOperation({
+        adapter: "fake-adapter",
+        operationKind,
+        observer,
+        operation: () => operationKind,
+      });
+      expect(observations).toHaveLength(1);
+      expect(observations[0]).toMatchObject({ operation: operationKind });
+      expect(observations[0]?.stats).toBeUndefined();
+    }
+  });
+
+  it("rejects unknown or streaming operation kinds before invoking the operation", async () => {
+    let invoked = false;
+    const operation = (): string => {
+      invoked = true;
+      return "unreachable";
+    };
+    await expect(
+      executeProviderOperation({
+        adapter: "fake-adapter",
+        operationKind: "unknown" as never,
+        operation,
+      }),
+    ).rejects.toThrow(/operation kind/i);
+    await expect(
+      executeProviderOperation({
+        adapter: "fake-adapter",
+        operationKind: "stream",
+        operation,
+      }),
+    ).rejects.toThrow(/streaming/i);
+    expect(invoked).toBe(false);
+  });
+
   it("rejects empty adapter and connection names", async () => {
     await expect(
       executeProviderOperation({

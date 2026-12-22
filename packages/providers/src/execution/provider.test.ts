@@ -293,10 +293,12 @@ describe("ResilientProvider identity and runtime wiring", () => {
 
   it("isolates observer failures and circuit-change observer failures", async () => {
     const clock = new ManualProviderClock();
+    const observed: ProviderAttemptObservation[] = [];
     const runtime = new ProviderExecutionRuntime({
       ports: clock,
       observer: {
-        onAttempt() {
+        onAttempt(observation) {
+          observed.push(observation);
           throw new Error("sync observer failure");
         },
         onCircuitChange() {
@@ -321,6 +323,17 @@ describe("ResilientProvider identity and runtime wiring", () => {
     const result = await collect(wrapped.stream(request()));
     expect(result.error).toBeUndefined();
     expect(result.events).toEqual([textEvent("ok")]);
+    expect(observed[0]).toMatchObject({
+      operation: "stream",
+      stats: {
+        chunks: 1,
+        textDeltas: 1,
+        reasoningDeltas: 0,
+        toolCalls: 0,
+        citations: 0,
+        events: 1,
+      },
+    });
   });
 });
 
@@ -1436,5 +1449,86 @@ describe("ResilientProvider observations", () => {
       decision: "fail",
       usage,
     });
+  });
+
+  it("records operation and bounded stream statistics without event content", async () => {
+    const { observations, observer } = recordingObserver();
+    const events: ProviderEvent[] = [
+      { type: "text_delta", text: "secret text" },
+      { type: "text_delta", text: " more" },
+      { type: "reasoning_delta", text: "secret reasoning" },
+      { type: "reasoning_end" },
+      {
+        type: "citations",
+        citations: [{ title: "secret citation" }, { title: "second" }],
+      },
+      {
+        type: "tool_call_delta",
+        index: 0,
+        id: "call_secret",
+        name: "echo",
+        argumentsDelta: "secret-args",
+      },
+      {
+        type: "tool_call_end",
+        index: 0,
+        id: "call_secret",
+        name: "echo",
+        arguments: "secret-args",
+      },
+      { type: "usage", usage },
+      doneEvent(),
+    ];
+    const wrapped = createResilientProvider(
+      new ScriptedProvider([{ events }]),
+      { observer },
+    );
+
+    const result = await collect(
+      wrapped.stream(
+        request({
+          messages: [
+            { role: "user", parts: [{ type: "text", text: "secret prompt" }] },
+          ],
+        }),
+      ),
+    );
+
+    expect(result.error).toBeUndefined();
+    expect(result.events).toEqual(events);
+    expect(observations).toHaveLength(1);
+    const observation = observations[0] as ProviderAttemptObservation;
+    expect(observation).toMatchObject({
+      adapter: "scripted",
+      connection: "scripted",
+      model: "test-model",
+      attempt: 1,
+      outcome: "success",
+      decision: "completed",
+      operation: "stream",
+      stats: {
+        chunks: 4,
+        textDeltas: 2,
+        reasoningDeltas: 1,
+        toolCalls: 1,
+        citations: 2,
+        events: 9,
+      },
+      usage,
+      breakerState: "closed",
+    });
+    expect(observation.latencyMs).toBeGreaterThanOrEqual(0);
+    expect(observation.latencyMs).toBeLessThan(60_000);
+    const serialized = JSON.stringify(observation);
+    for (const secret of [
+      "secret text",
+      "secret reasoning",
+      "secret citation",
+      "call_secret",
+      "secret-args",
+      "secret prompt",
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
   });
 });

@@ -29,6 +29,7 @@ import {
 import type { ProviderConnectionConfig } from "../config/schema.js";
 import {
   executeProviderOperation,
+  type ProviderAttemptOperation,
   ProviderExecutionRuntime,
   providerConnectionExecutionPolicyInput,
 } from "../execution/index.js";
@@ -192,6 +193,7 @@ async function runLiveOperation<TResult>(
   connection: ProviderConnectionConfig,
   runtime: ProviderExecutionRuntime,
   resolution: ProviderAdapterResolution<object>,
+  operationKind: ProviderAttemptOperation,
   operation: (
     context: ProviderAdapterDiagnosticContext<object>,
   ) => Promise<TResult>,
@@ -203,6 +205,7 @@ async function runLiveOperation<TResult>(
       runtime,
       policy: providerConnectionExecutionPolicyInput(connection),
       bypassCircuitBreaker: true,
+      operationKind,
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
       operation: (attempt) => operation({ ...resolution, attempt }),
     });
@@ -258,6 +261,7 @@ async function discoverConnectionModels(
     connection,
     runtime,
     resolution,
+    "models",
     (context) => listModels(context),
   );
   let models: readonly ProviderDiscoveredModelCandidate[];
@@ -376,6 +380,7 @@ async function probeConnection(
       connection,
       runtime,
       resolution,
+      "probe",
       (context) => probe(context),
     );
     return normalizeProbeReport(raw).map((check) => ({

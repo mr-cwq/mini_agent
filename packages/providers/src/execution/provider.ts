@@ -85,6 +85,7 @@ export class ResilientProvider implements LLMProvider {
       runtime: this.runtime,
       policy: this.policy,
       ...(request.signal !== undefined ? { signal: request.signal } : {}),
+      operationKind: "stream",
       surface: "stream",
       executeAttempt: (context) => this.executeAttempt(request, context),
     });

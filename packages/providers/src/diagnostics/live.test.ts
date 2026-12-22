@@ -290,6 +290,7 @@ describe("discoverProviderModels", () => {
         attempt: 1,
         outcome: "success",
         decision: "completed",
+        operation: "models",
       }),
       expect.objectContaining({
         connection: "secondary",
@@ -297,8 +298,10 @@ describe("discoverProviderModels", () => {
         attempt: 1,
         outcome: "success",
         decision: "completed",
+        operation: "models",
       }),
     ]);
+    expect(observations.every((entry) => entry.stats === undefined)).toBe(true);
     expect(
       observations.every((entry) => entry.breakerState === undefined),
     ).toBe(true);
@@ -904,6 +907,7 @@ describe("checkProviderDiagnosticsLive", () => {
       adapter: "openai-compatible",
       outcome: "success",
       decision: "completed",
+      operation: "probe",
     });
     expect(observations[0]?.breakerState).toBeUndefined();
   });
@@ -1105,7 +1109,9 @@ describe("checkProviderDiagnosticsLive", () => {
       attempt: 1,
       category: "rate_limit",
       waitMs: 0,
+      operation: "probe",
     });
+    expect(observations.every((entry) => entry.stats === undefined)).toBe(true);
     expect(
       report.targets[0]?.checks.find((check) => check.id === "live:models"),
     ).toMatchObject({ status: "pass" });
