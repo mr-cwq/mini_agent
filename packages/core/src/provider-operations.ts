@@ -55,7 +55,10 @@ export interface ProviderEmbeddingResponse {
 export type ProviderTokenCountRequest = Pick<
   ProviderRequest,
   "model" | "system" | "messages" | "tools"
->;
+> & {
+  /** Optional caller cancellation linked into the shared operation attempt. */
+  readonly signal?: AbortSignal;
+};
 
 export interface ProviderTokenCountResult {
   readonly inputTokens: number;

@@ -134,13 +134,37 @@ export interface ProviderAdapterOperationContext<TFields extends object>
   readonly model: string;
 }
 
-/** Offline adapter token-counting context; credentials are not resolved. */
-export type ProviderAdapterTokenCountContext<TFields extends object> = Pick<
-  ProviderAdapterResolution<TFields>,
-  "connectionName" | "baseURL" | "fields" | "headers"
-> & {
+/** Offline token-counting context; credentials are not resolved. */
+export interface ProviderAdapterTokenCountOfflineContext<
+  TFields extends object,
+> {
+  /** Absent values are treated as offline for legacy adapter contexts. */
+  readonly execution?: "offline";
+  readonly connectionName: string;
+  readonly baseURL: string;
+  readonly fields: TFields;
+  readonly headers: Readonly<Record<string, string>>;
   readonly model: string;
-};
+}
+
+/** Full operation context for provider-backed token counting. */
+export interface ProviderAdapterTokenCountProviderContext<
+  TFields extends object,
+> extends ProviderAdapterOperationContext<TFields> {
+  readonly execution: "provider";
+}
+
+/** Adapter token-count context selected by the profile's counting path. */
+export type ProviderAdapterTokenCountContext<TFields extends object> =
+  | ProviderAdapterTokenCountOfflineContext<TFields>
+  | ProviderAdapterTokenCountProviderContext<TFields>;
+
+/** True when a token-count hook was invoked through the provider pipeline. */
+export function isProviderBackedTokenCountContext<TFields extends object>(
+  context: ProviderAdapterTokenCountContext<TFields>,
+): context is ProviderAdapterTokenCountProviderContext<TFields> {
+  return context.execution === "provider";
+}
 
 /**
  * Pure TypeScript SPI implemented by built-in and custom provider adapters.
@@ -226,7 +250,11 @@ export interface ProviderAdapterDefinition<
     context: ProviderAdapterOperationContext<TFields>,
     resultRef: ProviderBatchResultRef,
   ): Promise<ProviderBatchResults>;
-  /** Optional offline token-counting operation. */
+  /**
+   * Optional token-counting operation. Estimated-only profiles receive an
+   * offline context without credentials; provider-backed profiles execute
+   * through the shared pipeline with a full operation context.
+   */
   countTokens?(
     context: ProviderAdapterTokenCountContext<TFields>,
     request: ProviderTokenCountRequest,

@@ -1,5 +1,6 @@
 import { inspect } from "node:util";
 import {
+  createEmptyCapabilityDescriptor,
   MAX_PROVIDER_EMBEDDING_INPUTS,
   MAX_PROVIDER_EMBEDDING_TOTAL_INPUT_BYTES,
   type ProviderEmbeddingRequest,
@@ -11,12 +12,20 @@ import {
 import { describe, expect, it } from "vitest";
 import { openAICompatibleAdapterDefinition } from "./adapters/openai-compatible.js";
 import { createDefaultProviderRegistry } from "./adapters/registry.js";
+import {
+  isProviderBackedTokenCountContext,
+  type ProviderAdapterDefinition,
+  type ProviderAdapterTokenCountContext,
+} from "./adapters/types.js";
 import { normalizeProviderConfig } from "./config/normalize.js";
+import type { ProviderCredentialResolver } from "./credentials/index.js";
 import {
   type ProviderAttemptObservation,
+  type ProviderExecutionPorts,
   ProviderExecutionRuntime,
 } from "./execution/index.js";
 import { ProviderFactory } from "./provider-factory.js";
+import { ManualProviderClock } from "./testing/manual-clock.js";
 
 function configFor(
   profileOverrides: Record<string, unknown> = {},
@@ -69,6 +78,7 @@ function createFactory(
     profileOverrides?: Record<string, unknown>;
     connectionExtra?: Record<string, unknown>;
     observer?: { onAttempt(observation: ProviderAttemptObservation): void };
+    credentialResolver?: ProviderCredentialResolver;
   } = {},
 ): {
   factory: ProviderFactory;
@@ -81,11 +91,135 @@ function createFactory(
     config: configFor(options.profileOverrides, options.connectionExtra),
     env: { PRIMARY_KEY: "sk-test-secret", ...(options.env ?? {}) },
     executionRuntime: runtime,
+    ...(options.credentialResolver !== undefined
+      ? { credentialResolver: options.credentialResolver }
+      : {}),
     ...(options.fetchImpl !== undefined
       ? { fetchImpl: options.fetchImpl }
       : {}),
   });
   return { factory, observations: recorded.observations };
+}
+
+function createTokenCountAdapter(options: {
+  id: string;
+  provider: boolean;
+  estimated: boolean;
+  countTokens?: ProviderAdapterDefinition<Record<string, never>>["countTokens"];
+}): ProviderAdapterDefinition<Record<string, never>> {
+  const capabilities = createEmptyCapabilityDescriptor();
+  capabilities.streaming = true;
+  capabilities.tokenCounting.provider = options.provider;
+  capabilities.tokenCounting.estimated = options.estimated;
+  return {
+    id: options.id,
+    defaultCredentialEnv: "COUNTER_KEY",
+    defaultCapabilities: capabilities,
+    resolveCapabilities: () => capabilities,
+    validateFields(raw, context) {
+      const issues = Object.keys(raw).map((key) => ({
+        path: `${context.path}.${key}`,
+        message: `Unknown field "${key}".`,
+      }));
+      return issues.length > 0
+        ? { ok: false, issues }
+        : { ok: true, value: {} };
+    },
+    resolveAuth(auth, context) {
+      if (auth === undefined) {
+        return {
+          ok: true,
+          value: {
+            id: "x-api-key",
+            headerName: "x-api-key",
+            reservedHeaders: ["x-api-key"],
+            createHeaders: (credential: string) => ({
+              "x-api-key": credential,
+            }),
+          },
+        };
+      }
+      return {
+        ok: false,
+        issues: [
+          {
+            path: `${context.path}.auth`,
+            message: "Omitted auth only.",
+          },
+        ],
+      };
+    },
+    createProvider() {
+      return {
+        name: options.id,
+        capabilities,
+        async *stream() {
+          yield { type: "done", finishReason: "stop" };
+        },
+      };
+    },
+    ...(options.countTokens !== undefined
+      ? { countTokens: options.countTokens }
+      : {}),
+  };
+}
+
+function createTokenCountFactory(options: {
+  adapter: ProviderAdapterDefinition<Record<string, never>>;
+  connectionExtra?: Record<string, unknown>;
+  credentialResolver?: ProviderCredentialResolver;
+  fetchImpl?: typeof fetch;
+  ports?: ProviderExecutionPorts;
+}): {
+  factory: ProviderFactory;
+  observations: ProviderAttemptObservation[];
+} {
+  const registry = createDefaultProviderRegistry();
+  registry.register(options.adapter);
+  const config = normalizeProviderConfig(
+    {
+      providers: {
+        counter: {
+          adapter: options.adapter.id,
+          baseURL: "https://api.example.com/v1",
+          apiKeyEnv: "COUNTER_KEY",
+          ...options.connectionExtra,
+        },
+      },
+      models: {
+        main: { connection: "counter", model: "counter-model" },
+      },
+    },
+    { registry, env: {} },
+  ).config;
+  const recorded = recordingObserver();
+  const runtime = new ProviderExecutionRuntime({
+    observer: recorded.observer,
+    ...(options.ports !== undefined ? { ports: options.ports } : {}),
+  });
+  const factory = new ProviderFactory({
+    config,
+    registry,
+    executionRuntime: runtime,
+    credentialResolver: options.credentialResolver ?? {
+      async resolve() {
+        return "sk-counter-secret";
+      },
+    },
+    env: { COUNTER_KEY: "sk-counter-secret" },
+    ...(options.fetchImpl !== undefined
+      ? { fetchImpl: options.fetchImpl }
+      : {}),
+  });
+  return { factory, observations: recorded.observations };
+}
+
+async function flushAsync(): Promise<void> {
+  for (let index = 0; index < 6; index += 1) {
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  }
 }
 
 function jsonResponse(payload: unknown, status = 200): Response {
@@ -649,6 +783,434 @@ describe("ProviderFactory token counting operations", () => {
     ).rejects.toMatchObject({
       category: "unsupported_capability",
       retryable: false,
+    });
+  });
+
+  it("rejects token counting when the adapter does not implement the hook", async () => {
+    let credentialResolutions = 0;
+    const adapter = createTokenCountAdapter({
+      id: "test.no-token-hook",
+      provider: true,
+      estimated: true,
+    });
+    const { factory } = createTokenCountFactory({
+      adapter,
+      credentialResolver: {
+        async resolve() {
+          credentialResolutions += 1;
+          return "sk-counter-secret";
+        },
+      },
+    });
+
+    let caught: unknown;
+    try {
+      await factory.countTokens("main", tokenRequest);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({
+      category: "unsupported_capability",
+      retryable: false,
+      provider: "test.no-token-hook",
+      connection: "counter",
+      model: "counter-model",
+    });
+    expect((caught as Error).message).toMatch(/does not implement/i);
+    expect(credentialResolutions).toBe(0);
+  });
+
+  it("keeps the OpenAI-compatible adapter hook working with an offline context", async () => {
+    const context: ProviderAdapterTokenCountContext<Record<string, never>> = {
+      execution: "offline",
+      connectionName: "primary",
+      baseURL: "https://api.example.com/v1",
+      fields: {},
+      headers: {},
+      model: tokenRequest.model,
+    };
+    expect(isProviderBackedTokenCountContext(context)).toBe(false);
+    const countTokens = openAICompatibleAdapterDefinition.countTokens;
+    expect(countTokens).toBeDefined();
+    if (countTokens === undefined) {
+      throw new Error("Expected OpenAI-compatible countTokens hook.");
+    }
+    const result = await countTokens(context, tokenRequest);
+    expect(result).toEqual({
+      inputTokens: 3_212,
+      source: "estimated",
+    });
+  });
+
+  it("keeps estimated-only token counting offline without credential or network I/O", async () => {
+    let credentialResolutions = 0;
+    let fetchCalls = 0;
+    const { factory, observations } = createFactory({
+      env: {},
+      credentialResolver: {
+        async resolve() {
+          credentialResolutions += 1;
+          throw new Error(
+            "Credential resolver must not run for estimated token counting.",
+          );
+        },
+      },
+      fetchImpl: async () => {
+        fetchCalls += 1;
+        throw new Error(
+          "Network must not be used for estimated token counting.",
+        );
+      },
+    });
+
+    const result = await factory.countTokens("main", tokenRequest);
+
+    expect(result).toEqual({ inputTokens: 3_212, source: "estimated" });
+    expect(credentialResolutions).toBe(0);
+    expect(fetchCalls).toBe(0);
+    expect(observations).toHaveLength(1);
+    expect(observations[0]).toMatchObject({
+      operation: "count_tokens",
+      outcome: "success",
+      decision: "completed",
+    });
+    expect(observations[0]?.stats).toBeUndefined();
+  });
+
+  it("runs provider-backed token counting through the shared pipeline with resolved auth and attempt context", async () => {
+    let credentialResolutions = 0;
+    const credentialResolver: ProviderCredentialResolver = {
+      async resolve(connectionName, connection) {
+        credentialResolutions += 1;
+        expect(connectionName).toBe("counter");
+        expect(connection.adapter).toBe("test.token-counter");
+        return "sk-counter-secret";
+      },
+    };
+    const fetchImpl: typeof fetch = async () => {
+      throw new Error("Token-count hook should not fetch on its own.");
+    };
+    const seen: Array<{
+      context: ProviderAdapterTokenCountContext<Record<string, never>>;
+      request: ProviderTokenCountRequest;
+    }> = [];
+    const adapter = createTokenCountAdapter({
+      id: "test.token-counter",
+      provider: true,
+      estimated: false,
+      countTokens(context, request) {
+        seen.push({ context, request });
+        return { inputTokens: 321, source: "provider" };
+      },
+    });
+    const { factory, observations } = createTokenCountFactory({
+      adapter,
+      credentialResolver,
+      fetchImpl,
+    });
+    const request: ProviderTokenCountRequest = {
+      ...tokenRequest,
+      model: "request-model",
+    };
+
+    const result = await factory.countTokens("main", request);
+
+    expect(result).toEqual({ inputTokens: 321, source: "provider" });
+    expect(credentialResolutions).toBe(1);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.request).toBe(request);
+    const context = seen[0]?.context;
+    if (!context || !isProviderBackedTokenCountContext(context)) {
+      throw new Error("Expected provider-backed token-count context.");
+    }
+    expect(context.execution).toBe("provider");
+    expect(context.connectionName).toBe("counter");
+    expect(context.baseURL).toBe("https://api.example.com/v1");
+    expect(context.fields).toEqual({});
+    expect(context.headers).toEqual({});
+    expect(context.auth.id).toBe("x-api-key");
+    expect(context.auth.createHeaders(context.credential)).toEqual({
+      "x-api-key": "sk-counter-secret",
+    });
+    expect(context.credential).toBe("sk-counter-secret");
+    expect(context.model).toBe("request-model");
+    expect(context.attempt.attempt).toBe(1);
+    expect(context.attempt.signal).toBeInstanceOf(AbortSignal);
+    expect(context.fetchImpl).toBe(fetchImpl);
+    expect(observations).toEqual([
+      expect.objectContaining({
+        adapter: "test.token-counter",
+        connection: "counter",
+        model: "request-model",
+        operation: "count_tokens",
+        attempt: 1,
+        outcome: "success",
+        decision: "completed",
+      }),
+    ]);
+    expect(observations[0]?.stats).toBeUndefined();
+  });
+
+  it("retries provider-backed token counting through the shared operation engine", async () => {
+    let credentialResolutions = 0;
+    const attempts: number[] = [];
+    const adapter = createTokenCountAdapter({
+      id: "test.token-counter",
+      provider: true,
+      estimated: false,
+      countTokens(context) {
+        if (!isProviderBackedTokenCountContext(context)) {
+          throw new Error("Expected provider-backed token-count context.");
+        }
+        attempts.push(context.attempt.attempt);
+        if (context.attempt.attempt === 1) {
+          throw new ProviderError("upstream unavailable", {
+            category: "server",
+            retryable: true,
+            status: 503,
+          });
+        }
+        return { inputTokens: 12, source: "provider" };
+      },
+    });
+    const { factory, observations } = createTokenCountFactory({
+      adapter,
+      credentialResolver: {
+        async resolve() {
+          credentialResolutions += 1;
+          return "sk-counter-secret";
+        },
+      },
+      connectionExtra: {
+        limits: { rateLimit: null },
+        retry: { maxAttempts: 2, baseDelayMs: 0 },
+      },
+    });
+
+    const result = await factory.countTokens("main", tokenRequest);
+
+    expect(result).toEqual({ inputTokens: 12, source: "provider" });
+    expect(credentialResolutions).toBe(1);
+    expect(attempts).toEqual([1, 2]);
+    expect(observations.map((entry) => entry.operation)).toEqual([
+      "count_tokens",
+      "count_tokens",
+    ]);
+    expect(observations.map((entry) => entry.decision)).toEqual([
+      "retry",
+      "completed",
+    ]);
+    expect(observations[0]).toMatchObject({
+      category: "server",
+      status: 503,
+      retryable: true,
+      attempt: 1,
+    });
+  });
+
+  it("times out provider-backed token counting and aborts the attempt signal", async () => {
+    const clock = new ManualProviderClock();
+    let attempts = 0;
+    let attemptSignal: AbortSignal | undefined;
+    const adapter = createTokenCountAdapter({
+      id: "test.token-counter",
+      provider: true,
+      estimated: false,
+      countTokens(context) {
+        if (!isProviderBackedTokenCountContext(context)) {
+          throw new Error("Expected provider-backed token-count context.");
+        }
+        attempts += 1;
+        attemptSignal = context.attempt.signal;
+        return new Promise<never>(() => undefined);
+      },
+    });
+    const { factory, observations } = createTokenCountFactory({
+      adapter,
+      ports: clock,
+      connectionExtra: {
+        limits: { rateLimit: null },
+        timeouts: {
+          headersTimeoutMs: 100,
+          idleTimeoutMs: 500,
+          totalTimeoutMs: 1_000,
+        },
+        retry: { maxAttempts: 1 },
+      },
+    });
+    const pending = factory.countTokens("main", tokenRequest);
+    const outcome = pending.then(
+      () => {
+        throw new Error("Expected token counting to time out.");
+      },
+      (error: unknown) => error,
+    );
+    await flushAsync();
+    expect(attempts).toBe(1);
+    expect(attemptSignal?.aborted).toBe(false);
+
+    clock.advanceBy(99);
+    await flushAsync();
+    expect(attemptSignal?.aborted).toBe(false);
+    clock.advanceBy(1);
+
+    const error = await outcome;
+    expect(error).toBeInstanceOf(ProviderError);
+    expect(error).toMatchObject({
+      category: "timeout",
+      retryable: true,
+      provider: "test.token-counter",
+      connection: "counter",
+      model: "chat-model",
+      attempt: 1,
+    });
+    expect(attemptSignal?.aborted).toBe(true);
+    expect(observations).toHaveLength(1);
+    expect(observations[0]).toMatchObject({
+      operation: "count_tokens",
+      outcome: "error",
+      category: "timeout",
+      timeoutKind: "headers",
+      decision: "fail",
+      retryable: true,
+    });
+    expect(clock.pendingTimerCount()).toBe(0);
+  });
+
+  it("cancels provider-backed token counting before dispatch on an aborted signal", async () => {
+    let calls = 0;
+    const adapter = createTokenCountAdapter({
+      id: "test.token-counter",
+      provider: true,
+      estimated: false,
+      countTokens() {
+        calls += 1;
+        return { inputTokens: 1, source: "provider" };
+      },
+    });
+    const { factory, observations } = createTokenCountFactory({ adapter });
+    const controller = new AbortController();
+    const reason = new Error("caller cancelled");
+    controller.abort(reason);
+
+    await expect(
+      factory.countTokens("main", {
+        ...tokenRequest,
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(reason);
+    expect(calls).toBe(0);
+    expect(observations).toEqual([]);
+  });
+
+  it("propagates caller cancellation during provider-backed token counting", async () => {
+    let attempts = 0;
+    let attemptSignal: AbortSignal | undefined;
+    const adapter = createTokenCountAdapter({
+      id: "test.token-counter",
+      provider: true,
+      estimated: false,
+      countTokens(context) {
+        if (!isProviderBackedTokenCountContext(context)) {
+          throw new Error("Expected provider-backed token-count context.");
+        }
+        attempts += 1;
+        attemptSignal = context.attempt.signal;
+        return new Promise<never>(() => undefined);
+      },
+    });
+    const { factory, observations } = createTokenCountFactory({
+      adapter,
+      connectionExtra: {
+        limits: { rateLimit: null },
+        retry: { maxAttempts: 3, baseDelayMs: 0 },
+      },
+    });
+    const controller = new AbortController();
+    const reason = new Error("stop token count");
+    const pending = factory.countTokens("main", {
+      ...tokenRequest,
+      signal: controller.signal,
+    });
+    const outcome = pending.then(
+      () => {
+        throw new Error("Expected token counting to be cancelled.");
+      },
+      (error: unknown) => error,
+    );
+    await flushAsync();
+    expect(attempts).toBe(1);
+    expect(attemptSignal?.aborted).toBe(false);
+
+    controller.abort(reason);
+    await expect(outcome).resolves.toBe(reason);
+    expect(attempts).toBe(1);
+    expect(attemptSignal?.aborted).toBe(true);
+    expect(observations.at(-1)).toMatchObject({
+      operation: "count_tokens",
+      outcome: "error",
+      decision: "aborted",
+      retryable: false,
+    });
+  });
+
+  it("normalizes and redacts provider-backed token counting failures with operation context", async () => {
+    const secret = "sk-counter-secret";
+    const adapter = createTokenCountAdapter({
+      id: "test.token-counter",
+      provider: true,
+      estimated: false,
+      countTokens() {
+        throw new Error(
+          `failed ${secret} at https://user:pass@example.test/v1?api_key=query-secret#frag`,
+        );
+      },
+    });
+    const { factory, observations } = createTokenCountFactory({
+      adapter,
+      credentialResolver: {
+        async resolve() {
+          return secret;
+        },
+      },
+    });
+
+    let caught: unknown;
+    try {
+      await factory.countTokens("main", {
+        ...tokenRequest,
+        model: "request-model",
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ProviderError);
+    expect(caught).toMatchObject({
+      category: "protocol",
+      retryable: false,
+      attempt: 1,
+      provider: "test.token-counter",
+      connection: "counter",
+      model: "request-model",
+    });
+    const inspected = inspect(caught);
+    for (const leaked of [
+      secret,
+      "pass",
+      "query-secret",
+      "#frag",
+      "api_key=",
+    ]) {
+      expect((caught as Error).message).not.toContain(leaked);
+      expect(inspected).not.toContain(leaked);
+    }
+    expect(observations).toHaveLength(1);
+    expect(observations[0]).toMatchObject({
+      operation: "count_tokens",
+      outcome: "error",
+      category: "protocol",
+      retryable: false,
+      decision: "fail",
     });
   });
 });

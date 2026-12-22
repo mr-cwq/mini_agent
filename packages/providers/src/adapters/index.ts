@@ -37,6 +37,7 @@ export {
   validateProviderHeaders,
 } from "./security.js";
 export {
+  isProviderBackedTokenCountContext,
   MAX_PROVIDER_DISCOVERED_MODEL_DISPLAY_NAME_LENGTH,
   MAX_PROVIDER_DISCOVERED_MODEL_ID_LENGTH,
   MAX_PROVIDER_DISCOVERED_MODELS,
@@ -51,6 +52,8 @@ export {
   type ProviderAdapterOperationContext,
   type ProviderAdapterResolution,
   type ProviderAdapterTokenCountContext,
+  type ProviderAdapterTokenCountOfflineContext,
+  type ProviderAdapterTokenCountProviderContext,
   type ProviderAdapterValidationContext,
   type ProviderAdapterValidationResult,
   type ProviderAuthStrategy,

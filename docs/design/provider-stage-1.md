@@ -149,6 +149,18 @@ apps/cli/src/
   batch shapes live in `provider-operations.ts`, with embedding caps in the
   single `limits.ts` module. `openai-compatible` connection fields
   `variant`/`dialect`/`apiVersion` stay adapter-owned fields.
+- `ProviderTokenCountRequest` adds optional `signal` (Stage 5 prefactor #210);
+  `ProviderFactory.countTokens` sends profiles declaring
+  `tokenCounting.provider` through the shared operation engine as
+  `count_tokens` (credential resolution, permits, breaker, timeouts, retries,
+  cancellation, observations, sanitized errors). Adapter hook context is a
+  discriminated union: offline contexts (`execution: "offline"`) carry
+  connection fields/model for deterministic estimated counting with no
+  credentials, keychain, or network I/O; provider contexts
+  (`execution: "provider"`) carry full auth/attempt operation context (narrow
+  with `isProviderBackedTokenCountContext`). Gating rejects profiles with
+  neither capability and adapters without the hook; `openai-compatible`
+  remains estimated-only.
 
 ## 6. Contract-test harness
 
