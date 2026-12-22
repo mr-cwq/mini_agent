@@ -274,10 +274,7 @@ describe("AnthropicProvider streaming foundation", () => {
             { role: "assistant", parts: [{ type: "text", text: "hello" }] },
             { role: "user", parts: [{ type: "text", text: "again" }] },
           ],
-          temperature: 0.4,
           generation: {
-            topP: 0.8,
-            topK: 5,
             stop: ["END", "STOP"],
           },
         }),
@@ -315,9 +312,6 @@ describe("AnthropicProvider streaming foundation", () => {
       max_tokens: 128,
       stream: true,
       system: "You are helpful.",
-      temperature: 0.4,
-      top_p: 0.8,
-      top_k: 5,
       stop_sequences: ["END", "STOP"],
       messages: [
         { role: "user", content: "hi " },
@@ -337,13 +331,21 @@ describe("AnthropicProvider streaming foundation", () => {
       apiVersion: "2023-06-01",
     });
 
-    const result = await collect(provider);
+    const result = await collect(
+      provider,
+      baseRequest({ temperature: 0.4, generation: { topP: 0.8, topK: 5 } }),
+    );
     expect(result.error).toBeUndefined();
     const request = server.requests[0];
     expect(request?.path).toBe("/v1/messages");
     expect(request?.header("authorization")).toBe("Bearer bearer-secret");
     expect(request?.header("x-api-key")).toBeUndefined();
     expect(request?.header("anthropic-version")).toBe("2023-06-01");
+    expect(request?.json()).toMatchObject({
+      temperature: 0.4,
+      top_p: 0.8,
+      top_k: 5,
+    });
   });
 
   it("normalizes cache, thinking, and cumulative streaming usage", async () => {
@@ -611,7 +613,7 @@ describe("AnthropicProvider streaming foundation", () => {
       name: "permission",
       eventType: "permission_error",
       message: "forbidden",
-      category: "invalid_request",
+      category: "authentication",
       retryable: false,
     },
     {
@@ -632,6 +634,13 @@ describe("AnthropicProvider streaming foundation", () => {
       name: "context too long",
       eventType: "invalid_request_error",
       message: "prompt is too long: 300000 tokens",
+      category: "context_length",
+      retryable: false,
+    },
+    {
+      name: "request too large",
+      eventType: "request_too_large",
+      message: "request exceeds size limit",
       category: "context_length",
       retryable: false,
     },
@@ -863,6 +872,17 @@ describe("AnthropicProvider streaming foundation", () => {
       ],
     },
     {
+      name: "error event after message_stop",
+      events: [
+        messageStart({ input_tokens: 1, output_tokens: 0 }),
+        blockStart(),
+        blockStop(),
+        messageDelta("end_turn", { output_tokens: 1 }),
+        messageStop(),
+        errorEvent("overloaded_error", "late failure"),
+      ],
+    },
+    {
       name: "malformed usage",
       events: [
         messageStart({ input_tokens: -1, output_tokens: 0 }),
@@ -911,6 +931,24 @@ describe("AnthropicProvider streaming foundation", () => {
       );
     },
   );
+
+  it("fails closed when sequential content blocks exceed the cap", async () => {
+    const events: MockSseEvent[] = [
+      messageStart({ input_tokens: 1, output_tokens: 0 }),
+    ];
+    for (let index = 0; index <= 1024; index += 1) {
+      events.push(blockStart(index), blockStop(index));
+    }
+    const server = await startServer({
+      responses: [{ sse: { events } }],
+    });
+    const result = await collect(createProvider(server));
+    expect(result.error).toBeInstanceOf(ProviderError);
+    expect(result.error).toMatchObject({
+      category: "protocol",
+      retryable: false,
+    });
+  });
 
   it("rejects malformed SSE error events as protocol errors", async () => {
     for (const data of [
@@ -979,6 +1017,18 @@ describe("AnthropicProvider streaming foundation", () => {
       {
         name: "generation seed",
         request: baseRequest({ generation: { seed: 7 } }),
+      },
+      {
+        name: "temperature removed by default API version",
+        request: baseRequest({ temperature: 0.4 }),
+      },
+      {
+        name: "topP removed by default API version",
+        request: baseRequest({ generation: { topP: 0.8 } }),
+      },
+      {
+        name: "topK removed by default API version",
+        request: baseRequest({ generation: { topK: 5 } }),
       },
       {
         name: "unknown anthropic provider option",

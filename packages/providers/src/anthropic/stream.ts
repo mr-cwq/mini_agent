@@ -26,6 +26,8 @@ import {
   parseAnthropicUsage,
 } from "./usage.js";
 
+export const MAX_ANTHROPIC_CONTENT_BLOCKS = 1024;
+
 export interface AnthropicStreamOptions {
   readonly transport: ProviderHttpTransport;
   readonly response: ProviderHttpResponse;
@@ -137,11 +139,11 @@ export async function* streamAnthropicMessages(
     if (eventType === "ping") {
       continue;
     }
-    if (eventType === "error") {
-      throw parseStreamError(payload, errorMetadata, fail);
-    }
     if (phase === "stopped") {
       throw fail("Anthropic stream contained events after message_stop.");
+    }
+    if (eventType === "error") {
+      throw parseStreamError(payload, errorMetadata, fail);
     }
 
     switch (eventType) {
@@ -170,6 +172,11 @@ export async function* streamAnthropicMessages(
         const index = readBlockIndex(payload.index, fail);
         if (index !== nextBlockIndex) {
           throw fail("Anthropic stream started a content block out of order.");
+        }
+        if (nextBlockIndex >= MAX_ANTHROPIC_CONTENT_BLOCKS) {
+          throw fail(
+            `Anthropic stream exceeded the maximum of ${MAX_ANTHROPIC_CONTENT_BLOCKS} content blocks.`,
+          );
         }
         const block = payload.content_block;
         if (!isJsonRecord(block)) {

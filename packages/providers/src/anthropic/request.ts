@@ -8,7 +8,10 @@ import {
   validateProviderRequest,
 } from "@mini-agent/core";
 import { ANTHROPIC_CAPABILITIES } from "./capabilities.js";
-import { ANTHROPIC_ADAPTER_ID } from "./constants.js";
+import {
+  ANTHROPIC_ADAPTER_ID,
+  ANTHROPIC_DEFAULT_API_VERSION,
+} from "./constants.js";
 import { isJsonRecord } from "./usage.js";
 
 export const MAX_ANTHROPIC_STOP_SEQUENCES = 4;
@@ -17,6 +20,8 @@ export interface AnthropicPreflightContext {
   readonly capabilities?: CapabilityDescriptor;
   /** Adapter id used for diagnostics and options binding. */
   readonly adapterName?: string;
+  /** Resolved anthropic-version header value; gates version-specific fields. */
+  readonly apiVersion?: string;
 }
 
 export interface BuildAnthropicRequestBodyOptions {
@@ -138,6 +143,33 @@ export function preflightAnthropicRequest(
       message: "Anthropic Messages API does not support generation.seed.",
       code: "unsupported_capability",
     });
+  }
+  const apiVersion = context.apiVersion ?? ANTHROPIC_DEFAULT_API_VERSION;
+  if (apiVersion === ANTHROPIC_DEFAULT_API_VERSION) {
+    if (request.temperature !== undefined) {
+      issues.push({
+        path: "temperature",
+        message:
+          'Anthropic API version 2026-10-21 removed "temperature"; omit the setting or use a compatible apiVersion.',
+        code: "unsupported_capability",
+      });
+    }
+    if (request.generation?.topP !== undefined) {
+      issues.push({
+        path: "generation.topP",
+        message:
+          'Anthropic API version 2026-10-21 removed "top_p"; omit the setting or use a compatible apiVersion.',
+        code: "unsupported_capability",
+      });
+    }
+    if (request.generation?.topK !== undefined) {
+      issues.push({
+        path: "generation.topK",
+        message:
+          'Anthropic API version 2026-10-21 removed "top_k"; omit the setting or use a compatible apiVersion.',
+        code: "unsupported_capability",
+      });
+    }
   }
   if (
     request.generation?.stop !== undefined &&

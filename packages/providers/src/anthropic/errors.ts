@@ -31,12 +31,15 @@ export function mapAnthropicErrorCategory(
     case "rate_limit_error": {
       return "rate_limit";
     }
-    case "authentication_error": {
+    case "authentication_error":
+    case "permission_error": {
       return "authentication";
     }
-    case "permission_error":
     case "not_found_error": {
       return "invalid_request";
+    }
+    case "request_too_large": {
+      return "context_length";
     }
     case "invalid_request_error": {
       return CONTEXT_HINT_PATTERN.test(hint)

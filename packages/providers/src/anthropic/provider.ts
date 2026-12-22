@@ -26,6 +26,7 @@ import { ANTHROPIC_CAPABILITIES } from "./capabilities.js";
 import { ANTHROPIC_ADAPTER_ID } from "./constants.js";
 import { resolveAnthropicConfig } from "./fields.js";
 import {
+  type AnthropicPreflightContext,
   buildAnthropicRequestBody,
   preflightAnthropicRequest,
 } from "./request.js";
@@ -74,9 +75,7 @@ export class AnthropicProvider implements AttemptAwareLLMProvider {
   private readonly knownSecrets: readonly string[];
   private readonly transport: ProviderHttpTransport;
   private readonly connection: string | undefined;
-  private readonly preflightContext: {
-    readonly capabilities: CapabilityDescriptor;
-  };
+  private readonly preflightContext: AnthropicPreflightContext;
 
   constructor(options: AnthropicProviderOptions) {
     const config = resolveAnthropicConfig({
@@ -100,7 +99,11 @@ export class AnthropicProvider implements AttemptAwareLLMProvider {
     this.name = options.name ?? ANTHROPIC_ADAPTER_ID;
     this.connection = options.connection;
     this.capabilities = ANTHROPIC_CAPABILITIES;
-    this.preflightContext = { capabilities: this.capabilities };
+    this.preflightContext = {
+      capabilities: this.capabilities,
+      adapterName: this.name,
+      apiVersion: config.apiVersion,
+    };
     this.routes = createAnthropicRoutes(options.baseURL);
     const authHeaders = auth.createHeaders(options.apiKey);
     this.headers = mergeProviderRequestHeaders(options.headers ?? {}, {
