@@ -487,6 +487,7 @@ export class ProviderFactory {
       adapterDef,
       resolved.connectionName,
       resolved.connection.auth,
+      resolved.connection.fields,
     );
     const credential = await this.credentialResolver.resolve(
       resolved.connectionName,

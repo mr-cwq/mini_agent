@@ -120,6 +120,17 @@ export function validateOpenAICompatibleFields(
       message: 'apiVersion is only valid for the "azure" variant.',
     });
   }
+  if (
+    effectiveVariant === "azure" &&
+    dialect !== undefined &&
+    dialect !== OPENAI_COMPATIBLE_DEFAULT_DIALECT
+  ) {
+    issues.push({
+      path: fieldPath("dialect"),
+      message:
+        'The "azure" variant supports only the "standard" dialect; other dialects are unsupported.',
+    });
+  }
 
   if (issues.length > 0) {
     return { ok: false, issues };
@@ -155,6 +166,11 @@ export function resolveOpenAICompatibleConfig(
     if (!isValidApiVersion(fields.apiVersion)) {
       throw new ConfigError(
         "OpenAI-compatible apiVersion is not a valid bounded token.",
+      );
+    }
+    if (dialect.id !== OPENAI_COMPATIBLE_DEFAULT_DIALECT) {
+      throw new ConfigError(
+        'OpenAI-compatible variant "azure" supports only the "standard" dialect.',
       );
     }
   } else if (fields.apiVersion !== undefined) {

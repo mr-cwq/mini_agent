@@ -270,10 +270,8 @@ const STANDARD_MULTIMODAL_OPTIONS: OpenAIMultimodalValidationOptions = {
 function createStandardDialectDefinition(): OpenAICompatibleDialectDefinition {
   return {
     id: OPENAI_COMPATIBLE_DEFAULT_DIALECT,
-    createCapabilities(variant: OpenAICompatibleVariant): CapabilityDescriptor {
-      return variant === "azure"
-        ? AZURE_UNIMPLEMENTED_CAPABILITIES
-        : OPENAI_COMPATIBLE_CAPABILITIES;
+    createCapabilities(): CapabilityDescriptor {
+      return OPENAI_COMPATIBLE_CAPABILITIES;
     },
     defaultStreamUsage: true,
     sendsStreamOptions: true,

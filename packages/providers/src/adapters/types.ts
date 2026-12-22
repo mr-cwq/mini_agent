@@ -32,6 +32,11 @@ export interface ProviderAdapterValidationContext {
   readonly connectionName: string;
   /** Dot-separated path to the connection configuration, e.g. `providers.primary`. */
   readonly path: string;
+  /**
+   * Raw adapter-specific connection fields, available to hooks that need to
+   * adapt endpoint or auth behavior to fields such as `variant`.
+   */
+  readonly fields?: Readonly<Record<string, unknown>>;
 }
 
 /** Validated base URL with its normalized serialized form. */

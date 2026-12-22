@@ -11,6 +11,11 @@ import {
   OPENAI_COMPATIBLE_DEFAULT_CREDENTIAL_ENV,
 } from "../openai/constants.js";
 import { embedOpenAICompatible } from "../openai/embeddings.js";
+import {
+  createOpenAICompatibleRoutes,
+  validateAzureResourceRoot,
+  variantAuthPolicy,
+} from "../openai/routes.js";
 import { countProviderInputTokens } from "../openai/token-count.js";
 import {
   OPENAI_COMPATIBLE_CAPABILITIES,
@@ -45,7 +50,7 @@ import {
   type ProviderAdapterDiagnosticContext,
   type ProviderDiscoveredModelCandidate,
 } from "./types.js";
-import { validationOk } from "./validation.js";
+import { validationFail, validationOk } from "./validation.js";
 
 export {
   OPENAI_COMPATIBLE_ADAPTER_ID,
@@ -141,9 +146,11 @@ async function fetchModels(
     accept: "application/json",
   });
   const transport = createModelListTransport(context, knownSecrets);
+  const config = resolveOpenAICompatibleConfig(context.fields);
+  const routes = createOpenAICompatibleRoutes(config, context.baseURL);
   const response = await transport.send(
     {
-      url: `${context.baseURL.replace(/\/+$/, "")}/models`,
+      url: routes.models(),
       method: "GET",
       headers,
     },
@@ -174,19 +181,29 @@ export const openAICompatibleAdapterDefinition: ProviderAdapterDefinition<OpenAI
     },
     validateFields: validateOpenAICompatibleFields,
     resolveAuth(auth, context) {
+      const variant = context.fields?.variant === "azure" ? "azure" : "openai";
+      const policy = variantAuthPolicy(variant);
       return resolveSingleStrategyAuthConfig(auth, {
         path: `${context.path}.auth`,
-        allowed: ["bearer"],
-        defaultStrategy: "bearer",
+        allowed: policy.allowed,
+        defaultStrategy: policy.defaultStrategy,
       });
     },
-    validateEndpoint(baseURL) {
+    validateEndpoint(baseURL, context) {
+      if (context.fields?.variant === "azure") {
+        const error = validateAzureResourceRoot(baseURL.normalized);
+        if (error !== undefined) {
+          return validationFail(`${context.path}.baseURL`, error);
+        }
+      }
       return validationOk(baseURL.normalized);
     },
     createProvider(input) {
-      if (input.auth.id !== "bearer") {
+      const config = resolveOpenAICompatibleConfig(input.fields);
+      const policy = variantAuthPolicy(config.variant);
+      if (!policy.allowed.includes(input.auth.id)) {
         throw new ConfigError(
-          `Adapter "${OPENAI_COMPATIBLE_ADAPTER_ID}" supports only the bearer auth strategy.`,
+          `Adapter "${OPENAI_COMPATIBLE_ADAPTER_ID}" supports only ${policy.allowed.join(" or ")} auth for the "${config.variant}" variant.`,
         );
       }
       return new OpenAICompatibleProvider({
@@ -197,15 +214,12 @@ export const openAICompatibleAdapterDefinition: ProviderAdapterDefinition<OpenAI
           input.auth.reservedHeaders,
         ),
         connection: input.connectionName,
-        ...(input.fields.variant !== undefined
-          ? { variant: input.fields.variant }
+        variant: config.variant,
+        dialect: config.dialect.id,
+        ...(config.apiVersion !== undefined
+          ? { apiVersion: config.apiVersion }
           : {}),
-        ...(input.fields.dialect !== undefined
-          ? { dialect: input.fields.dialect }
-          : {}),
-        ...(input.fields.apiVersion !== undefined
-          ? { apiVersion: input.fields.apiVersion }
-          : {}),
+        auth: input.auth,
         ...(input.fetchImpl !== undefined
           ? { fetchImpl: input.fetchImpl }
           : {}),

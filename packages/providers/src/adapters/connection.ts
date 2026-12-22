@@ -9,10 +9,14 @@ export function resolveProviderConnectionAuth(
   adapter: ProviderAdapterDefinition<object>,
   connectionName: string,
   auth: unknown,
+  fields?: object,
 ): ProviderAuthStrategy {
   const result = adapter.resolveAuth(auth, {
     connectionName,
     path: `providers.${connectionName}`,
+    ...(fields !== undefined
+      ? { fields: fields as Readonly<Record<string, unknown>> }
+      : {}),
   });
   if (!result.ok) {
     throw new ConfigError(

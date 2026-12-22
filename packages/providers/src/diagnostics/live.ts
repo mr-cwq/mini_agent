@@ -178,6 +178,7 @@ function diagnosticResolution(
       adapter,
       connectionName,
       connection.auth,
+      connection.fields,
     ),
     credential,
     ...(options.fetchImpl !== undefined

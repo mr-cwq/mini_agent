@@ -28,6 +28,7 @@ import {
   validateOpenAICompatibleProviderOptions,
 } from "./provider-options.js";
 import type { DialectMetadataTarget } from "./reasoning.js";
+import { validateAzureDeploymentName } from "./routes.js";
 import {
   toOpenAIResponseFormat,
   validateOpenAIResponseFormat,
@@ -78,6 +79,9 @@ export function preflightOpenAICompatibleRequest(
     });
   }
   issues.push(...validateOpenAIResponseFormat(request.responseFormat));
+  if (context.variant === "azure") {
+    issues.push(...validateAzureDeploymentName(request.model));
+  }
   issues.push(
     ...(context.dialect.validateCache ?? validateStandardCacheOptions)(request),
   );

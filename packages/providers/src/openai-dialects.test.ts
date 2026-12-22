@@ -148,7 +148,7 @@ describe("openai-compatible connection fields and dialects", () => {
     });
   });
 
-  it("accepts azure field configuration and fails closed on unsupported provider construction", () => {
+  it("accepts azure field configuration and constructs a provider with standard capabilities", () => {
     const config = providerConfig({
       primary: {
         adapter: "openai-compatible",
@@ -166,23 +166,24 @@ describe("openai-compatible connection fields and dialects", () => {
       "main",
       createDefaultProviderRegistry(),
     );
-    expect(resolved.capabilities.streaming).toBe(false);
-    expect(resolved.capabilities.embeddings).toBe(false);
-    expect(() =>
-      openAICompatibleAdapterDefinition.createProvider({
-        connectionName: "primary",
-        baseURL: "https://resource.example.com",
-        fields: config.providers.primary?.fields as Record<string, never>,
-        headers: {},
-        auth: {
-          id: "bearer",
-          headerName: "authorization",
-          reservedHeaders: ["authorization"],
-          createHeaders: () => ({ authorization: "Bearer x" }),
-        },
-        credential: "secret",
-      }),
-    ).toThrow(/azure/i);
+    expect(resolved.capabilities.streaming).toBe(true);
+    expect(resolved.capabilities.embeddings).toBe(true);
+    expect(resolved.capabilities.batch).toBe(true);
+    const provider = openAICompatibleAdapterDefinition.createProvider({
+      connectionName: "primary",
+      baseURL: "https://resource.example.com",
+      fields: config.providers.primary?.fields as Record<string, never>,
+      headers: {},
+      auth: {
+        id: "api-key",
+        headerName: "api-key",
+        reservedHeaders: ["api-key"],
+        createHeaders: () => ({ "api-key": "x" }),
+      },
+      credential: "secret",
+    });
+    expect(provider.capabilities?.streaming).toBe(true);
+    expect(provider.capabilities?.batch).toBe(true);
   });
 
   it("preserves explicit variant, dialect, and apiVersion in migration and omits defaults", () => {

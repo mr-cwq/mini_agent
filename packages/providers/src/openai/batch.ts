@@ -57,6 +57,11 @@ import {
   preflightOpenAICompatibleRequest,
 } from "./request.js";
 import {
+  createOpenAICompatibleRoutes,
+  OPENAI_BATCH_CHAT_COMPLETIONS_URL,
+  type OpenAICompatibleRoutes,
+} from "./routes.js";
+import {
   isJsonRecord,
   isNonNegativeSafeInteger,
   type JsonRecord,
@@ -64,12 +69,12 @@ import {
 } from "./usage.js";
 
 const UTF8_ENCODER = new TextEncoder();
-const BATCH_ENDPOINT = "/v1/chat/completions";
 const BATCH_COMPLETION_WINDOW = "24h";
 
 export interface OpenAICompatibleBatchContext {
   readonly preflight: OpenAICompatiblePreflightContext;
   readonly model: string;
+  readonly batchItemUrl?: string;
 }
 
 /**
@@ -120,7 +125,7 @@ export function buildOpenAIBatchJsonl(
     const line = JSON.stringify({
       custom_id: item.customId,
       method: "POST",
-      url: BATCH_ENDPOINT,
+      url: context.batchItemUrl ?? OPENAI_BATCH_CHAT_COMPLETIONS_URL,
       body,
     });
     const lineBytes = encoder.encode(line).byteLength;
@@ -161,7 +166,7 @@ export function buildOpenAIBatchJsonl(
 }
 
 interface BatchClient {
-  readonly baseURL: string;
+  readonly routes: OpenAICompatibleRoutes;
   readonly headers: Record<string, string>;
   readonly knownSecrets: readonly string[];
   readonly transport: ProviderHttpTransport;
@@ -173,19 +178,6 @@ function createBatchClient(
   context: ProviderAdapterOperationContext<OpenAICompatibleFields>,
 ): BatchClient {
   const config = resolveOpenAICompatibleConfig(context.fields);
-  if (config.variant === "azure") {
-    throw new ProviderError(
-      'The "azure" variant does not support this batch adapter slice yet.',
-      {
-        category: "unsupported_capability",
-        retryable: false,
-        provider: OPENAI_COMPATIBLE_ADAPTER_ID,
-        connection: context.connectionName,
-        model: context.model,
-        attempt: context.attempt.attempt,
-      },
-    );
-  }
   const capabilities = config.dialect.createCapabilities(config.variant);
   if (!capabilities.batch) {
     throw new ProviderError(
@@ -216,6 +208,7 @@ function createBatchClient(
     accept: "application/json",
   });
   const baseURL = requireValidProviderBaseURL(context.baseURL);
+  const routes = createOpenAICompatibleRoutes(config, baseURL);
   const transport = new ProviderHttpTransport({
     ...(context.fetchImpl !== undefined
       ? { fetchImpl: context.fetchImpl }
@@ -227,7 +220,7 @@ function createBatchClient(
     ...(context.now !== undefined ? { now: context.now } : {}),
   });
   return {
-    baseURL,
+    routes,
     headers,
     knownSecrets,
     transport,
@@ -504,6 +497,7 @@ export async function submitOpenAIBatch(
       adapterName: OPENAI_COMPATIBLE_ADAPTER_ID,
     },
     model: context.model,
+    batchItemUrl: client.routes.batchItemUrl,
   });
 
   const boundary = `mini-agent-batch-${randomUUID()}`;
@@ -528,7 +522,7 @@ export async function submitOpenAIBatch(
   });
   const uploadResponse = await client.transport.send(
     {
-      url: `${client.baseURL}/files`,
+      url: client.routes.files(),
       method: "POST",
       headers: uploadHeaders,
       body,
@@ -555,10 +549,10 @@ export async function submitOpenAIBatch(
 
   const createResponse = await sendBatchJson(client, context, {
     method: "POST",
-    url: `${client.baseURL}/batches`,
+    url: client.routes.batches(),
     body: {
       input_file_id: inputFileId,
-      endpoint: BATCH_ENDPOINT,
+      endpoint: client.routes.batchItemUrl,
       completion_window: BATCH_COMPLETION_WINDOW,
     },
   });
@@ -577,7 +571,7 @@ export async function getOpenAIBatch(
   const client = createBatchClient(context);
   const response = await sendBatchJson(client, context, {
     method: "GET",
-    url: `${client.baseURL}/batches/${id}`,
+    url: client.routes.batch(id),
   });
   return readBatchJobResponse(client, context, response);
 }
@@ -589,17 +583,12 @@ export async function listOpenAIBatches(
 ): Promise<ProviderBatchListResponse> {
   preflightProviderBatchListRequest(request);
   const client = createBatchClient(context);
-  const params = new URLSearchParams();
-  if (request.limit !== undefined) {
-    params.set("limit", String(request.limit));
-  }
-  if (request.after !== undefined) {
-    params.set("after", request.after);
-  }
-  const query = params.toString();
   const response = await sendBatchJson(client, context, {
     method: "GET",
-    url: `${client.baseURL}/batches${query === "" ? "" : `?${query}`}`,
+    url: client.routes.batches({
+      ...(request.limit !== undefined ? { limit: request.limit } : {}),
+      ...(request.after !== undefined ? { after: request.after } : {}),
+    }),
   });
   const metadata = metadataFor(client, context, response.requestId);
   const payload = await client.transport.readJson<unknown>(
@@ -664,7 +653,7 @@ export async function cancelOpenAIBatch(
   const client = createBatchClient(context);
   const response = await sendBatchJson(client, context, {
     method: "POST",
-    url: `${client.baseURL}/batches/${id}/cancel`,
+    url: client.routes.cancelBatch(id),
   });
   return readBatchJobResponse(client, context, response);
 }
@@ -681,7 +670,7 @@ export async function downloadOpenAIBatchResults(
   const client = createBatchClient(context);
   const response = await sendBatchJson(client, context, {
     method: "GET",
-    url: `${client.baseURL}/files/${id}/content`,
+    url: client.routes.fileContent(id),
   });
   const metadata = metadataFor(client, context, response.requestId);
   const text = await client.transport.readText(response, context.attempt, {
