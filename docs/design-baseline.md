@@ -108,13 +108,13 @@
 
 ## 10. 里程碑
 
-| 里程碑 | 范围 |
-|---|---|
-| M1 只读 loop | Scaffold、core loop、OpenAI-compatible + fake providers、只读工具、`-p`、streaming、session 持久化、配置、CI |
-| M2 写入与安全 | 写工具、权限模式 + approval UI、checkpoints/restore、基础 TUI、`todo_write` |
-| M3 多 Agent 与上下文 | `task` + 四类 subagent、compaction、`--resume`、repo map、slash commands、subagent transcripts |
-| M4 架构加固 | Prepared tool calls、统一 CLI Run recording、统一 Session reader、统一 workspace walker、interactive Session、Delegation runner |
-| M5 生产化 | 离线/live eval、自包含 CLI tarball + packed-artifact smoke、五文档集、Windows/Linux 支持矩阵、0.1.0 GitHub Release |
+| 里程碑               | 范围                                                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| M1 只读 loop         | Scaffold、core loop、OpenAI-compatible + fake providers、只读工具、`-p`、streaming、session 持久化、配置、CI                    |
+| M2 写入与安全        | 写工具、权限模式 + approval UI、checkpoints/restore、基础 TUI、`todo_write`                                                     |
+| M3 多 Agent 与上下文 | `task` + 四类 subagent、compaction、`--resume`、repo map、slash commands、subagent transcripts                                  |
+| M4 架构加固          | Prepared tool calls、统一 CLI Run recording、统一 Session reader、统一 workspace walker、interactive Session、Delegation runner |
+| M5 生产化            | 离线/live eval、自包含 CLI tarball + packed-artifact smoke、五文档集、Windows/Linux 支持矩阵、0.1.0 GitHub Release              |
 
 **M1 DoD（压缩）**：Windows/Linux CI 上 `pnpm build/test/typecheck` 绿；fixture repo 上 `mini-agent -p "..." --permission-mode plan` 仅用只读工具、stream、exit 0、写 session；fake-provider 集成覆盖多轮 tool pairing、tool error feedback、429 retries、`max_steps`、stream cancellation；`plan` 下写尝试被清晰 tool result 拒绝并有测试；配置校验错误可读，`--help/--version` 可用。
 

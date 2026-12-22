@@ -165,27 +165,27 @@ CLI 分发为单个自包含 tarball：`@mini-agent/*` 在构建时内联，提�
 
 ## ADR 索引
 
-| ADR | 决定 |
-|---|---|
-| [0001](adr/0001-from-scratch-agent-loop.md) | 从零构建代理循环 |
-| [0002](adr/0002-openai-chat-completions-wire-format.md) | OpenAI Chat Completions 为 v1 线格式 |
-| [0003](adr/0003-monorepo-layout.md) | 四包 monorepo |
-| [0004](adr/0004-subagent-execution-model.md) | 编排器加类型化子代理 |
-| [0005](adr/0005-permissions-and-checkpoints.md) | 权限模式与检查点 |
-| [0006](adr/0006-run-level-file-snapshots.md) | 一个运行级文件快照 |
-| [0007](adr/0007-approval-rules.md) | 审批作用域与匹配规则 |
-| [0008](adr/0008-secret-containment.md) | 过滤环境与输出脱敏 |
-| [0009](adr/0009-approval-and-todo-events.md) | 审批与待办事件 |
-| [0010](adr/0010-checkpoints-and-run-locks.md) | 检查点与运行锁 |
-| [0011](adr/0011-subagent-task-contract.md) | task 工具与结果契约 |
-| [0012](adr/0012-session-continuity-compaction-resume.md) | 会话连续性、压缩、恢复 |
-| [0013](adr/0013-m4-architecture-deepening.md) | 预备工具与 M4 模块边界 |
-| [0014](adr/0014-m5-distribution-eval-and-release.md) | 分发、评估门禁、0.1 发布 |
-| [0015](adr/0015-delegation-engine.md) | v0.2.0 委托引擎 |
-| [0016](adr/0016-delegation-protocol-bounds.md) | 有界委托拒绝、v1 字段名 |
-| [0017](adr/0017-concurrent-admission-and-graph-budgets.md) | 并发准入与图预算 |
-| [0018](adr/0018-durable-graph-records-and-resume.md) | 持久图记录、重建、恢复 |
-| [0019](adr/0019-worktree-isolation-boundary.md) | 工作树隔离执行边界 |
-| [0020](adr/0020-apply-and-rollback-boundary.md) | 有序应用、冲突与回滚边界 |
-| [0021](adr/0021-graph-observability-boundary.md) | 图可观测性与报告/索引边界 |
-| [0022](adr/0022-graph-retention-and-hardening-boundary.md) | 图保留、GC 与加固边界 |
+| ADR                                                        | 决定                                 |
+| ---------------------------------------------------------- | ------------------------------------ |
+| [0001](adr/0001-from-scratch-agent-loop.md)                | 从零构建代理循环                     |
+| [0002](adr/0002-openai-chat-completions-wire-format.md)    | OpenAI Chat Completions 为 v1 线格式 |
+| [0003](adr/0003-monorepo-layout.md)                        | 四包 monorepo                        |
+| [0004](adr/0004-subagent-execution-model.md)               | 编排器加类型化子代理                 |
+| [0005](adr/0005-permissions-and-checkpoints.md)            | 权限模式与检查点                     |
+| [0006](adr/0006-run-level-file-snapshots.md)               | 一个运行级文件快照                   |
+| [0007](adr/0007-approval-rules.md)                         | 审批作用域与匹配规则                 |
+| [0008](adr/0008-secret-containment.md)                     | 过滤环境与输出脱敏                   |
+| [0009](adr/0009-approval-and-todo-events.md)               | 审批与待办事件                       |
+| [0010](adr/0010-checkpoints-and-run-locks.md)              | 检查点与运行锁                       |
+| [0011](adr/0011-subagent-task-contract.md)                 | task 工具与结果契约                  |
+| [0012](adr/0012-session-continuity-compaction-resume.md)   | 会话连续性、压缩、恢复               |
+| [0013](adr/0013-m4-architecture-deepening.md)              | 预备工具与 M4 模块边界               |
+| [0014](adr/0014-m5-distribution-eval-and-release.md)       | 分发、评估门禁、0.1 发布             |
+| [0015](adr/0015-delegation-engine.md)                      | v0.2.0 委托引擎                      |
+| [0016](adr/0016-delegation-protocol-bounds.md)             | 有界委托拒绝、v1 字段名              |
+| [0017](adr/0017-concurrent-admission-and-graph-budgets.md) | 并发准入与图预算                     |
+| [0018](adr/0018-durable-graph-records-and-resume.md)       | 持久图记录、重建、恢复               |
+| [0019](adr/0019-worktree-isolation-boundary.md)            | 工作树隔离执行边界                   |
+| [0020](adr/0020-apply-and-rollback-boundary.md)            | 有序应用、冲突与回滚边界             |
+| [0021](adr/0021-graph-observability-boundary.md)           | 图可观测性与报告/索引边界            |
+| [0022](adr/0022-graph-retention-and-hardening-boundary.md) | 图保留、GC 与加固边界                |

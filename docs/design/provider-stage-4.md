@@ -73,17 +73,17 @@ packages/providers/src/
   standard preset; DeepSeek/OpenRouter on Azure advertise no capabilities and
   are rejected before construction.
 
-| Area | standard (`openai`/`azure`) | `deepseek` | `openrouter` |
-| --- | --- | --- | --- |
-| Streaming, tools, tool choice | ✓ | ✓; no parallel tool calls | ✓ |
-| Structured output | `text`, `json_object`, `json_schema` | `text`, `json_object` only; `json_schema` preflight `unsupported_capability` | `text`, `json_object`, `json_schema` |
-| Reasoning | request hint only (`providerOptions.reasoningEffort`); no reasoning event capability | blocks via `reasoning_content`; metadata bound to dialect | blocks/signatures/summaries via `reasoning` + `reasoning_details` |
-| Input modalities | text/image/document/audio; no tool-result attachments | text/image; image-only tool-result attachments | text/image/document/audio; all tool-result attachments |
-| Citations | ✓ `url_citation` annotations | — | ✓ |
-| Prompt caching | auto + explicit system/message (30m or 12h, ≤4) | auto only (cache hit/miss usage) | auto + explicit system/message/tool (1h required, ≤4) |
-| Embeddings / batch | ✓ / ✓ | — / — | — / — |
-| Model listing / token count | ✓ / estimated | ✓ / estimated | ✓ / estimated |
-| Usage details | cache read/write + reasoning tokens | same | same |
+| Area                          | standard (`openai`/`azure`)                                                          | `deepseek`                                                                   | `openrouter`                                                      |
+| ----------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Streaming, tools, tool choice | ✓                                                                                    | ✓; no parallel tool calls                                                    | ✓                                                                 |
+| Structured output             | `text`, `json_object`, `json_schema`                                                 | `text`, `json_object` only; `json_schema` preflight `unsupported_capability` | `text`, `json_object`, `json_schema`                              |
+| Reasoning                     | request hint only (`providerOptions.reasoningEffort`); no reasoning event capability | blocks via `reasoning_content`; metadata bound to dialect                    | blocks/signatures/summaries via `reasoning` + `reasoning_details` |
+| Input modalities              | text/image/document/audio; no tool-result attachments                                | text/image; image-only tool-result attachments                               | text/image/document/audio; all tool-result attachments            |
+| Citations                     | ✓ `url_citation` annotations                                                         | —                                                                            | ✓                                                                 |
+| Prompt caching                | auto + explicit system/message (30m or 12h, ≤4)                                      | auto only (cache hit/miss usage)                                             | auto + explicit system/message/tool (1h required, ≤4)             |
+| Embeddings / batch            | ✓ / ✓                                                                                | — / —                                                                        | — / —                                                             |
+| Model listing / token count   | ✓ / estimated                                                                        | ✓ / estimated                                                                | ✓ / estimated                                                     |
+| Usage details                 | cache read/write + reasoning tokens                                                  | same                                                                         | same                                                              |
 
 ## 4. Wire mappings
 
@@ -210,23 +210,24 @@ fails resume with `provider capability fingerprint ... does not match ...`
 unless resumed with `--force` (which warns and continues); interactive resume
 refuses. Format-version-1 sessions without provider identity still validate
 legacy workspace/model/profile fields only. Legacy configs normalize to `openai`
-+ `standard` without writing defaults. Dialect or capability-override changes
-alter the fingerprint only when they change the effective descriptor;
-variant-only changes under standard have identical descriptors (connection,
-adapter, and model are still checked separately).
+
+- `standard` without writing defaults. Dialect or capability-override changes
+  alter the fingerprint only when they change the effective descriptor;
+  variant-only changes under standard have identical descriptors (connection,
+  adapter, and model are still checked separately).
 
 ## 7. Test matrix
 
-| Area | Coverage |
-| --- | --- |
-| Standard chat + slices | `openai-compatible.test.ts`, `openai-compatible.stage4.test.ts`, `openai-compatible.stage4-slices.test.ts`: request fields, SSE framing/tools/usage, structured output, citations, caching, multimodal/history |
-| Dialects | `openai-compatible.dialects.test.ts`: DeepSeek/OpenRouter capability preflight, request/cache/multimodal mapping, reasoning stream + metadata round-trip, usage, redaction, oversize metadata, token count |
-| Azure | `openai-compatible.azure.test.ts`: routes/deployment encoding, field/resource-root/auth validation, structured/cache/multimodal chat, bearer auth, error query redaction, embeddings/models/batch routes |
-| Operations | `openai-operations.test.ts`: embeddings request/response/pipeline/retry/cancel/redaction; offline token counting; capability gating |
-| Batch | `openai-batch.test.ts`: submit/get/list/cancel/download, JSONL, polling/timers/cancel, terminal failures, limits, malformed payloads |
-| Config/registry/resilience | `openai-dialects.test.ts`, `config/config.test.ts`, `openai-compatible.resilience.test.ts`, transport/execution suites, contract harness |
-| Diagnostics/CLI | `diagnostics/*.test.ts`, `apps/cli/src/provider-*.test.ts`: offline no-network, explicit live probes, redaction, exit codes, credential-missing skip, JSON envelopes |
-| Gates | Full suite, typecheck, Biome, build, crash suite, offline eval, packed smoke (see Verification below) |
+| Area                       | Coverage                                                                                                                                                                                                       |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Standard chat + slices     | `openai-compatible.test.ts`, `openai-compatible.stage4.test.ts`, `openai-compatible.stage4-slices.test.ts`: request fields, SSE framing/tools/usage, structured output, citations, caching, multimodal/history |
+| Dialects                   | `openai-compatible.dialects.test.ts`: DeepSeek/OpenRouter capability preflight, request/cache/multimodal mapping, reasoning stream + metadata round-trip, usage, redaction, oversize metadata, token count     |
+| Azure                      | `openai-compatible.azure.test.ts`: routes/deployment encoding, field/resource-root/auth validation, structured/cache/multimodal chat, bearer auth, error query redaction, embeddings/models/batch routes       |
+| Operations                 | `openai-operations.test.ts`: embeddings request/response/pipeline/retry/cancel/redaction; offline token counting; capability gating                                                                            |
+| Batch                      | `openai-batch.test.ts`: submit/get/list/cancel/download, JSONL, polling/timers/cancel, terminal failures, limits, malformed payloads                                                                           |
+| Config/registry/resilience | `openai-dialects.test.ts`, `config/config.test.ts`, `openai-compatible.resilience.test.ts`, transport/execution suites, contract harness                                                                       |
+| Diagnostics/CLI            | `diagnostics/*.test.ts`, `apps/cli/src/provider-*.test.ts`: offline no-network, explicit live probes, redaction, exit codes, credential-missing skip, JSON envelopes                                           |
+| Gates                      | Full suite, typecheck, Biome, build, crash suite, offline eval, packed smoke (see Verification below)                                                                                                          |
 
 ## 8. Live-manual probes
 
@@ -241,16 +242,39 @@ Example `.mini-agent/config.json` (placeholders only):
 ```json
 {
   "providers": {
-    "std": { "adapter": "openai-compatible", "baseURL": "https://api.openai.com/v1", "apiKeyEnv": "OPENAI_API_KEY" },
-    "azure": { "adapter": "openai-compatible", "baseURL": "https://RESOURCE.openai.azure.com", "apiKeyEnv": "AZURE_OPENAI_API_KEY", "variant": "azure", "apiVersion": "2024-10-21" },
-    "deepseek": { "adapter": "openai-compatible", "baseURL": "https://api.deepseek.com", "apiKeyEnv": "DEEPSEEK_API_KEY", "dialect": "deepseek" },
-    "openrouter": { "adapter": "openai-compatible", "baseURL": "https://openrouter.ai/api/v1", "apiKeyEnv": "OPENROUTER_API_KEY", "dialect": "openrouter" }
+    "std": {
+      "adapter": "openai-compatible",
+      "baseURL": "https://api.openai.com/v1",
+      "apiKeyEnv": "OPENAI_API_KEY"
+    },
+    "azure": {
+      "adapter": "openai-compatible",
+      "baseURL": "https://RESOURCE.openai.azure.com",
+      "apiKeyEnv": "AZURE_OPENAI_API_KEY",
+      "variant": "azure",
+      "apiVersion": "2024-10-21"
+    },
+    "deepseek": {
+      "adapter": "openai-compatible",
+      "baseURL": "https://api.deepseek.com",
+      "apiKeyEnv": "DEEPSEEK_API_KEY",
+      "dialect": "deepseek"
+    },
+    "openrouter": {
+      "adapter": "openai-compatible",
+      "baseURL": "https://openrouter.ai/api/v1",
+      "apiKeyEnv": "OPENROUTER_API_KEY",
+      "dialect": "openrouter"
+    }
   },
   "models": {
     "std-model": { "connection": "std", "model": "gpt-4o-mini" },
     "azure-deploy": { "connection": "azure", "model": "DEPLOYMENT_NAME" },
     "deepseek-model": { "connection": "deepseek", "model": "deepseek-chat" },
-    "openrouter-model": { "connection": "openrouter", "model": "PROVIDER/MODEL" }
+    "openrouter-model": {
+      "connection": "openrouter",
+      "model": "PROVIDER/MODEL"
+    }
   },
   "roles": { "orchestrator": { "candidates": ["std-model"] } }
 }
@@ -288,8 +312,7 @@ mini-agent provider models azure --live
 ## 9. Verification (2026-12-22)
 
 On `feat/stage-4-standard-slices` (Node 26.15.0 / pnpm 12.29.0):
-`pnpm test` 158 files / 1886 passed / 23 skipped; `pnpm typecheck`, `pnpm build`,
-`pnpm exec biome check packages apps evals` (471 files), `pnpm eval` (19 passed,
-0 failed), `pnpm test:crash` (2 passed), and `pnpm smoke:packed` (clean-prefix
-install + mock headless run/session check) all passed. `pnpm lint` also scans
-Markdown and fails on pre-existing unformatted docs at this branch point.
+`pnpm test` 158 files / 1886 passed / 23 skipped; `pnpm lint` (544 files),
+`pnpm typecheck`, `pnpm build`, `pnpm eval` (19 passed, 0 failed),
+`pnpm test:crash` (2 passed), and `pnpm smoke:packed` (clean-prefix install +
+mock headless run/session check) all passed.

@@ -27,20 +27,20 @@
 `unsupported_capability`; `E` estimated count labeled `estimated`; `P`
 provider-specific endpoint/variant.
 
-| Capability                      | openai-compatible                                    | anthropic              | openai-responses  | google-gemini                     |
-| ------------------------------- | ---------------------------------------------------- | ---------------------- | ----------------- | --------------------------------- |
-| Streaming text/tools            | ✓ (DeepSeek: no parallel calls)                      | ✓                      | ✓                 | ✓                                 |
-| Structured output (JSON Schema) | ✓ standard/OpenRouter; DeepSeek `json_object` only   | ✓                      | ✓                 | ✓                                 |
+| Capability                      | openai-compatible                                     | anthropic              | openai-responses  | google-gemini                     |
+| ------------------------------- | ----------------------------------------------------- | ---------------------- | ----------------- | --------------------------------- |
+| Streaming text/tools            | ✓ (DeepSeek: no parallel calls)                       | ✓                      | ✓                 | ✓                                 |
+| Structured output (JSON Schema) | ✓ standard/OpenRouter; DeepSeek `json_object` only    | ✓                      | ✓                 | ✓                                 |
 | Reasoning + opaque round-trip   | P (request hint standard; blocks DeepSeek/OpenRouter) | ✓ thinking+signature   | ✓ reasoning items | ✓ thought signature               |
-| Image / document / audio        | ✓ standard/OpenRouter; ✓/—/— DeepSeek                | ✓ / ✓ / —              | ✓ / ✓ / ✓         | ✓ / ✓ / ✓                         |
-| Citations                       | ✓ standard/OpenRouter; — DeepSeek                    | ✓                      | ✓                 | ✓                                 |
-| Prompt caching                  | ✓ auto + explicit standard/OpenRouter; auto DeepSeek | ✓ explicit breakpoints | ✓ auto            | ✓ context cache                   |
-| Embeddings                      | ✓ standard `/embeddings`; Azure deployment route     | —                      | ✓ `/embeddings`   | ✓ embedContent/batchEmbedContents |
-| Batch                           | ✓ standard/Azure                                     | ✓                      | ✓                 | ✓                                 |
-| Model listing                   | ✓ `/models` (Azure `/openai/models`)                 | ✓                      | ✓ `/models`       | ✓ models                          |
-| Token counting                  | E (estimated, offline)                               | ✓ count_tokens         | ✓                 | ✓ countTokens                     |
-| Usage detail                    | ✓ cache/reasoning when reported                      | ✓ cache tokens         | ✓ reasoning/cache | ✓ cache/thought                   |
-| Health/live probe               | ✓ model-listing probe                                | ✓                      | ✓                 | ✓                                 |
+| Image / document / audio        | ✓ standard/OpenRouter; ✓/—/— DeepSeek                 | ✓ / ✓ / —              | ✓ / ✓ / ✓         | ✓ / ✓ / ✓                         |
+| Citations                       | ✓ standard/OpenRouter; — DeepSeek                     | ✓                      | ✓                 | ✓                                 |
+| Prompt caching                  | ✓ auto + explicit standard/OpenRouter; auto DeepSeek  | ✓ explicit breakpoints | ✓ auto            | ✓ context cache                   |
+| Embeddings                      | ✓ standard `/embeddings`; Azure deployment route      | —                      | ✓ `/embeddings`   | ✓ embedContent/batchEmbedContents |
+| Batch                           | ✓ standard/Azure                                      | ✓                      | ✓                 | ✓                                 |
+| Model listing                   | ✓ `/models` (Azure `/openai/models`)                  | ✓                      | ✓ `/models`       | ✓ models                          |
+| Token counting                  | E (estimated, offline)                                | ✓ count_tokens         | ✓                 | ✓ countTokens                     |
+| Usage detail                    | ✓ cache/reasoning when reported                       | ✓ cache tokens         | ✓ reasoning/cache | ✓ cache/thought                   |
+| Health/live probe               | ✓ model-listing probe                                 | ✓                      | ✓                 | ✓                                 |
 
 All adapters also run shared error, cancellation, resilience, security, and CLI
 suites plus adapter-specific protocol edge cases.
