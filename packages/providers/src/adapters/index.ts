@@ -1,4 +1,9 @@
 export {
+  ANTHROPIC_ADAPTER_ID,
+  ANTHROPIC_DEFAULT_CREDENTIAL_ENV,
+  anthropicAdapterDefinition,
+} from "./anthropic.js";
+export {
   normalizeProviderDiscoveredModels,
   ProviderDiscoveryError,
 } from "./discovery.js";

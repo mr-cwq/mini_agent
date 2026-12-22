@@ -1,0 +1,22 @@
+import {
+  type CapabilityDescriptor,
+  createEmptyCapabilityDescriptor,
+} from "@mini-agent/core";
+
+function createAnthropicCapabilities(): CapabilityDescriptor {
+  const capabilities = createEmptyCapabilityDescriptor();
+  capabilities.streaming = true;
+  capabilities.inputModalities.text = true;
+  capabilities.usageDetails.cacheRead = true;
+  capabilities.usageDetails.cacheWrite = true;
+  capabilities.usageDetails.reasoningTokens = true;
+  return capabilities;
+}
+
+/**
+ * Foundation capability descriptor for the Anthropic Messages adapter. Only
+ * implemented features are advertised; later Stage 5 tickets extend this.
+ */
+export const ANTHROPIC_CAPABILITIES: CapabilityDescriptor = Object.freeze(
+  createAnthropicCapabilities(),
+);
