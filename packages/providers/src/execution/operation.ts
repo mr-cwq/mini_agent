@@ -3,6 +3,8 @@ import type { ProviderAttemptContext } from "../attempt.js";
 import { raceWithAttemptAbort, runProviderAttempts } from "./attempt-engine.js";
 import type { ProviderExecutionPolicyInput } from "./policy.js";
 import {
+  PROVIDER_ATTEMPT_OPERATIONS,
+  type ProviderAttemptOperation,
   type ProviderExecutionObserver,
   type ProviderExecutionPorts,
   ProviderExecutionRuntime,
@@ -20,6 +22,8 @@ export interface ProviderOperationInput<TResult = unknown> {
   connection?: string;
   /** Optional model label for observations. */
   model?: string;
+  /** Operation kind recorded on attempt observations. */
+  operationKind?: ProviderAttemptOperation;
   /** Caller cancellation linked into every attempt. */
   signal?: AbortSignal;
   /** Non-streaming adapter operation executed under the shared attempt engine. */
@@ -58,6 +62,17 @@ export async function executeProviderOperation<TResult>(
       "Provider operation requires a non-empty connection name.",
     );
   }
+  if (input.operationKind === "stream") {
+    throw new ConfigError(
+      "Streaming provider operations must use the streaming wrapper.",
+    );
+  }
+  if (
+    input.operationKind !== undefined &&
+    !PROVIDER_ATTEMPT_OPERATIONS.includes(input.operationKind)
+  ) {
+    throw new ConfigError("Unknown provider operation kind.");
+  }
 
   const runtime =
     input.runtime ??
@@ -81,6 +96,9 @@ export async function executeProviderOperation<TResult>(
     runtime,
     policy,
     ...(input.signal !== undefined ? { signal: input.signal } : {}),
+    ...(input.operationKind !== undefined
+      ? { operationKind: input.operationKind }
+      : {}),
     ...(bypassCircuitBreaker ? { bypassCircuitBreaker: true } : {}),
     surface: "operation",
     executeAttempt: async function* (context) {

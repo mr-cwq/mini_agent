@@ -40,6 +40,34 @@ export type ProviderCircuitState = (typeof PROVIDER_CIRCUIT_STATES)[number];
 
 export type ProviderTimeoutKind = "headers" | "idle" | "total";
 
+export const PROVIDER_ATTEMPT_OPERATIONS = Object.freeze([
+  "stream",
+  "embed",
+  "models",
+  "probe",
+  "batch_submit",
+  "batch_status",
+  "batch_list",
+  "batch_cancel",
+  "batch_file_download",
+  "count_tokens",
+] as const);
+
+export type ProviderAttemptOperation =
+  (typeof PROVIDER_ATTEMPT_OPERATIONS)[number];
+
+/** Bounded, content-free aggregate counts for one streaming attempt. */
+export interface ProviderAttemptStreamStats {
+  /** Incremental stream chunks: text, reasoning, and tool-call deltas. */
+  chunks: number;
+  textDeltas: number;
+  reasoningDeltas: number;
+  toolCalls: number;
+  citations: number;
+  /** Total provider events yielded by the attempt. */
+  events: number;
+}
+
 export type ProviderAttemptDecision =
   | "completed"
   | "retry"
@@ -68,6 +96,10 @@ export interface ProviderAttemptObservation {
   /** Last usage event observed before the attempt ended, when any. */
   usage?: Usage;
   breakerState?: ProviderCircuitState;
+  /** Provider operation kind that produced this attempt, when known. */
+  operation?: ProviderAttemptOperation;
+  /** Stream event aggregates; present only for streaming attempts. */
+  stats?: ProviderAttemptStreamStats;
 }
 
 export interface ProviderCircuitChange {

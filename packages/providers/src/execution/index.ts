@@ -27,9 +27,12 @@ export {
 } from "./provider.js";
 export {
   createDefaultProviderExecutionPorts,
+  PROVIDER_ATTEMPT_OPERATIONS,
   PROVIDER_CIRCUIT_STATES,
   type ProviderAttemptDecision,
   type ProviderAttemptObservation,
+  type ProviderAttemptOperation,
+  type ProviderAttemptStreamStats,
   type ProviderCircuitChange,
   type ProviderCircuitGate,
   type ProviderCircuitLease,

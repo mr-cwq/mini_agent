@@ -64,7 +64,7 @@ packages/core/src/loop.ts    single-attempt loop; no retry fields or loops (#176
 
 ## 7. Observations and Stage 8 boundary
 
-- `ProviderExecutionObserver` receives `onAttempt` and `onCircuitChange`; exceptions (sync or async) are swallowed. Attempt observations are bounded/sanitized: connection, adapter, model, attempt, outcome, category/status/retryable, decision, waitMs, latencyMs, timeoutKind, usage, breakerState. No prompts, bodies, headers, URLs, or credentials.
+- `ProviderExecutionObserver` receives `onAttempt` and `onCircuitChange`; exceptions (sync or async) are swallowed. Attempt observations are bounded/sanitized: connection, adapter, model, attempt, outcome, category/status/retryable, decision, waitMs, latencyMs, timeoutKind, usage, breakerState, operation, and content-free stream stats (Stage 4). No prompts, bodies, headers, URLs, or credentials.
 - Stage 2 keeps observations in-memory only; Stage 8 persists attempt traces and budgets/costs.
 
 ## 8. Runtime integration and test plan (#176)
