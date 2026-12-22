@@ -142,6 +142,13 @@ apps/cli/src/
   adapter-defined namespaced extras; required-capability checks only use
   well-known names, unknown = false. Fingerprint helper canonicalizes adapter,
   model, and effective descriptor for session identity.
+- Stage 4 additive contracts: `ProviderOptionsValidator` may return
+  `{ path?, message }` issues resolved under `providerOptions.<adapter>`;
+  adapter definitions may expose `resolveCapabilities(fields)` and optional
+  `embed`/`countTokens` hooks; provider-neutral embedding, token-count, and
+  batch shapes live in `provider-operations.ts`, with embedding caps in the
+  single `limits.ts` module. `openai-compatible` connection fields
+  `variant`/`dialect`/`apiVersion` stay adapter-owned fields.
 
 ## 6. Contract-test harness
 
