@@ -623,7 +623,10 @@ describe("Azure OpenAI variant", () => {
     expect(server.requests[4]?.path).toBe("/openai/batches/batch_1/cancel");
     expect(server.requests[4]?.query).toBe(`api-version=${API_VERSION}`);
 
-    const results = await factory.downloadBatchResults("main", "file-output-1");
+    const results = await factory.downloadBatchResults("main", {
+      kind: "file",
+      id: "file-output-1",
+    });
     expect(server.requests[5]?.path).toBe(
       "/openai/files/file-output-1/content",
     );

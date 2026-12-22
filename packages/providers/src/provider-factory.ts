@@ -5,6 +5,7 @@ import {
   type ProviderBatchListRequest,
   type ProviderBatchListResponse,
   type ProviderBatchRequest,
+  type ProviderBatchResultRef,
   type ProviderBatchResults,
   type ProviderEmbeddingRequest,
   type ProviderEmbeddingResponse,
@@ -16,6 +17,7 @@ import {
   preflightProviderBatchId,
   preflightProviderBatchListRequest,
   preflightProviderBatchRequest,
+  preflightProviderBatchResultRef,
   preflightProviderEmbeddingRequest,
   preflightProviderRequest,
 } from "@mini-agent/core";
@@ -310,16 +312,15 @@ export class ProviderFactory {
     );
   }
 
-  /** Downloads and parses one bounded batch result file. */
+  /** Downloads and parses one bounded batch result set from a file or batch ref. */
   async downloadBatchResults(
     profileName: string,
-    fileId: string,
+    resultRef: ProviderBatchResultRef,
     options: { readonly signal?: AbortSignal } = {},
   ): Promise<ProviderBatchResults> {
     const resolved = this.resolveBatchProfile(profileName);
-    const id = preflightProviderBatchId(fileId, {
-      path: "fileId",
-      label: "file id",
+    const ref = preflightProviderBatchResultRef(resultRef, {
+      path: "resultRef",
     });
     const downloadBatchResults = resolved.adapter.downloadBatchResults;
     if (downloadBatchResults === undefined) {
@@ -332,7 +333,7 @@ export class ProviderFactory {
       resolved,
       "batch_file_download",
       options.signal,
-      (context) => downloadBatchResults(context, id),
+      (context) => downloadBatchResults(context, ref),
     );
   }
 

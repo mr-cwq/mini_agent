@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   boundRawFinishReason,
+  type Citation,
   isValidProviderBatchId,
   MAX_PROVIDER_BATCH_CUSTOM_ID_LENGTH,
   MAX_PROVIDER_BATCH_ITEMS,
@@ -10,6 +11,7 @@ import {
   MAX_PROVIDER_BATCH_RESULT_BYTES,
   MAX_PROVIDER_ERROR_METADATA_LENGTH,
   MAX_PROVIDER_ERROR_TEXT_LENGTH,
+  MAX_REASONING_MESSAGE_BYTES,
   normalizeFinishReason,
   PROVIDER_BATCH_JOB_STATUSES,
   type ProviderBatchJob,
@@ -20,6 +22,7 @@ import {
   type ProviderBatchListResponse,
   type ProviderBatchRequest,
   type ProviderBatchResult,
+  type ProviderBatchResultRef,
   type ProviderBatchResults,
   type ProviderCompletion,
   ProviderError,
@@ -29,6 +32,7 @@ import {
   preflightProviderBatchId,
   preflightProviderBatchListRequest,
   preflightProviderBatchRequest,
+  preflightProviderBatchResultRef,
   sanitizeProviderErrorText,
   type Usage,
 } from "@mini-agent/core";
@@ -48,6 +52,7 @@ import {
   type ProviderTransportErrorMetadata,
 } from "../transport/errors.js";
 import { ProviderHttpTransport } from "../transport/index.js";
+import { normalizeOpenAIAnnotations } from "./citations.js";
 import { OPENAI_COMPATIBLE_ADAPTER_ID } from "./constants.js";
 import type { OpenAICompatibleFields } from "./fields.js";
 import { resolveOpenAICompatibleConfig } from "./fields.js";
@@ -374,7 +379,28 @@ export function parseOpenAIBatchJob(
         metadata,
       );
     }
-    job.requestCounts = { total, completed, failed };
+    const counts: {
+      total: number;
+      completed: number;
+      failed: number;
+      processing?: number;
+      cancelled?: number;
+      expired?: number;
+    } = { total, completed, failed };
+    for (const key of ["processing", "cancelled", "expired"] as const) {
+      const value = rawCounts[key];
+      if (value === undefined || value === null) {
+        continue;
+      }
+      if (!isNonNegativeSafeInteger(value)) {
+        throw failProtocol(
+          `Provider batch response contained an invalid request_counts.${key} value.`,
+          metadata,
+        );
+      }
+      counts[key] = value;
+    }
+    job.requestCounts = counts;
   }
   const error = parseBatchJobError(
     payload.error !== undefined && payload.error !== null
@@ -661,16 +687,25 @@ export async function cancelOpenAIBatch(
 /** Downloads and parses one bounded batch result JSONL file. */
 export async function downloadOpenAIBatchResults(
   context: ProviderAdapterOperationContext<OpenAICompatibleFields>,
-  fileId: string,
+  resultRef: ProviderBatchResultRef,
 ): Promise<ProviderBatchResults> {
-  const id = preflightProviderBatchId(fileId, {
-    path: "fileId",
-    label: "file id",
+  const ref = preflightProviderBatchResultRef(resultRef, {
+    path: "resultRef",
   });
+  if (ref.kind !== "file") {
+    throw new ProviderRequestError([
+      {
+        path: "resultRef.kind",
+        message:
+          'OpenAI-compatible batch result downloads require a "file" result reference.',
+        code: "invalid_request",
+      },
+    ]);
+  }
   const client = createBatchClient(context);
   const response = await sendBatchJson(client, context, {
     method: "GET",
-    url: client.routes.fileContent(id),
+    url: client.routes.fileContent(ref.id),
   });
   const metadata = metadataFor(client, context, response.requestId);
   const text = await client.transport.readText(response, context.attempt, {
@@ -868,6 +903,8 @@ function parseBatchCompletion(
     );
   }
   const text = parseCompletionText(message.content, metadata);
+  const reasoning = parseCompletionReasoning(message, metadata);
+  const citations = parseCompletionCitations(message);
   const toolCalls = parseCompletionToolCalls(message.tool_calls, metadata);
   const rawFinish = choice.finish_reason;
   if (
@@ -898,6 +935,8 @@ function parseBatchCompletion(
   }
   return {
     text,
+    ...(reasoning !== undefined ? { reasoning } : {}),
+    ...(citations.length > 0 ? { citations } : {}),
     toolCalls,
     finishReason,
     ...(boundedRawFinish !== undefined
@@ -905,6 +944,42 @@ function parseBatchCompletion(
       : {}),
     ...(usage !== undefined ? { usage } : {}),
   };
+}
+
+function parseCompletionReasoning(
+  message: JsonRecord,
+  metadata: ProviderTransportErrorMetadata,
+): string | undefined {
+  for (const key of ["reasoning_content", "reasoning"] as const) {
+    const raw = message[key];
+    if (raw === undefined || raw === null) {
+      continue;
+    }
+    if (typeof raw !== "string") {
+      throw failProtocol(
+        "Batch result completion contained an invalid reasoning field.",
+        metadata,
+      );
+    }
+    if (raw === "") {
+      continue;
+    }
+    if (UTF8_ENCODER.encode(raw).byteLength > MAX_REASONING_MESSAGE_BYTES) {
+      throw failProtocol(
+        `Batch result completion reasoning exceeded the maximum of ${MAX_REASONING_MESSAGE_BYTES} bytes.`,
+        metadata,
+      );
+    }
+    return raw;
+  }
+  return undefined;
+}
+
+function parseCompletionCitations(message: JsonRecord): readonly Citation[] {
+  if (message.annotations === undefined || message.annotations === null) {
+    return [];
+  }
+  return normalizeOpenAIAnnotations(message.annotations);
 }
 
 function parseCompletionText(

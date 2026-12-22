@@ -6,6 +6,7 @@ import type {
   ProviderBatchListRequest,
   ProviderBatchListResponse,
   ProviderBatchRequest,
+  ProviderBatchResultRef,
   ProviderBatchResults,
   ProviderEmbeddingRequest,
   ProviderEmbeddingResponse,
@@ -220,10 +221,10 @@ export interface ProviderAdapterDefinition<
     context: ProviderAdapterOperationContext<TFields>,
     batchId: string,
   ): Promise<ProviderBatchJob>;
-  /** Optional batch result file download/parse operation. */
+  /** Optional batch result download/parse operation addressed by file or batch ref. */
   downloadBatchResults?(
     context: ProviderAdapterOperationContext<TFields>,
-    fileId: string,
+    resultRef: ProviderBatchResultRef,
   ): Promise<ProviderBatchResults>;
   /** Optional offline token-counting operation. */
   countTokens?(
