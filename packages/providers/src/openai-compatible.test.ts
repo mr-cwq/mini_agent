@@ -619,10 +619,10 @@ describe("OpenAICompatibleProvider", () => {
               {
                 type: "image",
                 source: {
-                  type: "inline",
-                  base64: "",
+                  type: "artifact",
+                  sha256: "0".repeat(64),
                   mediaType: "image/png",
-                  bytes: 0,
+                  bytes: 1,
                 },
               },
             ],

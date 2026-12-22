@@ -1,4 +1,5 @@
 export { OPENAI_COMPATIBLE_CAPABILITIES } from "./capabilities.js";
+export { normalizeOpenAIAnnotations } from "./citations.js";
 export {
   createOpenAICompatibleDialectRegistry,
   getDefaultOpenAICompatibleDialectRegistry,

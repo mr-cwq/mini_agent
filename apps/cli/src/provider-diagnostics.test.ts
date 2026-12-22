@@ -152,10 +152,10 @@ describe("provider list command", () => {
     );
     expect(stdout).toContain("profiles:\n");
     expect(stdout).toContain(
-      "  main: connection=primary model=main-model capabilities=streaming,toolChoice,parallelToolCalls,inputModalities.text,embeddings,modelListing,tokenCounting.estimated,usageDetails.cacheRead,usageDetails.cacheWrite,usageDetails.reasoningTokens\n",
+      "  main: connection=primary model=main-model capabilities=streaming,toolChoice,parallelToolCalls,structuredOutput,inputModalities.text,inputModalities.image,inputModalities.document,inputModalities.audio,citations,promptCaching.auto,promptCaching.explicitBreakpoints,embeddings,modelListing,tokenCounting.estimated,usageDetails.cacheRead,usageDetails.cacheWrite,usageDetails.reasoningTokens\n",
     );
     expect(stdout).toContain(
-      "  backup: connection=secondary model=backup-model capabilities=streaming,tools,toolChoice,parallelToolCalls,inputModalities.text,embeddings,modelListing,tokenCounting.estimated,usageDetails.cacheRead,usageDetails.cacheWrite,usageDetails.reasoningTokens\n",
+      "  backup: connection=secondary model=backup-model capabilities=streaming,tools,toolChoice,parallelToolCalls,structuredOutput,inputModalities.text,inputModalities.image,inputModalities.document,inputModalities.audio,citations,promptCaching.auto,promptCaching.explicitBreakpoints,embeddings,modelListing,tokenCounting.estimated,usageDetails.cacheRead,usageDetails.cacheWrite,usageDetails.reasoningTokens\n",
     );
     expect(stdout).toContain("roles:\n");
     expect(stdout).toContain(

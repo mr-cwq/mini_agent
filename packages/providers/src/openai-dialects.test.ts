@@ -128,10 +128,11 @@ describe("openai-compatible connection fields and dialects", () => {
       tools: false,
       toolChoice: true,
       parallelToolCalls: true,
-      structuredOutput: false,
-      citations: false,
+      structuredOutput: true,
+      citations: true,
       batch: false,
       modelListing: true,
+      promptCaching: { auto: true, explicitBreakpoints: true },
       tokenCounting: { provider: false, estimated: true },
       usageDetails: {
         cacheRead: false,
@@ -140,9 +141,9 @@ describe("openai-compatible connection fields and dialects", () => {
       },
       inputModalities: {
         text: true,
-        image: false,
-        document: false,
-        audio: false,
+        image: true,
+        document: true,
+        audio: true,
       },
     });
   });

@@ -1,6 +1,5 @@
 import {
   type CapabilityDescriptor,
-  ConfigError,
   type Message,
   type ProviderRequest,
   ProviderRequestError,
@@ -9,32 +8,30 @@ import {
   type ToolDefinition,
   validateProviderRequest,
 } from "@mini-agent/core";
+import {
+  applyStandardCacheBreakpoints,
+  validateStandardCacheOptions,
+} from "./caching.js";
 import type {
   OpenAICompatibleDialectDefinition,
   OpenAICompatibleVariant,
 } from "./dialects.js";
+import type { OpenAIMessage, OpenAIToolCall } from "./messages.js";
+import {
+  joinTextParts,
+  mapStandardUserContent,
+  validateStandardMultimodalRequest,
+} from "./multimodal.js";
 import {
   resolveOpenAICompatibleProviderOptions,
   validateOpenAICompatibleProviderOptions,
 } from "./provider-options.js";
+import {
+  toOpenAIResponseFormat,
+  validateOpenAIResponseFormat,
+} from "./structured.js";
 
 export const MAX_OPENAI_COMPATIBLE_STOP_SEQUENCES = 4;
-
-interface OpenAIToolCall {
-  id: string;
-  type: "function";
-  function: { name: string; arguments: string };
-}
-
-type OpenAIMessage =
-  | { role: "system"; content: string }
-  | { role: "user"; content: string }
-  | {
-      role: "assistant";
-      content: string | null;
-      tool_calls?: OpenAIToolCall[];
-    }
-  | { role: "tool"; tool_call_id: string; content: string };
 
 export interface OpenAICompatiblePreflightContext {
   readonly capabilities: CapabilityDescriptor;
@@ -66,20 +63,6 @@ export function preflightOpenAICompatibleRequest(
       code: "unsupported_capability",
     });
   }
-  if (!context.capabilities.reasoning.blocks) {
-    for (const [messageIndex, message] of request.messages.entries()) {
-      for (const [partIndex, part] of message.parts.entries()) {
-        if (part.type === "reasoning") {
-          issues.push({
-            path: `messages.${messageIndex}.parts.${partIndex}`,
-            message:
-              'Request includes reasoning content, but capability "reasoning.blocks" is unsupported.',
-            code: "unsupported_capability",
-          });
-        }
-      }
-    }
-  }
   if (
     request.generation?.stop !== undefined &&
     request.generation.stop.length > MAX_OPENAI_COMPATIBLE_STOP_SEQUENCES
@@ -90,22 +73,9 @@ export function preflightOpenAICompatibleRequest(
       code: "invalid_request",
     });
   }
-  if (
-    request.responseFormat !== undefined &&
-    request.responseFormat !== "text"
-  ) {
-    // Core capability validation reports this while structured output is
-    // disabled; keep the guard explicit for dialects that advertise support
-    // before their request mapping is enabled.
-    if (!issues.some((issue) => issue.path === "responseFormat")) {
-      issues.push({
-        path: "responseFormat",
-        message:
-          "The standard dialect does not implement structured output in this slice.",
-        code: "unsupported_capability",
-      });
-    }
-  }
+  issues.push(...validateOpenAIResponseFormat(request.responseFormat));
+  issues.push(...validateStandardCacheOptions(request));
+  issues.push(...validateStandardMultimodalRequest(request));
 
   if (issues.length > 0) {
     throw new ProviderRequestError(issues);
@@ -120,12 +90,21 @@ export function buildOpenAICompatibleRequestBody(
     request.providerOptions,
     context.dialect,
   );
+  const mappedMessages = toOpenAIMessages(request.system, request.messages);
+  const cacheApplied = applyStandardCacheBreakpoints(
+    request,
+    mappedMessages.messages,
+    mappedMessages.sourceToWireIndex,
+  );
   const body: Record<string, unknown> = {
     model: request.model,
-    messages: toOpenAIMessages(request.system, request.messages),
+    messages: cacheApplied.messages,
     stream: true,
   };
 
+  if (cacheApplied.requestCacheOptions !== undefined) {
+    body.prompt_cache_options = cacheApplied.requestCacheOptions;
+  }
   if (options.streamUsage) {
     body.stream_options = { include_usage: true };
   }
@@ -162,13 +141,9 @@ export function buildOpenAICompatibleRequestBody(
   if (options.reasoningEffort !== undefined) {
     body.reasoning_effort = options.reasoningEffort;
   }
-  if (
-    request.responseFormat !== undefined &&
-    request.responseFormat !== "text"
-  ) {
-    throw new ConfigError(
-      "OpenAI-compatible responseFormat is not supported by this dialect slice.",
-    );
+  const responseFormat = toOpenAIResponseFormat(request.responseFormat);
+  if (responseFormat !== undefined) {
+    body.response_format = responseFormat;
   }
   if (options.vendorFields !== undefined) {
     Object.assign(body, options.vendorFields as Record<string, unknown>);
@@ -177,16 +152,22 @@ export function buildOpenAICompatibleRequestBody(
   return body;
 }
 
+interface MappedMessages {
+  readonly messages: OpenAIMessage[];
+  readonly sourceToWireIndex: number[];
+}
+
 function toOpenAIMessages(
   system: string | undefined,
   messages: readonly Message[],
-): OpenAIMessage[] {
+): MappedMessages {
   const output: OpenAIMessage[] = [];
+  const sourceToWireIndex = new Array<number>(messages.length).fill(-1);
   if (system !== undefined && system !== "") {
     output.push({ role: "system", content: system });
   }
 
-  for (const message of messages) {
+  for (const [sourceIndex, message] of messages.entries()) {
     if (message.role === "tool") {
       for (const part of message.parts) {
         if (part.type === "tool_result") {
@@ -195,21 +176,22 @@ function toOpenAIMessages(
             tool_call_id: part.toolCallId,
             content: part.content,
           });
+          sourceToWireIndex[sourceIndex] = output.length - 1;
         }
       }
       continue;
     }
 
-    const text = message.parts
-      .filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .join("");
-
     if (message.role === "user") {
-      output.push({ role: "user", content: text });
+      output.push({
+        role: "user",
+        content: mapStandardUserContent(message),
+      });
+      sourceToWireIndex[sourceIndex] = output.length - 1;
       continue;
     }
 
+    const text = joinTextParts(message);
     const toolCalls: OpenAIToolCall[] = message.parts
       .filter((part) => part.type === "tool_call")
       .map((part) => ({
@@ -227,8 +209,9 @@ function toOpenAIMessages(
     } else {
       output.push({ role: "assistant", content: text });
     }
+    sourceToWireIndex[sourceIndex] = output.length - 1;
   }
-  return output;
+  return { messages: output, sourceToWireIndex };
 }
 
 function toOpenAITools(tools: readonly ToolDefinition[]): unknown[] {

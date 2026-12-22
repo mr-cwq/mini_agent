@@ -1,6 +1,7 @@
 import {
   boundRawFinishReason,
   type FinishReason,
+  MAX_CITATIONS_PER_MESSAGE,
   normalizeFinishReason,
   type ProviderError,
   type ProviderEvent,
@@ -15,6 +16,7 @@ import type {
   ProviderHttpResponse,
   ProviderHttpTransport,
 } from "../transport/index.js";
+import { normalizeOpenAIAnnotations } from "./citations.js";
 import {
   isJsonRecord,
   type JsonRecord,
@@ -59,6 +61,7 @@ export async function* streamOpenAICompatibleChat(
   let bufferedUsage: Usage | undefined;
   let terminatedByDone = false;
   let sawEvent = false;
+  const citationBudget = { remaining: MAX_CITATIONS_PER_MESSAGE };
 
   for await (const sseEvent of transport.streamSse(response, context)) {
     sawEvent = true;
@@ -75,6 +78,7 @@ export async function* streamOpenAICompatibleChat(
       pending,
       fail,
       events: chunkEvents,
+      citationBudget,
       setFinishReason: (raw, normalized) => {
         if (
           normalizedFinishReason !== undefined &&
@@ -160,6 +164,7 @@ interface ProcessChunkInput {
   readonly pending: Map<number, PendingToolCall>;
   readonly fail: (message: string) => ProviderError;
   readonly events: ProviderEvent[];
+  readonly citationBudget: { remaining: number };
   readonly setFinishReason: (raw: string, normalized: FinishReason) => void;
   readonly setUsage: (usage: Usage) => void;
 }
@@ -216,30 +221,52 @@ function processChoice(rawChoice: unknown, input: ProcessChunkInput): void {
   }
 
   const rawDelta = choice.delta;
-  if (rawDelta === undefined || rawDelta === null) {
-    return;
-  }
-  const delta = expectRecord(rawDelta, fail, "delta");
-  const rawContent = delta.content;
-  if (rawContent !== undefined && rawContent !== null) {
-    if (typeof rawContent !== "string") {
-      throw fail("Provider stream contained an invalid content delta.");
+  if (rawDelta !== undefined && rawDelta !== null) {
+    const delta = expectRecord(rawDelta, fail, "delta");
+    const rawContent = delta.content;
+    if (rawContent !== undefined && rawContent !== null) {
+      if (typeof rawContent !== "string") {
+        throw fail("Provider stream contained an invalid content delta.");
+      }
+      if (rawContent !== "") {
+        input.events.push({ type: "text_delta", text: rawContent });
+      }
     }
-    if (rawContent !== "") {
-      input.events.push({ type: "text_delta", text: rawContent });
+
+    const rawToolCalls = delta.tool_calls;
+    if (rawToolCalls !== undefined && rawToolCalls !== null) {
+      if (!Array.isArray(rawToolCalls)) {
+        throw fail("Provider stream contained an invalid tool_calls delta.");
+      }
+      for (const rawToolCall of rawToolCalls) {
+        input.events.push(processToolCallDelta(rawToolCall, pending, fail));
+      }
     }
+    appendCitations(delta.annotations, input);
   }
 
-  const rawToolCalls = delta.tool_calls;
-  if (rawToolCalls === undefined || rawToolCalls === null) {
+  const rawMessage = choice.message;
+  if (rawMessage !== undefined && rawMessage !== null) {
+    const message = expectRecord(rawMessage, fail, "message");
+    appendCitations(message.annotations, input);
+  }
+}
+
+function appendCitations(
+  rawAnnotations: unknown,
+  input: ProcessChunkInput,
+): void {
+  if (rawAnnotations === undefined) {
     return;
   }
-  if (!Array.isArray(rawToolCalls)) {
-    throw fail("Provider stream contained an invalid tool_calls delta.");
+  const citations = normalizeOpenAIAnnotations(rawAnnotations, {
+    limit: input.citationBudget.remaining,
+  });
+  if (citations.length === 0) {
+    return;
   }
-  for (const rawToolCall of rawToolCalls) {
-    input.events.push(processToolCallDelta(rawToolCall, pending, fail));
-  }
+  input.citationBudget.remaining -= citations.length;
+  input.events.push({ type: "citations", citations });
 }
 
 function processToolCallDelta(
