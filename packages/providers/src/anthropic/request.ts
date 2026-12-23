@@ -1,5 +1,6 @@
 import {
   type CapabilityDescriptor,
+  findInvalidJsonValue,
   type JsonObject,
   type ProviderOptionsValidationResult,
   type ProviderRequest,
@@ -12,9 +13,15 @@ import {
   ANTHROPIC_ADAPTER_ID,
   ANTHROPIC_DEFAULT_API_VERSION,
 } from "./constants.js";
+import { mapAnthropicMessages, validateAnthropicMessages } from "./messages.js";
 import { isJsonRecord } from "./usage.js";
 
 export const MAX_ANTHROPIC_STOP_SEQUENCES = 4;
+export const MAX_ANTHROPIC_TOOL_NAME_LENGTH = 128;
+
+const ANTHROPIC_TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+export type { AnthropicMessage } from "./messages.js";
 
 export interface AnthropicPreflightContext {
   readonly capabilities?: CapabilityDescriptor;
@@ -29,16 +36,6 @@ export interface BuildAnthropicRequestBodyOptions {
   readonly includeStreamFields?: boolean;
 }
 
-interface AnthropicTextPart {
-  readonly type: "text";
-  readonly text: string;
-}
-
-export interface AnthropicMessage {
-  readonly role: "user" | "assistant";
-  readonly content: string | AnthropicTextPart[];
-}
-
 function validateAnthropicProviderOptions(
   options: JsonObject,
 ): ProviderOptionsValidationResult {
@@ -49,63 +46,79 @@ function validateAnthropicProviderOptions(
   return issues.length > 0 ? issues : undefined;
 }
 
-function validateAnthropicMessages(
-  request: ProviderRequest,
-): ProviderValidationIssue[] {
-  const issues: ProviderValidationIssue[] = [];
-  if (!Array.isArray(request.messages) || request.messages.length === 0) {
-    issues.push({
-      path: "messages",
-      message: "Anthropic Messages API requires at least one message.",
-      code: "invalid_request",
-    });
-    return issues;
+function validateAnthropicTools(rawTools: unknown): ProviderValidationIssue[] {
+  if (!Array.isArray(rawTools)) {
+    return [];
   }
-
-  for (const [messageIndex, rawMessage] of request.messages.entries()) {
-    const messagePath = `messages.${messageIndex}`;
-    if (!isJsonRecord(rawMessage) || !Array.isArray(rawMessage.parts)) {
+  const issues: ProviderValidationIssue[] = [];
+  const seenNames = new Set<string>();
+  for (const [toolIndex, rawTool] of rawTools.entries()) {
+    const toolPath = `tools.${toolIndex}`;
+    if (!isJsonRecord(rawTool)) {
       issues.push({
-        path: messagePath,
-        message: "Message must be an object with a parts array.",
+        path: toolPath,
+        message: "Tool definition must be a JSON object.",
         code: "invalid_request",
       });
       continue;
     }
-
-    const role = rawMessage.role;
-    if (role !== "user" && role !== "assistant") {
+    const name = rawTool.name;
+    if (typeof name !== "string" || name.length === 0) {
       issues.push({
-        path: `${messagePath}.role`,
+        path: `${toolPath}.name`,
+        message: "Tool definitions require a non-empty string name.",
+        code: "invalid_request",
+      });
+    } else if (name.length > MAX_ANTHROPIC_TOOL_NAME_LENGTH) {
+      issues.push({
+        path: `${toolPath}.name`,
+        message: `Tool names must be at most ${MAX_ANTHROPIC_TOOL_NAME_LENGTH} characters.`,
+        code: "invalid_request",
+      });
+    } else if (!ANTHROPIC_TOOL_NAME_PATTERN.test(name)) {
+      issues.push({
+        path: `${toolPath}.name`,
         message:
-          "Anthropic text messages support only user and assistant roles.",
-        code: "unsupported_capability",
+          "Tool names may contain only letters, digits, underscores, and hyphens.",
+        code: "invalid_request",
+      });
+    } else if (seenNames.has(name)) {
+      issues.push({
+        path: `${toolPath}.name`,
+        message: "Tool names must be unique within a request.",
+        code: "invalid_request",
+      });
+    } else {
+      seenNames.add(name);
+    }
+
+    if (typeof rawTool.description !== "string") {
+      issues.push({
+        path: `${toolPath}.description`,
+        message: "Tool definitions require a string description.",
+        code: "invalid_request",
       });
     }
 
-    for (const [partIndex, rawPart] of rawMessage.parts.entries()) {
-      const partPath = `${messagePath}.parts.${partIndex}`;
-      if (!isJsonRecord(rawPart)) {
+    const parameters = rawTool.parameters;
+    if (!isJsonRecord(parameters)) {
+      issues.push({
+        path: `${toolPath}.parameters`,
+        message: "Tool definitions require a JSON Schema object in parameters.",
+        code: "invalid_request",
+      });
+    } else {
+      const jsonError = findInvalidJsonValue(parameters);
+      if (jsonError !== undefined) {
         issues.push({
-          path: partPath,
-          message: "Message content part must be an object.",
+          path: `${toolPath}.parameters`,
+          message: `Tool parameters must be valid JSON: ${jsonError}.`,
           code: "invalid_request",
         });
-        continue;
-      }
-      if (rawPart.type !== "text") {
+      } else if (parameters.type !== "object") {
         issues.push({
-          path: partPath,
-          message:
-            "The Anthropic text adapter currently supports text content parts only.",
-          code: "unsupported_capability",
-        });
-        continue;
-      }
-      if (typeof rawPart.text !== "string") {
-        issues.push({
-          path: `${partPath}.text`,
-          message: "Text content parts require a string text field.",
+          path: `${toolPath}.parameters.type`,
+          message: 'Tool parameters must declare type "object".',
           code: "invalid_request",
         });
       }
@@ -114,9 +127,64 @@ function validateAnthropicMessages(
   return issues;
 }
 
+function validateAnthropicToolChoice(
+  request: ProviderRequest,
+): ProviderValidationIssue[] {
+  const issues: ProviderValidationIssue[] = [];
+  const rawTools = (request as { readonly tools?: unknown }).tools;
+  const tools = Array.isArray(rawTools) ? rawTools : [];
+  const hasTools = tools.length > 0;
+  const declaredNames = new Set<string>();
+  for (const rawTool of tools) {
+    if (isJsonRecord(rawTool) && typeof rawTool.name === "string") {
+      declaredNames.add(rawTool.name);
+    }
+  }
+
+  const toolChoice = (request as { readonly toolChoice?: unknown }).toolChoice;
+  if (toolChoice === undefined || toolChoice === "none") {
+    return issues;
+  }
+  if (toolChoice === "auto" || toolChoice === "required") {
+    if (!hasTools) {
+      issues.push({
+        path: "toolChoice",
+        message:
+          'Anthropic toolChoice "auto" or "required" requires at least one declared tool.',
+        code: "invalid_request",
+      });
+    }
+    return issues;
+  }
+  if (isJsonRecord(toolChoice) && typeof toolChoice.name === "string") {
+    if (toolChoice.name.trim().length === 0) {
+      issues.push({
+        path: "toolChoice.name",
+        message: "Named toolChoice requires a non-empty tool name.",
+        code: "invalid_request",
+      });
+    } else if (!hasTools) {
+      issues.push({
+        path: "toolChoice",
+        message:
+          "Anthropic named toolChoice requires at least one declared tool.",
+        code: "invalid_request",
+      });
+    } else if (!declaredNames.has(toolChoice.name)) {
+      issues.push({
+        path: "toolChoice.name",
+        message:
+          "Named toolChoice must reference a tool declared in request.tools.",
+        code: "invalid_request",
+      });
+    }
+  }
+  return issues;
+}
+
 /**
  * Validates a normalized provider request against the Anthropic Messages
- * streaming foundation and fails with path-named issues before I/O.
+ * contract and fails with path-named issues before I/O.
  */
 export function preflightAnthropicRequest(
   request: ProviderRequest,
@@ -181,33 +249,69 @@ export function preflightAnthropicRequest(
       code: "invalid_request",
     });
   }
-  issues.push(...validateAnthropicMessages(request));
+  issues.push(...validateAnthropicMessages(request.messages));
+  issues.push(...validateAnthropicTools(request.tools));
+  issues.push(...validateAnthropicToolChoice(request));
 
   if (issues.length > 0) {
     throw new ProviderRequestError(issues);
   }
 }
 
-function joinTextParts(message: {
-  readonly parts: readonly { readonly type: string; readonly text?: string }[];
-}): string {
-  return message.parts
-    .filter((part) => part.type === "text")
-    .map((part) => part.text ?? "")
-    .join("");
+export { mapAnthropicMessages };
+
+function toAnthropicTools(rawTools: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(rawTools)) {
+    return [];
+  }
+  const tools: Record<string, unknown>[] = [];
+  for (const rawTool of rawTools) {
+    if (!isJsonRecord(rawTool)) {
+      continue;
+    }
+    tools.push({
+      name: rawTool.name,
+      description: rawTool.description,
+      input_schema: rawTool.parameters,
+    });
+  }
+  return tools;
 }
 
-/**
- * Maps core messages onto Anthropic text messages. Later Stage 5 slices extend
- * this mapper with content blocks for tools, media, thinking, and caching.
- */
-export function mapAnthropicMessages(
+function toAnthropicToolChoice(
   request: ProviderRequest,
-): AnthropicMessage[] {
-  return request.messages.map((message) => ({
-    role: message.role === "assistant" ? "assistant" : "user",
-    content: joinTextParts(message),
-  }));
+  hasTools: boolean,
+): Record<string, unknown> | undefined {
+  const parallelDisabled = request.parallelToolCalls === false;
+  const withParallelControl = (
+    choice: Record<string, unknown>,
+  ): Record<string, unknown> =>
+    parallelDisabled ? { ...choice, disable_parallel_tool_use: true } : choice;
+
+  const toolChoice = request.toolChoice;
+  if (toolChoice === "none") {
+    return { type: "none" };
+  }
+  if (toolChoice === undefined) {
+    // Without tools there is no valid auto choice to synthesize, so
+    // parallelToolCalls: false is harmless and simply omits tool_choice.
+    if (!hasTools || !parallelDisabled) {
+      return undefined;
+    }
+    return withParallelControl({ type: "auto" });
+  }
+  if (!hasTools) {
+    // Preflight rejects this; direct body builders still avoid emitting an
+    // invalid tool_choice without tools.
+    return undefined;
+  }
+  if (toolChoice === "auto") {
+    return withParallelControl({ type: "auto" });
+  }
+  if (toolChoice === "required") {
+    return withParallelControl({ type: "any" });
+  }
+  return withParallelControl({ type: "tool", name: toolChoice.name });
 }
 
 export function buildAnthropicRequestBody(
@@ -215,6 +319,8 @@ export function buildAnthropicRequestBody(
   _context: AnthropicPreflightContext = {},
   buildOptions: BuildAnthropicRequestBodyOptions = {},
 ): Record<string, unknown> {
+  const rawTools = (request as { readonly tools?: unknown }).tools;
+  const tools = toAnthropicTools(rawTools);
   const body: Record<string, unknown> = {
     model: request.model,
     max_tokens: request.maxOutputTokens,
@@ -225,6 +331,13 @@ export function buildAnthropicRequestBody(
   }
   if (request.system !== undefined && request.system !== "") {
     body.system = request.system;
+  }
+  if (tools.length > 0) {
+    body.tools = tools;
+  }
+  const toolChoice = toAnthropicToolChoice(request, tools.length > 0);
+  if (toolChoice !== undefined) {
+    body.tool_choice = toolChoice;
   }
   if (request.temperature !== undefined) {
     body.temperature = request.temperature;

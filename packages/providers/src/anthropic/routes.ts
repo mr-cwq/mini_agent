@@ -1,7 +1,13 @@
-import { ANTHROPIC_MESSAGES_PATH } from "./constants.js";
+import { ANTHROPIC_MESSAGES_PATH, ANTHROPIC_MODELS_PATH } from "./constants.js";
+
+export interface AnthropicModelsQuery {
+  readonly limit?: number;
+  readonly afterId?: string;
+}
 
 export interface AnthropicRoutes {
   messages(): string;
+  models(query?: AnthropicModelsQuery): string;
 }
 
 /**
@@ -13,6 +19,17 @@ export function createAnthropicRoutes(baseURL: string): AnthropicRoutes {
   return {
     messages() {
       return `${root}${ANTHROPIC_MESSAGES_PATH}`;
+    },
+    models(query = {}) {
+      const params = new URLSearchParams();
+      if (query.limit !== undefined) {
+        params.set("limit", String(query.limit));
+      }
+      if (query.afterId !== undefined) {
+        params.set("after_id", query.afterId);
+      }
+      const queryString = params.toString();
+      return `${root}${ANTHROPIC_MODELS_PATH}${queryString === "" ? "" : `?${queryString}`}`;
     },
   };
 }

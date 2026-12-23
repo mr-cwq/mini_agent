@@ -204,7 +204,7 @@ async function collectResilient(
 }
 
 describe("AnthropicProvider streaming foundation", () => {
-  it("exposes only foundation capabilities", () => {
+  it("exposes implemented capabilities only", () => {
     const provider = new AnthropicProvider({
       baseURL: "https://api.anthropic.com",
       apiKey: "secret",
@@ -213,6 +213,9 @@ describe("AnthropicProvider streaming foundation", () => {
     expect(provider.capabilities).toBe(ANTHROPIC_CAPABILITIES);
     expect(provider.capabilities).toMatchObject({
       streaming: true,
+      tools: true,
+      toolChoice: true,
+      parallelToolCalls: true,
       inputModalities: { text: true },
       usageDetails: {
         cacheRead: true,
@@ -220,8 +223,7 @@ describe("AnthropicProvider streaming foundation", () => {
         reasoningTokens: true,
       },
     });
-    expect(provider.capabilities?.tools).toBe(false);
-    expect(provider.capabilities?.modelListing).toBe(false);
+    expect(provider.capabilities?.modelListing).toBe(true);
     expect(provider.capabilities?.tokenCounting.provider).toBe(false);
   });
 
@@ -771,7 +773,7 @@ describe("AnthropicProvider streaming foundation", () => {
       name: "unknown content block type",
       events: [
         messageStart({ input_tokens: 1, output_tokens: 0 }),
-        blockStart(0, { type: "tool_use", id: "t1", name: "x", input: {} }),
+        blockStart(0, { type: "thinking", thinking: "" }),
       ],
     },
     {
@@ -984,19 +986,6 @@ describe("AnthropicProvider streaming foundation", () => {
         request: { ...baseRequest(), maxOutputTokens: undefined },
       },
       {
-        name: "tools",
-        request: baseRequest({
-          tools: [
-            {
-              name: "read_file",
-              description: "Read",
-              parameters: { type: "object" },
-              readOnly: true,
-            },
-          ],
-        }),
-      },
-      {
         name: "structured output",
         request: baseRequest({
           responseFormat: {
@@ -1034,42 +1023,6 @@ describe("AnthropicProvider streaming foundation", () => {
         name: "unknown anthropic provider option",
         request: baseRequest({
           providerOptions: { anthropic: { beta: "prompt-caching" } },
-        }),
-      },
-      {
-        name: "tool_call message part",
-        request: baseRequest({
-          messages: [
-            {
-              role: "assistant",
-              parts: [
-                {
-                  type: "tool_call",
-                  id: "call_1",
-                  name: "read_file",
-                  arguments: "{}",
-                },
-              ],
-            },
-          ],
-        }),
-      },
-      {
-        name: "tool_result message part",
-        request: baseRequest({
-          messages: [
-            {
-              role: "tool",
-              parts: [
-                {
-                  type: "tool_result",
-                  toolCallId: "call_1",
-                  content: "result",
-                  isError: false,
-                },
-              ],
-            },
-          ],
         }),
       },
       {

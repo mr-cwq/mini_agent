@@ -20,9 +20,9 @@ describe("anthropicAdapterDefinition", () => {
     );
     expect(anthropicAdapterDefinition.defaultCapabilities).toMatchObject({
       streaming: true,
-      tools: false,
-      toolChoice: false,
-      parallelToolCalls: false,
+      tools: true,
+      toolChoice: true,
+      parallelToolCalls: true,
       structuredOutput: false,
       reasoning: { blocks: false, signatures: false, summaries: false },
       inputModalities: {
@@ -35,7 +35,7 @@ describe("anthropicAdapterDefinition", () => {
       promptCaching: { auto: false, explicitBreakpoints: false },
       embeddings: false,
       batch: false,
-      modelListing: false,
+      modelListing: true,
       tokenCounting: { provider: false, estimated: false },
       usageDetails: {
         cacheRead: true,
@@ -235,7 +235,7 @@ describe("anthropicAdapterDefinition", () => {
     });
     expect(provider.name).toBe("anthropic");
     expect(provider.capabilities?.streaming).toBe(true);
-    expect(provider.capabilities?.tools).toBe(false);
+    expect(provider.capabilities?.tools).toBe(true);
 
     for (const credential of [
       "",
