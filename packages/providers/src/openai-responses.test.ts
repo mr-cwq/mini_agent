@@ -964,6 +964,26 @@ describe("OpenAIResponsesProvider streaming state machine", () => {
     expect(result.error).toMatchObject({ category: "protocol" });
   });
 
+  it("fails protocol when the terminal response omits its output array", async () => {
+    const events = okEvents("Hello");
+    const terminal = events.at(-1);
+    if (terminal === undefined) {
+      throw new Error("expected terminal event");
+    }
+    (terminal.data as Record<string, unknown>).response = {
+      status: "completed",
+      usage: DEFAULT_USAGE,
+    };
+    const server = await startServer({
+      responses: [{ sse: { events } }],
+    });
+    const result = await collectProvider(createProvider(server));
+    expect(result.error).toMatchObject({
+      category: "protocol",
+      retryable: false,
+    });
+  });
+
   it("fails protocol on duplicate terminal events and events after terminal", async () => {
     const events = okEvents("Hello");
     const duplicated = [

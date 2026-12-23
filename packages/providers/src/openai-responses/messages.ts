@@ -3,7 +3,7 @@ import type {
   ProviderValidationIssue,
   TextPart,
 } from "@mini-agent/core";
-import { isJsonRecord } from "./usage.js";
+import { isJsonRecord } from "./json.js";
 
 export interface OpenAIResponsesInputTextPart {
   readonly type: "input_text";

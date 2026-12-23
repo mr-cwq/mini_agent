@@ -19,8 +19,8 @@ import {
   isJsonRecord,
   isNonNegativeSafeInteger,
   type JsonRecord,
-  normalizeOpenAIResponsesUsage,
-} from "./usage.js";
+} from "./json.js";
+import { normalizeOpenAIResponsesUsage } from "./usage.js";
 
 export const MAX_OPENAI_RESPONSES_OUTPUT_ITEMS = 1024;
 export const MAX_OPENAI_RESPONSES_CONTENT_PARTS = 1024;
@@ -33,7 +33,6 @@ interface ContentPartState {
 }
 
 interface MessageItemState {
-  readonly outputIndex: number;
   itemId: string | undefined;
   readonly content: Map<number, ContentPartState>;
   done: boolean;
@@ -115,10 +114,6 @@ export async function* streamOpenAIResponses(
       }
       case "response.output_item.done": {
         processOutputItemDone(record, messageItems, events, fail);
-        break;
-      }
-      case "response.output_text.annotation.added": {
-        // Annotation normalization is implemented by the citations slice.
         break;
       }
       case "response.completed":
@@ -328,7 +323,6 @@ function processOutputItemAdded(
     throw fail("Provider stream contained a duplicate output item index.");
   }
   messageItems.set(outputIndex, {
-    outputIndex,
     itemId: parsed.itemId,
     content: new Map(),
     done: false,
@@ -560,43 +554,44 @@ function processTerminalResponse(
   }
 
   const events: ProviderEvent[] = [];
-  if (response.output !== undefined && response.output !== null) {
-    if (!Array.isArray(response.output)) {
-      throw fail("Provider stream contained an invalid response output field.");
-    }
-    if (response.output.length > MAX_OPENAI_RESPONSES_OUTPUT_ITEMS) {
+  if (!Array.isArray(response.output)) {
+    throw fail(
+      response.output === undefined || response.output === null
+        ? "Provider stream terminal response was missing an output array."
+        : "Provider stream contained an invalid response output field.",
+    );
+  }
+  if (response.output.length > MAX_OPENAI_RESPONSES_OUTPUT_ITEMS) {
+    throw fail(
+      `Provider stream exceeded the maximum of ${MAX_OPENAI_RESPONSES_OUTPUT_ITEMS} output items.`,
+    );
+  }
+  const seen = new Set<number>();
+  for (const [index, rawItem] of response.output.entries()) {
+    const parsed = parseOutputMessageItem(rawItem, fail);
+    if (parsed.content === undefined) {
       throw fail(
-        `Provider stream exceeded the maximum of ${MAX_OPENAI_RESPONSES_OUTPUT_ITEMS} output items.`,
+        "Provider stream contained an output message missing content.",
       );
     }
-    const seen = new Set<number>();
-    for (const [index, rawItem] of response.output.entries()) {
-      const parsed = parseOutputMessageItem(rawItem, fail);
-      if (parsed.content === undefined) {
-        throw fail(
-          "Provider stream contained an output message missing content.",
-        );
-      }
-      let item = messageItems.get(index);
-      if (item === undefined) {
-        item = {
-          outputIndex: index,
-          itemId: parsed.itemId,
-          content: new Map(),
-          done: false,
-        };
-        messageItems.set(index, item);
-      }
-      reconcileMessageSnapshot(item, parsed, events, fail);
-      item.done = true;
-      seen.add(index);
+    let item = messageItems.get(index);
+    if (item === undefined) {
+      item = {
+        itemId: parsed.itemId,
+        content: new Map(),
+        done: false,
+      };
+      messageItems.set(index, item);
     }
-    for (const index of messageItems.keys()) {
-      if (!seen.has(index)) {
-        throw fail(
-          "Provider stream terminal response was missing a streamed output item.",
-        );
-      }
+    reconcileMessageSnapshot(item, parsed, events, fail);
+    item.done = true;
+    seen.add(index);
+  }
+  for (const index of messageItems.keys()) {
+    if (!seen.has(index)) {
+      throw fail(
+        "Provider stream terminal response was missing a streamed output item.",
+      );
     }
   }
 

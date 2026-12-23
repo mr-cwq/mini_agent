@@ -45,9 +45,6 @@ export {
   streamOpenAIResponses,
 } from "./stream.js";
 export {
-  isJsonRecord,
-  isNonNegativeSafeInteger,
-  type JsonRecord,
   normalizeOpenAIResponsesUsage,
   type OpenAIResponsesUsageFail,
 } from "./usage.js";

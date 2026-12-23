@@ -4,7 +4,7 @@ import {
   type ProviderTransportErrorMetadata,
   toProviderErrorOptions,
 } from "../transport/errors.js";
-import { isJsonRecord } from "./usage.js";
+import { isJsonRecord } from "./json.js";
 
 const QUOTA_HINT_PATTERN = /\bquota\b|billing|credit|insufficient[_\s-]?quota/;
 const CONTEXT_HINT_PATTERN =

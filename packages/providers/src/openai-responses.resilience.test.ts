@@ -377,6 +377,53 @@ describe("OpenAIResponsesProvider resilience through ProviderFactory", () => {
     expect((caught as Error).name).toBe("AbortError");
   });
 
+  it("times out waiting for response headers through the shared pipeline", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          delayMs: 1_000,
+          sse: { events: successEvents("late") },
+        },
+      ],
+    });
+    const { config } = normalizeProviderConfig({
+      providers: {
+        primary: {
+          adapter: "openai-responses",
+          baseURL: `${server.url}/v1`,
+          retry: { maxAttempts: 1 },
+          limits: { rateLimit: null },
+          timeouts: {
+            headersTimeoutMs: 100,
+            idleTimeoutMs: 1_000,
+            totalTimeoutMs: 5_000,
+          },
+        },
+      },
+      models: {
+        main: { connection: "primary", model: "gpt-test" },
+      },
+    });
+    const factory = new ProviderFactory({
+      config,
+      env: { OPENAI_API_KEY: "timeout-secret" },
+    });
+    const provider = await factory.createProvider("main");
+    const result = await collect(provider.stream(baseRequest()));
+
+    expect(result.events).toEqual([]);
+    expect(result.error).toBeInstanceOf(ProviderError);
+    expect(result.error).toMatchObject({
+      category: "timeout",
+      retryable: true,
+      provider: "openai-responses",
+      connection: "primary",
+      model: "gpt-test",
+      attempt: 1,
+    });
+    expect((result.error as ProviderError).message).toContain("headers");
+  });
+
   it("surfaces credential resolution failures before any network request", async () => {
     const server = await startServer({
       responses: [{ sse: { events: successEvents("ok") } }],
