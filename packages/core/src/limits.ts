@@ -14,9 +14,9 @@ export const MAX_PROVIDER_ERROR_TEXT_LENGTH = 2_000;
 export const MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH = 128;
 export const MAX_PROVIDER_ERROR_METADATA_LENGTH = 256;
 
-/** Opaque provider metadata caps (64 KiB/entry, 256 KiB/message). */
-export const MAX_PROVIDER_METADATA_ENTRY_BYTES = 64 * 1024;
-export const MAX_MESSAGE_PROVIDER_METADATA_BYTES = 256 * 1024;
+/** Opaque provider metadata caps (256 KiB/entry, 1 MiB/message). */
+export const MAX_PROVIDER_METADATA_ENTRY_BYTES = 256 * 1024;
+export const MAX_MESSAGE_PROVIDER_METADATA_BYTES = 1024 * 1024;
 export const MAX_PROVIDER_METADATA_ADAPTER_LENGTH = 256;
 export const MAX_PROVIDER_METADATA_MODEL_LENGTH = 1024;
 

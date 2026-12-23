@@ -441,7 +441,19 @@ describe("content schemas", () => {
     ).toBe(false);
   });
 
-  it("enforces 64 KiB per metadata entry and 256 KiB per message", () => {
+  it("enforces 256 KiB per metadata entry and 1 MiB per message", () => {
+    expect(MAX_PROVIDER_METADATA_ENTRY_BYTES).toBe(256 * 1024);
+    expect(MAX_MESSAGE_PROVIDER_METADATA_BYTES).toBe(1024 * 1024);
+
+    const previouslyOversized = {
+      adapter: "a",
+      model: "m",
+      data: "x".repeat(128 * 1024),
+    };
+    expect(
+      providerMetadataEntrySchema.safeParse(previouslyOversized).success,
+    ).toBe(true);
+
     const fits = {
       adapter: "a",
       model: "m",
@@ -462,24 +474,24 @@ describe("content schemas", () => {
     const entry = (suffix: string) => ({
       adapter: "a",
       model: "m",
-      data: `${suffix}${"y".repeat(50_000)}`,
+      data: `${suffix}${"y".repeat(250_000)}`,
     });
+    const fourEntries = Array.from({ length: 4 }, (_, index) =>
+      entry(String(index)),
+    );
     const fiveEntries = Array.from({ length: 5 }, (_, index) =>
       entry(String(index)),
     );
-    const sixEntries = Array.from({ length: 6 }, (_, index) =>
-      entry(String(index)),
-    );
-    expect(providerMetadataSchema.safeParse(fiveEntries).success).toBe(true);
-    expect(providerMetadataSchema.safeParse(sixEntries).success).toBe(false);
-    expect(fiveEntries.length * 50_000).toBeLessThan(
+    expect(providerMetadataSchema.safeParse(fourEntries).success).toBe(true);
+    expect(providerMetadataSchema.safeParse(fiveEntries).success).toBe(false);
+    expect(fourEntries.length * 250_000).toBeLessThan(
       MAX_MESSAGE_PROVIDER_METADATA_BYTES,
     );
 
     const messageWithinCap: Message = {
       role: "assistant",
       parts: [{ type: "text", text: "ok" }],
-      providerMetadata: fiveEntries,
+      providerMetadata: fourEntries,
     };
     expect(messageSchema.safeParse(messageWithinCap).success).toBe(true);
 
@@ -489,12 +501,27 @@ describe("content schemas", () => {
         {
           type: "reasoning",
           text: "thinking",
-          providerMetadata: sixEntries.slice(0, 3),
+          providerMetadata: fiveEntries.slice(0, 3),
         },
       ],
-      providerMetadata: sixEntries.slice(3),
+      providerMetadata: fiveEntries.slice(3),
     };
     expect(messageSchema.safeParse(messageOverCap).success).toBe(false);
+
+    const persisted = parsePersistedMessage({
+      role: "assistant",
+      parts: [
+        {
+          type: "reasoning",
+          text: "plan",
+          providerMetadata: [previouslyOversized],
+        },
+      ],
+    });
+    expect(persisted.ok).toBe(true);
+    expect(persisted.message?.parts[0]?.providerMetadata?.[0]?.data).toBe(
+      previouslyOversized.data,
+    );
   });
 
   it("round-trips reasoning parts and provider metadata through persisted parsing", () => {

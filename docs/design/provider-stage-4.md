@@ -131,7 +131,7 @@ packages/providers/src/
   `reasoning_details` (deduping duplicate text, merging cumulative entries by
   `type:index`), stores `reasoning_details` in metadata, combines multiple
   matching reasoning parts with duplicate entries removed, and fails protocol
-  when metadata exceeds 64 KiB.
+  when metadata exceeds 256 KiB.
 - **Usage and finish:** `prompt_tokens`, `completion_tokens`, optional
   `total_tokens` (else sum), cache read/write from
   `prompt_tokens_details.cached_tokens`/`cache_write_tokens` or DeepSeek
@@ -187,8 +187,8 @@ packages/providers/src/
   protocol; incremental fatal UTF-8; duplicated/conflicting tool-call or usage
   state fails protocol. Streaming tool-call indices are bounded to 512 and
   arguments to 4 MiB per call; citations 256/message; persisted message reasoning
-  text is capped at 1 MiB and opaque metadata at 64 KiB/entry and 256 KiB/message
-  (OpenRouter stream flush enforces the 64 KiB entry cap).
+  text is capped at 1 MiB and opaque metadata at 256 KiB/entry and 1 MiB/message
+  (OpenRouter stream flush enforces the 256 KiB entry cap).
 - Batch limits: 50,000 items; 64-char custom ids; 1 MiB JSONL line; 16 MiB JSONL
   and result files; list limit 1–100; safe batch/file ids ≤256 chars without
   separators or control characters.

@@ -133,7 +133,7 @@ preflight); `P` provider-backed.
   emits `thinking` or `redacted_thinking` blocks only on exact match in
   original part order and drops foreign, foreign-model, unbound, or malformed
   reasoning. Caps: 16 KiB signature, 48 KiB redacted data, 1 MiB reasoning
-  text, 64 KiB metadata entry.
+  text, 256 KiB metadata entry.
 - **Citations:** every mapped document block includes
   `citations:{enabled:true}` unless effective `capabilities.citations=false`.
   Text-block citation arrays and streaming `citations_delta` normalize to core
