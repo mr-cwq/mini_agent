@@ -14,7 +14,6 @@ import {
   MAX_PROVIDER_ERROR_METADATA_LENGTH,
   MAX_PROVIDER_ERROR_TEXT_LENGTH,
   MAX_REASONING_MESSAGE_BYTES,
-  normalizeCitations,
   type ProviderBatchJob,
   type ProviderBatchJobError,
   type ProviderBatchJobRequestCounts,
@@ -58,6 +57,10 @@ import {
 } from "../transport/errors.js";
 import { ProviderHttpTransport } from "../transport/index.js";
 import { ANTHROPIC_CAPABILITIES } from "./capabilities.js";
+import {
+  createAnthropicCitationKey,
+  normalizeAnthropicCitations,
+} from "./citations.js";
 import {
   ANTHROPIC_ADAPTER_ID,
   ANTHROPIC_RESERVED_HEADERS,
@@ -1164,58 +1167,10 @@ function appendAnthropicCitations(
       metadata,
     );
   }
-  for (const rawCitation of rawCitations) {
-    if (citations.length >= MAX_CITATIONS_PER_MESSAGE) {
-      break;
-    }
-    const candidate = mapAnthropicCitation(rawCitation);
-    if (candidate === undefined) {
-      continue;
-    }
-    const normalized = normalizeCitations([candidate], { limit: 1 });
-    const citation = normalized[0];
-    if (citation !== undefined) {
-      citations.push(citation);
-    }
-  }
-}
-
-function mapAnthropicCitation(
-  entry: unknown,
-): Record<string, unknown> | undefined {
-  if (!isJsonRecord(entry)) {
-    return undefined;
-  }
-  const candidate: Record<string, unknown> = {};
-  if (entry.url !== undefined && entry.url !== null) {
-    if (typeof entry.url !== "string" || entry.url === "") {
-      return undefined;
-    }
-    candidate.url = entry.url;
-  }
-  const rawTitle =
-    entry.title !== undefined && entry.title !== null
-      ? entry.title
-      : entry.document_title;
-  if (rawTitle !== undefined && rawTitle !== null) {
-    if (typeof rawTitle !== "string") {
-      return undefined;
-    }
-    if (rawTitle !== "") {
-      candidate.title = rawTitle;
-    }
-  }
-  const rawQuote =
-    entry.cited_text !== undefined && entry.cited_text !== null
-      ? entry.cited_text
-      : entry.quote;
-  if (rawQuote !== undefined && rawQuote !== null) {
-    if (typeof rawQuote !== "string") {
-      return undefined;
-    }
-    if (rawQuote !== "") {
-      candidate.quote = rawQuote;
-    }
-  }
-  return Object.keys(candidate).length > 0 ? candidate : undefined;
+  const seen = new Set(citations.map(createAnthropicCitationKey));
+  const normalized = normalizeAnthropicCitations(rawCitations, {
+    limit: MAX_CITATIONS_PER_MESSAGE - citations.length,
+    seen,
+  });
+  citations.push(...normalized);
 }

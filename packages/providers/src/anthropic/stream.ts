@@ -1,6 +1,7 @@
 import {
   boundRawFinishReason,
   type FinishReason,
+  MAX_CITATIONS_PER_MESSAGE,
   MAX_PROVIDER_METADATA_ENTRY_BYTES,
   MAX_REASONING_MESSAGE_BYTES,
   type ProviderError,
@@ -17,6 +18,7 @@ import type {
   ProviderHttpTransport,
 } from "../transport/index.js";
 import type { ProviderSseEvent } from "../transport/sse.js";
+import { normalizeAnthropicCitations } from "./citations.js";
 import { ANTHROPIC_ADAPTER_ID } from "./constants.js";
 import { createAnthropicSseError } from "./errors.js";
 import { mapAnthropicStopReason } from "./finish.js";
@@ -116,6 +118,29 @@ interface AnthropicBlockStartResult {
   readonly events: readonly ProviderEvent[];
 }
 
+interface AnthropicCitationCollector {
+  remaining: number;
+  readonly seen: Set<string>;
+}
+
+function collectStreamCitations(
+  citations: AnthropicCitationCollector,
+  raw: unknown,
+): ProviderEvent[] {
+  if (citations.remaining <= 0) {
+    return [];
+  }
+  const normalized = normalizeAnthropicCitations(raw, {
+    limit: citations.remaining,
+    seen: citations.seen,
+  });
+  if (normalized.length === 0) {
+    return [];
+  }
+  citations.remaining -= normalized.length;
+  return [{ type: "citations", citations: normalized }];
+}
+
 /** Content block handlers for text, tool_use, thinking, and redacted_thinking. */
 interface AnthropicBlockHandler {
   start(
@@ -123,29 +148,46 @@ interface AnthropicBlockHandler {
     index: number,
     fail: AnthropicFail,
     target: AnthropicThinkingMetadataTarget,
+    citations: AnthropicCitationCollector,
   ): AnthropicBlockStartResult;
   delta(
     state: OpenBlockState,
     delta: JsonRecord,
     fail: AnthropicFail,
+    citations: AnthropicCitationCollector,
   ): readonly ProviderEvent[];
   stop?(state: OpenBlockState, fail: AnthropicFail): readonly ProviderEvent[];
 }
 
 const TEXT_BLOCK_HANDLER: AnthropicBlockHandler = {
-  start(block, _index, fail) {
+  start(block, _index, fail, _target, citations) {
     if (typeof block.text !== "string") {
       throw fail("Anthropic stream contained a malformed text content block.");
     }
-    return {
-      state: { kind: "text" },
-      events:
-        block.text === "" ? [] : [{ type: "text_delta", text: block.text }],
-    };
+    const events: ProviderEvent[] = [];
+    if (block.text !== "") {
+      events.push({ type: "text_delta", text: block.text });
+    }
+    if (
+      Object.hasOwn(block, "citations") &&
+      block.citations !== undefined &&
+      block.citations !== null
+    ) {
+      // Initial text-block citation arrays are treated like streamed citation
+      // deltas: malformed entries are dropped and valid ones share the
+      // per-message dedupe/cap state.
+      events.push(...collectStreamCitations(citations, block.citations));
+    }
+    return { state: { kind: "text" }, events };
   },
-  delta(_state, delta, fail) {
+  delta(_state, delta, fail, citations) {
     if (typeof delta.type !== "string" || delta.type === "") {
       throw fail("Anthropic stream contained a malformed content block delta.");
+    }
+    if (delta.type === "citations_delta") {
+      // Citation payloads are untrusted data; malformed citations are dropped
+      // without failing the stream protocol.
+      return collectStreamCitations(citations, [delta.citation]);
     }
     if (delta.type !== "text_delta") {
       throw fail(
@@ -488,6 +530,10 @@ export async function* streamAnthropicMessages(
   let normalizedFinishReason: FinishReason | undefined;
   let rawFinishReason: string | undefined;
   let usageSnapshot: AnthropicUsageSnapshot | undefined;
+  const citationCollector: AnthropicCitationCollector = {
+    remaining: MAX_CITATIONS_PER_MESSAGE,
+    seen: new Set<string>(),
+  };
 
   const applyStopReason = (raw: string): void => {
     const normalized = mapAnthropicStopReason(raw);
@@ -568,7 +614,13 @@ export async function* streamAnthropicMessages(
             "Anthropic stream contained an unsupported content block type.",
           );
         }
-        const started = handler.start(block, index, fail, metadataTarget);
+        const started = handler.start(
+          block,
+          index,
+          fail,
+          metadataTarget,
+          citationCollector,
+        );
         openBlocks.set(index, started.state);
         nextBlockIndex += 1;
         for (const event of started.events) {
@@ -597,7 +649,12 @@ export async function* streamAnthropicMessages(
             "Anthropic stream contained an unsupported content block delta.",
           );
         }
-        for (const event of handler.delta(state, delta, fail)) {
+        for (const event of handler.delta(
+          state,
+          delta,
+          fail,
+          citationCollector,
+        )) {
           yield event;
         }
         break;

@@ -31,7 +31,7 @@ describe("anthropicAdapterDefinition", () => {
         document: true,
         audio: false,
       },
-      citations: false,
+citations: true,
       promptCaching: { auto: false, explicitBreakpoints: true },
       embeddings: false,
       batch: true,

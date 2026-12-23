@@ -55,10 +55,16 @@ export interface AnthropicImageBlock {
   readonly cache_control?: AnthropicCacheControl;
 }
 
+export interface AnthropicDocumentCitationConfig {
+  readonly enabled: boolean;
+}
+
 export interface AnthropicDocumentBlock {
   readonly type: "document";
   readonly source: AnthropicMediaSource;
-  readonly cache_control?: AnthropicCacheControl;
+readonly cache_control?: AnthropicCacheControl;
+  /** Anthropic citations are enabled for every mapped document block. */
+  readonly citations: AnthropicDocumentCitationConfig;
 }
 
 export type AnthropicMediaBlock = AnthropicImageBlock | AnthropicDocumentBlock;
@@ -355,7 +361,7 @@ function createMediaBlock(
 ): AnthropicMediaBlock {
   return partType === "image"
     ? { type: "image", source }
-    : { type: "document", source };
+    : { type: "document", source, citations: { enabled: true } };
 }
 
 /**

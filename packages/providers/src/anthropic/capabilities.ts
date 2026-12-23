@@ -12,6 +12,7 @@ function createAnthropicCapabilities(): CapabilityDescriptor {
   capabilities.inputModalities.text = true;
   capabilities.inputModalities.image = true;
   capabilities.inputModalities.document = true;
+  capabilities.citations = true;
   capabilities.structuredOutput = true;
   capabilities.promptCaching.auto = false;
   capabilities.promptCaching.explicitBreakpoints = true;

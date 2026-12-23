@@ -26,6 +26,13 @@ export {
 } from "./caching.js";
 export { ANTHROPIC_CAPABILITIES } from "./capabilities.js";
 export {
+  type AnthropicCitationNormalizeOptions,
+  createAnthropicCitationKey,
+  mapAnthropicCitation,
+  normalizeAnthropicCitation,
+  normalizeAnthropicCitations,
+} from "./citations.js";
+export {
   ANTHROPIC_BATCHES_PATH,
   ANTHROPIC_DEFAULT_API_VERSION,
   ANTHROPIC_MESSAGES_COUNT_TOKENS_PATH,
@@ -58,6 +65,7 @@ export type {
 export type {
   AnthropicBase64MediaSource,
   AnthropicDocumentBlock,
+  AnthropicDocumentCitationConfig,
   AnthropicFileMediaSource,
   AnthropicImageBlock,
   AnthropicMediaBlock,

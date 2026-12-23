@@ -331,14 +331,17 @@ describe("Anthropic multimodal input", () => {
               media_type: "application/pdf",
               data: PDF_BASE64,
             },
+            citations: { enabled: true },
           },
           {
             type: "document",
             source: { type: "url", url: documentUrl },
+            citations: { enabled: true },
           },
           {
             type: "document",
             source: { type: "file", file_id: "file-doc-1" },
+            citations: { enabled: true },
           },
           {
             type: "document",
@@ -347,6 +350,7 @@ describe("Anthropic multimodal input", () => {
               media_type: "text/plain",
               data: "hello",
             },
+            citations: { enabled: true },
           },
         ],
       },
@@ -495,6 +499,7 @@ describe("Anthropic multimodal input", () => {
               {
                 type: "document",
                 source: { type: "file", file_id: "file-doc-1" },
+                citations: { enabled: true },
               },
               {
                 type: "document",
@@ -503,6 +508,7 @@ describe("Anthropic multimodal input", () => {
                   media_type: "text/plain",
                   data: "hello",
                 },
+                citations: { enabled: true },
               },
               {
                 type: "image",
@@ -525,6 +531,7 @@ describe("Anthropic multimodal input", () => {
                   type: "url",
                   url: "https://documents.example/b.pdf",
                 },
+                citations: { enabled: true },
               },
             ],
           },
