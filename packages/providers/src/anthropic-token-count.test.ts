@@ -548,10 +548,12 @@ describe("Anthropic provider token counting", () => {
               role: "user",
               parts: [
                 {
-                  type: "image",
+                  type: "audio",
                   source: {
-                    type: "url",
-                    url: "https://example.com/image.png",
+                    type: "inline",
+                    mediaType: "audio/wav",
+                    base64: "AAAA",
+                    bytes: 3,
                   },
                 },
               ],
