@@ -6,6 +6,9 @@ import {
 function createAnthropicCapabilities(): CapabilityDescriptor {
   const capabilities = createEmptyCapabilityDescriptor();
   capabilities.streaming = true;
+  capabilities.tools = true;
+  capabilities.toolChoice = true;
+  capabilities.parallelToolCalls = true;
   capabilities.inputModalities.text = true;
   capabilities.usageDetails.cacheRead = true;
   capabilities.usageDetails.cacheWrite = true;

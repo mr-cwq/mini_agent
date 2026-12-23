@@ -27,6 +27,9 @@ import {
 } from "./usage.js";
 
 export const MAX_ANTHROPIC_CONTENT_BLOCKS = 1024;
+export const MAX_ANTHROPIC_TOOL_CALL_ARGUMENT_BYTES = 4 * 1024 * 1024;
+
+const UTF8_ENCODER = new TextEncoder();
 
 export interface AnthropicStreamOptions {
   readonly transport: ProviderHttpTransport;
@@ -39,18 +42,34 @@ export interface AnthropicStreamOptions {
 
 type AnthropicFail = (message: string) => ProviderError;
 
-interface OpenBlockState {
+interface OpenTextBlockState {
   readonly kind: "text";
 }
+
+interface OpenToolUseBlockState {
+  readonly kind: "tool_use";
+  readonly index: number;
+  readonly id: string;
+  readonly name: string;
+  arguments: string;
+  argumentBytes: number;
+  readonly hasNonEmptyInitialInput: boolean;
+}
+
+type OpenBlockState = OpenTextBlockState | OpenToolUseBlockState;
 
 interface AnthropicBlockStartResult {
   readonly state: OpenBlockState;
   readonly events: readonly ProviderEvent[];
 }
 
-/** Content block handlers; later slices add tool_use/thinking blocks here. */
+/** Content block handlers; later slices add thinking blocks here. */
 interface AnthropicBlockHandler {
-  start(block: JsonRecord, fail: AnthropicFail): AnthropicBlockStartResult;
+  start(
+    block: JsonRecord,
+    index: number,
+    fail: AnthropicFail,
+  ): AnthropicBlockStartResult;
   delta(
     state: OpenBlockState,
     delta: JsonRecord,
@@ -60,7 +79,7 @@ interface AnthropicBlockHandler {
 }
 
 const TEXT_BLOCK_HANDLER: AnthropicBlockHandler = {
-  start(block, fail) {
+  start(block, _index, fail) {
     if (typeof block.text !== "string") {
       throw fail("Anthropic stream contained a malformed text content block.");
     }
@@ -86,8 +105,152 @@ const TEXT_BLOCK_HANDLER: AnthropicBlockHandler = {
   },
 };
 
+const TOOL_USE_BLOCK_HANDLER: AnthropicBlockHandler = {
+  start(block, index, fail) {
+    const id = block.id;
+    const name = block.name;
+    if (typeof id !== "string" || id.trim() === "") {
+      throw fail(
+        "Anthropic stream contained a malformed tool_use content block id.",
+      );
+    }
+    if (typeof name !== "string" || name.trim() === "") {
+      throw fail(
+        "Anthropic stream contained a malformed tool_use content block name.",
+      );
+    }
+    if (!Object.hasOwn(block, "input") || !isJsonRecord(block.input)) {
+      throw fail(
+        "Anthropic stream contained a malformed tool_use content block input.",
+      );
+    }
+    const input = block.input;
+    // Anthropic normally starts tool_use with `input: {}` and streams the
+    // object via input_json_delta. A non-empty initial input is treated as
+    // complete deterministic arguments; later non-empty deltas conflict.
+    const hasNonEmptyInitialInput = Object.keys(input).length > 0;
+    let initialArguments: string | undefined;
+    let argumentBytes = 0;
+    if (hasNonEmptyInitialInput) {
+      initialArguments = JSON.stringify(input);
+      argumentBytes = UTF8_ENCODER.encode(initialArguments).byteLength;
+      if (argumentBytes > MAX_ANTHROPIC_TOOL_CALL_ARGUMENT_BYTES) {
+        throw fail(
+          `Anthropic stream exceeded the maximum accumulated tool call arguments of ${MAX_ANTHROPIC_TOOL_CALL_ARGUMENT_BYTES} bytes.`,
+        );
+      }
+    }
+    const state: OpenToolUseBlockState = {
+      kind: "tool_use",
+      index,
+      id,
+      name,
+      arguments: initialArguments ?? "",
+      argumentBytes,
+      hasNonEmptyInitialInput,
+    };
+    return {
+      state,
+      events: [
+        {
+          type: "tool_call_delta",
+          index,
+          id,
+          name,
+          ...(initialArguments !== undefined
+            ? { argumentsDelta: initialArguments }
+            : {}),
+        },
+      ],
+    };
+  },
+  delta(state, delta, fail) {
+    if (state.kind !== "tool_use") {
+      throw fail(
+        "Anthropic stream contained an unsupported content block delta.",
+      );
+    }
+    if (typeof delta.type !== "string" || delta.type === "") {
+      throw fail("Anthropic stream contained a malformed content block delta.");
+    }
+    if (delta.type !== "input_json_delta") {
+      throw fail(
+        "Anthropic stream contained an unsupported content block delta type.",
+      );
+    }
+    if (typeof delta.partial_json !== "string") {
+      throw fail(
+        "Anthropic stream contained a malformed input_json_delta payload.",
+      );
+    }
+    if (delta.partial_json === "") {
+      return [];
+    }
+    if (state.hasNonEmptyInitialInput) {
+      throw fail(
+        "Anthropic stream supplied tool call argument deltas after a non-empty initial input.",
+      );
+    }
+    const deltaBytes = UTF8_ENCODER.encode(delta.partial_json).byteLength;
+    if (
+      state.argumentBytes + deltaBytes >
+      MAX_ANTHROPIC_TOOL_CALL_ARGUMENT_BYTES
+    ) {
+      throw fail(
+        `Anthropic stream exceeded the maximum accumulated tool call arguments of ${MAX_ANTHROPIC_TOOL_CALL_ARGUMENT_BYTES} bytes.`,
+      );
+    }
+    state.argumentBytes += deltaBytes;
+    state.arguments += delta.partial_json;
+    return [
+      {
+        type: "tool_call_delta",
+        index: state.index,
+        argumentsDelta: delta.partial_json,
+      },
+    ];
+  },
+  stop(state, fail) {
+    if (state.kind !== "tool_use") {
+      throw fail("Anthropic stream contained an unsupported content block.");
+    }
+    let assembled = state.arguments;
+    if (!state.hasNonEmptyInitialInput && assembled === "") {
+      assembled = "{}";
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(assembled);
+    } catch {
+      throw fail("Anthropic stream contained malformed tool call arguments.");
+    }
+    if (!isJsonRecord(parsed)) {
+      throw fail(
+        "Anthropic stream tool call arguments must decode to a JSON object.",
+      );
+    }
+    return [
+      {
+        type: "tool_call_end",
+        index: state.index,
+        id: state.id,
+        name: state.name,
+        arguments: assembled,
+      },
+    ];
+  },
+};
+
 const BLOCK_HANDLERS: Readonly<Record<string, AnthropicBlockHandler>> = {
   text: TEXT_BLOCK_HANDLER,
+  tool_use: TOOL_USE_BLOCK_HANDLER,
+};
+
+const BLOCK_HANDLERS_BY_KIND: Readonly<
+  Record<OpenBlockState["kind"], AnthropicBlockHandler>
+> = {
+  text: TEXT_BLOCK_HANDLER,
+  tool_use: TOOL_USE_BLOCK_HANDLER,
 };
 
 type StreamPhase = "pre_start" | "streaming" | "delta" | "stopped";
@@ -96,7 +259,9 @@ type StreamPhase = "pre_start" | "streaming" | "delta" | "stopped";
  * Parses an Anthropic Messages SSE stream into normalized provider events.
  * Malformed framing, unsupported event/content-block/delta types, type
  * mismatches, and invalid ordering fail closed as non-retryable protocol
- * errors. Usage is buffered and emitted before `done`.
+ * errors. Tool-use blocks use the Anthropic content block index as the
+ * normalized tool-call index so deltas and ends stay stable and ordered.
+ * Usage is buffered and emitted before `done`.
  */
 export async function* streamAnthropicMessages(
   options: AnthropicStreamOptions,
@@ -193,7 +358,7 @@ export async function* streamAnthropicMessages(
             "Anthropic stream contained an unsupported content block type.",
           );
         }
-        const started = handler.start(block, fail);
+        const started = handler.start(block, index, fail);
         openBlocks.set(index, started.state);
         nextBlockIndex += 1;
         for (const event of started.events) {
@@ -216,7 +381,7 @@ export async function* streamAnthropicMessages(
             "Anthropic stream contained a malformed content_block_delta.",
           );
         }
-        const handler = state.kind === "text" ? TEXT_BLOCK_HANDLER : undefined;
+        const handler = BLOCK_HANDLERS_BY_KIND[state.kind];
         if (handler === undefined) {
           throw fail(
             "Anthropic stream contained an unsupported content block delta.",
@@ -236,8 +401,13 @@ export async function* streamAnthropicMessages(
             "Anthropic stream stopped a content block that is not open.",
           );
         }
-        const handler = state.kind === "text" ? TEXT_BLOCK_HANDLER : undefined;
-        if (handler?.stop !== undefined) {
+        const handler = BLOCK_HANDLERS_BY_KIND[state.kind];
+        if (handler === undefined) {
+          throw fail(
+            "Anthropic stream contained an unsupported content block.",
+          );
+        }
+        if (handler.stop !== undefined) {
           for (const event of handler.stop(state, fail)) {
             yield event;
           }

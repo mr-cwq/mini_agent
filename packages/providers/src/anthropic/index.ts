@@ -16,6 +16,12 @@ export {
   validateAnthropicFields,
 } from "./fields.js";
 export { mapAnthropicStopReason } from "./finish.js";
+export type {
+  AnthropicContentBlock,
+  AnthropicTextBlock,
+  AnthropicToolResultBlock,
+  AnthropicToolUseBlock,
+} from "./messages.js";
 export {
   AnthropicProvider,
   type AnthropicProviderOptions,
@@ -26,12 +32,14 @@ export {
   type BuildAnthropicRequestBodyOptions,
   buildAnthropicRequestBody,
   MAX_ANTHROPIC_STOP_SEQUENCES,
+  MAX_ANTHROPIC_TOOL_NAME_LENGTH,
   mapAnthropicMessages,
   preflightAnthropicRequest,
 } from "./request.js";
 export { type AnthropicRoutes, createAnthropicRoutes } from "./routes.js";
 export {
   type AnthropicStreamOptions,
+  MAX_ANTHROPIC_TOOL_CALL_ARGUMENT_BYTES,
   streamAnthropicMessages,
 } from "./stream.js";
 export {

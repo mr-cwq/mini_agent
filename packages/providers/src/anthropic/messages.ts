@@ -1,0 +1,394 @@
+import type {
+  ContentPart,
+  Message,
+  ProviderValidationIssue,
+  TextPart,
+  ToolResultPart,
+} from "@mini-agent/core";
+import { isJsonRecord, type JsonRecord } from "./usage.js";
+
+export interface AnthropicTextBlock {
+  readonly type: "text";
+  readonly text: string;
+}
+
+export interface AnthropicToolUseBlock {
+  readonly type: "tool_use";
+  readonly id: string;
+  readonly name: string;
+  readonly input: JsonRecord;
+}
+
+export interface AnthropicToolResultBlock {
+  readonly type: "tool_result";
+  readonly tool_use_id: string;
+  readonly content: string;
+  readonly is_error: boolean;
+}
+
+export type AnthropicContentBlock =
+  AnthropicTextBlock | AnthropicToolUseBlock | AnthropicToolResultBlock;
+
+export interface AnthropicMessage {
+  readonly role: "user" | "assistant";
+  readonly content: string | AnthropicContentBlock[];
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+/**
+ * Parses one assistant tool_call argument string as a JSON object. Preflight
+ * validates this first; direct mapping callers still fail closed on shapes
+ * that would not be valid Anthropic tool_use input.
+ */
+export function parseAnthropicToolCallInput(argumentsText: string): JsonRecord {
+  const parsed: unknown = JSON.parse(argumentsText);
+  if (!isJsonRecord(parsed)) {
+    throw new Error(
+      "Anthropic tool_call arguments must decode to a JSON object.",
+    );
+  }
+  return parsed;
+}
+
+function validateTextPart(
+  rawPart: JsonRecord,
+  partPath: string,
+  issues: ProviderValidationIssue[],
+): void {
+  if (typeof rawPart.text !== "string") {
+    issues.push({
+      path: `${partPath}.text`,
+      message: "Text content parts require a string text field.",
+      code: "invalid_request",
+    });
+  }
+}
+
+function validateToolCallPart(
+  rawPart: JsonRecord,
+  partPath: string,
+  issues: ProviderValidationIssue[],
+): void {
+  if (!isNonEmptyString(rawPart.id)) {
+    issues.push({
+      path: `${partPath}.id`,
+      message: "Tool call parts require a non-empty string id field.",
+      code: "invalid_request",
+    });
+  }
+  if (!isNonEmptyString(rawPart.name)) {
+    issues.push({
+      path: `${partPath}.name`,
+      message: "Tool call parts require a non-empty string name field.",
+      code: "invalid_request",
+    });
+  }
+  if (typeof rawPart.arguments !== "string") {
+    issues.push({
+      path: `${partPath}.arguments`,
+      message:
+        "Tool call parts require a JSON object string in the arguments field.",
+      code: "invalid_request",
+    });
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawPart.arguments);
+  } catch {
+    issues.push({
+      path: `${partPath}.arguments`,
+      message: "Tool call arguments must be a valid JSON object string.",
+      code: "invalid_request",
+    });
+    return;
+  }
+  if (!isJsonRecord(parsed)) {
+    issues.push({
+      path: `${partPath}.arguments`,
+      message: "Tool call arguments must decode to a JSON object.",
+      code: "invalid_request",
+    });
+  }
+}
+
+function validateToolResultPart(
+  rawPart: JsonRecord,
+  partPath: string,
+  issues: ProviderValidationIssue[],
+): void {
+  if (!isNonEmptyString(rawPart.toolCallId)) {
+    issues.push({
+      path: `${partPath}.toolCallId`,
+      message: "Tool result parts require a non-empty string toolCallId field.",
+      code: "invalid_request",
+    });
+  }
+  if (typeof rawPart.content !== "string") {
+    issues.push({
+      path: `${partPath}.content`,
+      message: "Tool result parts require a string content field.",
+      code: "invalid_request",
+    });
+  }
+  if (typeof rawPart.isError !== "boolean") {
+    issues.push({
+      path: `${partPath}.isError`,
+      message: "Tool result parts require a boolean isError field.",
+      code: "invalid_request",
+    });
+  }
+  if (rawPart.attachments !== undefined) {
+    if (!Array.isArray(rawPart.attachments)) {
+      issues.push({
+        path: `${partPath}.attachments`,
+        message: "Tool result attachments must be an array.",
+        code: "invalid_request",
+      });
+    } else if (rawPart.attachments.length > 0) {
+      issues.push({
+        path: `${partPath}.attachments`,
+        message: "Anthropic tool results do not support media attachments yet.",
+        code: "unsupported_capability",
+      });
+    }
+  }
+}
+
+/**
+ * Validates normalized history for the Anthropic Messages mapper. Unsupported
+ * part/role combinations and malformed tool-call JSON fail with path-named
+ * preflight issues before any I/O.
+ */
+export function validateAnthropicMessages(
+  messages: readonly unknown[],
+): ProviderValidationIssue[] {
+  const issues: ProviderValidationIssue[] = [];
+  if (!Array.isArray(messages) || messages.length === 0) {
+    issues.push({
+      path: "messages",
+      message: "Anthropic Messages API requires at least one message.",
+      code: "invalid_request",
+    });
+    return issues;
+  }
+
+  for (const [messageIndex, rawMessage] of messages.entries()) {
+    const messagePath = `messages.${messageIndex}`;
+    if (!isJsonRecord(rawMessage) || !Array.isArray(rawMessage.parts)) {
+      issues.push({
+        path: messagePath,
+        message: "Message must be an object with a parts array.",
+        code: "invalid_request",
+      });
+      continue;
+    }
+
+    const role = rawMessage.role;
+    if (role !== "user" && role !== "assistant" && role !== "tool") {
+      issues.push({
+        path: `${messagePath}.role`,
+        message:
+          "Anthropic messages support only user, assistant, and tool roles.",
+        code: "invalid_request",
+      });
+      continue;
+    }
+
+    if (role === "tool" && rawMessage.parts.length === 0) {
+      issues.push({
+        path: `${messagePath}.parts`,
+        message: "Tool messages require at least one tool_result part.",
+        code: "invalid_request",
+      });
+    }
+
+    for (const [partIndex, rawPart] of rawMessage.parts.entries()) {
+      const partPath = `${messagePath}.parts.${partIndex}`;
+      if (!isJsonRecord(rawPart)) {
+        issues.push({
+          path: partPath,
+          message: "Message content part must be an object.",
+          code: "invalid_request",
+        });
+        continue;
+      }
+
+      const partType = rawPart.type;
+      if (role === "tool") {
+        if (partType !== "tool_result") {
+          issues.push({
+            path: partPath,
+            message: "Tool messages support only tool_result content parts.",
+            code: "invalid_request",
+          });
+          continue;
+        }
+        validateToolResultPart(rawPart, partPath, issues);
+        continue;
+      }
+
+      switch (partType) {
+        case "text": {
+          validateTextPart(rawPart, partPath, issues);
+          break;
+        }
+        case "tool_call": {
+          if (role !== "assistant") {
+            issues.push({
+              path: partPath,
+              message:
+                "tool_call content parts are only valid in assistant messages.",
+              code: "invalid_request",
+            });
+            break;
+          }
+          validateToolCallPart(rawPart, partPath, issues);
+          break;
+        }
+        case "tool_result": {
+          issues.push({
+            path: partPath,
+            message:
+              "tool_result content parts are only valid in tool messages.",
+            code: "invalid_request",
+          });
+          break;
+        }
+        case "reasoning": {
+          issues.push({
+            path: partPath,
+            message:
+              "The Anthropic adapter does not support reasoning content parts yet.",
+            code: "unsupported_capability",
+          });
+          break;
+        }
+        case "image":
+        case "document":
+        case "audio": {
+          issues.push({
+            path: partPath,
+            message:
+              "The Anthropic adapter does not support media content parts yet.",
+            code: "unsupported_capability",
+          });
+          break;
+        }
+        default: {
+          issues.push({
+            path: partPath,
+            message: "Unsupported Anthropic message content part type.",
+            code: "unsupported_capability",
+          });
+          break;
+        }
+      }
+    }
+  }
+  return issues;
+}
+
+function joinTextParts(parts: readonly ContentPart[]): string {
+  return parts
+    .filter((part): part is TextPart => part.type === "text")
+    .map((part) => part.text)
+    .join("");
+}
+
+function mapAssistantPart(
+  part: ContentPart,
+): AnthropicContentBlock | undefined {
+  switch (part.type) {
+    case "text": {
+      return { type: "text", text: part.text };
+    }
+    case "tool_call": {
+      return {
+        type: "tool_use",
+        id: part.id,
+        name: part.name,
+        input: parseAnthropicToolCallInput(part.arguments),
+      };
+    }
+    default: {
+      return undefined;
+    }
+  }
+}
+
+function mapAssistantMessage(message: Message): AnthropicMessage {
+  const hasToolCalls = message.parts.some((part) => part.type === "tool_call");
+  if (!hasToolCalls) {
+    return { role: "assistant", content: joinTextParts(message.parts) };
+  }
+  const blocks: AnthropicContentBlock[] = [];
+  for (const part of message.parts) {
+    const block = mapAssistantPart(part);
+    if (block !== undefined) {
+      blocks.push(block);
+    }
+  }
+  return { role: "assistant", content: blocks };
+}
+
+function mapUserMessage(message: Message): AnthropicMessage {
+  return { role: "user", content: joinTextParts(message.parts) };
+}
+
+function mapToolResultParts(
+  parts: readonly ContentPart[],
+): AnthropicToolResultBlock[] {
+  // Emit is_error explicitly (including false) to preserve the core boolean
+  // and Anthropic's documented optional flag in one deterministic shape.
+  return parts
+    .filter((part): part is ToolResultPart => part.type === "tool_result")
+    .map((part) => ({
+      type: "tool_result",
+      tool_use_id: part.toolCallId,
+      content: part.content,
+      is_error: part.isError,
+    }));
+}
+
+/**
+ * Maps normalized messages onto Anthropic messages. Text-only turns keep the
+ * compact string content form; assistant tool calls become ordered content
+ * blocks; consecutive tool messages merge into one user message whose
+ * tool_result blocks preserve order. Thinking/media/caching slices extend the
+ * per-part mapping helpers without duplicating message assembly.
+ */
+export function mapAnthropicMessages(request: {
+  readonly messages: readonly Message[];
+}): AnthropicMessage[] {
+  const output: AnthropicMessage[] = [];
+  let lastToolMessage:
+    | {
+        role: "user";
+        content: AnthropicContentBlock[];
+      }
+    | undefined;
+
+  for (const message of request.messages) {
+    if (message.role === "tool") {
+      const blocks = mapToolResultParts(message.parts);
+      if (lastToolMessage !== undefined) {
+        lastToolMessage.content.push(...blocks);
+      } else {
+        lastToolMessage = { role: "user", content: blocks };
+        output.push(lastToolMessage);
+      }
+      continue;
+    }
+    lastToolMessage = undefined;
+    if (message.role === "assistant") {
+      output.push(mapAssistantMessage(message));
+    } else {
+      output.push(mapUserMessage(message));
+    }
+  }
+  return output;
+}
