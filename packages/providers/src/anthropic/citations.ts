@@ -136,3 +136,35 @@ export function normalizeAnthropicCitations(
   }
   return citations;
 }
+
+/**
+ * Returns true when normalized history contains a document content part,
+ * including document attachments inside tool results. Used to detect the
+ * Anthropic structured-output/document-citations incompatibility.
+ */
+export function messagesContainDocumentParts(messages: unknown): boolean {
+  if (!Array.isArray(messages)) {
+    return false;
+  }
+  for (const message of messages) {
+    if (!isJsonRecord(message) || !Array.isArray(message.parts)) {
+      continue;
+    }
+    for (const part of message.parts) {
+      if (!isJsonRecord(part)) {
+        continue;
+      }
+      if (part.type === "document") {
+        return true;
+      }
+      if (part.type === "tool_result" && Array.isArray(part.attachments)) {
+        for (const attachment of part.attachments) {
+          if (isJsonRecord(attachment) && attachment.type === "document") {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}

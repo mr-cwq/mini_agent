@@ -138,6 +138,7 @@ export function buildAnthropicTokenCountRequestBody(
   context: AnthropicPreflightContext = {},
 ): Record<string, unknown> {
   const adapterName = context.adapterName ?? ANTHROPIC_ADAPTER_ID;
+  const capabilities = context.capabilities ?? ANTHROPIC_CAPABILITIES;
   const tools = mapAnthropicTools(request.tools);
   const body: Record<string, unknown> = {
     model: request.model,
@@ -145,6 +146,7 @@ export function buildAnthropicTokenCountRequestBody(
       messages: request.messages,
       adapterName,
       model: request.model,
+      citationsEnabled: capabilities.citations,
     }),
   };
   if (request.system !== undefined && request.system !== "") {

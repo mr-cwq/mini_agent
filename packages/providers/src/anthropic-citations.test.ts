@@ -5,6 +5,7 @@ import {
   ProviderError,
   type ProviderEvent,
   type ProviderRequest,
+  ProviderRequestError,
 } from "@mini-agent/core";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -15,7 +16,10 @@ import {
   normalizeAnthropicCitation,
   normalizeAnthropicCitations,
   parseAnthropicBatchResults,
+  preflightAnthropicRequest,
 } from "./anthropic.js";
+import { normalizeProviderConfig } from "./config/normalize.js";
+import { ProviderFactory } from "./provider-factory.js";
 import {
   type MockProviderServer,
   type MockSseEvent,
@@ -36,7 +40,7 @@ async function startServer(
   return server;
 }
 
-function messageStart(): MockSseEvent {
+function messageStart(usage?: Record<string, unknown>): MockSseEvent {
   return {
     event: "message_start",
     data: {
@@ -49,6 +53,7 @@ function messageStart(): MockSseEvent {
         content: [],
         stop_reason: null,
         stop_sequence: null,
+        ...(usage !== undefined ? { usage } : {}),
       },
     },
   };
@@ -138,7 +143,7 @@ function createProvider(server: MockProviderServer): AnthropicProvider {
 }
 
 async function collect(
-  provider: AnthropicProvider,
+  provider: { stream(request: ProviderRequest): AsyncIterable<ProviderEvent> },
   request: ProviderRequest = baseRequest(),
 ): Promise<{ events: ProviderEvent[]; error?: unknown }> {
   const events: ProviderEvent[] = [];
@@ -212,6 +217,203 @@ describe("Anthropic citation capabilities and request mapping", () => {
     expect(ANTHROPIC_CAPABILITIES.promptCaching).toEqual({
       auto: false,
       explicitBreakpoints: true,
+    });
+  });
+
+  it("narrows document citations off when capabilities.citations is false and rejects structured output with document citations", () => {
+    const capabilities = { ...ANTHROPIC_CAPABILITIES, citations: false };
+    const documentRequest = baseRequest({
+      messages: [
+        {
+          role: "user",
+          parts: [
+            documentUrlPart("https://docs.example/narrowed.pdf"),
+            imageUrlPart("https://images.example/cat.png"),
+          ],
+        },
+      ],
+    });
+    const narrowed = buildAnthropicRequestBody(documentRequest, {
+      capabilities,
+    });
+    expect(narrowed.messages).toEqual([
+      {
+        role: "user",
+        content: [
+          {
+            type: "document",
+            source: {
+              type: "url",
+              url: "https://docs.example/narrowed.pdf",
+            },
+          },
+          {
+            type: "image",
+            source: { type: "url", url: "https://images.example/cat.png" },
+          },
+        ],
+      },
+    ]);
+    expect(
+      (narrowed.messages as Array<{ content: unknown[] }>)[0]?.content[0],
+    ).not.toHaveProperty("citations");
+
+    const strictSchema = {
+      type: "object" as const,
+      properties: { answer: { type: "string" } },
+      required: ["answer"],
+      additionalProperties: false,
+    };
+    const structured = baseRequest({
+      messages: documentRequest.messages,
+      responseFormat: {
+        type: "json_schema",
+        name: "answer",
+        schema: strictSchema,
+      },
+    });
+    let caught: unknown;
+    try {
+      preflightAnthropicRequest(structured);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ProviderRequestError);
+    expect((caught as ProviderRequestError).issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: "responseFormat",
+          code: "unsupported_capability",
+        }),
+      ]),
+    );
+    expect(() =>
+      preflightAnthropicRequest(structured, { capabilities }),
+    ).not.toThrow();
+    const narrowedStructured = buildAnthropicRequestBody(structured, {
+      capabilities,
+    });
+    expect(narrowedStructured.output_config).toEqual({
+      format: { type: "json_schema", schema: strictSchema },
+    });
+    const narrowedStructuredContent = (
+      narrowedStructured.messages as Array<{ content: unknown[] }>
+    )[0]?.content;
+    expect(narrowedStructuredContent?.[0]).not.toHaveProperty("citations");
+  });
+
+  it("propagates profile citation narrowing through ProviderFactory streaming", async () => {
+    const server = await startServer({
+      responses: [{ sse: { events: okEvents() } }],
+    });
+    const { config } = normalizeProviderConfig({
+      providers: {
+        primary: { adapter: "anthropic", baseURL: server.url },
+      },
+      models: {
+        main: {
+          connection: "primary",
+          model: "claude-test",
+          capabilityOverrides: { citations: false },
+        },
+      },
+    });
+    const factory = new ProviderFactory({
+      config,
+      env: { ANTHROPIC_API_KEY: "factory-secret" },
+    });
+    const provider = await factory.createProvider("main");
+    const result = await collect(
+      provider,
+      baseRequest({
+        messages: [
+          {
+            role: "user",
+            parts: [documentUrlPart("https://docs.example/narrowed.pdf")],
+          },
+        ],
+      }),
+    );
+    expect(result.error).toBeUndefined();
+    const body = server.requests[0]?.json<Record<string, unknown>>() ?? {};
+    const messages = body.messages as Array<{ content: unknown[] }>;
+    expect(messages[0]?.content[0]).toEqual({
+      type: "document",
+      source: { type: "url", url: "https://docs.example/narrowed.pdf" },
+    });
+    expect(messages[0]?.content[0]).not.toHaveProperty("citations");
+  });
+
+  it("composes document citations with explicit cache breakpoints in message and batch requests", () => {
+    const messages = [
+      {
+        role: "user" as const,
+        parts: [
+          { type: "text" as const, text: "inspect" },
+          documentUrlPart("https://docs.example/cached.pdf"),
+        ],
+      },
+    ];
+    const request = baseRequest({
+      system: "stable system",
+      messages,
+      cache: {
+        mode: "explicit",
+        breakpoints: [
+          { target: "system" },
+          { target: "message", index: 0, ttlMs: 300_000 },
+        ],
+      },
+    });
+    const body = buildAnthropicRequestBody(request);
+    expect(body.system).toEqual([
+      {
+        type: "text",
+        text: "stable system",
+        cache_control: { type: "ephemeral" },
+      },
+    ]);
+    const content = (body.messages as Array<{ content: unknown[] }>)[0]
+      ?.content;
+    expect(content?.[1]).toEqual({
+      type: "document",
+      source: { type: "url", url: "https://docs.example/cached.pdf" },
+      citations: { enabled: true },
+      cache_control: { type: "ephemeral", ttl: "5m" },
+    });
+
+    const batch = buildAnthropicBatchRequestBody(
+      {
+        items: [
+          {
+            customId: "req-1",
+            request: {
+              system: "stable system",
+              messages,
+              tools: [],
+              maxOutputTokens: 64,
+              cache: request.cache,
+            },
+          },
+        ],
+      },
+      { model: "claude-test" },
+    );
+    const params = batch.requests[0]?.params as Record<string, unknown>;
+    expect(params.system).toEqual([
+      {
+        type: "text",
+        text: "stable system",
+        cache_control: { type: "ephemeral" },
+      },
+    ]);
+    const batchContent = (params.messages as Array<{ content: unknown[] }>)[0]
+      ?.content;
+    expect(batchContent?.[1]).toEqual({
+      type: "document",
+      source: { type: "url", url: "https://docs.example/cached.pdf" },
+      citations: { enabled: true },
+      cache_control: { type: "ephemeral", ttl: "5m" },
     });
   });
 
@@ -964,6 +1166,50 @@ describe("Anthropic streaming citations", () => {
     });
   });
 
+  it("composes streamed citations with cache usage normalization", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          sse: {
+            events: [
+              messageStart({
+                input_tokens: 5,
+                output_tokens: 0,
+                cache_creation_input_tokens: 2,
+                cache_read_input_tokens: 3,
+              }),
+              blockStart(0, { type: "text", text: "" }),
+              textDelta(0, "Answer "),
+              citationDelta(0, WEB_CITATION),
+              blockStop(0),
+              messageDelta(),
+              messageStop(),
+            ],
+          },
+        },
+      ],
+    });
+    const result = await collect(createProvider(server));
+    expect(result.error).toBeUndefined();
+    expect(result.events).toContainEqual({
+      type: "citations",
+      citations: [
+        { url: "https://example.com/web", title: "Web", quote: "web quote" },
+      ],
+    });
+    expect(result.events).toContainEqual({
+      type: "usage",
+      usage: {
+        inputTokens: 10,
+        outputTokens: 0,
+        totalTokens: 10,
+        cacheReadInputTokens: 3,
+        cacheWriteInputTokens: 2,
+        source: "provider",
+      },
+    });
+  });
+
   it("rejects citations_delta on non-text content blocks", async () => {
     const server = await startServer({
       responses: [
@@ -1117,6 +1363,21 @@ describe("Anthropic batch citations", () => {
     expect(repeatedResult?.status).toBe("succeeded");
     if (repeatedResult?.status === "succeeded") {
       expect(repeatedResult.response.citations).toHaveLength(150);
+    }
+  });
+
+  it("drops malformed non-array batch citations without failing the item", () => {
+    const parsed = parseAnthropicBatchResults(
+      succeededMessageLine([
+        { type: "text", text: "answer", citations: "not-an-array" },
+      ]),
+      metadata,
+    );
+    const result = parsed.results[0];
+    expect(result?.status).toBe("succeeded");
+    if (result?.status === "succeeded") {
+      expect(result.response.text).toBe("answer");
+      expect(result.response).not.toHaveProperty("citations");
     }
   });
 

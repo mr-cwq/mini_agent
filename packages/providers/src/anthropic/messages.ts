@@ -69,6 +69,8 @@ export interface AnthropicMessagesRequest {
   readonly adapterName?: string;
   /** Request model bound into reasoning metadata replay. */
   readonly model?: string;
+  /** Whether mapped document blocks enable native citations (default true). */
+  readonly citationsEnabled?: boolean;
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -464,7 +466,10 @@ function mapAssistantMessage(
   return { role: "assistant", content: blocks };
 }
 
-function mapUserMessage(message: Message): AnthropicMessage {
+function mapUserMessage(
+  message: Message,
+  citationsEnabled: boolean,
+): AnthropicMessage {
   // Text-only turns keep compact string content; mixed turns map parts in
   // order and skip only empty text parts so wire blocks stay non-empty.
   const hasMedia = message.parts.some(
@@ -489,7 +494,7 @@ function mapUserMessage(message: Message): AnthropicMessage {
       part.type === "document" ||
       part.type === "audio"
     ) {
-      blocks.push(mapAnthropicMediaPart(part));
+      blocks.push(mapAnthropicMediaPart(part, { citationsEnabled }));
     }
   }
   return { role: "user", content: blocks };
@@ -497,6 +502,7 @@ function mapUserMessage(message: Message): AnthropicMessage {
 
 function mapToolResultContent(
   part: ToolResultPart,
+  citationsEnabled: boolean,
 ): string | AnthropicToolResultContentBlock[] {
   const attachments = part.attachments;
   if (attachments === undefined) {
@@ -513,13 +519,14 @@ function mapToolResultContent(
     blocks.push({ type: "text", text: part.content });
   }
   for (const attachment of attachments) {
-    blocks.push(mapAnthropicMediaPart(attachment));
+    blocks.push(mapAnthropicMediaPart(attachment, { citationsEnabled }));
   }
   return blocks;
 }
 
 function mapToolResultParts(
   parts: readonly ContentPart[],
+  citationsEnabled: boolean,
 ): AnthropicToolResultBlock[] {
   // Emit is_error explicitly (including false) to preserve the core boolean
   // and Anthropic's documented optional flag in one deterministic shape.
@@ -528,7 +535,7 @@ function mapToolResultParts(
     .map((part) => ({
       type: "tool_result",
       tool_use_id: part.toolCallId,
-      content: mapToolResultContent(part),
+      content: mapToolResultContent(part, citationsEnabled),
       is_error: part.isError,
     }));
 }
@@ -551,7 +558,13 @@ export interface AnthropicMappedMessagesResult {
 }
 
 function isCacheableContentBlock(block: AnthropicContentBlock): boolean {
-  return block.type !== "thinking" && block.type !== "redacted_thinking";
+  if (block.type === "thinking" || block.type === "redacted_thinking") {
+    return false;
+  }
+  if (block.type === "text") {
+    return block.text.length > 0;
+  }
+  return true;
 }
 
 function lastCacheableBlockIndex(
@@ -586,6 +599,7 @@ export function mapAnthropicMessagesWithLocations(
   const output: AnthropicMessage[] = [];
   const sourceLocations: (AnthropicMappedMessageLocation | undefined)[] =
     new Array(request.messages.length);
+  const citationsEnabled = request.citationsEnabled !== false;
   let lastToolMessage:
     | {
         role: "user";
@@ -596,7 +610,7 @@ export function mapAnthropicMessagesWithLocations(
 
   for (const [sourceIndex, message] of request.messages.entries()) {
     if (message.role === "tool") {
-      const blocks = mapToolResultParts(message.parts);
+      const blocks = mapToolResultParts(message.parts, citationsEnabled);
       if (lastToolMessage !== undefined) {
         const startBlockIndex = lastToolMessage.content.length;
         lastToolMessage.content.push(...blocks);
@@ -627,7 +641,7 @@ export function mapAnthropicMessagesWithLocations(
     const mapped =
       message.role === "assistant"
         ? mapAssistantMessage(message, target)
-        : mapUserMessage(message);
+        : mapUserMessage(message, citationsEnabled);
     const wireIndex = output.length;
     output.push(mapped);
     if (typeof mapped.content === "string") {

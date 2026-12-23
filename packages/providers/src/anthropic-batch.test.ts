@@ -1794,14 +1794,6 @@ describe("Anthropic Message Batch result parsing", () => {
       JSON.stringify(
         entry("x", {
           type: "succeeded",
-          message: message({
-            content: [{ type: "text", text: "hi", citations: "bad" }],
-          }),
-        }),
-      ),
-      JSON.stringify(
-        entry("x", {
-          type: "succeeded",
           message: message({ content: [{ type: "image" }] }),
         }),
       ),

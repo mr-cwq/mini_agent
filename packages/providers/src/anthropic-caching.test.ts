@@ -479,6 +479,25 @@ describe("Anthropic explicit prompt caching mapping", () => {
           breakpoints: [{ target: "message", index: 0 }],
         },
       }),
+      baseRequest({
+        messages: [
+          {
+            role: "assistant",
+            parts: [
+              {
+                type: "reasoning",
+                text: "hidden",
+                providerMetadata: thinkingMetadata,
+              },
+              { type: "text", text: "" },
+            ],
+          },
+        ],
+        cache: {
+          mode: "explicit",
+          breakpoints: [{ target: "message", index: 0 }],
+        },
+      }),
     ];
     for (const request of cases) {
       const issues = preflightIssues(request);
@@ -716,28 +735,6 @@ describe("Anthropic explicit prompt caching mapping", () => {
         ]),
       );
     }
-  });
-
-  it("attaches a system breakpoint to the last text block when system is already blocks", () => {
-    const request = baseRequest({
-      system: [
-        { type: "text", text: "stable" },
-        { type: "text", text: "volatile" },
-      ] as unknown as string,
-      cache: {
-        mode: "explicit",
-        breakpoints: [{ target: "system" }],
-      },
-    });
-    const body = buildAnthropicRequestBody(request);
-    expect(body.system).toEqual([
-      { type: "text", text: "stable" },
-      {
-        type: "text",
-        text: "volatile",
-        cache_control: { type: "ephemeral" },
-      },
-    ]);
   });
 
   it("maps merged consecutive tool messages to each source message's last cacheable block", () => {

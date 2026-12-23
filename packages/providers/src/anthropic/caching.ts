@@ -54,25 +54,8 @@ function isCacheableMessageBlock(block: AnthropicContentBlock): boolean {
   return block.type !== "thinking" && block.type !== "redacted_thinking";
 }
 
-function isCacheableSystemBlock(
-  value: unknown,
-): value is AnthropicSystemTextBlock {
-  return isJsonRecord(value) && value.type === "text";
-}
-
 function resolveSystemCacheBlockIndex(system: unknown): number | undefined {
-  if (typeof system === "string") {
-    return system.length > 0 ? 0 : undefined;
-  }
-  if (!Array.isArray(system)) {
-    return undefined;
-  }
-  for (let index = system.length - 1; index >= 0; index -= 1) {
-    if (isCacheableSystemBlock(system[index])) {
-      return index;
-    }
-  }
-  return undefined;
+  return typeof system === "string" && system.length > 0 ? 0 : undefined;
 }
 
 export interface AnthropicCacheValidationOptions {
@@ -288,7 +271,7 @@ export interface AnthropicCacheApplicationInput {
     | AnthropicMappedMessageLocation
     | undefined
   )[];
-  readonly system?: string | readonly AnthropicSystemTextBlock[];
+  readonly system?: string;
   readonly tools?: readonly Record<string, unknown>[];
 }
 
@@ -299,30 +282,14 @@ export interface AnthropicCacheApplicationResult {
 }
 
 function applyCacheControlToSystem(
-  system: string | readonly AnthropicSystemTextBlock[] | undefined,
+  system: string | undefined,
   blockIndex: number,
   control: AnthropicCacheControl,
 ): string | readonly AnthropicSystemTextBlock[] | undefined {
-  if (typeof system === "string") {
-    if (system.length === 0 || blockIndex !== 0) {
-      return undefined;
-    }
-    return [{ type: "text", text: system, cache_control: control }];
-  }
-  if (!Array.isArray(system)) {
+  if (system === undefined || system.length === 0 || blockIndex !== 0) {
     return undefined;
   }
-  const target = system[blockIndex];
-  if (!isCacheableSystemBlock(target) || target.cache_control !== undefined) {
-    return undefined;
-  }
-  const blocks = system.map((block) => ({ ...block }));
-  const clonedTarget = blocks[blockIndex];
-  if (clonedTarget === undefined) {
-    return undefined;
-  }
-  blocks[blockIndex] = { ...clonedTarget, cache_control: control };
-  return blocks;
+  return [{ type: "text", text: system, cache_control: control }];
 }
 
 function applyCacheControlToMessage(
@@ -390,7 +357,8 @@ export function applyAnthropicCacheBreakpoints(
   }
 
   let nextMessages = [...input.messages];
-  let nextSystem = input.system;
+  let nextSystem: string | readonly AnthropicSystemTextBlock[] | undefined =
+    input.system;
   let nextTools = input.tools === undefined ? undefined : [...input.tools];
   const usedWireTargets = new Set<string>();
 
@@ -418,6 +386,9 @@ export function applyAnthropicCacheBreakpoints(
         : undefined;
 
     if (target === "system") {
+      if (typeof nextSystem !== "string") {
+        continue;
+      }
       const blockIndex = resolveSystemCacheBlockIndex(nextSystem);
       if (blockIndex === undefined) {
         continue;

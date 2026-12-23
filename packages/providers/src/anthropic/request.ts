@@ -14,6 +14,7 @@ import {
   validateAnthropicCacheOptions,
 } from "./caching.js";
 import { ANTHROPIC_CAPABILITIES } from "./capabilities.js";
+import { messagesContainDocumentParts } from "./citations.js";
 import {
   ANTHROPIC_ADAPTER_ID,
   ANTHROPIC_DEFAULT_API_VERSION,
@@ -220,10 +221,11 @@ export function preflightAnthropicRequest(
 ): void {
   // Validate message shapes independently: malformed raw message/attachment
   // entries still yield path-named issues after the shared preflight runs.
+  const capabilities = context.capabilities ?? ANTHROPIC_CAPABILITIES;
   const messageIssues = validateAnthropicMessages(request.messages);
   const result = validateProviderRequest(request, {
     adapter: context.adapterName ?? ANTHROPIC_ADAPTER_ID,
-    capabilities: context.capabilities ?? ANTHROPIC_CAPABILITIES,
+    capabilities,
     validateProviderOptions: validateAnthropicProviderOptions,
   });
   const issues: ProviderValidationIssue[] = result.ok ? [] : [...result.issues];
@@ -284,6 +286,19 @@ export function preflightAnthropicRequest(
   issues.push(...validateAnthropicTools(request.tools));
   issues.push(...validateAnthropicToolChoice(request));
   issues.push(...validateAnthropicStructuredOutput(request.responseFormat));
+  if (
+    capabilities.citations &&
+    isJsonRecord(request.responseFormat) &&
+    request.responseFormat.type === "json_schema" &&
+    messagesContainDocumentParts(request.messages)
+  ) {
+    issues.push({
+      path: "responseFormat",
+      message:
+        "Anthropic structured outputs cannot be combined with document citations; omit document inputs or narrow capabilities.citations.",
+      code: "unsupported_capability",
+    });
+  }
   issues.push(
     ...validateAnthropicThinking(
       request,
@@ -378,12 +393,14 @@ export function buildAnthropicRequestBody(
   buildOptions: BuildAnthropicRequestBodyOptions = {},
 ): Record<string, unknown> {
   const adapterName = context.adapterName ?? ANTHROPIC_ADAPTER_ID;
+  const capabilities = context.capabilities ?? ANTHROPIC_CAPABILITIES;
   const rawTools = (request as { readonly tools?: unknown }).tools;
   const mappedTools = mapAnthropicTools(rawTools);
   const mappedMessages = mapAnthropicMessagesWithLocations({
     messages: request.messages,
     adapterName,
     model: request.model,
+    citationsEnabled: capabilities.citations,
   });
   const cacheApplied = applyAnthropicCacheBreakpoints(request, {
     messages: mappedMessages.messages,

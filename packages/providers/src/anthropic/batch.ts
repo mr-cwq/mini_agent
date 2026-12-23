@@ -1011,7 +1011,7 @@ function parseAnthropicBatchMessage(
           );
         }
         text += block.text;
-        appendAnthropicCitations(citations, block.citations, metadata);
+        appendAnthropicCitations(citations, block.citations);
         break;
       }
       case "tool_use": {
@@ -1156,16 +1156,12 @@ function parseAnthropicBatchMessage(
 function appendAnthropicCitations(
   citations: Citation[],
   rawCitations: unknown,
-  metadata: ProviderTransportErrorMetadata,
 ): void {
   if (rawCitations === undefined || rawCitations === null) {
     return;
   }
   if (!Array.isArray(rawCitations)) {
-    throw failProtocol(
-      "Batch result message contained an invalid citations field.",
-      metadata,
-    );
+    return;
   }
   const seen = new Set(citations.map(createAnthropicCitationKey));
   const normalized = normalizeAnthropicCitations(rawCitations, {

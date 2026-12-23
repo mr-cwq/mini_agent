@@ -419,6 +419,9 @@ export const anthropicAdapterDefinition: ProviderAdapterDefinition<AnthropicFiel
         connection: input.connectionName,
         apiVersion: config.apiVersion,
         auth: input.auth,
+        ...(input.capabilities !== undefined
+          ? { capabilities: input.capabilities }
+          : {}),
         ...(input.fetchImpl !== undefined
           ? { fetchImpl: input.fetchImpl }
           : {}),

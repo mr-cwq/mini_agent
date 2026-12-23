@@ -44,6 +44,7 @@ export interface AnthropicProviderOptions {
   apiKey: string;
   apiVersion?: string;
   headers?: Record<string, string>;
+  capabilities?: CapabilityDescriptor;
   fetchImpl?: typeof fetch;
   name?: string;
   connection?: string;
@@ -98,7 +99,7 @@ export class AnthropicProvider implements AttemptAwareLLMProvider {
     }
     this.name = options.name ?? ANTHROPIC_ADAPTER_ID;
     this.connection = options.connection;
-    this.capabilities = ANTHROPIC_CAPABILITIES;
+    this.capabilities = options.capabilities ?? ANTHROPIC_CAPABILITIES;
     this.preflightContext = {
       capabilities: this.capabilities,
       adapterName: this.name,
