@@ -105,6 +105,18 @@ Sanitize at boundary: no keys, auth values, request/response bodies, signed
 URLs; URLs omit userinfo/query; detail bounded 2,000 chars, redacts known
 secrets/patterns; bodies never logged/persisted by default.
 
+**Stage 5 additive contracts.** Provider-neutral batch jobs make
+`inputFileId` optional, results are addressed by `ProviderBatchResultRef`
+(`file` or `batch`), counts add optional `processing`/`cancelled`/`expired`,
+and `ProviderCompletion` adds optional bounded `reasoning`/`citations`.
+`ProviderTokenCountRequest` adds optional `signal`; profiles declaring
+`tokenCounting.provider` execute `countTokens` through the shared operation
+engine while estimated-only profiles stay offline. Effective profile
+capabilities are passed into adapter construction/operation contexts and
+`ProviderFactory` caches connection adapters by effective capability
+fingerprint. Engine details:
+[provider-stage-5.md](./provider-stage-5.md), [provider-stage-1.md](./provider-stage-1.md).
+
 ## 4. Resilience execution
 
 One pipeline for loop, compaction, subagents, graph nodes, embeddings, batch,
@@ -163,14 +175,18 @@ candidate selection.
 
 - Built-ins: `openai-compatible` (Chat Completions; explicit `variant`
   `openai`|`azure` and `dialect` `standard`|`deepseek`|`openrouter`; see
-  [provider-stage-4.md](./provider-stage-4.md)), `anthropic` (Messages),
-  `openai-responses`, `google-gemini`
-  (generateContent/streamGenerateContent). Custom adapters register
-  programmatically; config never loads JavaScript.
+  [provider-stage-4.md](./provider-stage-4.md)), `anthropic` (Messages; tools,
+  structured output, thinking/signatures, citations, image/PDF/plain-text
+  documents, explicit prompt caching, provider token counting, bounded model
+  discovery/probe, and Message Batches; see
+  [provider-stage-5.md](./provider-stage-5.md)), `openai-responses`,
+  `google-gemini` (generateContent/streamGenerateContent). Custom adapters
+  register programmatically; config never loads JavaScript.
 - Every adapter implements the full normalized contract/capability descriptor;
   unsupported upstream features fail preflight. Token count marks `provider` or
   `estimated`. Metadata is adapter-scoped. Embeddings/batch work where upstream
-  provides them.
+  provides them. Anthropic declares embeddings unsupported; OpenAI Responses and
+  Google Gemini remain future stages.
 
 ## 8. CLI and public API
 

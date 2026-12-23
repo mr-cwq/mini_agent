@@ -216,3 +216,13 @@ apps/cli/src/
 - Contract tests: `packages/core/src/provider-operations.test.ts`,
   `packages/providers/src/provider-factory.batch.test.ts`, and
   `packages/providers/src/openai-batch.test.ts`.
+- Stage 5 adapter addition (`#211`–`#219`): `ProviderAdapterResolution` and
+  `ProviderAdapterOperationContext` gain optional effective `capabilities` so
+  adapters constructed or executed for a profile can honor narrowed profile
+  capabilities (for example Anthropic document `citations:false`); supported
+  requests still fail preflight for unsupported capabilities. `ProviderFactory`
+  keys cached connection adapters by connection + effective capability
+  fingerprint. `ProviderCompletion.reasoning`/`citations` normalization and
+  `ProviderBatchResultRef` are exercised by the `anthropic` adapter; batch
+  completions carry reasoning text only (no provider metadata replay). Details:
+  [provider-stage-5.md](./provider-stage-5.md).

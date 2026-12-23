@@ -133,8 +133,10 @@ the behavior is verified there.
 
 ## Known limitations
 
-- MCP, hooks, `web_fetch`, Anthropic/Responses adapters, and learned memory are
-  not implemented.
+- MCP, hooks, `web_fetch`, OpenAI Responses and Google Gemini adapters, and
+  learned memory are not implemented. The Anthropic Messages adapter is
+  implemented (`adapter: "anthropic"`; see
+  [docs/design/provider-stage-5.md](docs/design/provider-stage-5.md)).
 - Delegation apply has no automatic conflict resolution, and rollback is an
   explicit terminal-graph audit action; Graph GC is explicit dry-run/apply
   (`graph gc`), never automatic, preserves preserved worktrees unless
