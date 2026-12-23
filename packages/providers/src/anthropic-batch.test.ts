@@ -1111,6 +1111,67 @@ describe("Anthropic Message Batches validation and limits", () => {
       ),
     ).toBe(true);
 
+    const malformedItems: Array<{
+      name: string;
+      request: Record<string, unknown>;
+      path: string;
+    }> = [
+      {
+        name: "non-object message",
+        request: {
+          messages: [null],
+          tools: [],
+          maxOutputTokens: 8,
+        },
+        path: "items.0.request.messages.0",
+      },
+      {
+        name: "non-object message part",
+        request: {
+          messages: [{ role: "user", parts: [null] }],
+          tools: [],
+          maxOutputTokens: 8,
+        },
+        path: "items.0.request.messages.0.parts.0",
+      },
+      {
+        name: "non-object tool-result attachment",
+        request: {
+          messages: [
+            {
+              role: "tool",
+              parts: [
+                {
+                  type: "tool_result",
+                  toolCallId: "call_1",
+                  content: "result",
+                  isError: false,
+                  attachments: [null],
+                },
+              ],
+            },
+          ],
+          tools: [],
+          maxOutputTokens: 8,
+        },
+        path: "items.0.request.messages.0.parts.0.attachments.0",
+      },
+    ];
+    for (const malformed of malformedItems) {
+      const caught = await factory
+        .submitBatch("main", {
+          items: [{ customId: "bad", request: malformed.request as never }],
+        })
+        .catch((error: unknown) => error);
+      expect(caught, malformed.name).toBeInstanceOf(ProviderRequestError);
+      expect(
+        (caught as ProviderRequestError).issues.some(
+          (issue) => issue.path === malformed.path,
+        ),
+        malformed.name,
+      ).toBe(true);
+    }
+
     const hugeItem: ProviderBatchRequest = {
       items: [
         {

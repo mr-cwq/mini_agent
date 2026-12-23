@@ -392,6 +392,15 @@ export class ProviderFactory {
         resolved,
       );
     }
+    preflightProviderRequest(
+      {
+        model: request.model,
+        ...(request.system !== undefined ? { system: request.system } : {}),
+        messages: request.messages,
+        tools: request.tools,
+      },
+      { adapter: adapterDef.id, capabilities: resolved.capabilities },
+    );
     if (resolved.capabilities.tokenCounting.provider) {
       return this.executeAdapterOperation(
         resolved,

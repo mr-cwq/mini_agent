@@ -49,6 +49,7 @@ export type {
   AnthropicImageBlock,
   AnthropicMediaBlock,
   AnthropicMediaSource,
+  AnthropicTextMediaSource,
   AnthropicUrlMediaSource,
 } from "./multimodal.js";
 export {

@@ -343,9 +343,9 @@ describe("Anthropic multimodal input", () => {
           {
             type: "document",
             source: {
-              type: "base64",
+              type: "text",
               media_type: "text/plain",
-              data: TEXT_BASE64,
+              data: "hello",
             },
           },
         ],
@@ -499,9 +499,9 @@ describe("Anthropic multimodal input", () => {
               {
                 type: "document",
                 source: {
-                  type: "base64",
+                  type: "text",
                   media_type: "text/plain",
-                  data: TEXT_BASE64,
+                  data: "hello",
                 },
               },
               {
@@ -703,6 +703,27 @@ describe("Anthropic multimodal input", () => {
         ]),
         expectedPath: "messages.0.parts.0.source",
         expectedCode: "unsupported_capability",
+      },
+      {
+        name: "inline text/plain document with invalid UTF-8 payload",
+        request: rawRequest([
+          {
+            role: "user",
+            parts: [
+              {
+                type: "document",
+                source: {
+                  type: "inline",
+                  mediaType: "text/plain",
+                  base64: "//8=",
+                  bytes: 2,
+                },
+              },
+            ],
+          },
+        ]),
+        expectedPath: "messages.0.parts.0.source.data",
+        expectedCode: "invalid_request",
       },
       {
         name: "image in assistant message",

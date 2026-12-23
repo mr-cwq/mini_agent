@@ -1,4 +1,5 @@
 import {
+  decodeBase64Strict,
   fileIdMediaSourceSchema,
   inlineMediaSourceSchema,
   type MediaContentPart,
@@ -25,6 +26,12 @@ export interface AnthropicBase64MediaSource {
   readonly data: string;
 }
 
+export interface AnthropicTextMediaSource {
+  readonly type: "text";
+  readonly media_type: string;
+  readonly data: string;
+}
+
 export interface AnthropicUrlMediaSource {
   readonly type: "url";
   readonly url: string;
@@ -37,6 +44,7 @@ export interface AnthropicFileMediaSource {
 
 export type AnthropicMediaSource =
   | AnthropicBase64MediaSource
+  | AnthropicTextMediaSource
   | AnthropicUrlMediaSource
   | AnthropicFileMediaSource;
 
@@ -58,6 +66,18 @@ export type AnthropicMediaBlock = AnthropicImageBlock | AnthropicDocumentBlock;
  */
 export function normalizeAnthropicMediaType(mediaType: string): string {
   return (mediaType.split(";")[0] ?? mediaType).trim().toLowerCase();
+}
+
+function decodeAnthropicPlainText(base64: string): string | undefined {
+  const bytes = decodeBase64Strict(base64);
+  if (bytes === undefined) {
+    return undefined;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
 }
 
 function isSupportedImageMediaType(normalized: string): boolean {
@@ -174,6 +194,16 @@ function validateAnthropicMediaSource(
         message:
           "The Anthropic adapter supports only application/pdf and text/plain inline documents.",
         code: "unsupported_capability",
+      });
+    } else if (
+      normalized === "text/plain" &&
+      decodeAnthropicPlainText(parsed.data.base64) === undefined
+    ) {
+      issues.push({
+        path: `${sourcePath}.data`,
+        message:
+          "Inline text/plain document payloads must decode to valid UTF-8 text.",
+        code: "invalid_request",
       });
     }
     return;
@@ -347,10 +377,24 @@ export function mapAnthropicMediaPart(
   if (source.type === "inline") {
     const mediaType = normalizeAnthropicMediaType(source.mediaType);
     assertSupportedInlineMediaType(part.type, mediaType);
+    const payload = inlineMediaPayload(source);
+    if (part.type === "document" && mediaType === "text/plain") {
+      const text = decodeAnthropicPlainText(payload);
+      if (text === undefined) {
+        throw new Error(
+          "Inline text/plain document payload passed preflight must be valid UTF-8.",
+        );
+      }
+      return createMediaBlock(part.type, {
+        type: "text",
+        media_type: "text/plain",
+        data: text,
+      });
+    }
     return createMediaBlock(part.type, {
       type: "base64",
       media_type: mediaType,
-      data: inlineMediaPayload(source),
+      data: payload,
     });
   }
   if (source.type === "url") {

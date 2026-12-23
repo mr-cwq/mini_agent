@@ -34,6 +34,7 @@ export {
   type AnthropicRoutes,
   type AnthropicStreamOptions,
   type AnthropicTextBlock,
+  type AnthropicTextMediaSource,
   type AnthropicThinkingBlock,
   type AnthropicThinkingDisplay,
   type AnthropicThinkingMetadataTarget,

@@ -585,6 +585,38 @@ describe("ProviderRequest validation", () => {
   });
 
   describe("capability preflight", () => {
+    it("ignores malformed raw message and attachment shapes during capability checks", () => {
+      const malformedMessages = [
+        [null],
+        [{ role: "user", parts: [null] }],
+        [
+          {
+            role: "tool",
+            parts: [
+              {
+                type: "tool_result",
+                toolCallId: "call_1",
+                content: "result",
+                isError: false,
+                attachments: [null],
+              },
+            ],
+          },
+        ],
+      ];
+      for (const messages of malformedMessages) {
+        const request = baseRequest({
+          tools: [],
+          messages: messages as unknown as ProviderRequest["messages"],
+        });
+        expect(
+          validateProviderRequest(request, {
+            capabilities: capabilities(),
+          }),
+        ).toEqual({ ok: true, request });
+      }
+    });
+
     it("rejects options unsupported by the effective descriptor", () => {
       const noCapabilities = capabilities();
 

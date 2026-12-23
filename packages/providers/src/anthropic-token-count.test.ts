@@ -550,6 +550,71 @@ describe("Anthropic provider token counting", () => {
     });
   });
 
+  it("enforces profile capability narrowing before credential resolution or network for token counting", async () => {
+    const server = await startServer();
+    const credentialResolver: ProviderCredentialResolver = {
+      async resolve() {
+        throw new Error("credential resolution must not run");
+      },
+    };
+    const imageRequest: ProviderTokenCountRequest = {
+      ...baseTokenRequest,
+      tools: [],
+      messages: [
+        {
+          role: "user",
+          parts: [
+            {
+              type: "image",
+              source: {
+                type: "url",
+                url: "https://example.com/secret-image.png",
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const narrowedImage = createFactory(server, {
+      profileOverrides: {
+        capabilityOverrides: { inputModalities: { image: false } },
+      },
+      credentialResolver,
+    });
+    const imageError = await captureError(() =>
+      narrowedImage.factory.countTokens("main", imageRequest),
+    );
+    expect(imageError).toBeInstanceOf(ProviderRequestError);
+    expect((imageError as ProviderRequestError).issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: "inputModalities.image",
+          code: "unsupported_capability",
+        }),
+      ]),
+    );
+
+    const narrowedTools = createFactory(server, {
+      profileOverrides: { capabilityOverrides: { tools: false } },
+      credentialResolver,
+    });
+    const toolsError = await captureError(() =>
+      narrowedTools.factory.countTokens("main", baseTokenRequest),
+    );
+    expect(toolsError).toBeInstanceOf(ProviderRequestError);
+    expect((toolsError as ProviderRequestError).issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: "tools",
+          code: "unsupported_capability",
+        }),
+      ]),
+    );
+    expect(server.requests).toHaveLength(0);
+    expect(narrowedImage.observations).toEqual([]);
+    expect(narrowedTools.observations).toEqual([]);
+  });
+
   it("rejects unsupported request shapes path-named before network I/O", async () => {
     let fetchCalls = 0;
     const fetchImpl: typeof fetch = async () => {

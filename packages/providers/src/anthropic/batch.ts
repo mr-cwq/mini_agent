@@ -71,6 +71,7 @@ import {
 } from "./request.js";
 import { type AnthropicRoutes, createAnthropicRoutes } from "./routes.js";
 import { MAX_ANTHROPIC_CONTENT_BLOCKS } from "./stream.js";
+import { MAX_ANTHROPIC_REDACTED_THINKING_BYTES } from "./thinking.js";
 import {
   type AnthropicUsageSnapshot,
   anthropicUsageToUsage,
@@ -1080,7 +1081,7 @@ function parseAnthropicBatchMessage(
           typeof block.data !== "string" ||
           block.data.length === 0 ||
           UTF8_ENCODER.encode(block.data).byteLength >
-            MAX_REASONING_MESSAGE_BYTES
+            MAX_ANTHROPIC_REDACTED_THINKING_BYTES
         ) {
           throw failProtocol(
             `Batch result message content block ${blockIndex} has an invalid redacted_thinking payload.`,

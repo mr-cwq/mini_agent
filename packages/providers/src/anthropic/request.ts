@@ -210,25 +210,15 @@ export function preflightAnthropicRequest(
   request: ProviderRequest,
   context: AnthropicPreflightContext = {},
 ): void {
-  // Validate message shapes before the shared request preflight walks media
-  // parts: malformed raw message/attachment entries must fail with path-named
-  // issues rather than a TypeError from capability collection.
+  // Validate message shapes independently: malformed raw message/attachment
+  // entries still yield path-named issues after the shared preflight runs.
   const messageIssues = validateAnthropicMessages(request.messages);
-  const issues: ProviderValidationIssue[] = [];
-  try {
-    const result = validateProviderRequest(request, {
-      adapter: context.adapterName ?? ANTHROPIC_ADAPTER_ID,
-      capabilities: context.capabilities ?? ANTHROPIC_CAPABILITIES,
-      validateProviderOptions: validateAnthropicProviderOptions,
-    });
-    if (!result.ok) {
-      issues.push(...result.issues);
-    }
-  } catch (error) {
-    if (messageIssues.length === 0) {
-      throw error;
-    }
-  }
+  const result = validateProviderRequest(request, {
+    adapter: context.adapterName ?? ANTHROPIC_ADAPTER_ID,
+    capabilities: context.capabilities ?? ANTHROPIC_CAPABILITIES,
+    validateProviderOptions: validateAnthropicProviderOptions,
+  });
+  const issues: ProviderValidationIssue[] = result.ok ? [] : [...result.issues];
 
   if (request.maxOutputTokens === undefined) {
     issues.push({
