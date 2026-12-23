@@ -216,7 +216,12 @@ describe("AnthropicProvider streaming foundation", () => {
       tools: true,
       toolChoice: true,
       parallelToolCalls: true,
-      inputModalities: { text: true },
+      inputModalities: {
+        text: true,
+        image: true,
+        document: true,
+        audio: false,
+      },
       usageDetails: {
         cacheRead: true,
         cacheWrite: true,
@@ -1037,7 +1042,7 @@ describe("AnthropicProvider streaming foundation", () => {
         }),
       },
       {
-        name: "media message part",
+        name: "unsupported media message type",
         request: baseRequest({
           messages: [
             {
@@ -1047,7 +1052,8 @@ describe("AnthropicProvider streaming foundation", () => {
                   type: "image",
                   source: {
                     type: "url",
-                    url: "https://example.com/image.png",
+                    url: "https://example.com/image.svg",
+                    mediaType: "image/svg+xml",
                   },
                 },
               ],

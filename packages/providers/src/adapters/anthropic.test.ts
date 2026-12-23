@@ -27,8 +27,8 @@ describe("anthropicAdapterDefinition", () => {
       reasoning: { blocks: false, signatures: false, summaries: false },
       inputModalities: {
         text: true,
-        image: false,
-        document: false,
+        image: true,
+        document: true,
         audio: false,
       },
       citations: false,

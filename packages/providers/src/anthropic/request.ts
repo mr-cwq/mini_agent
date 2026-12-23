@@ -190,12 +190,25 @@ export function preflightAnthropicRequest(
   request: ProviderRequest,
   context: AnthropicPreflightContext = {},
 ): void {
-  const result = validateProviderRequest(request, {
-    adapter: context.adapterName ?? ANTHROPIC_ADAPTER_ID,
-    capabilities: context.capabilities ?? ANTHROPIC_CAPABILITIES,
-    validateProviderOptions: validateAnthropicProviderOptions,
-  });
-  const issues: ProviderValidationIssue[] = result.ok ? [] : [...result.issues];
+  // Validate message shapes before the shared request preflight walks media
+  // parts: malformed raw message/attachment entries must fail with path-named
+  // issues rather than a TypeError from capability collection.
+  const messageIssues = validateAnthropicMessages(request.messages);
+  const issues: ProviderValidationIssue[] = [];
+  try {
+    const result = validateProviderRequest(request, {
+      adapter: context.adapterName ?? ANTHROPIC_ADAPTER_ID,
+      capabilities: context.capabilities ?? ANTHROPIC_CAPABILITIES,
+      validateProviderOptions: validateAnthropicProviderOptions,
+    });
+    if (!result.ok) {
+      issues.push(...result.issues);
+    }
+  } catch (error) {
+    if (messageIssues.length === 0) {
+      throw error;
+    }
+  }
 
   if (request.maxOutputTokens === undefined) {
     issues.push({
@@ -249,7 +262,7 @@ export function preflightAnthropicRequest(
       code: "invalid_request",
     });
   }
-  issues.push(...validateAnthropicMessages(request.messages));
+  issues.push(...messageIssues);
   issues.push(...validateAnthropicTools(request.tools));
   issues.push(...validateAnthropicToolChoice(request));
 

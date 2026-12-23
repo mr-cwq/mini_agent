@@ -5,6 +5,12 @@ import type {
   TextPart,
   ToolResultPart,
 } from "@mini-agent/core";
+import {
+  type AnthropicDocumentBlock,
+  type AnthropicImageBlock,
+  mapAnthropicMediaPart,
+  validateAnthropicMediaPart,
+} from "./multimodal.js";
 import { isJsonRecord, type JsonRecord } from "./usage.js";
 
 export interface AnthropicTextBlock {
@@ -19,15 +25,22 @@ export interface AnthropicToolUseBlock {
   readonly input: JsonRecord;
 }
 
+export type AnthropicToolResultContentBlock =
+  AnthropicTextBlock | AnthropicImageBlock | AnthropicDocumentBlock;
+
 export interface AnthropicToolResultBlock {
   readonly type: "tool_result";
   readonly tool_use_id: string;
-  readonly content: string;
+  readonly content: string | AnthropicToolResultContentBlock[];
   readonly is_error: boolean;
 }
 
 export type AnthropicContentBlock =
-  AnthropicTextBlock | AnthropicToolUseBlock | AnthropicToolResultBlock;
+  | AnthropicTextBlock
+  | AnthropicToolUseBlock
+  | AnthropicToolResultBlock
+  | AnthropicImageBlock
+  | AnthropicDocumentBlock;
 
 export interface AnthropicMessage {
   readonly role: "user" | "assistant";
@@ -148,12 +161,43 @@ function validateToolResultPart(
         message: "Tool result attachments must be an array.",
         code: "invalid_request",
       });
-    } else if (rawPart.attachments.length > 0) {
-      issues.push({
-        path: `${partPath}.attachments`,
-        message: "Anthropic tool results do not support media attachments yet.",
-        code: "unsupported_capability",
-      });
+      return;
+    }
+    for (const [
+      attachmentIndex,
+      rawAttachment,
+    ] of rawPart.attachments.entries()) {
+      const attachmentPath = `${partPath}.attachments.${attachmentIndex}`;
+      if (!isJsonRecord(rawAttachment)) {
+        issues.push({
+          path: attachmentPath,
+          message: "Tool result attachments must be objects.",
+          code: "invalid_request",
+        });
+        continue;
+      }
+      const attachmentType = rawAttachment.type;
+      if (typeof attachmentType !== "string" || attachmentType.length === 0) {
+        issues.push({
+          path: `${attachmentPath}.type`,
+          message:
+            "Tool result attachments require a non-empty string type field.",
+          code: "invalid_request",
+        });
+        continue;
+      }
+      if (attachmentType !== "image" && attachmentType !== "document") {
+        issues.push({
+          path: attachmentPath,
+          message:
+            attachmentType === "audio"
+              ? "The Anthropic adapter does not support audio tool-result attachments."
+              : "Anthropic tool results support only image and document attachments.",
+          code: "unsupported_capability",
+        });
+        continue;
+      }
+      validateAnthropicMediaPart(rawAttachment, attachmentPath, issues);
     }
   }
 }
@@ -218,6 +262,19 @@ export function validateAnthropicMessages(
       }
 
       const partType = rawPart.type;
+      if (
+        (partType === "image" ||
+          partType === "document" ||
+          partType === "audio") &&
+        role !== "user"
+      ) {
+        issues.push({
+          path: partPath,
+          message: `${partType} input is only supported in user messages.`,
+          code: "unsupported_capability",
+        });
+        continue;
+      }
       if (role === "tool") {
         if (partType !== "tool_result") {
           issues.push({
@@ -268,12 +325,15 @@ export function validateAnthropicMessages(
           break;
         }
         case "image":
-        case "document":
+        case "document": {
+          validateAnthropicMediaPart(rawPart, partPath, issues);
+          break;
+        }
         case "audio": {
           issues.push({
             path: partPath,
             message:
-              "The Anthropic adapter does not support media content parts yet.",
+              "The Anthropic adapter does not support audio content parts.",
             code: "unsupported_capability",
           });
           break;
@@ -336,7 +396,57 @@ function mapAssistantMessage(message: Message): AnthropicMessage {
 }
 
 function mapUserMessage(message: Message): AnthropicMessage {
-  return { role: "user", content: joinTextParts(message.parts) };
+  // Text-only turns keep compact string content; mixed turns map parts in
+  // order and skip only empty text parts so wire blocks stay non-empty.
+  const hasMedia = message.parts.some(
+    (part) =>
+      part.type === "image" ||
+      part.type === "document" ||
+      part.type === "audio",
+  );
+  if (!hasMedia) {
+    return { role: "user", content: joinTextParts(message.parts) };
+  }
+  const blocks: AnthropicContentBlock[] = [];
+  for (const part of message.parts) {
+    if (part.type === "text") {
+      if (part.text !== "") {
+        blocks.push({ type: "text", text: part.text });
+      }
+      continue;
+    }
+    if (
+      part.type === "image" ||
+      part.type === "document" ||
+      part.type === "audio"
+    ) {
+      blocks.push(mapAnthropicMediaPart(part));
+    }
+  }
+  return { role: "user", content: blocks };
+}
+
+function mapToolResultContent(
+  part: ToolResultPart,
+): string | AnthropicToolResultContentBlock[] {
+  const attachments = part.attachments;
+  if (attachments === undefined) {
+    return part.content;
+  }
+  if (!Array.isArray(attachments)) {
+    throw new Error("Tool result attachments must be an array.");
+  }
+  if (attachments.length === 0) {
+    return part.content;
+  }
+  const blocks: AnthropicToolResultContentBlock[] = [];
+  if (part.content !== "") {
+    blocks.push({ type: "text", text: part.content });
+  }
+  for (const attachment of attachments) {
+    blocks.push(mapAnthropicMediaPart(attachment));
+  }
+  return blocks;
 }
 
 function mapToolResultParts(
@@ -349,7 +459,7 @@ function mapToolResultParts(
     .map((part) => ({
       type: "tool_result",
       tool_use_id: part.toolCallId,
-      content: part.content,
+      content: mapToolResultContent(part),
       is_error: part.isError,
     }));
 }
@@ -358,8 +468,9 @@ function mapToolResultParts(
  * Maps normalized messages onto Anthropic messages. Text-only turns keep the
  * compact string content form; assistant tool calls become ordered content
  * blocks; consecutive tool messages merge into one user message whose
- * tool_result blocks preserve order. Thinking/media/caching slices extend the
- * per-part mapping helpers without duplicating message assembly.
+ * tool_result blocks preserve order. User media parts become ordered content
+ * blocks; thinking/caching slices extend the per-part mapping helpers without
+ * duplicating message assembly.
  */
 export function mapAnthropicMessages(request: {
   readonly messages: readonly Message[];

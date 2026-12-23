@@ -984,7 +984,7 @@ describe("Anthropic tool preflight", () => {
         expectedCode: "invalid_request",
       },
       {
-        name: "tool result attachments",
+        name: "unsupported audio tool result attachment",
         request: baseRequest({
           messages: [
             {
@@ -994,11 +994,11 @@ describe("Anthropic tool preflight", () => {
                   ...toolResult,
                   attachments: [
                     {
-                      type: "image" as const,
+                      type: "audio" as const,
                       source: {
                         type: "inline" as const,
                         base64: "AAAA",
-                        mediaType: "image/png",
+                        mediaType: "audio/wav",
                         bytes: 3,
                       },
                     },
@@ -1008,7 +1008,7 @@ describe("Anthropic tool preflight", () => {
             },
           ],
         }),
-        expectedPath: "messages.0.parts.0.attachments",
+        expectedPath: "messages.0.parts.0.attachments.0",
         expectedCode: "unsupported_capability",
       },
       {
@@ -1025,17 +1025,19 @@ describe("Anthropic tool preflight", () => {
         expectedCode: "unsupported_capability",
       },
       {
-        name: "media content",
+        name: "audio content",
         request: baseRequest({
           messages: [
             {
               role: "user",
               parts: [
                 {
-                  type: "image",
+                  type: "audio",
                   source: {
-                    type: "url",
-                    url: "https://example.com/image.png",
+                    type: "inline",
+                    base64: "AAAA",
+                    mediaType: "audio/wav",
+                    bytes: 3,
                   },
                 },
               ],

@@ -23,8 +23,23 @@ export type {
   AnthropicContentBlock,
   AnthropicTextBlock,
   AnthropicToolResultBlock,
+  AnthropicToolResultContentBlock,
   AnthropicToolUseBlock,
 } from "./messages.js";
+export type {
+  AnthropicBase64MediaSource,
+  AnthropicDocumentBlock,
+  AnthropicFileMediaSource,
+  AnthropicImageBlock,
+  AnthropicMediaBlock,
+  AnthropicMediaSource,
+  AnthropicUrlMediaSource,
+} from "./multimodal.js";
+export {
+  mapAnthropicMediaPart,
+  normalizeAnthropicMediaType,
+  validateAnthropicMediaPart,
+} from "./multimodal.js";
 export {
   AnthropicProvider,
   type AnthropicProviderOptions,
