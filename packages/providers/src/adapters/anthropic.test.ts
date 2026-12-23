@@ -32,7 +32,7 @@ describe("anthropicAdapterDefinition", () => {
         audio: false,
       },
       citations: false,
-      promptCaching: { auto: false, explicitBreakpoints: false },
+      promptCaching: { auto: false, explicitBreakpoints: true },
       embeddings: false,
       batch: true,
       modelListing: true,

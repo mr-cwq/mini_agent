@@ -11,6 +11,19 @@ export {
   parseAnthropicBatchResults,
   submitAnthropicBatch,
 } from "./batch.js";
+export {
+  ANTHROPIC_CACHE_TTL_1H_MS,
+  ANTHROPIC_CACHE_TTL_5M_MS,
+  type AnthropicCacheApplicationInput,
+  type AnthropicCacheApplicationResult,
+  type AnthropicCacheControl,
+  type AnthropicCacheValidationOptions,
+  type AnthropicSystemTextBlock,
+  applyAnthropicCacheBreakpoints,
+  MAX_ANTHROPIC_CACHE_BREAKPOINTS,
+  toAnthropicCacheControl,
+  validateAnthropicCacheOptions,
+} from "./caching.js";
 export { ANTHROPIC_CAPABILITIES } from "./capabilities.js";
 export {
   ANTHROPIC_BATCHES_PATH,

@@ -5,6 +5,7 @@ import type {
   TextPart,
   ToolResultPart,
 } from "@mini-agent/core";
+import type { AnthropicCacheControl } from "./caching.js";
 import {
   type AnthropicDocumentBlock,
   type AnthropicImageBlock,
@@ -22,6 +23,7 @@ import { isJsonRecord, type JsonRecord } from "./usage.js";
 export interface AnthropicTextBlock {
   readonly type: "text";
   readonly text: string;
+  readonly cache_control?: AnthropicCacheControl;
 }
 
 export interface AnthropicToolUseBlock {
@@ -29,6 +31,7 @@ export interface AnthropicToolUseBlock {
   readonly id: string;
   readonly name: string;
   readonly input: JsonRecord;
+  readonly cache_control?: AnthropicCacheControl;
 }
 
 export type AnthropicToolResultContentBlock =
@@ -39,6 +42,7 @@ export interface AnthropicToolResultBlock {
   readonly tool_use_id: string;
   readonly content: string | AnthropicToolResultContentBlock[];
   readonly is_error: boolean;
+  readonly cache_control?: AnthropicCacheControl;
 }
 
 export type AnthropicContentBlock =
@@ -530,6 +534,119 @@ function mapToolResultParts(
 }
 
 /**
+ * Source-message provenance for one mapped wire message. `cacheableBlockIndex`
+ * identifies the last cacheable block (everything except thinking and
+ * redacted_thinking) in the mapped content; compact string content maps to
+ * block index 0 only when non-empty.
+ */
+export interface AnthropicMappedMessageLocation {
+  readonly wireMessageIndex: number;
+  readonly cacheableBlockIndex?: number;
+}
+
+export interface AnthropicMappedMessagesResult {
+  readonly messages: AnthropicMessage[];
+  /** One entry per source message, in source order. */
+  readonly sourceLocations: (AnthropicMappedMessageLocation | undefined)[];
+}
+
+function isCacheableContentBlock(block: AnthropicContentBlock): boolean {
+  return block.type !== "thinking" && block.type !== "redacted_thinking";
+}
+
+function lastCacheableBlockIndex(
+  blocks: readonly AnthropicContentBlock[],
+): number | undefined {
+  for (let index = blocks.length - 1; index >= 0; index -= 1) {
+    const block = blocks[index];
+    if (block !== undefined && isCacheableContentBlock(block)) {
+      return index;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Maps normalized messages onto Anthropic messages and records source-to-wire
+ * provenance for explicit cache breakpoints. Consecutive tool messages merge
+ * into one wire user message, but each source tool message keeps the wire
+ * block range of its own tool_result blocks so a breakpoint targets the last
+ * cacheable block belonging to that source message.
+ */
+export function mapAnthropicMessagesWithLocations(
+  request: AnthropicMessagesRequest,
+): AnthropicMappedMessagesResult {
+  const target: AnthropicThinkingMetadataTarget | undefined =
+    request.adapterName !== undefined &&
+    request.adapterName !== "" &&
+    request.model !== undefined &&
+    request.model !== ""
+      ? { adapter: request.adapterName, model: request.model }
+      : undefined;
+  const output: AnthropicMessage[] = [];
+  const sourceLocations: (AnthropicMappedMessageLocation | undefined)[] =
+    new Array(request.messages.length);
+  let lastToolMessage:
+    | {
+        role: "user";
+        content: AnthropicContentBlock[];
+      }
+    | undefined;
+  let lastToolWireIndex = -1;
+
+  for (const [sourceIndex, message] of request.messages.entries()) {
+    if (message.role === "tool") {
+      const blocks = mapToolResultParts(message.parts);
+      if (lastToolMessage !== undefined) {
+        const startBlockIndex = lastToolMessage.content.length;
+        lastToolMessage.content.push(...blocks);
+        sourceLocations[sourceIndex] =
+          blocks.length > 0
+            ? {
+                wireMessageIndex: lastToolWireIndex,
+                cacheableBlockIndex: startBlockIndex + blocks.length - 1,
+              }
+            : { wireMessageIndex: lastToolWireIndex };
+      } else {
+        const wireIndex = output.length;
+        lastToolMessage = { role: "user", content: blocks };
+        lastToolWireIndex = wireIndex;
+        output.push(lastToolMessage);
+        sourceLocations[sourceIndex] =
+          blocks.length > 0
+            ? {
+                wireMessageIndex: wireIndex,
+                cacheableBlockIndex: blocks.length - 1,
+              }
+            : { wireMessageIndex: wireIndex };
+      }
+      continue;
+    }
+    lastToolMessage = undefined;
+    lastToolWireIndex = -1;
+    const mapped =
+      message.role === "assistant"
+        ? mapAssistantMessage(message, target)
+        : mapUserMessage(message);
+    const wireIndex = output.length;
+    output.push(mapped);
+    if (typeof mapped.content === "string") {
+      sourceLocations[sourceIndex] =
+        mapped.content.length > 0
+          ? { wireMessageIndex: wireIndex, cacheableBlockIndex: 0 }
+          : { wireMessageIndex: wireIndex };
+      continue;
+    }
+    const cacheableBlockIndex = lastCacheableBlockIndex(mapped.content);
+    sourceLocations[sourceIndex] =
+      cacheableBlockIndex === undefined
+        ? { wireMessageIndex: wireIndex }
+        : { wireMessageIndex: wireIndex, cacheableBlockIndex };
+  }
+  return { messages: output, sourceLocations };
+}
+
+/**
  * Maps normalized messages onto Anthropic messages. Text-only turns keep the
  * compact string content form; assistant tool calls and replayable reasoning
  * blocks become ordered content blocks in original part order; consecutive
@@ -541,38 +658,5 @@ function mapToolResultParts(
 export function mapAnthropicMessages(
   request: AnthropicMessagesRequest,
 ): AnthropicMessage[] {
-  const target: AnthropicThinkingMetadataTarget | undefined =
-    request.adapterName !== undefined &&
-    request.adapterName !== "" &&
-    request.model !== undefined &&
-    request.model !== ""
-      ? { adapter: request.adapterName, model: request.model }
-      : undefined;
-  const output: AnthropicMessage[] = [];
-  let lastToolMessage:
-    | {
-        role: "user";
-        content: AnthropicContentBlock[];
-      }
-    | undefined;
-
-  for (const message of request.messages) {
-    if (message.role === "tool") {
-      const blocks = mapToolResultParts(message.parts);
-      if (lastToolMessage !== undefined) {
-        lastToolMessage.content.push(...blocks);
-      } else {
-        lastToolMessage = { role: "user", content: blocks };
-        output.push(lastToolMessage);
-      }
-      continue;
-    }
-    lastToolMessage = undefined;
-    if (message.role === "assistant") {
-      output.push(mapAssistantMessage(message, target));
-    } else {
-      output.push(mapUserMessage(message));
-    }
-  }
-  return output;
+  return mapAnthropicMessagesWithLocations(request).messages;
 }

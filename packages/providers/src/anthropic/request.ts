@@ -9,12 +9,20 @@ import {
   type ProviderValidationIssue,
   validateProviderRequest,
 } from "@mini-agent/core";
+import {
+  applyAnthropicCacheBreakpoints,
+  validateAnthropicCacheOptions,
+} from "./caching.js";
 import { ANTHROPIC_CAPABILITIES } from "./capabilities.js";
 import {
   ANTHROPIC_ADAPTER_ID,
   ANTHROPIC_DEFAULT_API_VERSION,
 } from "./constants.js";
-import { mapAnthropicMessages, validateAnthropicMessages } from "./messages.js";
+import {
+  mapAnthropicMessages,
+  mapAnthropicMessagesWithLocations,
+  validateAnthropicMessages,
+} from "./messages.js";
 import {
   toAnthropicOutputConfig,
   validateAnthropicStructuredOutput,
@@ -282,6 +290,24 @@ export function preflightAnthropicRequest(
       context.adapterName ?? ANTHROPIC_ADAPTER_ID,
     ),
   );
+  const cacheIssues = validateAnthropicCacheOptions(request, {
+    adapterName: context.adapterName ?? ANTHROPIC_ADAPTER_ID,
+    model: request.model,
+  });
+  for (const issue of cacheIssues) {
+    if (
+      issue.path === "cache" &&
+      issue.code === "unsupported_capability" &&
+      issues.some(
+        (existing) =>
+          existing.path === "cache" &&
+          existing.code === "unsupported_capability",
+      )
+    ) {
+      continue;
+    }
+    issues.push(issue);
+  }
 
   if (issues.length > 0) {
     throw new ProviderRequestError(issues);
@@ -353,21 +379,33 @@ export function buildAnthropicRequestBody(
 ): Record<string, unknown> {
   const adapterName = context.adapterName ?? ANTHROPIC_ADAPTER_ID;
   const rawTools = (request as { readonly tools?: unknown }).tools;
-  const tools = mapAnthropicTools(rawTools);
+  const mappedTools = mapAnthropicTools(rawTools);
+  const mappedMessages = mapAnthropicMessagesWithLocations({
+    messages: request.messages,
+    adapterName,
+    model: request.model,
+  });
+  const cacheApplied = applyAnthropicCacheBreakpoints(request, {
+    messages: mappedMessages.messages,
+    sourceLocations: mappedMessages.sourceLocations,
+    ...(request.system !== undefined ? { system: request.system } : {}),
+    tools: mappedTools,
+  });
+  const tools = cacheApplied.tools;
   const body: Record<string, unknown> = {
     model: request.model,
     max_tokens: request.maxOutputTokens,
-    messages: mapAnthropicMessages({
-      messages: request.messages,
-      adapterName,
-      model: request.model,
-    }),
+    messages: cacheApplied.messages,
   };
   if (buildOptions.includeStreamFields !== false) {
     body.stream = true;
   }
-  if (request.system !== undefined && request.system !== "") {
-    body.system = request.system;
+  if (
+    cacheApplied.system !== undefined &&
+    cacheApplied.system !== "" &&
+    !(Array.isArray(cacheApplied.system) && cacheApplied.system.length === 0)
+  ) {
+    body.system = cacheApplied.system;
   }
   if (tools.length > 0) {
     body.tools = tools;

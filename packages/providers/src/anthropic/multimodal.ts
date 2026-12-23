@@ -6,6 +6,7 @@ import {
   type ProviderValidationIssue,
   urlMediaSourceSchema,
 } from "@mini-agent/core";
+import type { AnthropicCacheControl } from "./caching.js";
 import { isJsonRecord } from "./usage.js";
 
 const SUPPORTED_IMAGE_MEDIA_TYPES: readonly string[] = [
@@ -51,11 +52,13 @@ export type AnthropicMediaSource =
 export interface AnthropicImageBlock {
   readonly type: "image";
   readonly source: AnthropicMediaSource;
+  readonly cache_control?: AnthropicCacheControl;
 }
 
 export interface AnthropicDocumentBlock {
   readonly type: "document";
   readonly source: AnthropicMediaSource;
+  readonly cache_control?: AnthropicCacheControl;
 }
 
 export type AnthropicMediaBlock = AnthropicImageBlock | AnthropicDocumentBlock;
