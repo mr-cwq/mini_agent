@@ -8,12 +8,13 @@ import {
 } from "./anthropic.js";
 
 describe("Anthropic model discovery foundation", () => {
-  it("advertises model listing while leaving unimplemented capabilities off", () => {
+  it("advertises implemented capabilities while leaving later slices off", () => {
     expect(ANTHROPIC_CAPABILITIES.modelListing).toBe(true);
     expect(ANTHROPIC_CAPABILITIES.streaming).toBe(true);
-    expect(ANTHROPIC_CAPABILITIES.tools).toBe(false);
-    expect(ANTHROPIC_CAPABILITIES.toolChoice).toBe(false);
-    expect(ANTHROPIC_CAPABILITIES.parallelToolCalls).toBe(false);
+    expect(ANTHROPIC_CAPABILITIES.tools).toBe(true);
+    expect(ANTHROPIC_CAPABILITIES.toolChoice).toBe(true);
+    expect(ANTHROPIC_CAPABILITIES.parallelToolCalls).toBe(true);
+    expect(ANTHROPIC_CAPABILITIES.structuredOutput).toBe(false);
     expect(ANTHROPIC_CAPABILITIES.embeddings).toBe(false);
     expect(ANTHROPIC_CAPABILITIES.batch).toBe(false);
   });
