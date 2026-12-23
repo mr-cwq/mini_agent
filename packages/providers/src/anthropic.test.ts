@@ -229,7 +229,8 @@ describe("AnthropicProvider streaming foundation", () => {
       },
     });
     expect(provider.capabilities?.modelListing).toBe(true);
-    expect(provider.capabilities?.tokenCounting.provider).toBe(false);
+    expect(provider.capabilities?.tokenCounting.provider).toBe(true);
+    expect(provider.capabilities?.tokenCounting.estimated).toBe(false);
   });
 
   it("streams text through ProviderFactory with default auth, version header, and request mapping", async () => {

@@ -36,7 +36,7 @@ describe("anthropicAdapterDefinition", () => {
       embeddings: false,
       batch: false,
       modelListing: true,
-      tokenCounting: { provider: false, estimated: false },
+      tokenCounting: { provider: true, estimated: false },
       usageDetails: {
         cacheRead: true,
         cacheWrite: true,

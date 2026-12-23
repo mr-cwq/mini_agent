@@ -1,6 +1,7 @@
 export { ANTHROPIC_CAPABILITIES } from "./capabilities.js";
 export {
   ANTHROPIC_DEFAULT_API_VERSION,
+  ANTHROPIC_MESSAGES_COUNT_TOKENS_PATH,
   ANTHROPIC_MESSAGES_PATH,
   ANTHROPIC_MODELS_MAX_ENTRIES,
   ANTHROPIC_MODELS_PAGE_LIMIT,
@@ -52,7 +53,9 @@ export {
   MAX_ANTHROPIC_STOP_SEQUENCES,
   MAX_ANTHROPIC_TOOL_NAME_LENGTH,
   mapAnthropicMessages,
+  mapAnthropicTools,
   preflightAnthropicRequest,
+  validateAnthropicTools,
 } from "./request.js";
 export {
   type AnthropicModelsQuery,
@@ -64,6 +67,11 @@ export {
   MAX_ANTHROPIC_TOOL_CALL_ARGUMENT_BYTES,
   streamAnthropicMessages,
 } from "./stream.js";
+export {
+  buildAnthropicTokenCountRequestBody,
+  parseAnthropicTokenCountResponse,
+  preflightAnthropicTokenCountRequest,
+} from "./token-count.js";
 export {
   type AnthropicUsageFail,
   type AnthropicUsageSnapshot,

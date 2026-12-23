@@ -46,7 +46,9 @@ function validateAnthropicProviderOptions(
   return issues.length > 0 ? issues : undefined;
 }
 
-function validateAnthropicTools(rawTools: unknown): ProviderValidationIssue[] {
+export function validateAnthropicTools(
+  rawTools: unknown,
+): ProviderValidationIssue[] {
   if (!Array.isArray(rawTools)) {
     return [];
   }
@@ -273,7 +275,9 @@ export function preflightAnthropicRequest(
 
 export { mapAnthropicMessages };
 
-function toAnthropicTools(rawTools: unknown): Record<string, unknown>[] {
+export function mapAnthropicTools(
+  rawTools: unknown,
+): Record<string, unknown>[] {
   if (!Array.isArray(rawTools)) {
     return [];
   }
@@ -333,7 +337,7 @@ export function buildAnthropicRequestBody(
   buildOptions: BuildAnthropicRequestBodyOptions = {},
 ): Record<string, unknown> {
   const rawTools = (request as { readonly tools?: unknown }).tools;
-  const tools = toAnthropicTools(rawTools);
+  const tools = mapAnthropicTools(rawTools);
   const body: Record<string, unknown> = {
     model: request.model,
     max_tokens: request.maxOutputTokens,

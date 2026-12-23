@@ -1,4 +1,8 @@
-import { ANTHROPIC_MESSAGES_PATH, ANTHROPIC_MODELS_PATH } from "./constants.js";
+import {
+  ANTHROPIC_MESSAGES_COUNT_TOKENS_PATH,
+  ANTHROPIC_MESSAGES_PATH,
+  ANTHROPIC_MODELS_PATH,
+} from "./constants.js";
 
 export interface AnthropicModelsQuery {
   readonly limit?: number;
@@ -7,6 +11,7 @@ export interface AnthropicModelsQuery {
 
 export interface AnthropicRoutes {
   messages(): string;
+  countTokens(): string;
   models(query?: AnthropicModelsQuery): string;
 }
 
@@ -19,6 +24,9 @@ export function createAnthropicRoutes(baseURL: string): AnthropicRoutes {
   return {
     messages() {
       return `${root}${ANTHROPIC_MESSAGES_PATH}`;
+    },
+    countTokens() {
+      return `${root}${ANTHROPIC_MESSAGES_COUNT_TOKENS_PATH}`;
     },
     models(query = {}) {
       const params = new URLSearchParams();

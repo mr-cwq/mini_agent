@@ -16,6 +16,7 @@ function createAnthropicCapabilities(): CapabilityDescriptor {
   capabilities.usageDetails.cacheWrite = true;
   capabilities.usageDetails.reasoningTokens = true;
   capabilities.modelListing = true;
+  capabilities.tokenCounting.provider = true;
   return capabilities;
 }
 
