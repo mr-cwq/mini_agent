@@ -216,7 +216,12 @@ describe("AnthropicProvider streaming foundation", () => {
       tools: true,
       toolChoice: true,
       parallelToolCalls: true,
-      inputModalities: { text: true },
+      inputModalities: {
+        text: true,
+        image: true,
+        document: true,
+        audio: false,
+      },
       usageDetails: {
         cacheRead: true,
         cacheWrite: true,
@@ -224,7 +229,8 @@ describe("AnthropicProvider streaming foundation", () => {
       },
     });
     expect(provider.capabilities?.modelListing).toBe(true);
-    expect(provider.capabilities?.tokenCounting.provider).toBe(false);
+    expect(provider.capabilities?.tokenCounting.provider).toBe(true);
+    expect(provider.capabilities?.tokenCounting.estimated).toBe(false);
   });
 
   it("streams text through ProviderFactory with default auth, version header, and request mapping", async () => {
@@ -773,7 +779,7 @@ describe("AnthropicProvider streaming foundation", () => {
       name: "unknown content block type",
       events: [
         messageStart({ input_tokens: 1, output_tokens: 0 }),
-        blockStart(0, { type: "thinking", thinking: "" }),
+        blockStart(0, { type: "thinking_future", thinking: "" }),
       ],
     },
     {
@@ -1000,8 +1006,10 @@ describe("AnthropicProvider streaming foundation", () => {
         request: baseRequest({ cache: { mode: "auto" } }),
       },
       {
-        name: "generation reasoning",
-        request: baseRequest({ generation: { reasoning: { effort: "high" } } }),
+        name: "generation reasoning budget below minimum",
+        request: baseRequest({
+          generation: { reasoning: { budgetTokens: 512 } },
+        }),
       },
       {
         name: "generation seed",
@@ -1026,18 +1034,18 @@ describe("AnthropicProvider streaming foundation", () => {
         }),
       },
       {
-        name: "reasoning message part",
+        name: "reasoning message part in user role",
         request: baseRequest({
           messages: [
             {
-              role: "assistant",
+              role: "user",
               parts: [{ type: "reasoning", text: "thinking" }],
             },
           ],
         }),
       },
       {
-        name: "media message part",
+        name: "unsupported media message type",
         request: baseRequest({
           messages: [
             {
@@ -1047,7 +1055,8 @@ describe("AnthropicProvider streaming foundation", () => {
                   type: "image",
                   source: {
                     type: "url",
-                    url: "https://example.com/image.png",
+                    url: "https://example.com/image.svg",
+                    mediaType: "image/svg+xml",
                   },
                 },
               ],

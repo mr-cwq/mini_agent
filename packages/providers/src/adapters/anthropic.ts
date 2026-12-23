@@ -1,4 +1,16 @@
-import { ConfigError } from "@mini-agent/core";
+import {
+  ConfigError,
+  ProviderError,
+  type ProviderTokenCountRequest,
+  type ProviderTokenCountResult,
+} from "@mini-agent/core";
+import {
+  cancelAnthropicBatch,
+  downloadAnthropicBatchResults,
+  getAnthropicBatch,
+  listAnthropicBatches,
+  submitAnthropicBatch,
+} from "../anthropic/batch.js";
 import { ANTHROPIC_CAPABILITIES } from "../anthropic/capabilities.js";
 import {
   ANTHROPIC_ADAPTER_ID,
@@ -14,6 +26,11 @@ import {
 } from "../anthropic/fields.js";
 import { AnthropicProvider } from "../anthropic/provider.js";
 import { createAnthropicRoutes } from "../anthropic/routes.js";
+import {
+  buildAnthropicTokenCountRequestBody,
+  parseAnthropicTokenCountResponse,
+  preflightAnthropicTokenCountRequest,
+} from "../anthropic/token-count.js";
 import {
   createProtocolError,
   type ProviderTransportErrorMetadata,
@@ -34,11 +51,13 @@ import {
   PROVIDER_REDIRECT_POLICY,
   resolveSingleStrategyAuthConfig,
 } from "./security.js";
-import type {
-  ProviderAdapterDefinition,
-  ProviderAdapterDiagnosticContext,
-  ProviderAuthStrategyId,
-  ProviderDiscoveredModelCandidate,
+import {
+  isProviderBackedTokenCountContext,
+  type ProviderAdapterDefinition,
+  type ProviderAdapterDiagnosticContext,
+  type ProviderAdapterTokenCountProviderContext,
+  type ProviderAuthStrategyId,
+  type ProviderDiscoveredModelCandidate,
 } from "./types.js";
 import { validationOk } from "./validation.js";
 
@@ -59,7 +78,7 @@ interface ParsedAnthropicModelPage {
   readonly lastId?: string;
 }
 
-function modelDiscoveryKnownSecrets(
+function adapterKnownSecrets(
   context: ProviderAdapterDiagnosticContext<AnthropicFields>,
   authHeaders: Readonly<Record<string, string>>,
 ): readonly string[] {
@@ -70,7 +89,7 @@ function modelDiscoveryKnownSecrets(
   ].filter((value) => value.length > 0);
 }
 
-function createModelListTransport(
+function createAdapterTransport(
   context: ProviderAdapterDiagnosticContext<AnthropicFields>,
   knownSecrets: readonly string[],
 ): ProviderHttpTransport {
@@ -86,14 +105,16 @@ function createModelListTransport(
   });
 }
 
-function modelTransportMetadata(
+function adapterTransportMetadata(
   context: ProviderAdapterDiagnosticContext<AnthropicFields>,
   knownSecrets: readonly string[],
   requestId: string | undefined,
+  model?: string,
 ): ProviderTransportErrorMetadata {
   return {
     provider: ANTHROPIC_ADAPTER_ID,
     connection: context.connectionName,
+    ...(model !== undefined ? { model } : {}),
     attempt: context.attempt.attempt,
     ...(requestId !== undefined ? { requestId } : {}),
     knownSecrets,
@@ -240,13 +261,13 @@ async function fetchModels(
     ...context.auth.reservedHeaders,
   ]);
   const authHeaders = context.auth.createHeaders(credential);
-  const knownSecrets = modelDiscoveryKnownSecrets(context, authHeaders);
+  const knownSecrets = adapterKnownSecrets(context, authHeaders);
   const headers = mergeProviderRequestHeaders(connectionHeaders, {
     ...authHeaders,
     "anthropic-version": config.apiVersion,
     accept: "application/json",
   });
-  const transport = createModelListTransport(context, knownSecrets);
+  const transport = createAdapterTransport(context, knownSecrets);
   const routes = createAnthropicRoutes(context.baseURL);
   const seenIds = new Set<string>();
   const seenCursors = new Set<string>();
@@ -269,7 +290,7 @@ async function fetchModels(
       response,
       context.attempt,
     );
-    const metadata = modelTransportMetadata(
+    const metadata = adapterTransportMetadata(
       context,
       knownSecrets,
       response.requestId,
@@ -301,11 +322,66 @@ async function fetchModels(
     if (error instanceof ProviderDiscoveryError) {
       throw createProtocolError(
         error.message,
-        modelTransportMetadata(context, knownSecrets, undefined),
+        adapterTransportMetadata(context, knownSecrets, undefined),
       );
     }
     throw error;
   }
+}
+
+async function countAnthropicTokens(
+  context: ProviderAdapterTokenCountProviderContext<AnthropicFields>,
+  request: ProviderTokenCountRequest,
+): Promise<ProviderTokenCountResult> {
+  const credential = requireValidProviderCredential(context.credential);
+  if (!ANTHROPIC_AUTH_STRATEGIES.includes(context.auth.id)) {
+    throw new ConfigError(
+      `Adapter "${ANTHROPIC_ADAPTER_ID}" supports only ${ANTHROPIC_AUTH_STRATEGIES.join(" or ")} auth.`,
+    );
+  }
+  const config = resolveAnthropicConfig(context.fields);
+  const connectionHeaders = requireValidProviderHeaders(context.headers, [
+    ...ANTHROPIC_RESERVED_HEADERS,
+    ...context.auth.reservedHeaders,
+  ]);
+  const preflightContext = {
+    capabilities: context.capabilities ?? ANTHROPIC_CAPABILITIES,
+    adapterName: ANTHROPIC_ADAPTER_ID,
+    apiVersion: config.apiVersion,
+  };
+  preflightAnthropicTokenCountRequest(request, preflightContext);
+  const authHeaders = context.auth.createHeaders(credential);
+  const knownSecrets = adapterKnownSecrets(context, authHeaders);
+  const headers = mergeProviderRequestHeaders(connectionHeaders, {
+    ...authHeaders,
+    "anthropic-version": config.apiVersion,
+    "content-type": "application/json",
+    accept: "application/json",
+  });
+  const transport = createAdapterTransport(context, knownSecrets);
+  const routes = createAnthropicRoutes(context.baseURL);
+  const response = await transport.send(
+    {
+      url: routes.countTokens(),
+      method: "POST",
+      headers,
+      body: JSON.stringify(
+        buildAnthropicTokenCountRequestBody(request, preflightContext),
+      ),
+      model: request.model,
+    },
+    context.attempt,
+  );
+  const payload = await transport.readJson<unknown>(response, context.attempt);
+  return parseAnthropicTokenCountResponse(
+    payload,
+    adapterTransportMetadata(
+      context,
+      knownSecrets,
+      response.requestId,
+      request.model,
+    ),
+  );
 }
 
 /** Built-in adapter definition for the Anthropic Messages protocol. */
@@ -363,5 +439,35 @@ export const anthropicAdapterDefinition: ProviderAdapterDefinition<AnthropicFiel
           },
         ],
       };
+    },
+    async countTokens(context, request) {
+      if (!isProviderBackedTokenCountContext(context)) {
+        throw new ProviderError(
+          `Adapter "${ANTHROPIC_ADAPTER_ID}" requires provider-backed token counting; estimated token counting is not supported.`,
+          {
+            category: "unsupported_capability",
+            retryable: false,
+            provider: ANTHROPIC_ADAPTER_ID,
+            connection: context.connectionName,
+            model: context.model,
+          },
+        );
+      }
+      return countAnthropicTokens(context, request);
+    },
+    async submitBatch(context, request) {
+      return submitAnthropicBatch(context, request);
+    },
+    async getBatch(context, batchId) {
+      return getAnthropicBatch(context, batchId);
+    },
+    async listBatches(context, request) {
+      return listAnthropicBatches(context, request);
+    },
+    async cancelBatch(context, batchId) {
+      return cancelAnthropicBatch(context, batchId);
+    },
+    async downloadBatchResults(context, resultRef) {
+      return downloadAnthropicBatchResults(context, resultRef);
     },
   };

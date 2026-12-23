@@ -332,17 +332,30 @@ function validateRequestCapabilities(
 type InputModality = "image" | "document" | "audio";
 
 function collectRequiredInputModalities(
-  messages: Message[],
+  messages: unknown,
 ): readonly InputModality[] {
+  if (!Array.isArray(messages)) {
+    return [];
+  }
   const found = new Set<InputModality>();
   for (const message of messages) {
+    if (!isPlainRecord(message) || !Array.isArray(message.parts)) {
+      continue;
+    }
     for (const part of message.parts) {
+      if (!isPlainRecord(part) || typeof part.type !== "string") {
+        continue;
+      }
       if (isMediaPartType(part.type)) {
         found.add(part.type);
       }
-      if (part.type === "tool_result" && part.attachments !== undefined) {
+      if (part.type === "tool_result" && Array.isArray(part.attachments)) {
         for (const attachment of part.attachments) {
-          if (isMediaPartType(attachment.type)) {
+          if (
+            isPlainRecord(attachment) &&
+            typeof attachment.type === "string" &&
+            isMediaPartType(attachment.type)
+          ) {
             found.add(attachment.type);
           }
         }

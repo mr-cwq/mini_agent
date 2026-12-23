@@ -2,6 +2,7 @@ import {
   type CapabilityDescriptor,
   findInvalidJsonValue,
   type JsonObject,
+  type ProviderOptionsValidationIssue,
   type ProviderOptionsValidationResult,
   type ProviderRequest,
   ProviderRequestError,
@@ -14,6 +15,15 @@ import {
   ANTHROPIC_DEFAULT_API_VERSION,
 } from "./constants.js";
 import { mapAnthropicMessages, validateAnthropicMessages } from "./messages.js";
+import {
+  toAnthropicOutputConfig,
+  validateAnthropicStructuredOutput,
+} from "./structured.js";
+import {
+  toAnthropicThinking,
+  validateAnthropicThinking,
+  validateAnthropicThinkingOptions,
+} from "./thinking.js";
 import { isJsonRecord } from "./usage.js";
 
 export const MAX_ANTHROPIC_STOP_SEQUENCES = 4;
@@ -39,14 +49,24 @@ export interface BuildAnthropicRequestBodyOptions {
 function validateAnthropicProviderOptions(
   options: JsonObject,
 ): ProviderOptionsValidationResult {
-  const issues = Object.keys(options).map((key) => ({
-    path: key,
-    message: `Unknown anthropic provider option "${key}".`,
-  }));
+  const issues: ProviderOptionsValidationIssue[] = [];
+  for (const key of Object.keys(options)) {
+    if (key !== "thinking") {
+      issues.push({
+        path: key,
+        message: `Unknown anthropic provider option "${key}".`,
+      });
+    }
+  }
+  if (options.thinking !== undefined) {
+    issues.push(...validateAnthropicThinkingOptions(options.thinking));
+  }
   return issues.length > 0 ? issues : undefined;
 }
 
-function validateAnthropicTools(rawTools: unknown): ProviderValidationIssue[] {
+export function validateAnthropicTools(
+  rawTools: unknown,
+): ProviderValidationIssue[] {
   if (!Array.isArray(rawTools)) {
     return [];
   }
@@ -190,6 +210,9 @@ export function preflightAnthropicRequest(
   request: ProviderRequest,
   context: AnthropicPreflightContext = {},
 ): void {
+  // Validate message shapes independently: malformed raw message/attachment
+  // entries still yield path-named issues after the shared preflight runs.
+  const messageIssues = validateAnthropicMessages(request.messages);
   const result = validateProviderRequest(request, {
     adapter: context.adapterName ?? ANTHROPIC_ADAPTER_ID,
     capabilities: context.capabilities ?? ANTHROPIC_CAPABILITIES,
@@ -249,9 +272,16 @@ export function preflightAnthropicRequest(
       code: "invalid_request",
     });
   }
-  issues.push(...validateAnthropicMessages(request.messages));
+  issues.push(...messageIssues);
   issues.push(...validateAnthropicTools(request.tools));
   issues.push(...validateAnthropicToolChoice(request));
+  issues.push(...validateAnthropicStructuredOutput(request.responseFormat));
+  issues.push(
+    ...validateAnthropicThinking(
+      request,
+      context.adapterName ?? ANTHROPIC_ADAPTER_ID,
+    ),
+  );
 
   if (issues.length > 0) {
     throw new ProviderRequestError(issues);
@@ -260,7 +290,9 @@ export function preflightAnthropicRequest(
 
 export { mapAnthropicMessages };
 
-function toAnthropicTools(rawTools: unknown): Record<string, unknown>[] {
+export function mapAnthropicTools(
+  rawTools: unknown,
+): Record<string, unknown>[] {
   if (!Array.isArray(rawTools)) {
     return [];
   }
@@ -316,15 +348,20 @@ function toAnthropicToolChoice(
 
 export function buildAnthropicRequestBody(
   request: ProviderRequest,
-  _context: AnthropicPreflightContext = {},
+  context: AnthropicPreflightContext = {},
   buildOptions: BuildAnthropicRequestBodyOptions = {},
 ): Record<string, unknown> {
+  const adapterName = context.adapterName ?? ANTHROPIC_ADAPTER_ID;
   const rawTools = (request as { readonly tools?: unknown }).tools;
-  const tools = toAnthropicTools(rawTools);
+  const tools = mapAnthropicTools(rawTools);
   const body: Record<string, unknown> = {
     model: request.model,
     max_tokens: request.maxOutputTokens,
-    messages: mapAnthropicMessages(request),
+    messages: mapAnthropicMessages({
+      messages: request.messages,
+      adapterName,
+      model: request.model,
+    }),
   };
   if (buildOptions.includeStreamFields !== false) {
     body.stream = true;
@@ -353,6 +390,17 @@ export function buildAnthropicRequestBody(
     request.generation.stop.length > 0
   ) {
     body.stop_sequences = [...request.generation.stop];
+  }
+  const outputConfig = toAnthropicOutputConfig(
+    request.responseFormat,
+    request.generation,
+  );
+  if (outputConfig !== undefined) {
+    body.output_config = outputConfig;
+  }
+  const thinking = toAnthropicThinking(request, adapterName);
+  if (thinking !== undefined) {
+    body.thinking = thinking;
   }
   return body;
 }

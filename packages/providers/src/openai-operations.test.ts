@@ -109,6 +109,11 @@ function createTokenCountAdapter(options: {
 }): ProviderAdapterDefinition<Record<string, never>> {
   const capabilities = createEmptyCapabilityDescriptor();
   capabilities.streaming = true;
+  capabilities.tools = true;
+  capabilities.inputModalities.text = true;
+  capabilities.inputModalities.image = true;
+  capabilities.inputModalities.document = true;
+  capabilities.inputModalities.audio = true;
   capabilities.tokenCounting.provider = options.provider;
   capabilities.tokenCounting.estimated = options.estimated;
   return {

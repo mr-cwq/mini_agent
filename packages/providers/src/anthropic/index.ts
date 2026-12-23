@@ -1,6 +1,21 @@
+export {
+  type AnthropicBatchBuildContext,
+  type AnthropicBatchRequestBody,
+  type AnthropicBatchRequestEntry,
+  buildAnthropicBatchRequestBody,
+  cancelAnthropicBatch,
+  downloadAnthropicBatchResults,
+  getAnthropicBatch,
+  listAnthropicBatches,
+  parseAnthropicBatchJob,
+  parseAnthropicBatchResults,
+  submitAnthropicBatch,
+} from "./batch.js";
 export { ANTHROPIC_CAPABILITIES } from "./capabilities.js";
 export {
+  ANTHROPIC_BATCHES_PATH,
   ANTHROPIC_DEFAULT_API_VERSION,
+  ANTHROPIC_MESSAGES_COUNT_TOKENS_PATH,
   ANTHROPIC_MESSAGES_PATH,
   ANTHROPIC_MODELS_MAX_ENTRIES,
   ANTHROPIC_MODELS_PAGE_LIMIT,
@@ -21,10 +36,27 @@ export {
 export { mapAnthropicStopReason } from "./finish.js";
 export type {
   AnthropicContentBlock,
+  AnthropicMessagesRequest,
   AnthropicTextBlock,
   AnthropicToolResultBlock,
+  AnthropicToolResultContentBlock,
   AnthropicToolUseBlock,
 } from "./messages.js";
+export type {
+  AnthropicBase64MediaSource,
+  AnthropicDocumentBlock,
+  AnthropicFileMediaSource,
+  AnthropicImageBlock,
+  AnthropicMediaBlock,
+  AnthropicMediaSource,
+  AnthropicTextMediaSource,
+  AnthropicUrlMediaSource,
+} from "./multimodal.js";
+export {
+  mapAnthropicMediaPart,
+  normalizeAnthropicMediaType,
+  validateAnthropicMediaPart,
+} from "./multimodal.js";
 export {
   AnthropicProvider,
   type AnthropicProviderOptions,
@@ -37,9 +69,12 @@ export {
   MAX_ANTHROPIC_STOP_SEQUENCES,
   MAX_ANTHROPIC_TOOL_NAME_LENGTH,
   mapAnthropicMessages,
+  mapAnthropicTools,
   preflightAnthropicRequest,
+  validateAnthropicTools,
 } from "./request.js";
 export {
+  type AnthropicBatchListQuery,
   type AnthropicModelsQuery,
   type AnthropicRoutes,
   createAnthropicRoutes,
@@ -49,6 +84,37 @@ export {
   MAX_ANTHROPIC_TOOL_CALL_ARGUMENT_BYTES,
   streamAnthropicMessages,
 } from "./stream.js";
+export {
+  ANTHROPIC_SCHEMA_NAME_PATTERN,
+  MAX_ANTHROPIC_SCHEMA_NAME_LENGTH,
+  toAnthropicOutputConfig,
+  validateAnthropicStructuredOutput,
+} from "./structured.js";
+export {
+  ANTHROPIC_THINKING_DIALECT_ID,
+  ANTHROPIC_THINKING_DISPLAY_VALUES,
+  ANTHROPIC_THINKING_TYPES,
+  type AnthropicRedactedThinkingBlock,
+  type AnthropicThinkingBlock,
+  type AnthropicThinkingDisplay,
+  type AnthropicThinkingMetadataTarget,
+  type AnthropicThinkingType,
+  createAnthropicRedactedThinkingMetadata,
+  createAnthropicThinkingMetadata,
+  MAX_ANTHROPIC_REDACTED_THINKING_BYTES,
+  MAX_ANTHROPIC_THINKING_SIGNATURE_BYTES,
+  MIN_ANTHROPIC_THINKING_BUDGET_TOKENS,
+  selectAnthropicReasoningBlock,
+  selectAnthropicThinkingMetadata,
+  toAnthropicThinking,
+  validateAnthropicThinking,
+  validateAnthropicThinkingOptions,
+} from "./thinking.js";
+export {
+  buildAnthropicTokenCountRequestBody,
+  parseAnthropicTokenCountResponse,
+  preflightAnthropicTokenCountRequest,
+} from "./token-count.js";
 export {
   type AnthropicUsageFail,
   type AnthropicUsageSnapshot,

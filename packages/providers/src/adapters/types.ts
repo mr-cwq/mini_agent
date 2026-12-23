@@ -132,6 +132,8 @@ export interface ProviderAdapterDiagnosticContext<TFields extends object>
 export interface ProviderAdapterOperationContext<TFields extends object>
   extends ProviderAdapterDiagnosticContext<TFields> {
   readonly model: string;
+  /** Effective profile capabilities for request-level adapter preflight. */
+  readonly capabilities?: CapabilityDescriptor;
 }
 
 /** Offline token-counting context; credentials are not resolved. */
