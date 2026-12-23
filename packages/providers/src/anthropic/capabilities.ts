@@ -13,6 +13,7 @@ function createAnthropicCapabilities(): CapabilityDescriptor {
   capabilities.usageDetails.cacheRead = true;
   capabilities.usageDetails.cacheWrite = true;
   capabilities.usageDetails.reasoningTokens = true;
+  capabilities.modelListing = true;
   return capabilities;
 }
 

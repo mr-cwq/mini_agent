@@ -223,7 +223,7 @@ describe("AnthropicProvider streaming foundation", () => {
         reasoningTokens: true,
       },
     });
-    expect(provider.capabilities?.modelListing).toBe(false);
+    expect(provider.capabilities?.modelListing).toBe(true);
     expect(provider.capabilities?.tokenCounting.provider).toBe(false);
   });
 

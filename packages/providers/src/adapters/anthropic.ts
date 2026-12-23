@@ -3,6 +3,8 @@ import { ANTHROPIC_CAPABILITIES } from "../anthropic/capabilities.js";
 import {
   ANTHROPIC_ADAPTER_ID,
   ANTHROPIC_DEFAULT_CREDENTIAL_ENV,
+  ANTHROPIC_MODELS_MAX_ENTRIES,
+  ANTHROPIC_MODELS_PAGE_LIMIT,
   ANTHROPIC_RESERVED_HEADERS,
 } from "../anthropic/constants.js";
 import {
@@ -11,15 +13,32 @@ import {
   validateAnthropicFields,
 } from "../anthropic/fields.js";
 import { AnthropicProvider } from "../anthropic/provider.js";
+import { createAnthropicRoutes } from "../anthropic/routes.js";
+import {
+  createProtocolError,
+  type ProviderTransportErrorMetadata,
+} from "../transport/errors.js";
+import { ProviderHttpTransport } from "../transport/index.js";
+import {
+  normalizeProviderDiscoveredModels,
+  ProviderDiscoveryError,
+} from "./discovery.js";
 import {
   requireValidProviderBaseURL,
   requireValidProviderCredential,
   requireValidProviderHeaders,
 } from "./resolution.js";
-import { resolveSingleStrategyAuthConfig } from "./security.js";
+import {
+  isPlainRecord,
+  mergeProviderRequestHeaders,
+  PROVIDER_REDIRECT_POLICY,
+  resolveSingleStrategyAuthConfig,
+} from "./security.js";
 import type {
   ProviderAdapterDefinition,
+  ProviderAdapterDiagnosticContext,
   ProviderAuthStrategyId,
+  ProviderDiscoveredModelCandidate,
 } from "./types.js";
 import { validationOk } from "./validation.js";
 
@@ -33,6 +52,261 @@ const ANTHROPIC_AUTH_STRATEGIES: readonly ProviderAuthStrategyId[] = [
   "x-api-key",
   "bearer",
 ];
+
+interface ParsedAnthropicModelPage {
+  readonly models: readonly ProviderDiscoveredModelCandidate[];
+  readonly hasMore: boolean;
+  readonly lastId?: string;
+}
+
+function modelDiscoveryKnownSecrets(
+  context: ProviderAdapterDiagnosticContext<AnthropicFields>,
+  authHeaders: Readonly<Record<string, string>>,
+): readonly string[] {
+  return [
+    context.credential,
+    ...Object.values(authHeaders),
+    ...Object.values(context.headers),
+  ].filter((value) => value.length > 0);
+}
+
+function createModelListTransport(
+  context: ProviderAdapterDiagnosticContext<AnthropicFields>,
+  knownSecrets: readonly string[],
+): ProviderHttpTransport {
+  return new ProviderHttpTransport({
+    ...(context.fetchImpl !== undefined
+      ? { fetchImpl: context.fetchImpl }
+      : {}),
+    redirect: PROVIDER_REDIRECT_POLICY,
+    provider: ANTHROPIC_ADAPTER_ID,
+    connection: context.connectionName,
+    knownSecrets,
+    ...(context.now !== undefined ? { now: context.now } : {}),
+  });
+}
+
+function modelTransportMetadata(
+  context: ProviderAdapterDiagnosticContext<AnthropicFields>,
+  knownSecrets: readonly string[],
+  requestId: string | undefined,
+): ProviderTransportErrorMetadata {
+  return {
+    provider: ANTHROPIC_ADAPTER_ID,
+    connection: context.connectionName,
+    attempt: context.attempt.attempt,
+    ...(requestId !== undefined ? { requestId } : {}),
+    knownSecrets,
+  };
+}
+
+function isRetiredAnthropicModel(
+  entry: Readonly<Record<string, unknown>>,
+): boolean {
+  if (entry.retired === true) {
+    return true;
+  }
+  return (
+    typeof entry.status === "string" &&
+    entry.status.trim().toLowerCase() === "retired"
+  );
+}
+
+function parseAnthropicModelCursor(
+  value: unknown,
+  metadata: ProviderTransportErrorMetadata,
+): string {
+  try {
+    const cursor = normalizeProviderDiscoveredModels([{ id: value }])[0]?.id;
+    if (cursor !== undefined) {
+      return cursor;
+    }
+  } catch (error) {
+    if (!(error instanceof ProviderDiscoveryError)) {
+      throw error;
+    }
+  }
+  throw createProtocolError(
+    "Provider models response indicated more pages without a valid last_id cursor.",
+    metadata,
+  );
+}
+
+function parseAnthropicModelPage(
+  payload: unknown,
+  metadata: ProviderTransportErrorMetadata,
+  seenIds: Set<string>,
+): ParsedAnthropicModelPage {
+  const protocolError = (message: string) =>
+    createProtocolError(message, metadata);
+  if (!isPlainRecord(payload)) {
+    throw protocolError("Provider models response must be a JSON object.");
+  }
+  const data = payload.data;
+  if (!Array.isArray(data)) {
+    throw protocolError("Provider models response is missing a data array.");
+  }
+  const rawHasMore = payload.has_more;
+  if (rawHasMore !== undefined && typeof rawHasMore !== "boolean") {
+    throw protocolError(
+      "Provider models response contained an invalid has_more field.",
+    );
+  }
+  const hasMore = rawHasMore ?? false;
+  if (seenIds.size + data.length > ANTHROPIC_MODELS_MAX_ENTRIES) {
+    throw protocolError(
+      `Provider models response exceeded the maximum of ${ANTHROPIC_MODELS_MAX_ENTRIES} entries.`,
+    );
+  }
+  if (hasMore && data.length === 0) {
+    throw protocolError(
+      "Provider models response indicated more pages on an empty page.",
+    );
+  }
+  const lastId = hasMore
+    ? parseAnthropicModelCursor(payload.last_id, metadata)
+    : undefined;
+
+  const models: ProviderDiscoveredModelCandidate[] = [];
+  for (const entry of data) {
+    if (!isPlainRecord(entry)) {
+      throw protocolError(
+        "Provider models response contained a malformed model entry.",
+      );
+    }
+    const retired = isRetiredAnthropicModel(entry);
+    const rawCandidate: Record<string, unknown> = {};
+    if (Object.hasOwn(entry, "id")) {
+      rawCandidate.id = entry.id;
+    }
+    if (!retired) {
+      if (Object.hasOwn(entry, "display_name")) {
+        rawCandidate.displayName = entry.display_name;
+      }
+      if (Object.hasOwn(entry, "max_input_tokens")) {
+        rawCandidate.contextWindow = entry.max_input_tokens;
+      }
+    }
+    let candidate: ProviderDiscoveredModelCandidate | undefined;
+    try {
+      candidate = normalizeProviderDiscoveredModels([rawCandidate])[0];
+    } catch (error) {
+      if (error instanceof ProviderDiscoveryError) {
+        throw protocolError(error.message);
+      }
+      throw error;
+    }
+    if (candidate === undefined) {
+      throw protocolError(
+        "Provider models response contained a malformed model entry.",
+      );
+    }
+    if (seenIds.has(candidate.id)) {
+      throw protocolError(
+        "Provider models response contained duplicate model ids.",
+      );
+    }
+    seenIds.add(candidate.id);
+    if (!retired) {
+      models.push(candidate);
+    }
+  }
+
+  if (hasMore && seenIds.size >= ANTHROPIC_MODELS_MAX_ENTRIES) {
+    throw protocolError(
+      `Provider models response indicated more pages remain beyond the maximum of ${ANTHROPIC_MODELS_MAX_ENTRIES} entries.`,
+    );
+  }
+
+  return {
+    models,
+    hasMore,
+    ...(lastId !== undefined ? { lastId } : {}),
+  };
+}
+
+async function fetchModels(
+  context: ProviderAdapterDiagnosticContext<AnthropicFields>,
+): Promise<readonly ProviderDiscoveredModelCandidate[]> {
+  const credential = requireValidProviderCredential(context.credential);
+  if (!ANTHROPIC_AUTH_STRATEGIES.includes(context.auth.id)) {
+    throw new ConfigError(
+      `Adapter "${ANTHROPIC_ADAPTER_ID}" supports only ${ANTHROPIC_AUTH_STRATEGIES.join(" or ")} auth.`,
+    );
+  }
+  const config = resolveAnthropicConfig(context.fields);
+  const connectionHeaders = requireValidProviderHeaders(context.headers, [
+    ...ANTHROPIC_RESERVED_HEADERS,
+    ...context.auth.reservedHeaders,
+  ]);
+  const authHeaders = context.auth.createHeaders(credential);
+  const knownSecrets = modelDiscoveryKnownSecrets(context, authHeaders);
+  const headers = mergeProviderRequestHeaders(connectionHeaders, {
+    ...authHeaders,
+    "anthropic-version": config.apiVersion,
+    accept: "application/json",
+  });
+  const transport = createModelListTransport(context, knownSecrets);
+  const routes = createAnthropicRoutes(context.baseURL);
+  const seenIds = new Set<string>();
+  const seenCursors = new Set<string>();
+  const activeModels: ProviderDiscoveredModelCandidate[] = [];
+  let afterId: string | undefined;
+
+  for (;;) {
+    const response = await transport.send(
+      {
+        url: routes.models({
+          limit: ANTHROPIC_MODELS_PAGE_LIMIT,
+          ...(afterId !== undefined ? { afterId } : {}),
+        }),
+        method: "GET",
+        headers,
+      },
+      context.attempt,
+    );
+    const payload = await transport.readJson<unknown>(
+      response,
+      context.attempt,
+    );
+    const metadata = modelTransportMetadata(
+      context,
+      knownSecrets,
+      response.requestId,
+    );
+    const page = parseAnthropicModelPage(payload, metadata, seenIds);
+    activeModels.push(...page.models);
+    if (!page.hasMore) {
+      break;
+    }
+    if (page.lastId === undefined) {
+      throw createProtocolError(
+        "Provider models response indicated more pages without a valid last_id cursor.",
+        metadata,
+      );
+    }
+    if (seenCursors.has(page.lastId)) {
+      throw createProtocolError(
+        "Provider models response repeated a pagination cursor.",
+        metadata,
+      );
+    }
+    seenCursors.add(page.lastId);
+    afterId = page.lastId;
+  }
+
+  try {
+    return normalizeProviderDiscoveredModels(activeModels);
+  } catch (error) {
+    if (error instanceof ProviderDiscoveryError) {
+      throw createProtocolError(
+        error.message,
+        modelTransportMetadata(context, knownSecrets, undefined),
+      );
+    }
+    throw error;
+  }
+}
 
 /** Built-in adapter definition for the Anthropic Messages protocol. */
 export const anthropicAdapterDefinition: ProviderAdapterDefinition<AnthropicFields> =
@@ -73,5 +347,21 @@ export const anthropicAdapterDefinition: ProviderAdapterDefinition<AnthropicFiel
           ? { fetchImpl: input.fetchImpl }
           : {}),
       });
+    },
+    async listModels(context) {
+      return fetchModels(context);
+    },
+    async probe(context) {
+      const models = await fetchModels(context);
+      const noun = models.length === 1 ? "model" : "models";
+      return {
+        checks: [
+          {
+            id: "models",
+            status: "pass",
+            detail: `Model listing reachable (${models.length} ${noun}).`,
+          },
+        ],
+      };
     },
   };

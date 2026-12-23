@@ -799,3 +799,432 @@ describe("provider check --live", () => {
     });
   });
 });
+
+describe("anthropic provider live diagnostics", () => {
+  function anthropicProviderEntry(
+    baseURL: string,
+    apiKeyEnv: string,
+    extra: Record<string, unknown> = {},
+  ): Record<string, unknown> {
+    return {
+      adapter: "anthropic",
+      baseURL,
+      apiKeyEnv,
+      ...extra,
+    };
+  }
+
+  it("runs provider models --live against a paginated Anthropic mock with headers, version, auth, and redacted JSON output", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          status: 200,
+          json: {
+            data: [
+              {
+                type: "model",
+                id: "claude-z",
+                display_name: "Zeta",
+                max_input_tokens: 200_000,
+                status: "active",
+                unknown_field: "ignored",
+              },
+              { id: "claude-b", status: "retired" },
+              { id: "claude-m", display_name: "Middle" },
+            ],
+            has_more: true,
+            first_id: "claude-z",
+            last_id: "claude-m",
+          },
+        },
+        {
+          status: 200,
+          json: {
+            data: [
+              {
+                id: "claude-a",
+                display_name: "Alpha",
+                max_input_tokens: 100_000,
+              },
+            ],
+            has_more: false,
+            first_id: "claude-a",
+            last_id: "claude-a",
+          },
+        },
+      ],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: anthropicProviderEntry(server.url, "ANTHROPIC_KEY", {
+          apiVersion: "2023-06-01",
+          headers: { "x-trace": "yes" },
+        }),
+      },
+      models: {},
+      roles: {},
+    });
+    const captured = capture({
+      outputFormat: "json",
+      env: { ANTHROPIC_KEY: "anthropic-secret" },
+    });
+
+    const code = await providerModelsCommand(captured.context, "primary", {
+      live: true,
+    });
+
+    expect(code).toBe(0);
+    expect(JSON.parse(captured.stdout())).toEqual({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        connection: "primary",
+        connections: [
+          {
+            connection: "primary",
+            adapter: "anthropic",
+            models: [
+              {
+                id: "claude-a",
+                displayName: "Alpha",
+                contextWindow: 100_000,
+              },
+              { id: "claude-m", displayName: "Middle" },
+              {
+                id: "claude-z",
+                displayName: "Zeta",
+                contextWindow: 200_000,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(server.requests).toHaveLength(2);
+    expect(server.requests[0]?.path).toBe("/v1/models");
+    expect(server.requests[0]?.query).toBe("limit=100");
+    expect(server.requests[0]?.header("x-api-key")).toBe("anthropic-secret");
+    expect(server.requests[0]?.header("authorization")).toBeUndefined();
+    expect(server.requests[0]?.header("anthropic-version")).toBe("2023-06-01");
+    expect(server.requests[0]?.header("accept")).toBe("application/json");
+    expect(server.requests[0]?.header("x-trace")).toBe("yes");
+    expect(server.requests[1]?.path).toBe("/v1/models");
+    expect(server.requests[1]?.query).toBe("limit=100&after_id=claude-m");
+    expect(server.requests[1]?.header("x-api-key")).toBe("anthropic-secret");
+    expect(server.requests[1]?.header("anthropic-version")).toBe("2023-06-01");
+    expect(captured.stdout()).not.toContain("anthropic-secret");
+    expect(captured.stderr()).not.toContain("anthropic-secret");
+    expect(captured.stderr()).toBe("");
+  });
+
+  it("supports bearer auth, default API version, and text rendering for Anthropic model listing", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          status: 200,
+          json: {
+            data: [
+              { id: "claude-b", display_name: "Claude B" },
+              { id: "claude-a" },
+            ],
+            has_more: false,
+          },
+        },
+      ],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: anthropicProviderEntry(server.url, "ANTHROPIC_KEY", {
+          auth: { strategy: "bearer" },
+        }),
+      },
+      models: {},
+      roles: {},
+    });
+    const captured = capture({
+      env: { ANTHROPIC_KEY: "bearer-secret" },
+    });
+
+    const code = await providerModelsCommand(captured.context, "primary", {
+      live: true,
+    });
+
+    expect(code).toBe(0);
+    expect(captured.stdout()).toBe(
+      [
+        "live models:",
+        "  primary (anthropic):",
+        "    claude-a",
+        '    claude-b displayName="Claude B"',
+        "",
+      ].join("\n"),
+    );
+    expect(server.requests).toHaveLength(1);
+    expect(server.requests[0]?.path).toBe("/v1/models");
+    expect(server.requests[0]?.query).toBe("limit=100");
+    expect(server.requests[0]?.header("authorization")).toBe(
+      "Bearer bearer-secret",
+    );
+    expect(server.requests[0]?.header("x-api-key")).toBeUndefined();
+    expect(server.requests[0]?.header("anthropic-version")).toBe("2026-10-21");
+    expect(captured.stdout()).not.toContain("bearer-secret");
+  });
+
+  it("runs provider check --live for Anthropic with pagination while keeping offline runs network-free", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          status: 200,
+          json: {
+            data: [{ id: "claude-a" }],
+            has_more: true,
+            last_id: "claude-a",
+          },
+        },
+        {
+          status: 200,
+          json: {
+            data: [
+              { id: "claude-b", status: "retired" },
+              { id: "claude-c", display_name: "Claude C" },
+            ],
+            has_more: false,
+            last_id: "claude-c",
+          },
+        },
+      ],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: anthropicProviderEntry(server.url, "ANTHROPIC_KEY"),
+      },
+      models: {
+        main: { connection: "primary", model: "claude-test" },
+      },
+      roles: { orchestrator: { candidates: ["main"] } },
+    });
+    const env = { ANTHROPIC_KEY: "anthropic-secret" };
+
+    const offlineCheck = capture({ outputFormat: "json", env });
+    expect(
+      await providerCheckCommand(offlineCheck.context, {
+        target: "main",
+        capabilities: ["streaming", "modelListing"],
+      }),
+    ).toBe(0);
+    expect(offlineCheck.fetchStub).not.toHaveBeenCalled();
+    const offlineModels = capture({ env });
+    expect(await providerModelsCommand(offlineModels.context, "primary")).toBe(
+      0,
+    );
+    expect(offlineModels.fetchStub).not.toHaveBeenCalled();
+    expect(server.requests).toEqual([]);
+
+    const live = capture({ outputFormat: "json", env });
+    expect(
+      await providerCheckCommand(live.context, {
+        target: "main",
+        capabilities: ["streaming", "modelListing"],
+        live: true,
+      }),
+    ).toBe(0);
+    const envelope = JSON.parse(live.stdout());
+    expect(envelope).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        status: "pass",
+        targets: [
+          {
+            kind: "profile",
+            name: "main",
+            status: "pass",
+          },
+        ],
+        roles: [
+          {
+            name: "orchestrator",
+            status: "pass",
+            selected: "main",
+          },
+        ],
+      },
+    });
+    expect(envelope.data.targets[0].checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "config", status: "pass" }),
+        expect.objectContaining({
+          id: "capability:modelListing",
+          status: "pass",
+        }),
+        {
+          id: "live:models",
+          status: "pass",
+          detail: "Model listing reachable (2 models).",
+        },
+      ]),
+    );
+    expect(server.requests).toHaveLength(2);
+    expect(server.requests[0]?.path).toBe("/v1/models");
+    expect(server.requests[0]?.query).toBe("limit=100");
+    expect(server.requests[1]?.path).toBe("/v1/models");
+    expect(server.requests[1]?.query).toBe("limit=100&after_id=claude-a");
+    expect(server.requests[0]?.header("x-api-key")).toBe("anthropic-secret");
+    expect(server.requests[0]?.header("anthropic-version")).toBe("2026-10-21");
+    expect(live.stdout()).not.toContain("anthropic-secret");
+    expect(live.stderr()).not.toContain("anthropic-secret");
+    expect(live.stderr()).toBe("");
+  });
+
+  it("skips Anthropic live models and probe without network when credentials are missing", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          status: 200,
+          json: { data: [{ id: "claude-a" }], has_more: false },
+        },
+      ],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: anthropicProviderEntry(server.url, "ANTHROPIC_KEY"),
+      },
+      models: {
+        main: { connection: "primary", model: "claude-test" },
+      },
+      roles: { orchestrator: { candidates: ["main"] } },
+    });
+
+    const models = capture({ outputFormat: "json" });
+    expect(
+      await providerModelsCommand(models.context, "primary", { live: true }),
+    ).toBe(2);
+    expect(models.fetchStub).not.toHaveBeenCalled();
+    expect(server.requests).toEqual([]);
+    expect(JSON.parse(models.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "credential_error", exitCode: 2 },
+    });
+
+    const check = capture({ outputFormat: "json" });
+    expect(
+      await providerCheckCommand(check.context, {
+        target: "connection:primary",
+        live: true,
+      }),
+    ).toBe(2);
+    expect(check.fetchStub).not.toHaveBeenCalled();
+    expect(server.requests).toEqual([]);
+    const envelope = JSON.parse(check.stdout());
+    expect(envelope).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: { status: "fail" },
+    });
+    expect(envelope.data.targets[0].checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "credential", status: "fail" }),
+        {
+          id: "live:probe",
+          status: "skip",
+          detail:
+            "Skipped because local configuration or credential checks failed.",
+        },
+      ]),
+    );
+  });
+
+  it("maps Anthropic live HTTP and protocol failures to exit code 3 with redaction", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          status: 401,
+          headers: { "x-request-id": "req_anthropic_auth" },
+          body: "ANTHROPIC_BODY_SECRET anthropic-secret",
+        },
+        {
+          status: 200,
+          json: {
+            data: [{ id: "dup" }, { id: "dup" }],
+            has_more: false,
+          },
+        },
+        {
+          status: 500,
+          body: "ANTHROPIC_BODY_SECRET anthropic-secret",
+        },
+      ],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: anthropicProviderEntry(server.url, "ANTHROPIC_KEY", {
+          retry: { maxAttempts: 1, baseDelayMs: 0 },
+        }),
+      },
+      models: {
+        main: { connection: "primary", model: "claude-test" },
+      },
+      roles: { orchestrator: { candidates: ["main"] } },
+    });
+    const env = { ANTHROPIC_KEY: "anthropic-secret" };
+
+    const auth = capture({ outputFormat: "json", env });
+    expect(
+      await providerModelsCommand(auth.context, "primary", { live: true }),
+    ).toBe(3);
+    const authEnvelope = JSON.parse(auth.stdout());
+    expect(authEnvelope).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "provider_authentication", exitCode: 3 },
+    });
+    expect(authEnvelope.error.message).toContain("401");
+    expect(authEnvelope.error.message).not.toContain("ANTHROPIC_BODY_SECRET");
+    expect(authEnvelope.error.message).not.toContain("anthropic-secret");
+    expect(auth.stdout()).not.toContain("anthropic-secret");
+    expect(auth.stderr()).not.toContain("anthropic-secret");
+
+    const duplicate = capture({ outputFormat: "json", env });
+    expect(
+      await providerModelsCommand(duplicate.context, "primary", {
+        live: true,
+      }),
+    ).toBe(3);
+    expect(JSON.parse(duplicate.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "provider_protocol", exitCode: 3 },
+    });
+    expect(duplicate.stdout()).not.toContain("ANTHROPIC_BODY_SECRET");
+    expect(duplicate.stdout()).not.toContain("anthropic-secret");
+
+    const check = capture({ outputFormat: "json", env });
+    expect(
+      await providerCheckCommand(check.context, {
+        target: "connection:primary",
+        live: true,
+      }),
+    ).toBe(3);
+    const checkEnvelope = JSON.parse(check.stdout());
+    expect(checkEnvelope).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: { status: "fail" },
+    });
+    const liveCheck = checkEnvelope.data.targets[0].checks.find(
+      (entry: { id: string }) => entry.id === "live:probe",
+    );
+    expect(liveCheck).toMatchObject({
+      id: "live:probe",
+      status: "fail",
+      failureKind: "live",
+    });
+    expect(liveCheck.detail).toContain("500");
+    expect(check.stdout()).not.toContain("ANTHROPIC_BODY_SECRET");
+    expect(check.stdout()).not.toContain("anthropic-secret");
+    expect(check.stderr()).not.toContain("ANTHROPIC_BODY_SECRET");
+    expect(check.stderr()).not.toContain("anthropic-secret");
+    expect(server.requests).toHaveLength(3);
+  });
+});

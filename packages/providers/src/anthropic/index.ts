@@ -2,6 +2,9 @@ export { ANTHROPIC_CAPABILITIES } from "./capabilities.js";
 export {
   ANTHROPIC_DEFAULT_API_VERSION,
   ANTHROPIC_MESSAGES_PATH,
+  ANTHROPIC_MODELS_MAX_ENTRIES,
+  ANTHROPIC_MODELS_PAGE_LIMIT,
+  ANTHROPIC_MODELS_PATH,
   ANTHROPIC_RESERVED_HEADERS,
   MAX_ANTHROPIC_API_VERSION_LENGTH,
 } from "./constants.js";
@@ -36,7 +39,11 @@ export {
   mapAnthropicMessages,
   preflightAnthropicRequest,
 } from "./request.js";
-export { type AnthropicRoutes, createAnthropicRoutes } from "./routes.js";
+export {
+  type AnthropicModelsQuery,
+  type AnthropicRoutes,
+  createAnthropicRoutes,
+} from "./routes.js";
 export {
   type AnthropicStreamOptions,
   MAX_ANTHROPIC_TOOL_CALL_ARGUMENT_BYTES,
