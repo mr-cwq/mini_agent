@@ -473,6 +473,7 @@ export class ProviderFactory {
           ...resolution,
           attempt,
           model,
+          capabilities: resolved.capabilities,
         }),
     });
   }

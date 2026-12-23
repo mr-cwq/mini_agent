@@ -345,7 +345,7 @@ async function countAnthropicTokens(
     ...context.auth.reservedHeaders,
   ]);
   const preflightContext = {
-    capabilities: ANTHROPIC_CAPABILITIES,
+    capabilities: context.capabilities ?? ANTHROPIC_CAPABILITIES,
     adapterName: ANTHROPIC_ADAPTER_ID,
     apiVersion: config.apiVersion,
   };
