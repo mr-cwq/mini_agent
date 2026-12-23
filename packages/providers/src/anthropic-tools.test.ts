@@ -366,6 +366,26 @@ describe("Anthropic tool request mapping", () => {
     });
   });
 
+  it("accepts an empty tool description", async () => {
+    const server = await startServer({
+      responses: [{ sse: { events: okEvents() } }],
+    });
+    const provider = createProvider(server);
+    const tool = { ...(tools[0] as ToolDefinition), description: "" };
+
+    const result = await collect(provider, baseRequest({ tools: [tool] }));
+
+    expect(result.error).toBeUndefined();
+    const body = server.requests[0]?.json<Record<string, unknown>>() ?? {};
+    expect(body.tools).toEqual([
+      {
+        name: "read_file",
+        description: "",
+        input_schema: tools[0]?.parameters,
+      },
+    ]);
+  });
+
   it("maps assistant tool calls in part order and merges consecutive tool results", async () => {
     const server = await startServer({
       responses: [{ sse: { events: okEvents() } }],
@@ -1048,6 +1068,15 @@ describe("Anthropic tool preflight", () => {
         request: baseRequest({
           tools,
           toolChoice: { name: "missing_tool" },
+        }),
+        expectedPath: "toolChoice.name",
+        expectedCode: "invalid_request",
+      },
+      {
+        name: "named choice has whitespace-only name",
+        request: baseRequest({
+          tools,
+          toolChoice: { name: "   " },
         }),
         expectedPath: "toolChoice.name",
         expectedCode: "invalid_request",

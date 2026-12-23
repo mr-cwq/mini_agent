@@ -92,13 +92,10 @@ function validateAnthropicTools(rawTools: unknown): ProviderValidationIssue[] {
       seenNames.add(name);
     }
 
-    if (
-      typeof rawTool.description !== "string" ||
-      rawTool.description.trim().length === 0
-    ) {
+    if (typeof rawTool.description !== "string") {
       issues.push({
         path: `${toolPath}.description`,
-        message: "Tool definitions require a non-empty string description.",
+        message: "Tool definitions require a string description.",
         code: "invalid_request",
       });
     }
@@ -159,12 +156,14 @@ function validateAnthropicToolChoice(
     }
     return issues;
   }
-  if (
-    isJsonRecord(toolChoice) &&
-    typeof toolChoice.name === "string" &&
-    toolChoice.name.trim().length > 0
-  ) {
-    if (!hasTools) {
+  if (isJsonRecord(toolChoice) && typeof toolChoice.name === "string") {
+    if (toolChoice.name.trim().length === 0) {
+      issues.push({
+        path: "toolChoice.name",
+        message: "Named toolChoice requires a non-empty tool name.",
+        code: "invalid_request",
+      });
+    } else if (!hasTools) {
       issues.push({
         path: "toolChoice",
         message:

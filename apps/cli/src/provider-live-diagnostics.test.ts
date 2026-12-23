@@ -19,6 +19,7 @@ import {
 } from "./provider-cli.js";
 import {
   providerCheckCommand,
+  providerListCommand,
   providerModelsCommand,
 } from "./provider-diagnostics.js";
 
@@ -137,6 +138,68 @@ function observationRecorder(): {
   });
   return { observations, runtime };
 }
+
+describe("provider list with Anthropic connection", () => {
+  it("lists Anthropic profiles and capabilities offline without network", async () => {
+    const server = await startServer({
+      defaultResponse: { status: 500, body: "unexpected network access" },
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: {
+          adapter: "anthropic",
+          baseURL: server.url,
+          apiKeyEnv: "ANTHROPIC_API_KEY",
+        },
+      },
+      models: {
+        main: { connection: "primary", model: "claude-test" },
+      },
+      roles: {},
+    });
+    const captured = capture({
+      outputFormat: "json",
+      env: { ANTHROPIC_API_KEY: "list-secret-value" },
+    });
+
+    const code = await providerListCommand(captured.context);
+
+    expect(code).toBe(0);
+    expect(captured.fetchStub).not.toHaveBeenCalled();
+    expect(server.requests).toHaveLength(0);
+    const envelope = JSON.parse(captured.stdout());
+    expect(envelope).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        connections: [
+          {
+            name: "primary",
+            adapter: "anthropic",
+            baseURL: server.url,
+            apiKeyEnv: "ANTHROPIC_API_KEY",
+          },
+        ],
+        profiles: [
+          {
+            name: "main",
+            connection: "primary",
+            model: "claude-test",
+            capabilities: {
+              streaming: true,
+              tools: true,
+              toolChoice: true,
+              parallelToolCalls: true,
+              modelListing: true,
+            },
+          },
+        ],
+      },
+    });
+    expect(captured.stdout()).not.toContain("list-secret-value");
+    expect(captured.stderr()).toBe("");
+  });
+});
 
 describe("provider models --live", () => {
   it("processes every configured connection sequentially in config order with JSON output", async () => {
