@@ -21,7 +21,7 @@ describe("Anthropic model discovery foundation", () => {
       summaries: false,
     });
     expect(ANTHROPIC_CAPABILITIES.embeddings).toBe(false);
-    expect(ANTHROPIC_CAPABILITIES.batch).toBe(false);
+    expect(ANTHROPIC_CAPABILITIES.batch).toBe(true);
   });
 
   it("exposes bounded pagination constants", () => {

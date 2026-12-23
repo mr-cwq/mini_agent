@@ -4,6 +4,13 @@ import {
   type ProviderTokenCountRequest,
   type ProviderTokenCountResult,
 } from "@mini-agent/core";
+import {
+  cancelAnthropicBatch,
+  downloadAnthropicBatchResults,
+  getAnthropicBatch,
+  listAnthropicBatches,
+  submitAnthropicBatch,
+} from "../anthropic/batch.js";
 import { ANTHROPIC_CAPABILITIES } from "../anthropic/capabilities.js";
 import {
   ANTHROPIC_ADAPTER_ID,
@@ -447,5 +454,20 @@ export const anthropicAdapterDefinition: ProviderAdapterDefinition<AnthropicFiel
         );
       }
       return countAnthropicTokens(context, request);
+    },
+    async submitBatch(context, request) {
+      return submitAnthropicBatch(context, request);
+    },
+    async getBatch(context, batchId) {
+      return getAnthropicBatch(context, batchId);
+    },
+    async listBatches(context, request) {
+      return listAnthropicBatches(context, request);
+    },
+    async cancelBatch(context, batchId) {
+      return cancelAnthropicBatch(context, batchId);
+    },
+    async downloadBatchResults(context, resultRef) {
+      return downloadAnthropicBatchResults(context, resultRef);
     },
   };

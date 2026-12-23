@@ -34,7 +34,7 @@ describe("anthropicAdapterDefinition", () => {
       citations: false,
       promptCaching: { auto: false, explicitBreakpoints: false },
       embeddings: false,
-      batch: false,
+      batch: true,
       modelListing: true,
       tokenCounting: { provider: true, estimated: false },
       usageDetails: {

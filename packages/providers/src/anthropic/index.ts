@@ -1,5 +1,19 @@
+export {
+  type AnthropicBatchBuildContext,
+  type AnthropicBatchRequestBody,
+  type AnthropicBatchRequestEntry,
+  buildAnthropicBatchRequestBody,
+  cancelAnthropicBatch,
+  downloadAnthropicBatchResults,
+  getAnthropicBatch,
+  listAnthropicBatches,
+  parseAnthropicBatchJob,
+  parseAnthropicBatchResults,
+  submitAnthropicBatch,
+} from "./batch.js";
 export { ANTHROPIC_CAPABILITIES } from "./capabilities.js";
 export {
+  ANTHROPIC_BATCHES_PATH,
   ANTHROPIC_DEFAULT_API_VERSION,
   ANTHROPIC_MESSAGES_COUNT_TOKENS_PATH,
   ANTHROPIC_MESSAGES_PATH,
@@ -59,6 +73,7 @@ export {
   validateAnthropicTools,
 } from "./request.js";
 export {
+  type AnthropicBatchListQuery,
   type AnthropicModelsQuery,
   type AnthropicRoutes,
   createAnthropicRoutes,
@@ -69,7 +84,7 @@ export {
   streamAnthropicMessages,
 } from "./stream.js";
 export {
-ANTHROPIC_SCHEMA_NAME_PATTERN,
+  ANTHROPIC_SCHEMA_NAME_PATTERN,
   MAX_ANTHROPIC_SCHEMA_NAME_LENGTH,
   toAnthropicOutputConfig,
   validateAnthropicStructuredOutput,
