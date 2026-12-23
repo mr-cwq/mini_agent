@@ -22,6 +22,7 @@ import {
   buildAnthropicRequestBody,
   buildAnthropicTokenCountRequestBody,
   createAnthropicRoutes,
+  createAnthropicThinkingMetadata,
 } from "./anthropic.js";
 import type { ProviderAttemptContext } from "./attempt.js";
 import { normalizeProviderConfig } from "./config/normalize.js";
@@ -341,6 +342,57 @@ describe("Anthropic provider token counting", () => {
       model: "claude-test",
       messages: expectedTokenCountBody.messages,
     });
+  });
+
+  it("replays matching Anthropic thinking history when counting tokens", () => {
+    const matching = createAnthropicThinkingMetadata(
+      { adapter: "anthropic", model: "claude-test" },
+      "sig_123",
+    );
+    const foreign = createAnthropicThinkingMetadata(
+      { adapter: "other-adapter", model: "claude-test" },
+      "sig_foreign",
+    );
+    const messages = [
+      { role: "user" as const, parts: [{ type: "text" as const, text: "hi" }] },
+      {
+        role: "assistant" as const,
+        parts: [
+          {
+            type: "reasoning" as const,
+            text: "matching thought",
+            providerMetadata: matching,
+          },
+          {
+            type: "reasoning" as const,
+            text: "foreign thought",
+            providerMetadata: foreign,
+          },
+          { type: "text" as const, text: "answer" },
+        ],
+      },
+    ];
+
+    const body = buildAnthropicTokenCountRequestBody({
+      model: "claude-test",
+      messages,
+      tools: [],
+    });
+
+    expect(body.messages).toEqual([
+      { role: "user", content: "hi" },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "thinking",
+            thinking: "matching thought",
+            signature: "sig_123",
+          },
+          { type: "text", text: "answer" },
+        ],
+      },
+    ]);
   });
 
   it("counts tokens through ProviderFactory with mapped payload, resolved credential, and headers", async () => {

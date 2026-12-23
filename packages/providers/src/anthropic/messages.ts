@@ -6,7 +6,7 @@ import type {
   ToolResultPart,
 } from "@mini-agent/core";
 import {
-type AnthropicDocumentBlock,
+  type AnthropicDocumentBlock,
   type AnthropicImageBlock,
   mapAnthropicMediaPart,
   validateAnthropicMediaPart,
@@ -45,7 +45,7 @@ export type AnthropicContentBlock =
   | AnthropicTextBlock
   | AnthropicToolUseBlock
   | AnthropicToolResultBlock
-| AnthropicImageBlock
+  | AnthropicImageBlock
   | AnthropicDocumentBlock
   | AnthropicThinkingBlock
   | AnthropicRedactedThinkingBlock;
@@ -531,7 +531,7 @@ function mapToolResultParts(
 
 /**
  * Maps normalized messages onto Anthropic messages. Text-only turns keep the
-* compact string content form; assistant tool calls and replayable reasoning
+ * compact string content form; assistant tool calls and replayable reasoning
  * blocks become ordered content blocks in original part order; consecutive
  * tool messages merge into one user message whose tool_result blocks preserve
  * order. User media parts become ordered content blocks. Reasoning is replayed

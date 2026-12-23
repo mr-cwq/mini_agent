@@ -135,12 +135,17 @@ export function preflightAnthropicTokenCountRequest(
  */
 export function buildAnthropicTokenCountRequestBody(
   request: ProviderTokenCountRequest,
-  _context: AnthropicPreflightContext = {},
+  context: AnthropicPreflightContext = {},
 ): Record<string, unknown> {
+  const adapterName = context.adapterName ?? ANTHROPIC_ADAPTER_ID;
   const tools = mapAnthropicTools(request.tools);
   const body: Record<string, unknown> = {
     model: request.model,
-    messages: mapAnthropicMessages({ messages: request.messages }),
+    messages: mapAnthropicMessages({
+      messages: request.messages,
+      adapterName,
+      model: request.model,
+    }),
   };
   if (request.system !== undefined && request.system !== "") {
     body.system = request.system;
