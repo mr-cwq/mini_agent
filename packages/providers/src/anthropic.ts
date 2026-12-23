@@ -19,7 +19,7 @@ export {
   type AnthropicBatchListQuery,
   type AnthropicBatchRequestBody,
   type AnthropicBatchRequestEntry,
-type AnthropicCacheApplicationInput,
+  type AnthropicCacheApplicationInput,
   type AnthropicCacheApplicationResult,
   type AnthropicCacheControl,
   type AnthropicCacheValidationOptions,

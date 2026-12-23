@@ -62,7 +62,7 @@ export interface AnthropicDocumentCitationConfig {
 export interface AnthropicDocumentBlock {
   readonly type: "document";
   readonly source: AnthropicMediaSource;
-readonly cache_control?: AnthropicCacheControl;
+  readonly cache_control?: AnthropicCacheControl;
   /** Anthropic citations are enabled for every mapped document block. */
   readonly citations: AnthropicDocumentCitationConfig;
 }

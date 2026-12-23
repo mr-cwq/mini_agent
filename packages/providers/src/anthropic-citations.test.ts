@@ -207,11 +207,11 @@ const BLOCK_CITATION = {
 const MALFORMED_CITATION = { title: 42, start_char_index: 0 } as const;
 
 describe("Anthropic citation capabilities and request mapping", () => {
-  it("advertises citations without changing prompt caching", () => {
+  it("advertises citations alongside explicit prompt caching", () => {
     expect(ANTHROPIC_CAPABILITIES.citations).toBe(true);
     expect(ANTHROPIC_CAPABILITIES.promptCaching).toEqual({
       auto: false,
-      explicitBreakpoints: false,
+      explicitBreakpoints: true,
     });
   });
 
