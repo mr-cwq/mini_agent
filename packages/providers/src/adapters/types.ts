@@ -120,6 +120,8 @@ export interface ProviderAdapterResolution<TFields extends object> {
   readonly fetchImpl?: typeof fetch;
   /** Clock used for Retry-After HTTP-date parsing by diagnostic requests. */
   readonly now?: () => number;
+  /** Effective profile capabilities when the adapter was constructed for one profile. */
+  readonly capabilities?: CapabilityDescriptor;
 }
 
 /** Inputs for an adapter live diagnostic operation. */

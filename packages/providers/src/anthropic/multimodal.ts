@@ -6,6 +6,7 @@ import {
   type ProviderValidationIssue,
   urlMediaSourceSchema,
 } from "@mini-agent/core";
+import type { AnthropicCacheControl } from "./caching.js";
 import { isJsonRecord } from "./usage.js";
 
 const SUPPORTED_IMAGE_MEDIA_TYPES: readonly string[] = [
@@ -51,11 +52,19 @@ export type AnthropicMediaSource =
 export interface AnthropicImageBlock {
   readonly type: "image";
   readonly source: AnthropicMediaSource;
+  readonly cache_control?: AnthropicCacheControl;
+}
+
+export interface AnthropicDocumentCitationConfig {
+  readonly enabled: boolean;
 }
 
 export interface AnthropicDocumentBlock {
   readonly type: "document";
   readonly source: AnthropicMediaSource;
+  readonly cache_control?: AnthropicCacheControl;
+  /** Anthropic citations are enabled for document blocks unless narrowed off. */
+  readonly citations?: AnthropicDocumentCitationConfig;
 }
 
 export type AnthropicMediaBlock = AnthropicImageBlock | AnthropicDocumentBlock;
@@ -349,10 +358,20 @@ function inlineMediaPayload(source: {
 function createMediaBlock(
   partType: "image" | "document",
   source: AnthropicMediaSource,
+  citationsEnabled: boolean,
 ): AnthropicMediaBlock {
   return partType === "image"
     ? { type: "image", source }
-    : { type: "document", source };
+    : {
+        type: "document",
+        source,
+        ...(citationsEnabled ? { citations: { enabled: true } } : {}),
+      };
+}
+
+export interface AnthropicMediaMappingOptions {
+  /** Emit document `citations: { enabled: true }` unless narrowed off. */
+  readonly citationsEnabled?: boolean;
 }
 
 /**
@@ -362,7 +381,9 @@ function createMediaBlock(
  */
 export function mapAnthropicMediaPart(
   part: MediaContentPart,
+  options: AnthropicMediaMappingOptions = {},
 ): AnthropicMediaBlock {
+  const citationsEnabled = options.citationsEnabled !== false;
   if (part.type === "audio") {
     throw new Error(
       "The Anthropic adapter does not support audio content parts.",
@@ -385,28 +406,44 @@ export function mapAnthropicMediaPart(
           "Inline text/plain document payload passed preflight must be valid UTF-8.",
         );
       }
-      return createMediaBlock(part.type, {
-        type: "text",
-        media_type: "text/plain",
-        data: text,
-      });
+      return createMediaBlock(
+        part.type,
+        {
+          type: "text",
+          media_type: "text/plain",
+          data: text,
+        },
+        citationsEnabled,
+      );
     }
-    return createMediaBlock(part.type, {
-      type: "base64",
-      media_type: mediaType,
-      data: payload,
-    });
+    return createMediaBlock(
+      part.type,
+      {
+        type: "base64",
+        media_type: mediaType,
+        data: payload,
+      },
+      citationsEnabled,
+    );
   }
   if (source.type === "url") {
     assertSupportedRemoteMediaType(part.type, source.mediaType);
-    return createMediaBlock(part.type, { type: "url", url: source.url });
+    return createMediaBlock(
+      part.type,
+      { type: "url", url: source.url },
+      citationsEnabled,
+    );
   }
   if (source.type === "fileId") {
     assertSupportedRemoteMediaType(part.type, source.mediaType);
-    return createMediaBlock(part.type, {
-      type: "file",
-      file_id: source.fileId,
-    });
+    return createMediaBlock(
+      part.type,
+      {
+        type: "file",
+        file_id: source.fileId,
+      },
+      citationsEnabled,
+    );
   }
   throw new Error("Unsupported Anthropic media source passed preflight.");
 }

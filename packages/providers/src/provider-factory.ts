@@ -1,5 +1,6 @@
 import {
   type CapabilityDescriptor,
+  computeCapabilityFingerprint,
   type LLMProvider,
   type ProviderBatchJob,
   type ProviderBatchListRequest,
@@ -492,7 +493,13 @@ export class ProviderFactory {
   private async connectionAdapter(
     resolved: ResolvedProviderProfile,
   ): Promise<LLMProvider> {
-    const existing = this.connectionAdapters.get(resolved.connectionName);
+    const capabilityFingerprint = computeCapabilityFingerprint({
+      adapter: resolved.adapter.id,
+      model: resolved.profile.model,
+      capabilities: resolved.capabilities,
+    });
+    const cacheKey = `${resolved.connectionName}\u0000${capabilityFingerprint}`;
+    const existing = this.connectionAdapters.get(cacheKey);
     if (existing !== undefined) {
       return existing;
     }
@@ -505,9 +512,10 @@ export class ProviderFactory {
       headers: resolved.connection.headers,
       auth,
       credential,
+      capabilities: resolved.capabilities,
       ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
     });
-    this.connectionAdapters.set(resolved.connectionName, inner);
+    this.connectionAdapters.set(cacheKey, inner);
     return inner;
   }
 
