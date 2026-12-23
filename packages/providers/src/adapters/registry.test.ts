@@ -178,7 +178,11 @@ function diagnosticContext(
 describe("provider adapter registry", () => {
   it("builds an explicit default registry with built-in adapters registered", () => {
     const registry = createDefaultProviderRegistry();
-    expect(registry.ids()).toEqual(["anthropic", "openai-compatible"]);
+    expect(registry.ids()).toEqual([
+      "anthropic",
+      "openai-compatible",
+      "openai-responses",
+    ]);
     expect(registry.has("anthropic")).toBe(true);
     const anthropic = registry.require("anthropic");
     expect(anthropic.id).toBe("anthropic");

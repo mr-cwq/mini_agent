@@ -13,6 +13,11 @@ export {
   openAICompatibleAdapterDefinition,
 } from "./openai-compatible.js";
 export {
+  OPENAI_RESPONSES_ADAPTER_ID,
+  OPENAI_RESPONSES_DEFAULT_CREDENTIAL_ENV,
+  openAIResponsesAdapterDefinition,
+} from "./openai-responses.js";
+export {
   BUILT_IN_PROVIDER_ADAPTER_IDS,
   type BuiltInProviderAdapterId,
   createDefaultProviderRegistry,
