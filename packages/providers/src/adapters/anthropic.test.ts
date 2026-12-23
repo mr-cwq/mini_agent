@@ -23,8 +23,8 @@ describe("anthropicAdapterDefinition", () => {
       tools: true,
       toolChoice: true,
       parallelToolCalls: true,
-      structuredOutput: false,
-      reasoning: { blocks: false, signatures: false, summaries: false },
+      structuredOutput: true,
+      reasoning: { blocks: true, signatures: true, summaries: false },
       inputModalities: {
         text: true,
         image: true,

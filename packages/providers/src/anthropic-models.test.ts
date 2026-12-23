@@ -14,7 +14,12 @@ describe("Anthropic model discovery foundation", () => {
     expect(ANTHROPIC_CAPABILITIES.tools).toBe(true);
     expect(ANTHROPIC_CAPABILITIES.toolChoice).toBe(true);
     expect(ANTHROPIC_CAPABILITIES.parallelToolCalls).toBe(true);
-    expect(ANTHROPIC_CAPABILITIES.structuredOutput).toBe(false);
+    expect(ANTHROPIC_CAPABILITIES.structuredOutput).toBe(true);
+    expect(ANTHROPIC_CAPABILITIES.reasoning).toEqual({
+      blocks: true,
+      signatures: true,
+      summaries: false,
+    });
     expect(ANTHROPIC_CAPABILITIES.embeddings).toBe(false);
     expect(ANTHROPIC_CAPABILITIES.batch).toBe(false);
   });

@@ -779,7 +779,7 @@ describe("AnthropicProvider streaming foundation", () => {
       name: "unknown content block type",
       events: [
         messageStart({ input_tokens: 1, output_tokens: 0 }),
-        blockStart(0, { type: "thinking", thinking: "" }),
+        blockStart(0, { type: "thinking_future", thinking: "" }),
       ],
     },
     {
@@ -1006,8 +1006,10 @@ describe("AnthropicProvider streaming foundation", () => {
         request: baseRequest({ cache: { mode: "auto" } }),
       },
       {
-        name: "generation reasoning",
-        request: baseRequest({ generation: { reasoning: { effort: "high" } } }),
+        name: "generation reasoning budget below minimum",
+        request: baseRequest({
+          generation: { reasoning: { budgetTokens: 512 } },
+        }),
       },
       {
         name: "generation seed",
@@ -1032,11 +1034,11 @@ describe("AnthropicProvider streaming foundation", () => {
         }),
       },
       {
-        name: "reasoning message part",
+        name: "reasoning message part in user role",
         request: baseRequest({
           messages: [
             {
-              role: "assistant",
+              role: "user",
               parts: [{ type: "reasoning", text: "thinking" }],
             },
           ],

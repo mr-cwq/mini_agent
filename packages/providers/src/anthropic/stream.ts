@@ -1,8 +1,11 @@
 import {
   boundRawFinishReason,
   type FinishReason,
+  MAX_PROVIDER_METADATA_ENTRY_BYTES,
+  MAX_REASONING_MESSAGE_BYTES,
   type ProviderError,
   type ProviderEvent,
+  type ProviderMetadata,
 } from "@mini-agent/core";
 import type { ProviderAttemptContext } from "../attempt.js";
 import {
@@ -14,8 +17,16 @@ import type {
   ProviderHttpTransport,
 } from "../transport/index.js";
 import type { ProviderSseEvent } from "../transport/sse.js";
+import { ANTHROPIC_ADAPTER_ID } from "./constants.js";
 import { createAnthropicSseError } from "./errors.js";
 import { mapAnthropicStopReason } from "./finish.js";
+import {
+  type AnthropicThinkingMetadataTarget,
+  createAnthropicRedactedThinkingMetadata,
+  createAnthropicThinkingMetadata,
+  MAX_ANTHROPIC_REDACTED_THINKING_BYTES,
+  MAX_ANTHROPIC_THINKING_SIGNATURE_BYTES,
+} from "./thinking.js";
 import {
   type AnthropicUsageSnapshot,
   anthropicUsageToUsage,
@@ -30,6 +41,28 @@ export const MAX_ANTHROPIC_CONTENT_BLOCKS = 1024;
 export const MAX_ANTHROPIC_TOOL_CALL_ARGUMENT_BYTES = 4 * 1024 * 1024;
 
 const UTF8_ENCODER = new TextEncoder();
+
+function utf8ByteLength(value: string): number {
+  return UTF8_ENCODER.encode(value).byteLength;
+}
+
+function boundReasoningMetadata(
+  metadata: ProviderMetadata,
+  fail: AnthropicFail,
+): ProviderMetadata {
+  for (const entry of metadata) {
+    const serialized = JSON.stringify(entry);
+    if (
+      serialized === undefined ||
+      utf8ByteLength(serialized) > MAX_PROVIDER_METADATA_ENTRY_BYTES
+    ) {
+      throw fail(
+        `Anthropic stream reasoning metadata exceeded the maximum entry size of ${MAX_PROVIDER_METADATA_ENTRY_BYTES} bytes.`,
+      );
+    }
+  }
+  return metadata;
+}
 
 export interface AnthropicStreamOptions {
   readonly transport: ProviderHttpTransport;
@@ -56,19 +89,40 @@ interface OpenToolUseBlockState {
   readonly hasNonEmptyInitialInput: boolean;
 }
 
-type OpenBlockState = OpenTextBlockState | OpenToolUseBlockState;
+interface OpenThinkingBlockState {
+  readonly kind: "thinking";
+  readonly index: number;
+  readonly target: AnthropicThinkingMetadataTarget;
+  thinkingBytes: number;
+  signature: string;
+  signatureBytes: number;
+}
+
+interface OpenRedactedThinkingBlockState {
+  readonly kind: "redacted_thinking";
+  readonly index: number;
+  readonly target: AnthropicThinkingMetadataTarget;
+  readonly data: string;
+}
+
+type OpenBlockState =
+  | OpenTextBlockState
+  | OpenToolUseBlockState
+  | OpenThinkingBlockState
+  | OpenRedactedThinkingBlockState;
 
 interface AnthropicBlockStartResult {
   readonly state: OpenBlockState;
   readonly events: readonly ProviderEvent[];
 }
 
-/** Content block handlers; later slices add thinking blocks here. */
+/** Content block handlers for text, tool_use, thinking, and redacted_thinking. */
 interface AnthropicBlockHandler {
   start(
     block: JsonRecord,
     index: number,
     fail: AnthropicFail,
+    target: AnthropicThinkingMetadataTarget,
   ): AnthropicBlockStartResult;
   delta(
     state: OpenBlockState,
@@ -241,9 +295,159 @@ const TOOL_USE_BLOCK_HANDLER: AnthropicBlockHandler = {
   },
 };
 
+const THINKING_BLOCK_HANDLER: AnthropicBlockHandler = {
+  start(block, index, fail, target) {
+    let initialThinking = "";
+    if (block.thinking !== undefined) {
+      if (typeof block.thinking !== "string") {
+        throw fail(
+          "Anthropic stream contained a malformed thinking content block.",
+        );
+      }
+      initialThinking = block.thinking;
+    }
+    let signature = "";
+    if (block.signature !== undefined) {
+      if (typeof block.signature !== "string") {
+        throw fail(
+          "Anthropic stream contained a malformed thinking content block signature.",
+        );
+      }
+      signature = block.signature;
+    }
+    const thinkingBytes = utf8ByteLength(initialThinking);
+    if (thinkingBytes > MAX_REASONING_MESSAGE_BYTES) {
+      throw fail(
+        `Anthropic stream exceeded the maximum accumulated thinking content of ${MAX_REASONING_MESSAGE_BYTES} bytes.`,
+      );
+    }
+    const signatureBytes = utf8ByteLength(signature);
+    if (signatureBytes > MAX_ANTHROPIC_THINKING_SIGNATURE_BYTES) {
+      throw fail(
+        `Anthropic stream exceeded the maximum thinking signature size of ${MAX_ANTHROPIC_THINKING_SIGNATURE_BYTES} bytes.`,
+      );
+    }
+    const state: OpenThinkingBlockState = {
+      kind: "thinking",
+      index,
+      target,
+      thinkingBytes,
+      signature,
+      signatureBytes,
+    };
+    return {
+      state,
+      events:
+        initialThinking === ""
+          ? []
+          : [{ type: "reasoning_delta", text: initialThinking }],
+    };
+  },
+  delta(state, delta, fail) {
+    if (state.kind !== "thinking") {
+      throw fail(
+        "Anthropic stream contained an unsupported content block delta.",
+      );
+    }
+    if (typeof delta.type !== "string" || delta.type === "") {
+      throw fail("Anthropic stream contained a malformed content block delta.");
+    }
+    if (delta.type === "thinking_delta") {
+      if (typeof delta.thinking !== "string") {
+        throw fail("Anthropic stream contained a malformed thinking delta.");
+      }
+      const deltaBytes = utf8ByteLength(delta.thinking);
+      if (state.thinkingBytes + deltaBytes > MAX_REASONING_MESSAGE_BYTES) {
+        throw fail(
+          `Anthropic stream exceeded the maximum accumulated thinking content of ${MAX_REASONING_MESSAGE_BYTES} bytes.`,
+        );
+      }
+      state.thinkingBytes += deltaBytes;
+      return delta.thinking === ""
+        ? []
+        : [{ type: "reasoning_delta", text: delta.thinking }];
+    }
+    if (delta.type === "signature_delta") {
+      if (typeof delta.signature !== "string") {
+        throw fail("Anthropic stream contained a malformed signature delta.");
+      }
+      const deltaBytes = utf8ByteLength(delta.signature);
+      if (
+        state.signatureBytes + deltaBytes >
+        MAX_ANTHROPIC_THINKING_SIGNATURE_BYTES
+      ) {
+        throw fail(
+          `Anthropic stream exceeded the maximum thinking signature size of ${MAX_ANTHROPIC_THINKING_SIGNATURE_BYTES} bytes.`,
+        );
+      }
+      state.signature += delta.signature;
+      state.signatureBytes += deltaBytes;
+      return [];
+    }
+    throw fail(
+      "Anthropic stream contained an unsupported content block delta type.",
+    );
+  },
+  stop(state, fail) {
+    if (state.kind !== "thinking") {
+      throw fail("Anthropic stream contained an unsupported content block.");
+    }
+    return [
+      {
+        type: "reasoning_end",
+        providerMetadata: boundReasoningMetadata(
+          createAnthropicThinkingMetadata(state.target, state.signature),
+          fail,
+        ),
+      },
+    ];
+  },
+};
+
+const REDACTED_THINKING_BLOCK_HANDLER: AnthropicBlockHandler = {
+  start(block, index, fail, target) {
+    const data = block.data;
+    if (typeof data !== "string" || data.trim() === "") {
+      throw fail(
+        "Anthropic stream contained a malformed redacted_thinking content block.",
+      );
+    }
+    if (utf8ByteLength(data) > MAX_ANTHROPIC_REDACTED_THINKING_BYTES) {
+      throw fail(
+        `Anthropic stream exceeded the maximum redacted_thinking data size of ${MAX_ANTHROPIC_REDACTED_THINKING_BYTES} bytes.`,
+      );
+    }
+    return {
+      state: { kind: "redacted_thinking", index, target, data },
+      events: [],
+    };
+  },
+  delta(_state, _delta, fail) {
+    throw fail(
+      "Anthropic stream contained an unexpected delta for a redacted_thinking content block.",
+    );
+  },
+  stop(state, fail) {
+    if (state.kind !== "redacted_thinking") {
+      throw fail("Anthropic stream contained an unsupported content block.");
+    }
+    return [
+      {
+        type: "reasoning_end",
+        providerMetadata: boundReasoningMetadata(
+          createAnthropicRedactedThinkingMetadata(state.target, state.data),
+          fail,
+        ),
+      },
+    ];
+  },
+};
+
 const BLOCK_HANDLERS: Readonly<Record<string, AnthropicBlockHandler>> = {
   text: TEXT_BLOCK_HANDLER,
   tool_use: TOOL_USE_BLOCK_HANDLER,
+  thinking: THINKING_BLOCK_HANDLER,
+  redacted_thinking: REDACTED_THINKING_BLOCK_HANDLER,
 };
 
 const BLOCK_HANDLERS_BY_KIND: Readonly<
@@ -251,6 +455,8 @@ const BLOCK_HANDLERS_BY_KIND: Readonly<
 > = {
   text: TEXT_BLOCK_HANDLER,
   tool_use: TOOL_USE_BLOCK_HANDLER,
+  thinking: THINKING_BLOCK_HANDLER,
+  redacted_thinking: REDACTED_THINKING_BLOCK_HANDLER,
 };
 
 type StreamPhase = "pre_start" | "streaming" | "delta" | "stopped";
@@ -269,6 +475,10 @@ export async function* streamAnthropicMessages(
   const { transport, response, context, errorMetadata } = options;
   const fail: AnthropicFail = (message) =>
     createProtocolError(message, errorMetadata);
+  const metadataTarget: AnthropicThinkingMetadataTarget = {
+    adapter: options.adapterName ?? ANTHROPIC_ADAPTER_ID,
+    model: options.model ?? errorMetadata.model ?? "unknown-model",
+  };
 
   let sawEvent = false;
   let sawMessageStart = false;
@@ -358,7 +568,7 @@ export async function* streamAnthropicMessages(
             "Anthropic stream contained an unsupported content block type.",
           );
         }
-        const started = handler.start(block, index, fail);
+        const started = handler.start(block, index, fail, metadataTarget);
         openBlocks.set(index, started.state);
         nextBlockIndex += 1;
         for (const event of started.events) {

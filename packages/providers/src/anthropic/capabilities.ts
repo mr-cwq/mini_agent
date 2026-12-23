@@ -10,8 +10,11 @@ function createAnthropicCapabilities(): CapabilityDescriptor {
   capabilities.toolChoice = true;
   capabilities.parallelToolCalls = true;
   capabilities.inputModalities.text = true;
-  capabilities.inputModalities.image = true;
+capabilities.inputModalities.image = true;
   capabilities.inputModalities.document = true;
+  capabilities.structuredOutput = true;
+  capabilities.reasoning.blocks = true;
+  capabilities.reasoning.signatures = true;
   capabilities.usageDetails.cacheRead = true;
   capabilities.usageDetails.cacheWrite = true;
   capabilities.usageDetails.reasoningTokens = true;

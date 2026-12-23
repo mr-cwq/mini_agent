@@ -1012,17 +1012,17 @@ describe("Anthropic tool preflight", () => {
         expectedCode: "unsupported_capability",
       },
       {
-        name: "reasoning content",
+        name: "reasoning content outside assistant role",
         request: baseRequest({
           messages: [
             {
-              role: "assistant",
+              role: "user",
               parts: [{ type: "reasoning", text: "thinking" }],
             },
           ],
         }),
         expectedPath: "messages.0.parts.0",
-        expectedCode: "unsupported_capability",
+        expectedCode: "invalid_request",
       },
       {
         name: "audio content",

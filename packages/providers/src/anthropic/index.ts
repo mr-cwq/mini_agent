@@ -22,6 +22,7 @@ export {
 export { mapAnthropicStopReason } from "./finish.js";
 export type {
   AnthropicContentBlock,
+  AnthropicMessagesRequest,
   AnthropicTextBlock,
   AnthropicToolResultBlock,
   AnthropicToolResultContentBlock,
@@ -67,6 +68,32 @@ export {
   MAX_ANTHROPIC_TOOL_CALL_ARGUMENT_BYTES,
   streamAnthropicMessages,
 } from "./stream.js";
+export {
+ANTHROPIC_SCHEMA_NAME_PATTERN,
+  MAX_ANTHROPIC_SCHEMA_NAME_LENGTH,
+  toAnthropicOutputConfig,
+  validateAnthropicStructuredOutput,
+} from "./structured.js";
+export {
+  ANTHROPIC_THINKING_DIALECT_ID,
+  ANTHROPIC_THINKING_DISPLAY_VALUES,
+  ANTHROPIC_THINKING_TYPES,
+  type AnthropicRedactedThinkingBlock,
+  type AnthropicThinkingBlock,
+  type AnthropicThinkingDisplay,
+  type AnthropicThinkingMetadataTarget,
+  type AnthropicThinkingType,
+  createAnthropicRedactedThinkingMetadata,
+  createAnthropicThinkingMetadata,
+  MAX_ANTHROPIC_REDACTED_THINKING_BYTES,
+  MAX_ANTHROPIC_THINKING_SIGNATURE_BYTES,
+  MIN_ANTHROPIC_THINKING_BUDGET_TOKENS,
+  selectAnthropicReasoningBlock,
+  selectAnthropicThinkingMetadata,
+  toAnthropicThinking,
+  validateAnthropicThinking,
+  validateAnthropicThinkingOptions,
+} from "./thinking.js";
 export {
   buildAnthropicTokenCountRequestBody,
   parseAnthropicTokenCountResponse,

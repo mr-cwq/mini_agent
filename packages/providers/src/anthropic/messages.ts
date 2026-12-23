@@ -6,11 +6,17 @@ import type {
   ToolResultPart,
 } from "@mini-agent/core";
 import {
-  type AnthropicDocumentBlock,
+type AnthropicDocumentBlock,
   type AnthropicImageBlock,
   mapAnthropicMediaPart,
   validateAnthropicMediaPart,
 } from "./multimodal.js";
+import {
+  type AnthropicRedactedThinkingBlock,
+  type AnthropicThinkingBlock,
+  type AnthropicThinkingMetadataTarget,
+  selectAnthropicReasoningBlock,
+} from "./thinking.js";
 import { isJsonRecord, type JsonRecord } from "./usage.js";
 
 export interface AnthropicTextBlock {
@@ -39,12 +45,26 @@ export type AnthropicContentBlock =
   | AnthropicTextBlock
   | AnthropicToolUseBlock
   | AnthropicToolResultBlock
-  | AnthropicImageBlock
-  | AnthropicDocumentBlock;
+| AnthropicImageBlock
+  | AnthropicDocumentBlock
+  | AnthropicThinkingBlock
+  | AnthropicRedactedThinkingBlock;
 
 export interface AnthropicMessage {
   readonly role: "user" | "assistant";
   readonly content: string | AnthropicContentBlock[];
+}
+
+export interface AnthropicMessagesRequest {
+  readonly messages: readonly Message[];
+  /**
+   * Adapter id bound into reasoning metadata replay. Reasoning parts are only
+   * replayed when both adapterName and model are supplied and match the
+   * persisted metadata binding.
+   */
+  readonly adapterName?: string;
+  /** Request model bound into reasoning metadata replay. */
+  readonly model?: string;
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -316,12 +336,33 @@ export function validateAnthropicMessages(
           break;
         }
         case "reasoning": {
-          issues.push({
-            path: partPath,
-            message:
-              "The Anthropic adapter does not support reasoning content parts yet.",
-            code: "unsupported_capability",
-          });
+          if (role !== "assistant") {
+            issues.push({
+              path: partPath,
+              message:
+                "reasoning content parts are only valid in assistant messages.",
+              code: "invalid_request",
+            });
+            break;
+          }
+          if (rawPart.text !== undefined && typeof rawPart.text !== "string") {
+            issues.push({
+              path: `${partPath}.text`,
+              message: "Reasoning content parts require a string text field.",
+              code: "invalid_request",
+            });
+          }
+          if (
+            rawPart.summary !== undefined &&
+            typeof rawPart.summary !== "string"
+          ) {
+            issues.push({
+              path: `${partPath}.summary`,
+              message:
+                "Reasoning content parts require a string summary field.",
+              code: "invalid_request",
+            });
+          }
           break;
         }
         case "image":
@@ -361,6 +402,8 @@ function joinTextParts(parts: readonly ContentPart[]): string {
 
 function mapAssistantPart(
   part: ContentPart,
+  message: Message,
+  target: AnthropicThinkingMetadataTarget | undefined,
 ): AnthropicContentBlock | undefined {
   switch (part.type) {
     case "text": {
@@ -374,20 +417,42 @@ function mapAssistantPart(
         input: parseAnthropicToolCallInput(part.arguments),
       };
     }
+    case "reasoning": {
+      if (target === undefined) {
+        return undefined;
+      }
+      // A part that explicitly carries metadata is authoritative (including
+      // foreign metadata); only an unbound part falls back to message metadata.
+      const metadata =
+        part.providerMetadata !== undefined
+          ? part.providerMetadata
+          : message.providerMetadata;
+      return selectAnthropicReasoningBlock(metadata, target, part.text);
+    }
     default: {
       return undefined;
     }
   }
 }
 
-function mapAssistantMessage(message: Message): AnthropicMessage {
+function mapAssistantMessage(
+  message: Message,
+  target: AnthropicThinkingMetadataTarget | undefined,
+): AnthropicMessage {
   const hasToolCalls = message.parts.some((part) => part.type === "tool_call");
-  if (!hasToolCalls) {
+  const hasReplayableReasoning =
+    target !== undefined &&
+    message.parts.some(
+      (part) =>
+        part.type === "reasoning" &&
+        mapAssistantPart(part, message, target) !== undefined,
+    );
+  if (!hasToolCalls && !hasReplayableReasoning) {
     return { role: "assistant", content: joinTextParts(message.parts) };
   }
   const blocks: AnthropicContentBlock[] = [];
   for (const part of message.parts) {
-    const block = mapAssistantPart(part);
+    const block = mapAssistantPart(part, message, target);
     if (block !== undefined) {
       blocks.push(block);
     }
@@ -466,15 +531,23 @@ function mapToolResultParts(
 
 /**
  * Maps normalized messages onto Anthropic messages. Text-only turns keep the
- * compact string content form; assistant tool calls become ordered content
- * blocks; consecutive tool messages merge into one user message whose
- * tool_result blocks preserve order. User media parts become ordered content
- * blocks; thinking/caching slices extend the per-part mapping helpers without
- * duplicating message assembly.
+* compact string content form; assistant tool calls and replayable reasoning
+ * blocks become ordered content blocks in original part order; consecutive
+ * tool messages merge into one user message whose tool_result blocks preserve
+ * order. User media parts become ordered content blocks. Reasoning is replayed
+ * only for a supplied adapter/model target whose persisted metadata matches
+ * exactly; unbound, foreign, foreign-model, or malformed reasoning is dropped.
  */
-export function mapAnthropicMessages(request: {
-  readonly messages: readonly Message[];
-}): AnthropicMessage[] {
+export function mapAnthropicMessages(
+  request: AnthropicMessagesRequest,
+): AnthropicMessage[] {
+  const target: AnthropicThinkingMetadataTarget | undefined =
+    request.adapterName !== undefined &&
+    request.adapterName !== "" &&
+    request.model !== undefined &&
+    request.model !== ""
+      ? { adapter: request.adapterName, model: request.model }
+      : undefined;
   const output: AnthropicMessage[] = [];
   let lastToolMessage:
     | {
@@ -496,7 +569,7 @@ export function mapAnthropicMessages(request: {
     }
     lastToolMessage = undefined;
     if (message.role === "assistant") {
-      output.push(mapAssistantMessage(message));
+      output.push(mapAssistantMessage(message, target));
     } else {
       output.push(mapUserMessage(message));
     }
