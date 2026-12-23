@@ -5,7 +5,9 @@
 - Normative: [provider-gateway.md](./provider-gateway.md),
   [provider-threat-model.md](./provider-threat-model.md). Stage 4
   implementation details and live-manual probes:
-  [provider-stage-4.md](./provider-stage-4.md).
+  [provider-stage-4.md](./provider-stage-4.md). Stage 5 Anthropic
+  implementation details and live-manual probes:
+  [provider-stage-5.md](./provider-stage-5.md).
 
 ## Test layers
 
@@ -56,6 +58,10 @@ suites plus adapter-specific protocol edge cases.
 - Stage 4 live-manual probe commands, config examples, redaction, and exit
   codes for standard, Azure, DeepSeek, and OpenRouter are in
   [provider-stage-4.md](./provider-stage-4.md#8-live-manual-probes).
+- Stage 5 Anthropic live-manual probe commands/config, explicit `--live`
+  model-listing scope, redaction, credential-missing skip, and offline CI
+  guarantees are in
+  [provider-stage-5.md](./provider-stage-5.md#8-live-manual-probes).
 - Use minimal bounded prompts/requests, redacted output, honest pass/fail and
   usage; no auto-retry of failed evaluations; no secrets in repo/release notes.
 - Each stage gate records evidence in the gate issue and updates the relevant
