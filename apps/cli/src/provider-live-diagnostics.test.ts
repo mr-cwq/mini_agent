@@ -10,6 +10,7 @@ import {
 import {
   FakeProviderKeychainBackend,
   type MockProviderServer,
+  type MockResponseScript,
   startMockProviderServer,
 } from "@mini-agent/providers/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1762,5 +1763,805 @@ describe("openai-responses provider live diagnostics", () => {
     expect(check.stderr()).not.toContain("RESPONSES_BODY_SECRET");
     expect(check.stderr()).not.toContain("openai-responses-secret");
     expect(server.requests).toHaveLength(4);
+  });
+});
+
+describe("google-gemini provider live diagnostics", () => {
+  function geminiProviderEntry(
+    baseURL: string,
+    apiKeyEnv?: string,
+    extra: Record<string, unknown> = {},
+  ): Record<string, unknown> {
+    return {
+      adapter: "google-gemini",
+      baseURL,
+      ...(apiKeyEnv !== undefined ? { apiKeyEnv } : {}),
+      ...extra,
+    };
+  }
+
+  function geminiPage(
+    models: readonly unknown[],
+    nextPageToken?: string,
+  ): MockResponseScript {
+    return {
+      status: 200,
+      json: {
+        models,
+        ...(nextPageToken !== undefined ? { nextPageToken } : {}),
+      },
+    };
+  }
+
+  function geminiNumberedModels(start: number, count: number): unknown[] {
+    return Array.from({ length: count }, (_, index) => ({
+      name: `models/model-${String(start + index).padStart(4, "0")}`,
+    }));
+  }
+
+  it("lists google-gemini profiles and modelListing capability offline without network", async () => {
+    const server = await startServer({
+      defaultResponse: { status: 500, body: "unexpected network access" },
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: geminiProviderEntry(server.url, undefined, {
+          headers: { "x-trace": "yes" },
+        }),
+      },
+      models: {
+        main: { connection: "primary", model: "models/gemini-test" },
+      },
+      roles: {},
+    });
+    const captured = capture({
+      outputFormat: "json",
+      env: { GEMINI_API_KEY: "list-secret-value" },
+    });
+
+    const code = await providerListCommand(captured.context);
+
+    expect(code).toBe(0);
+    expect(captured.fetchStub).not.toHaveBeenCalled();
+    expect(server.requests).toHaveLength(0);
+    const envelope = JSON.parse(captured.stdout());
+    expect(envelope).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        connections: [
+          {
+            name: "primary",
+            adapter: "google-gemini",
+            baseURL: server.url,
+            apiKeyEnv: "GEMINI_API_KEY",
+          },
+        ],
+        profiles: [
+          {
+            name: "main",
+            connection: "primary",
+            model: "models/gemini-test",
+            capabilities: {
+              streaming: true,
+              modelListing: true,
+            },
+          },
+        ],
+      },
+    });
+    expect(captured.stdout()).not.toContain("list-secret-value");
+    expect(captured.stderr()).toBe("");
+  });
+
+  it("runs provider models --live against a paginated Gemini mock with auth, headers, and redacted JSON output", async () => {
+    const server = await startServer({
+      responses: [
+        geminiPage(
+          [
+            {
+              name: "models/gemini-z",
+              displayName: "Gemini Z",
+              inputTokenLimit: 1_048_576,
+              supportedGenerationMethods: ["generateContent"],
+              unknown_field: "ignored",
+            },
+            {
+              name: "models/embedding-001",
+              displayName: "Embedding",
+              inputTokenLimit: 2_048,
+              supportedGenerationMethods: ["embedContent"],
+            },
+            { name: "models/gemini-m" },
+          ],
+          "page-token-2",
+        ),
+        geminiPage([
+          {
+            name: "models/gemini-a",
+            displayName: "Gemini A",
+            inputTokenLimit: 100_000,
+          },
+        ]),
+      ],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: geminiProviderEntry(server.url, "GEMINI_API_KEY", {
+          apiVersion: "v1beta",
+          headers: { "x-trace": "yes" },
+        }),
+      },
+      models: {},
+      roles: {},
+    });
+    const captured = capture({
+      outputFormat: "json",
+      env: { GEMINI_API_KEY: "gemini-secret" },
+    });
+
+    const code = await providerModelsCommand(captured.context, "primary", {
+      live: true,
+    });
+
+    expect(code).toBe(0);
+    expect(JSON.parse(captured.stdout())).toEqual({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        connection: "primary",
+        connections: [
+          {
+            connection: "primary",
+            adapter: "google-gemini",
+            models: [
+              {
+                id: "embedding-001",
+                displayName: "Embedding",
+                contextWindow: 2_048,
+              },
+              {
+                id: "gemini-a",
+                displayName: "Gemini A",
+                contextWindow: 100_000,
+              },
+              { id: "gemini-m" },
+              {
+                id: "gemini-z",
+                displayName: "Gemini Z",
+                contextWindow: 1_048_576,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(server.requests).toHaveLength(2);
+    expect(server.requests[0]?.method).toBe("GET");
+    expect(server.requests[0]?.path).toBe("/v1beta/models");
+    expect(server.requests[0]?.query).toBe("pageSize=100");
+    expect(server.requests[0]?.header("x-goog-api-key")).toBe("gemini-secret");
+    expect(server.requests[0]?.header("authorization")).toBeUndefined();
+    expect(server.requests[0]?.header("accept")).toBe("application/json");
+    expect(server.requests[0]?.header("x-trace")).toBe("yes");
+    expect(server.requests[1]?.method).toBe("GET");
+    expect(server.requests[1]?.path).toBe("/v1beta/models");
+    expect(server.requests[1]?.query).toBe(
+      "pageSize=100&pageToken=page-token-2",
+    );
+    expect(server.requests[1]?.header("x-goog-api-key")).toBe("gemini-secret");
+    expect(captured.stdout()).not.toContain("gemini-secret");
+    expect(captured.stderr()).not.toContain("gemini-secret");
+    expect(captured.stderr()).toBe("");
+  });
+
+  it("renders google-gemini model listing in text mode with sorted ids and metadata", async () => {
+    const server = await startServer({
+      responses: [
+        geminiPage([
+          {
+            name: "models/gemini-b",
+            displayName: "Gemini B",
+            inputTokenLimit: 128_000,
+          },
+          { name: "models/gemini-a" },
+        ]),
+      ],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: geminiProviderEntry(server.url, "GEMINI_API_KEY"),
+      },
+      models: {},
+      roles: {},
+    });
+    const captured = capture({
+      env: { GEMINI_API_KEY: "text-secret" },
+    });
+
+    const code = await providerModelsCommand(captured.context, "primary", {
+      live: true,
+    });
+
+    expect(code).toBe(0);
+    expect(captured.stdout()).toBe(
+      [
+        "live models:",
+        "  primary (google-gemini):",
+        "    gemini-a",
+        '    gemini-b displayName="Gemini B" contextWindow=128000',
+        "",
+      ].join("\n"),
+    );
+    expect(server.requests).toHaveLength(1);
+    expect(server.requests[0]?.path).toBe("/v1beta/models");
+    expect(server.requests[0]?.query).toBe("pageSize=100");
+    expect(server.requests[0]?.header("x-goog-api-key")).toBe("text-secret");
+    expect(server.requests[0]?.header("authorization")).toBeUndefined();
+    expect(captured.stdout()).not.toContain("text-secret");
+  });
+
+  it("runs provider check --live for Gemini with pagination while keeping offline runs network-free", async () => {
+    const server = await startServer({
+      responses: [
+        geminiPage([{ name: "models/gemini-a" }], "probe-token"),
+        geminiPage([{ name: "models/gemini-b" }]),
+        geminiPage([{ name: "models/embedding-001" }]),
+      ],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: geminiProviderEntry(server.url, "GEMINI_API_KEY"),
+      },
+      models: {
+        main: { connection: "primary", model: "gemini-test" },
+      },
+      roles: { orchestrator: { candidates: ["main"] } },
+    });
+    const env = { GEMINI_API_KEY: "gemini-secret" };
+
+    const offlineCheck = capture({ outputFormat: "json", env });
+    expect(
+      await providerCheckCommand(offlineCheck.context, {
+        target: "main",
+        capabilities: ["streaming", "modelListing"],
+      }),
+    ).toBe(0);
+    expect(offlineCheck.fetchStub).not.toHaveBeenCalled();
+    const offlineModels = capture({ env });
+    expect(await providerModelsCommand(offlineModels.context, "primary")).toBe(
+      0,
+    );
+    expect(offlineModels.fetchStub).not.toHaveBeenCalled();
+    expect(server.requests).toEqual([]);
+
+    const live = capture({ outputFormat: "json", env });
+    expect(
+      await providerCheckCommand(live.context, {
+        target: "main",
+        capabilities: ["streaming", "modelListing"],
+        live: true,
+      }),
+    ).toBe(0);
+    const envelope = JSON.parse(live.stdout());
+    expect(envelope).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        status: "pass",
+        targets: [
+          {
+            kind: "profile",
+            name: "main",
+            status: "pass",
+          },
+        ],
+        roles: [
+          {
+            name: "orchestrator",
+            status: "pass",
+            selected: "main",
+          },
+        ],
+      },
+    });
+    expect(envelope.data.targets[0].checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "config", status: "pass" }),
+        expect.objectContaining({
+          id: "capability:modelListing",
+          status: "pass",
+        }),
+        {
+          id: "live:models",
+          status: "pass",
+          detail: "Model listing reachable (2 models).",
+        },
+      ]),
+    );
+    expect(server.requests).toHaveLength(2);
+    expect(server.requests[0]?.method).toBe("GET");
+    expect(server.requests[0]?.path).toBe("/v1beta/models");
+    expect(server.requests[0]?.query).toBe("pageSize=100");
+    expect(server.requests[1]?.method).toBe("GET");
+    expect(server.requests[1]?.path).toBe("/v1beta/models");
+    expect(server.requests[1]?.query).toBe(
+      "pageSize=100&pageToken=probe-token",
+    );
+    expect(server.requests[0]?.header("x-goog-api-key")).toBe("gemini-secret");
+    expect(server.requests[1]?.header("x-goog-api-key")).toBe("gemini-secret");
+    expect(live.stdout()).not.toContain("gemini-secret");
+    expect(live.stderr()).not.toContain("gemini-secret");
+    expect(live.stderr()).toBe("");
+
+    const liveText = capture({ env });
+    expect(
+      await providerCheckCommand(liveText.context, {
+        target: "main",
+        capabilities: ["modelListing"],
+        live: true,
+      }),
+    ).toBe(0);
+    expect(liveText.stdout()).toContain("provider check: pass\n");
+    expect(liveText.stdout()).toContain(
+      "  PASS live:models: Model listing reachable (1 model).\n",
+    );
+    expect(liveText.stderr()).toBe("");
+    expect(server.requests).toHaveLength(3);
+    expect(server.requests[2]?.method).toBe("GET");
+    expect(server.requests[2]?.path).toBe("/v1beta/models");
+    expect(server.requests[2]?.query).toBe("pageSize=100");
+    expect(server.requests[2]?.header("x-goog-api-key")).toBe("gemini-secret");
+    expect(
+      server.requests.every(
+        (request) =>
+          request.method === "GET" && request.path === "/v1beta/models",
+      ),
+    ).toBe(true);
+  });
+
+  it("skips Gemini live models and probe without network when GEMINI_API_KEY is missing", async () => {
+    const server = await startServer({
+      responses: [geminiPage([{ name: "models/gemini-a" }])],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: geminiProviderEntry(server.url),
+      },
+      models: {
+        main: { connection: "primary", model: "gemini-test" },
+      },
+      roles: { orchestrator: { candidates: ["main"] } },
+    });
+
+    const models = capture({ outputFormat: "json" });
+    expect(
+      await providerModelsCommand(models.context, "primary", { live: true }),
+    ).toBe(2);
+    expect(models.fetchStub).not.toHaveBeenCalled();
+    expect(server.requests).toEqual([]);
+    expect(JSON.parse(models.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "credential_error", exitCode: 2 },
+    });
+    expect(JSON.parse(models.stdout()).error.message).toContain(
+      "GEMINI_API_KEY",
+    );
+
+    const check = capture({ outputFormat: "json" });
+    expect(
+      await providerCheckCommand(check.context, {
+        target: "connection:primary",
+        live: true,
+      }),
+    ).toBe(2);
+    expect(check.fetchStub).not.toHaveBeenCalled();
+    expect(server.requests).toEqual([]);
+    const envelope = JSON.parse(check.stdout());
+    expect(envelope).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: { status: "fail" },
+    });
+    expect(envelope.data.targets[0].checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "credential",
+          status: "fail",
+          detail: expect.stringContaining("GEMINI_API_KEY"),
+        }),
+        {
+          id: "live:probe",
+          status: "skip",
+          detail:
+            "Skipped because local configuration or credential checks failed.",
+        },
+      ]),
+    );
+  });
+
+  it("maps Gemini live HTTP, protocol, and redirect failures to exit code 3 with redaction", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          status: 401,
+          headers: { "x-request-id": "req_gemini_auth" },
+          body: "GEMINI_BODY_SECRET gemini-secret",
+        },
+        geminiPage([{ name: "models/dup" }, { name: "models/dup" }]),
+        {
+          status: 302,
+          headers: {
+            location: "https://evil.example/steal?api_key=gemini-secret",
+          },
+          body: "REDIRECT_BODY_SECRET gemini-secret",
+        },
+        {
+          status: 500,
+          body: "GEMINI_BODY_SECRET gemini-secret",
+        },
+      ],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: geminiProviderEntry(server.url, "GEMINI_API_KEY", {
+          retry: { maxAttempts: 1, baseDelayMs: 0 },
+        }),
+      },
+      models: {
+        main: { connection: "primary", model: "gemini-test" },
+      },
+      roles: { orchestrator: { candidates: ["main"] } },
+    });
+    const env = { GEMINI_API_KEY: "gemini-secret" };
+
+    const auth = capture({ outputFormat: "json", env });
+    expect(
+      await providerModelsCommand(auth.context, "primary", { live: true }),
+    ).toBe(3);
+    const authEnvelope = JSON.parse(auth.stdout());
+    expect(authEnvelope).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "provider_authentication", exitCode: 3 },
+    });
+    expect(authEnvelope.error.message).toContain("401");
+    expect(authEnvelope.error.message).not.toContain("GEMINI_BODY_SECRET");
+    expect(authEnvelope.error.message).not.toContain("gemini-secret");
+    expect(auth.stdout()).not.toContain("gemini-secret");
+    expect(auth.stderr()).not.toContain("gemini-secret");
+
+    const duplicate = capture({ outputFormat: "json", env });
+    expect(
+      await providerModelsCommand(duplicate.context, "primary", {
+        live: true,
+      }),
+    ).toBe(3);
+    expect(JSON.parse(duplicate.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "provider_protocol", exitCode: 3 },
+    });
+    expect(duplicate.stdout()).not.toContain("GEMINI_BODY_SECRET");
+    expect(duplicate.stdout()).not.toContain("gemini-secret");
+
+    const redirect = capture({ outputFormat: "json", env });
+    expect(
+      await providerModelsCommand(redirect.context, "primary", {
+        live: true,
+      }),
+    ).toBe(3);
+    expect(JSON.parse(redirect.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "provider_protocol", exitCode: 3 },
+    });
+    expect(redirect.stdout()).not.toContain("evil.example");
+    expect(redirect.stdout()).not.toContain("REDIRECT_BODY_SECRET");
+    expect(redirect.stdout()).not.toContain("gemini-secret");
+    expect(redirect.stderr()).not.toContain("evil.example");
+    expect(redirect.stderr()).not.toContain("gemini-secret");
+
+    const check = capture({ outputFormat: "json", env });
+    expect(
+      await providerCheckCommand(check.context, {
+        target: "connection:primary",
+        live: true,
+      }),
+    ).toBe(3);
+    const checkEnvelope = JSON.parse(check.stdout());
+    expect(checkEnvelope).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: { status: "fail" },
+    });
+    const liveCheck = checkEnvelope.data.targets[0].checks.find(
+      (entry: { id: string }) => entry.id === "live:probe",
+    );
+    expect(liveCheck).toMatchObject({
+      id: "live:probe",
+      status: "fail",
+      failureKind: "live",
+    });
+    expect(liveCheck.detail).toContain("500");
+    expect(check.stdout()).not.toContain("GEMINI_BODY_SECRET");
+    expect(check.stdout()).not.toContain("gemini-secret");
+    expect(check.stderr()).not.toContain("GEMINI_BODY_SECRET");
+    expect(check.stderr()).not.toContain("gemini-secret");
+    expect(server.requests).toHaveLength(4);
+    expect(
+      server.requests.every(
+        (request) =>
+          request.method === "GET" &&
+          request.path === "/v1beta/models" &&
+          request.query === "pageSize=100" &&
+          request.header("x-goog-api-key") === "gemini-secret",
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps local failure precedence exit code 2 over Gemini live failures", async () => {
+    const server = await startServer({
+      responses: [{ status: 500, body: "GEMINI_BODY_SECRET gemini-secret" }],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: geminiProviderEntry(server.url, "GEMINI_API_KEY", {
+          retry: { maxAttempts: 1, baseDelayMs: 0 },
+        }),
+      },
+      models: {
+        main: { connection: "primary", model: "gemini-test" },
+      },
+      roles: {},
+    });
+    const captured = capture({
+      outputFormat: "json",
+      env: { GEMINI_API_KEY: "gemini-secret" },
+    });
+
+    const code = await providerCheckCommand(captured.context, {
+      target: "main",
+      capabilities: ["tools"],
+      live: true,
+    });
+
+    expect(code).toBe(2);
+    const envelope = JSON.parse(captured.stdout());
+    expect(envelope.data.status).toBe("fail");
+    expect(envelope.data.targets[0].checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "capability:tools",
+          status: "fail",
+        }),
+        expect.objectContaining({
+          id: "live:probe",
+          status: "fail",
+          failureKind: "live",
+        }),
+      ]),
+    );
+    const liveCheck = envelope.data.targets[0].checks.find(
+      (entry: { id: string }) => entry.id === "live:probe",
+    );
+    expect(liveCheck.detail).toContain("500");
+    expect(captured.stdout()).not.toContain("GEMINI_BODY_SECRET");
+    expect(captured.stdout()).not.toContain("gemini-secret");
+    expect(captured.stderr()).not.toContain("gemini-secret");
+    expect(server.requests).toHaveLength(1);
+  });
+
+  it("bounds Gemini live model output at 1000 entries and fails closed on overflow", async () => {
+    const pageCount = 10;
+    const responses = Array.from({ length: pageCount }, (_, index) =>
+      geminiPage(
+        geminiNumberedModels(index * 100, 100),
+        index < pageCount - 1 ? `token-${index + 1}` : undefined,
+      ),
+    );
+    const server = await startServer({
+      responses: [...responses, geminiPage(geminiNumberedModels(0, 1_001))],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: geminiProviderEntry(server.url, "GEMINI_API_KEY"),
+      },
+      models: {},
+      roles: {},
+    });
+    const env = { GEMINI_API_KEY: "bounded-secret" };
+
+    const bounded = capture({ outputFormat: "json", env });
+    expect(
+      await providerModelsCommand(bounded.context, "primary", { live: true }),
+    ).toBe(0);
+    const envelope = JSON.parse(bounded.stdout());
+    const models = envelope.data.connections[0].models;
+    expect(models).toHaveLength(1_000);
+    expect(models[0]).toEqual({ id: "model-0000" });
+    expect(models[999]).toEqual({ id: "model-0999" });
+    expect(server.requests).toHaveLength(pageCount);
+    expect(server.requests[0]?.query).toBe("pageSize=100");
+    expect(server.requests[pageCount - 1]?.query).toBe(
+      "pageSize=100&pageToken=token-9",
+    );
+    expect(bounded.stdout()).not.toContain("bounded-secret");
+    expect(bounded.stderr()).toBe("");
+
+    const overflow = capture({ outputFormat: "json", env });
+    expect(
+      await providerModelsCommand(overflow.context, "primary", {
+        live: true,
+      }),
+    ).toBe(3);
+    const overflowEnvelope = JSON.parse(overflow.stdout());
+    expect(overflowEnvelope).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "provider_protocol", exitCode: 3 },
+    });
+    expect(overflowEnvelope.error.message).toContain("1000");
+    expect(overflow.stdout()).not.toContain("bounded-secret");
+    expect(overflow.stderr()).not.toContain("bounded-secret");
+    expect(server.requests).toHaveLength(pageCount + 1);
+    expect(server.requests[pageCount]?.query).toBe("pageSize=100");
+  });
+
+  it("fails closed on Gemini model-list protocol and redirect failures through provider check", async () => {
+    const server = await startServer({
+      responses: [
+        geminiPage([{ name: "models/dup" }, { name: "models/dup" }]),
+        {
+          status: 302,
+          headers: {
+            location: "https://evil.example/steal?api_key=gemini-secret",
+          },
+          body: "REDIRECT_BODY_SECRET gemini-secret",
+        },
+      ],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: geminiProviderEntry(server.url, "GEMINI_API_KEY", {
+          retry: { maxAttempts: 1, baseDelayMs: 0 },
+        }),
+      },
+      models: {
+        main: { connection: "primary", model: "gemini-test" },
+      },
+      roles: { orchestrator: { candidates: ["main"] } },
+    });
+    const env = { GEMINI_API_KEY: "gemini-secret" };
+
+    for (const expected of [
+      { detail: /duplicate model ids/i },
+      { detail: /redirect|302/i },
+    ]) {
+      const captured = capture({ outputFormat: "json", env });
+      const code = await providerCheckCommand(captured.context, {
+        target: "connection:primary",
+        live: true,
+      });
+      expect(code).toBe(3);
+      const envelope = JSON.parse(captured.stdout());
+      expect(envelope).toMatchObject({
+        schemaVersion: 1,
+        ok: true,
+        data: { status: "fail" },
+      });
+      const liveCheck = envelope.data.targets[0].checks.find(
+        (entry: { id: string }) => entry.id === "live:probe",
+      );
+      expect(liveCheck).toMatchObject({
+        id: "live:probe",
+        status: "fail",
+        failureKind: "live",
+      });
+      expect(liveCheck.detail).toMatch(expected.detail);
+      for (const forbidden of [
+        "GEMINI_BODY_SECRET",
+        "REDIRECT_BODY_SECRET",
+        "gemini-secret",
+        "evil.example",
+      ]) {
+        expect(captured.stdout(), forbidden).not.toContain(forbidden);
+        expect(captured.stderr(), forbidden).not.toContain(forbidden);
+      }
+      expect(captured.fetchStub).toHaveBeenCalledTimes(1);
+    }
+    expect(server.requests).toHaveLength(2);
+    expect(
+      server.requests.every(
+        (request) =>
+          request.method === "GET" &&
+          request.path === "/v1beta/models" &&
+          request.query === "pageSize=100" &&
+          request.header("x-goog-api-key") === "gemini-secret",
+      ),
+    ).toBe(true);
+  });
+
+  it("orders multi-connection Gemini model listings deterministically", async () => {
+    const primary = await startServer({
+      responses: [
+        geminiPage([{ name: "models/gemini-b" }, { name: "models/gemini-a" }]),
+      ],
+    });
+    const secondary = await startServer({
+      responses: [
+        geminiPage([
+          { name: "models/embedding-z" },
+          { name: "models/embedding-a" },
+        ]),
+      ],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: geminiProviderEntry(primary.url, "GEMINI_PRIMARY_KEY"),
+        secondary: geminiProviderEntry(secondary.url, "GEMINI_SECONDARY_KEY"),
+      },
+      models: {},
+      roles: {},
+    });
+    const events: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      events.push(`start:${url}`);
+      try {
+        return await globalThis.fetch(input, init);
+      } finally {
+        events.push(`end:${url}`);
+      }
+    };
+    const captured = capture({
+      outputFormat: "json",
+      env: {
+        GEMINI_PRIMARY_KEY: "primary-gemini-secret",
+        GEMINI_SECONDARY_KEY: "secondary-gemini-secret",
+      },
+      fetchImpl,
+    });
+
+    const code = await providerModelsCommand(captured.context, undefined, {
+      live: true,
+    });
+
+    expect(code).toBe(0);
+    expect(JSON.parse(captured.stdout())).toEqual({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        connection: null,
+        connections: [
+          {
+            connection: "primary",
+            adapter: "google-gemini",
+            models: [{ id: "gemini-a" }, { id: "gemini-b" }],
+          },
+          {
+            connection: "secondary",
+            adapter: "google-gemini",
+            models: [{ id: "embedding-a" }, { id: "embedding-z" }],
+          },
+        ],
+      },
+    });
+    expect(events).toEqual([
+      `start:${primary.url}/v1beta/models?pageSize=100`,
+      `end:${primary.url}/v1beta/models?pageSize=100`,
+      `start:${secondary.url}/v1beta/models?pageSize=100`,
+      `end:${secondary.url}/v1beta/models?pageSize=100`,
+    ]);
+    expect(primary.requests[0]?.header("x-goog-api-key")).toBe(
+      "primary-gemini-secret",
+    );
+    expect(secondary.requests[0]?.header("x-goog-api-key")).toBe(
+      "secondary-gemini-secret",
+    );
+    expect(captured.stdout()).not.toContain("primary-gemini-secret");
+    expect(captured.stdout()).not.toContain("secondary-gemini-secret");
+    expect(captured.stderr()).toBe("");
   });
 });

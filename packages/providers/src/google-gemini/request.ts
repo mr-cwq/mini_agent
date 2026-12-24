@@ -1,15 +1,16 @@
 import {
   type CapabilityDescriptor,
-  type JsonObject,
-  type ProviderOptionsValidationIssue,
-  type ProviderOptionsValidationResult,
+  type JsonSchema,
   type ProviderRequest,
   ProviderRequestError,
   type ProviderValidationIssue,
   validateProviderRequest,
 } from "@mini-agent/core";
 import { GOOGLE_GEMINI_CAPABILITIES } from "./capabilities.js";
-import { GOOGLE_GEMINI_ADAPTER_ID } from "./constants.js";
+import {
+  GOOGLE_GEMINI_ADAPTER_ID,
+  MAX_GOOGLE_GEMINI_STOP_SEQUENCES,
+} from "./constants.js";
 import {
   type GoogleGeminiContent,
   type GoogleGeminiTextPart,
@@ -17,6 +18,15 @@ import {
   validateGoogleGeminiMessages,
 } from "./messages.js";
 import { validateGoogleGeminiModelId } from "./models.js";
+import {
+  type GoogleGeminiSafetySetting,
+  resolveGoogleGeminiProviderOptions,
+  validateGoogleGeminiProviderOptions,
+} from "./provider-options.js";
+import {
+  mapGoogleGeminiResponseFormat,
+  validateGoogleGeminiResponseFormat,
+} from "./structured.js";
 
 export interface GoogleGeminiPreflightContext {
   readonly capabilities?: CapabilityDescriptor;
@@ -25,7 +35,14 @@ export interface GoogleGeminiPreflightContext {
 }
 
 export interface GoogleGeminiGenerationConfig {
+  readonly temperature?: number;
+  readonly topP?: number;
+  readonly topK?: number;
   readonly maxOutputTokens?: number;
+  readonly stopSequences?: readonly string[];
+  readonly seed?: number;
+  readonly responseMimeType?: "application/json";
+  readonly responseJsonSchema?: JsonSchema;
 }
 
 export interface GoogleGeminiGenerateContentRequest {
@@ -34,24 +51,27 @@ export interface GoogleGeminiGenerateContentRequest {
     readonly parts: readonly GoogleGeminiTextPart[];
   };
   readonly generationConfig?: GoogleGeminiGenerationConfig;
+  readonly safetySettings?: readonly GoogleGeminiSafetySetting[];
+  readonly [field: string]: unknown;
 }
 
-function validateGoogleGeminiProviderOptions(
-  options: JsonObject,
-): ProviderOptionsValidationResult {
-  const issues: ProviderOptionsValidationIssue[] = [];
-  for (const key of Object.keys(options)) {
-    issues.push({
-      path: key,
-      message: `Unknown google-gemini provider option "${key}".`,
-    });
+function pushUniqueIssue(
+  issues: ProviderValidationIssue[],
+  issue: ProviderValidationIssue,
+): void {
+  if (
+    !issues.some(
+      (existing) =>
+        existing.path === issue.path && existing.code === issue.code,
+    )
+  ) {
+    issues.push(issue);
   }
-  return issues.length > 0 ? issues : undefined;
 }
 
 /**
- * Validates a normalized provider request against the Gemini text foundation
- * contract and fails with path-named issues before any I/O.
+ * Validates a normalized provider request against the Gemini request
+ * boundary and fails with path-named issues before any I/O.
  */
 export function preflightGoogleGeminiRequest(
   request: ProviderRequest,
@@ -69,53 +89,112 @@ export function preflightGoogleGeminiRequest(
   issues.push(...validateGoogleGeminiModelId(request.model));
   issues.push(...validateGoogleGeminiMessages(request.messages));
 
-  if (request.temperature !== undefined) {
-    issues.push({
-      path: "temperature",
-      message: "Google Gemini adapter does not support temperature.",
+  if (request.generation?.reasoning !== undefined) {
+    pushUniqueIssue(issues, {
+      path: "generation.reasoning",
+      message:
+        "Google Gemini reasoning generation controls require reasoning support, which is not implemented.",
       code: "unsupported_capability",
     });
   }
-  if (request.generation !== undefined) {
+  const stopSequences = request.generation?.stop;
+  if (
+    Array.isArray(stopSequences) &&
+    stopSequences.length > MAX_GOOGLE_GEMINI_STOP_SEQUENCES
+  ) {
     issues.push({
-      path: "generation",
-      message: "Google Gemini adapter does not support generation options.",
-      code: "unsupported_capability",
+      path: "generation.stop",
+      message: `Google Gemini supports at most ${MAX_GOOGLE_GEMINI_STOP_SEQUENCES} stop sequences.`,
+      code: "invalid_request",
     });
   }
   if (request.n !== undefined) {
     issues.push({
       path: "n",
-      message: "Google Gemini adapter does not support n.",
+      message:
+        "Google Gemini adapter does not support n; it generates exactly one candidate.",
       code: "unsupported_capability",
     });
   }
+  issues.push(...validateGoogleGeminiResponseFormat(request.responseFormat));
 
   if (issues.length > 0) {
     throw new ProviderRequestError(issues);
   }
 }
 
+function buildGoogleGeminiGenerationConfig(
+  request: ProviderRequest,
+): GoogleGeminiGenerationConfig | undefined {
+  const config: {
+    temperature?: number;
+    topP?: number;
+    topK?: number;
+    maxOutputTokens?: number;
+    stopSequences?: readonly string[];
+    seed?: number;
+    responseMimeType?: "application/json";
+    responseJsonSchema?: JsonSchema;
+  } = {};
+
+  if (request.maxOutputTokens !== undefined) {
+    config.maxOutputTokens = request.maxOutputTokens;
+  }
+  if (request.temperature !== undefined) {
+    config.temperature = request.temperature;
+  }
+  if (request.generation?.topP !== undefined) {
+    config.topP = request.generation.topP;
+  }
+  if (request.generation?.topK !== undefined) {
+    config.topK = request.generation.topK;
+  }
+  if (request.generation?.stop !== undefined) {
+    config.stopSequences = [...request.generation.stop];
+  }
+  if (request.generation?.seed !== undefined) {
+    config.seed = request.generation.seed;
+  }
+  const responseFormat = mapGoogleGeminiResponseFormat(request.responseFormat);
+  if (responseFormat.responseMimeType !== undefined) {
+    config.responseMimeType = responseFormat.responseMimeType;
+  }
+  if (responseFormat.responseJsonSchema !== undefined) {
+    config.responseJsonSchema = responseFormat.responseJsonSchema;
+  }
+  return Object.keys(config).length > 0 ? config : undefined;
+}
+
 /**
- * Builds a Gemini GenerateContent request body for the text foundation. The
- * model is carried by the route, not the body.
+ * Builds a Gemini GenerateContent request body: validate/map history, system
+ * instruction, deterministic generation config, structured output (caller
+ * schema verbatim), top-level safety settings, and validated vendor fields.
+ * The model is carried by the route, not the body.
  */
 export function buildGoogleGeminiRequestBody(
   request: ProviderRequest,
-  _context: GoogleGeminiPreflightContext = {},
+  context: GoogleGeminiPreflightContext = {},
 ): GoogleGeminiGenerateContentRequest {
-  const body: {
-    contents: readonly GoogleGeminiContent[];
-    systemInstruction?: { readonly parts: readonly GoogleGeminiTextPart[] };
-    generationConfig?: GoogleGeminiGenerationConfig;
-  } = {
+  const adapterName = context.adapterName ?? GOOGLE_GEMINI_ADAPTER_ID;
+  const options = resolveGoogleGeminiProviderOptions(
+    request.providerOptions,
+    adapterName,
+  );
+  const body: Record<string, unknown> = {
     contents: mapGoogleGeminiMessages(request.messages),
   };
   if (request.system !== undefined && request.system !== "") {
     body.systemInstruction = { parts: [{ text: request.system }] };
   }
-  if (request.maxOutputTokens !== undefined) {
-    body.generationConfig = { maxOutputTokens: request.maxOutputTokens };
+  const generationConfig = buildGoogleGeminiGenerationConfig(request);
+  if (generationConfig !== undefined) {
+    body.generationConfig = generationConfig;
   }
-  return body;
+  if (options.safetySettings !== undefined) {
+    body.safetySettings = options.safetySettings;
+  }
+  if (options.vendorFields !== undefined) {
+    Object.assign(body, options.vendorFields);
+  }
+  return body as GoogleGeminiGenerateContentRequest;
 }

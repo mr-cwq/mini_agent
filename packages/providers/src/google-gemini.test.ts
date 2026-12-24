@@ -360,7 +360,7 @@ describe("google-gemini routes and configuration", () => {
       tools: false,
       toolChoice: false,
       parallelToolCalls: false,
-      structuredOutput: false,
+      structuredOutput: true,
       reasoning: { blocks: false, signatures: false, summaries: false },
       inputModalities: {
         text: true,
@@ -372,7 +372,7 @@ describe("google-gemini routes and configuration", () => {
       promptCaching: { auto: false, explicitBreakpoints: false },
       embeddings: false,
       batch: false,
-      modelListing: false,
+      modelListing: true,
       tokenCounting: { provider: false, estimated: false },
       usageDetails: {
         cacheRead: true,
@@ -567,26 +567,11 @@ describe("google-gemini request mapping and preflight", () => {
         path: "parallelToolCalls",
       },
       {
-        request: baseRequest({ responseFormat: "json_object" }),
-        path: "responseFormat",
-      },
-      {
-        request: baseRequest({
-          responseFormat: {
-            type: "json_schema",
-            name: "x",
-            schema: { type: "object" },
-          },
-        }),
-        path: "responseFormat",
-      },
-      {
         request: baseRequest({
           generation: { reasoning: { budgetTokens: 10 } },
         }),
-        path: "generation",
+        path: "generation.reasoning",
       },
-      { request: baseRequest({ temperature: 0.5 }), path: "temperature" },
       { request: baseRequest({ n: 1 }), path: "n" },
       {
         request: baseRequest({
