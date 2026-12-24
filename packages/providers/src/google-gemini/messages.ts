@@ -6,6 +6,14 @@ import type {
 } from "@mini-agent/core";
 import { isJsonRecord, type JsonRecord } from "./json.js";
 import {
+  type GoogleGeminiMediaMappingContext,
+  type GoogleGeminiMediaPart,
+  mapGoogleGeminiMediaPart,
+  validateGoogleGeminiMediaPart,
+  validateGoogleGeminiToolResultAttachments,
+} from "./media.js";
+import { selectGoogleGeminiThoughtSignatures } from "./thinking.js";
+import {
   type GoogleGeminiToolCallIdMetadataTarget,
   isValidGoogleGeminiFunctionName,
   isValidGoogleGeminiToolCallId,
@@ -14,6 +22,13 @@ import {
 
 export interface GoogleGeminiTextPart {
   readonly text: string;
+  readonly thoughtSignature?: string;
+}
+
+export interface GoogleGeminiThoughtPart {
+  readonly text: string;
+  readonly thought: true;
+  readonly thoughtSignature: string;
 }
 
 export interface GoogleGeminiFunctionCall {
@@ -24,6 +39,7 @@ export interface GoogleGeminiFunctionCall {
 
 export interface GoogleGeminiFunctionCallPart {
   readonly functionCall: GoogleGeminiFunctionCall;
+  readonly thoughtSignature?: string;
 }
 
 export interface GoogleGeminiFunctionResponseEnvelope {
@@ -35,6 +51,7 @@ export interface GoogleGeminiFunctionResponse {
   readonly id?: string;
   readonly name: string;
   readonly response: GoogleGeminiFunctionResponseEnvelope;
+  readonly parts?: readonly GoogleGeminiMediaPart[];
 }
 
 export interface GoogleGeminiFunctionResponsePart {
@@ -43,8 +60,10 @@ export interface GoogleGeminiFunctionResponsePart {
 
 export type GoogleGeminiContentPart =
   | GoogleGeminiTextPart
+  | GoogleGeminiThoughtPart
   | GoogleGeminiFunctionCallPart
-  | GoogleGeminiFunctionResponsePart;
+  | GoogleGeminiFunctionResponsePart
+  | GoogleGeminiMediaPart;
 
 export interface GoogleGeminiContent {
   readonly role: "user" | "model";
@@ -56,6 +75,7 @@ export type GoogleGeminiMessageMetadataTarget =
 
 export interface MapGoogleGeminiMessagesOptions {
   readonly target?: GoogleGeminiMessageMetadataTarget;
+  readonly baseURL?: string;
 }
 
 interface PendingToolCall {
@@ -108,6 +128,27 @@ function validateTextPart(
     issues.push({
       path: `${partPath}.text`,
       message: "Text content parts require a string text field.",
+      code: "invalid_request",
+    });
+  }
+}
+
+function validateReasoningPart(
+  rawPart: JsonRecord,
+  partPath: string,
+  issues: ProviderValidationIssue[],
+): void {
+  if (rawPart.text !== undefined && typeof rawPart.text !== "string") {
+    issues.push({
+      path: `${partPath}.text`,
+      message: "Reasoning content parts require a string text field.",
+      code: "invalid_request",
+    });
+  }
+  if (rawPart.summary !== undefined && typeof rawPart.summary !== "string") {
+    issues.push({
+      path: `${partPath}.summary`,
+      message: "Reasoning content parts require a string summary field.",
       code: "invalid_request",
     });
   }
@@ -191,11 +232,28 @@ function validateCommonContentPart(
     }
     case "image":
     case "document":
-    case "audio":
-    case "reasoning": {
+    case "audio": {
+      if (role === "user") {
+        validateGoogleGeminiMediaPart(rawPart, partPath, issues);
+        return true;
+      }
       issues.push({
         path: partPath,
-        message: `Google Gemini does not yet support ${String(rawPart.type)} content parts.`,
+        message:
+          "Google Gemini accepts image, document, and audio content parts only in user messages and tool-result attachments.",
+        code: "unsupported_capability",
+      });
+      return true;
+    }
+    case "reasoning": {
+      if (role === "assistant") {
+        validateReasoningPart(rawPart, partPath, issues);
+        return true;
+      }
+      issues.push({
+        path: partPath,
+        message:
+          "Google Gemini accepts reasoning content parts only in assistant messages.",
         code: "unsupported_capability",
       });
       return true;
@@ -266,12 +324,11 @@ function validateToolResultPart(
     });
   }
   if (rawPart.attachments !== undefined) {
-    issues.push({
-      path: `${partPath}.attachments`,
-      message:
-        "Google Gemini tool-result attachments are not supported until multimodal support lands.",
-      code: "unsupported_capability",
-    });
+    validateGoogleGeminiToolResultAttachments(
+      rawPart.attachments,
+      `${partPath}.attachments`,
+      issues,
+    );
   }
   return isValidGoogleGeminiToolCallId(toolCallId) ? toolCallId : undefined;
 }
@@ -466,11 +523,38 @@ function mapAssistantMessage(
 } {
   const parts: GoogleGeminiContentPart[] = [];
   const calls: MappedAssistantToolCall[] = [];
+  const signatures =
+    target === undefined
+      ? undefined
+      : selectGoogleGeminiThoughtSignatures(message.providerMetadata, target);
   let callIndex = 0;
 
-  for (const part of message.parts) {
+  for (const [partIndex, part] of message.parts.entries()) {
+    const signature = signatures?.get(partIndex);
     if (part.type === "text") {
-      parts.push({ text: part.text });
+      parts.push({
+        text: part.text,
+        ...(signature?.partKind === "text"
+          ? { thoughtSignature: signature.signature }
+          : {}),
+      });
+      continue;
+    }
+    if (part.type === "reasoning") {
+      const reasoningText =
+        typeof part.text === "string" && part.text !== ""
+          ? part.text
+          : typeof part.summary === "string" && part.summary !== ""
+            ? part.summary
+            : undefined;
+      if (signature?.partKind !== "thought" || reasoningText === undefined) {
+        continue;
+      }
+      parts.push({
+        text: reasoningText,
+        thought: true,
+        thoughtSignature: signature.signature,
+      });
       continue;
     }
     if (part.type === "tool_call") {
@@ -492,6 +576,9 @@ function mapAssistantMessage(
           name: toolCall.name,
           args,
         },
+        ...(signature?.partKind === "functionCall"
+          ? { thoughtSignature: signature.signature }
+          : {}),
       });
       calls.push({
         id: toolCall.id,
@@ -509,15 +596,27 @@ function mapAssistantMessage(
   return { content: { role: "model", parts }, calls };
 }
 
-function mapUserMessage(message: Message): GoogleGeminiContent {
+function mapUserMessage(
+  message: Message,
+  mediaContext: GoogleGeminiMediaMappingContext,
+): GoogleGeminiContent {
   const parts: GoogleGeminiContentPart[] = [];
   for (const part of message.parts) {
-    if (part.type !== "text") {
-      throw new Error(
-        `Unsupported Google Gemini user content part type "${part.type}".`,
-      );
+    if (part.type === "text") {
+      parts.push({ text: part.text });
+      continue;
     }
-    parts.push({ text: part.text });
+    if (
+      part.type === "image" ||
+      part.type === "document" ||
+      part.type === "audio"
+    ) {
+      parts.push(mapGoogleGeminiMediaPart(part, mediaContext));
+      continue;
+    }
+    throw new Error(
+      `Unsupported Google Gemini user content part type "${part.type}".`,
+    );
   }
   return { role: "user", parts };
 }
@@ -525,10 +624,14 @@ function mapUserMessage(message: Message): GoogleGeminiContent {
 function mapFunctionResponsePart(
   call: MappedAssistantToolCall,
   result: ToolResultPart,
+  mediaContext: GoogleGeminiMediaMappingContext,
 ): GoogleGeminiFunctionResponsePart {
-  if (result.attachments !== undefined) {
-    throw new Error("Google Gemini tool-result attachments are not supported.");
+  if (result.attachments !== undefined && !Array.isArray(result.attachments)) {
+    throw new Error("Google Gemini tool-result attachments must be an array.");
   }
+  const attachmentParts = (result.attachments ?? []).map((attachment) =>
+    mapGoogleGeminiMediaPart(attachment, mediaContext),
+  );
   return {
     functionResponse: {
       ...(call.includeId ? { id: call.id } : {}),
@@ -536,6 +639,7 @@ function mapFunctionResponsePart(
       response: result.isError
         ? { error: result.content }
         : { output: result.content },
+      ...(attachmentParts.length > 0 ? { parts: attachmentParts } : {}),
     },
   };
 }
@@ -543,10 +647,12 @@ function mapFunctionResponsePart(
 /**
  * Maps validated core history onto Gemini `contents`. Assistant tool calls
  * become ordered `functionCall` parts (with ids only when provider-originated
- * metadata matches the exact adapter/model/apiVersion target); consecutive
- * tool messages merge into one immediately following user turn whose
+ * metadata matches the exact adapter/model/apiVersion target); signed thought
+ * and text/functionCall parts replay signatures only from exact-bound
+ * metadata while unsigned thought summaries are display-only; consecutive tool
+ * messages merge into one immediately following user turn whose
  * `functionResponse` parts follow assistant call order with deterministic
- * output/error envelopes.
+ * output/error envelopes and ordered media attachments.
  */
 export function mapGoogleGeminiMessages(
   messages: readonly Message[],
@@ -554,6 +660,12 @@ export function mapGoogleGeminiMessages(
 ): readonly GoogleGeminiContent[] {
   const output: GoogleGeminiContent[] = [];
   const target = options.target;
+  const mediaContext: GoogleGeminiMediaMappingContext = {
+    ...(options.baseURL !== undefined ? { baseURL: options.baseURL } : {}),
+    ...(target?.apiVersion !== undefined
+      ? { apiVersion: target.apiVersion }
+      : {}),
+  };
 
   for (let index = 0; index < messages.length; ) {
     const message = messages[index];
@@ -561,7 +673,7 @@ export function mapGoogleGeminiMessages(
       break;
     }
     if (message.role === "user") {
-      output.push(mapUserMessage(message));
+      output.push(mapUserMessage(message, mediaContext));
       index += 1;
       continue;
     }
@@ -572,7 +684,9 @@ export function mapGoogleGeminiMessages(
     }
 
     const mapped = mapAssistantMessage(message, target);
-    output.push(mapped.content);
+    if (mapped.content.parts.length > 0) {
+      output.push(mapped.content);
+    }
 
     if (mapped.calls.length === 0) {
       index += 1;
@@ -619,7 +733,7 @@ export function mapGoogleGeminiMessages(
           `Google Gemini tool call "${call.id}" is missing a matching tool_result.`,
         );
       }
-      responseParts.push(mapFunctionResponsePart(call, result));
+      responseParts.push(mapFunctionResponsePart(call, result, mediaContext));
     }
     output.push({ role: "user", parts: responseParts });
     index = nextIndex;

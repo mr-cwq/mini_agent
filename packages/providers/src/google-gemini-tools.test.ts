@@ -1334,7 +1334,7 @@ describe("google-gemini tool history validation and mapping", () => {
       path: "messages.0.parts.0",
     },
     {
-      name: "tool result attachments",
+      name: "artifact tool result attachment",
       messages: [
         {
           role: "assistant",
@@ -1359,8 +1359,8 @@ describe("google-gemini tool history validation and mapping", () => {
                 {
                   type: "image",
                   source: {
-                    type: "inline",
-                    base64: "AAAA",
+                    type: "artifact",
+                    sha256: "a".repeat(64),
                     mediaType: "image/png",
                     bytes: 3,
                   },
@@ -1370,7 +1370,7 @@ describe("google-gemini tool history validation and mapping", () => {
           ],
         },
       ],
-      path: "messages.1.parts.0.attachments",
+      path: "messages.1.parts.0.attachments.0.source",
       code: "unsupported_capability",
     },
     {

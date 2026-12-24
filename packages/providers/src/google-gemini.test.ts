@@ -354,22 +354,22 @@ describe("google-gemini routes and configuration", () => {
     }
   });
 
-  it("exposes only implemented foundation capabilities", () => {
+  it("exposes only implemented adapter capabilities", () => {
     expect(GOOGLE_GEMINI_CAPABILITIES).toMatchObject({
       streaming: true,
       tools: true,
       toolChoice: true,
       parallelToolCalls: true,
       structuredOutput: true,
-      reasoning: { blocks: false, signatures: false, summaries: false },
+      reasoning: { blocks: true, signatures: true, summaries: true },
       inputModalities: {
         text: true,
-        image: false,
-        document: false,
-        audio: false,
+        image: true,
+        document: true,
+        audio: true,
       },
       citations: false,
-      promptCaching: { auto: false, explicitBreakpoints: false },
+      promptCaching: { auto: true, explicitBreakpoints: false },
       embeddings: false,
       batch: false,
       modelListing: true,
@@ -519,7 +519,7 @@ describe("google-gemini request mapping and preflight", () => {
             },
           ],
         }),
-        path: "messages.0.parts.0",
+        path: "messages.0.parts.0.source.type",
       },
       {
         request: baseRequest({
@@ -555,9 +555,9 @@ describe("google-gemini request mapping and preflight", () => {
       },
       {
         request: baseRequest({
-          generation: { reasoning: { budgetTokens: 10 } },
+          generation: { reasoning: { effort: "high" } },
         }),
-        path: "generation.reasoning",
+        path: "generation.reasoning.effort",
       },
       { request: baseRequest({ n: 1 }), path: "n" },
       {

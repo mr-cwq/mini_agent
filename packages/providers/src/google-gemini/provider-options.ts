@@ -4,8 +4,17 @@ import {
   type ProviderOptions,
   type ProviderOptionsValidationIssue,
 } from "@mini-agent/core";
+import {
+  isValidGoogleGeminiCachedContentName,
+  validateGoogleGeminiCachedContentOption,
+} from "./caching.js";
 import { GOOGLE_GEMINI_ADAPTER_ID } from "./constants.js";
 import { isJsonRecord, utf8ByteLength } from "./json.js";
+import {
+  type GoogleGeminiThinkingConfigOption,
+  parseGoogleGeminiThinkingConfigOption,
+  validateGoogleGeminiThinkingConfigOption,
+} from "./thinking.js";
 
 export const MAX_GOOGLE_GEMINI_VENDOR_FIELD_BYTES = 8 * 1024;
 export const MAX_GOOGLE_GEMINI_VENDOR_FIELD_DEPTH = 8;
@@ -43,6 +52,8 @@ export interface GoogleGeminiSafetySetting {
 export const GOOGLE_GEMINI_PROVIDER_OPTION_KEYS = [
   "safetySettings",
   "vendorFields",
+  "thinkingConfig",
+  "cachedContent",
 ] as const;
 const PROVIDER_OPTION_KEY_SET: ReadonlySet<string> = new Set(
   GOOGLE_GEMINI_PROVIDER_OPTION_KEYS,
@@ -286,12 +297,27 @@ export function validateGoogleGeminiProviderOptions(
   if (options.vendorFields !== undefined) {
     validateVendorFields(options.vendorFields, issues);
   }
+  if (options.thinkingConfig !== undefined) {
+    issues.push(
+      ...validateGoogleGeminiThinkingConfigOption(options.thinkingConfig),
+    );
+  }
+  if (options.cachedContent !== undefined) {
+    const message = validateGoogleGeminiCachedContentOption(
+      options.cachedContent,
+    );
+    if (message !== undefined) {
+      issues.push({ path: "cachedContent", message });
+    }
+  }
   return issues;
 }
 
 export interface ResolvedGoogleGeminiProviderOptions {
   readonly safetySettings?: readonly GoogleGeminiSafetySetting[];
   readonly vendorFields?: JsonObject;
+  readonly thinkingConfig?: GoogleGeminiThinkingConfigOption;
+  readonly cachedContent?: string;
 }
 
 /**
@@ -334,8 +360,20 @@ export function resolveGoogleGeminiProviderOptions(
     }
   }
 
+  const thinkingConfig =
+    entry?.thinkingConfig !== undefined
+      ? parseGoogleGeminiThinkingConfigOption(entry.thinkingConfig)
+      : undefined;
+  const cachedContent = isValidGoogleGeminiCachedContentName(
+    entry?.cachedContent,
+  )
+    ? entry.cachedContent
+    : undefined;
+
   return {
     ...(safetySettings !== undefined ? { safetySettings } : {}),
     ...(vendorFields !== undefined ? { vendorFields } : {}),
+    ...(thinkingConfig !== undefined ? { thinkingConfig } : {}),
+    ...(cachedContent !== undefined ? { cachedContent } : {}),
   };
 }

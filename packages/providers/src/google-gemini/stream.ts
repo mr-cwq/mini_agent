@@ -30,6 +30,11 @@ import { createGoogleGeminiStreamError } from "./errors.js";
 import { mapGoogleGeminiFinishReason } from "./finish.js";
 import { isJsonRecord, type JsonRecord, utf8ByteLength } from "./json.js";
 import {
+  createGoogleGeminiThoughtSignatureMetadataEntry,
+  type GoogleGeminiThoughtSignaturePartKind,
+  parseGoogleGeminiThoughtSignature,
+} from "./thinking.js";
+import {
   createGoogleGeminiToolCallIdMetadataEntry,
   type GoogleGeminiToolCallIdMetadataTarget,
   parseGoogleGeminiFunctionCallPart,
@@ -58,9 +63,19 @@ type GoogleGeminiFail = (message: string) => ProviderError;
 interface StreamToolState {
   nextIndex: number;
   readonly usedIds: Set<string>;
-  readonly metadataEntries: ProviderMetadataEntry[];
-  metadataBytes: number;
-  readonly metadataTarget: GoogleGeminiToolCallIdMetadataTarget;
+}
+
+interface StreamPartState {
+  nextIndex: number;
+  activeKind?: "text" | "thought";
+  activeIndex?: number;
+  readonly signedIndexes: Set<number>;
+}
+
+interface StreamMetadataState {
+  readonly target: GoogleGeminiToolCallIdMetadataTarget;
+  readonly entries: ProviderMetadataEntry[];
+  bytes: number;
 }
 
 interface StreamBudget {
@@ -68,6 +83,49 @@ interface StreamBudget {
   reasoningBytes: number;
   parts: number;
   readonly tools: StreamToolState;
+  readonly partState: StreamPartState;
+  readonly metadata: StreamMetadataState;
+}
+
+function appendStreamMetadataEntry(
+  metadata: StreamMetadataState,
+  entry: ProviderMetadataEntry,
+  label: string,
+  fail: GoogleGeminiFail,
+): void {
+  const entryBytes = providerMetadataEntryByteLength(entry);
+  if (entryBytes > MAX_PROVIDER_METADATA_ENTRY_BYTES) {
+    throw fail(
+      `Google Gemini stream ${label} metadata exceeded the maximum entry size of ${MAX_PROVIDER_METADATA_ENTRY_BYTES} bytes.`,
+    );
+  }
+  if (metadata.bytes + entryBytes > MAX_MESSAGE_PROVIDER_METADATA_BYTES) {
+    throw fail(
+      `Google Gemini stream ${label} metadata exceeded the maximum response metadata size of ${MAX_MESSAGE_PROVIDER_METADATA_BYTES} bytes.`,
+    );
+  }
+  metadata.bytes += entryBytes;
+  metadata.entries.push(entry);
+}
+
+function recordGoogleGeminiThoughtSignature(
+  budget: StreamBudget,
+  partIndex: number,
+  partKind: GoogleGeminiThoughtSignaturePartKind,
+  signature: string,
+  fail: GoogleGeminiFail,
+): void {
+  if (budget.partState.signedIndexes.has(partIndex)) {
+    throw fail(
+      "Google Gemini stream contained duplicate thoughtSignature metadata for one content part.",
+    );
+  }
+  const entry = createGoogleGeminiThoughtSignatureMetadataEntry(
+    budget.metadata.target,
+    { partIndex, partKind, signature },
+  );
+  appendStreamMetadataEntry(budget.metadata, entry, "thought-signature", fail);
+  budget.partState.signedIndexes.add(partIndex);
 }
 
 function parsePromptBlockReason(
@@ -188,15 +246,7 @@ function prepareCandidateEvents(
       ) {
         throw fail("Google Gemini stream contained a malformed thought flag.");
       }
-      if (
-        Object.hasOwn(rawPart, "thoughtSignature") &&
-        rawPart.thoughtSignature !== undefined &&
-        typeof rawPart.thoughtSignature !== "string"
-      ) {
-        throw fail(
-          "Google Gemini stream contained a malformed thoughtSignature field.",
-        );
-      }
+      const signature = parseGoogleGeminiThoughtSignature(rawPart, fail);
       const hasFunctionCall =
         Object.hasOwn(rawPart, "functionCall") &&
         rawPart.functionCall !== undefined;
@@ -235,26 +285,28 @@ function prepareCandidateEvents(
         }
         budget.tools.usedIds.add(id);
         const metadataEntry = createGoogleGeminiToolCallIdMetadataEntry(
-          budget.tools.metadataTarget,
+          budget.metadata.target,
           { callIndex, callId: id, origin },
         );
-        const metadataEntryBytes =
-          providerMetadataEntryByteLength(metadataEntry);
-        if (metadataEntryBytes > MAX_PROVIDER_METADATA_ENTRY_BYTES) {
-          throw fail(
-            `Google Gemini stream tool-call metadata exceeded the maximum entry size of ${MAX_PROVIDER_METADATA_ENTRY_BYTES} bytes.`,
+        appendStreamMetadataEntry(
+          budget.metadata,
+          metadataEntry,
+          "tool-call",
+          fail,
+        );
+        const partIndex = budget.partState.nextIndex;
+        budget.partState.nextIndex += 1;
+        budget.partState.activeKind = undefined;
+        budget.partState.activeIndex = undefined;
+        if (signature !== undefined) {
+          recordGoogleGeminiThoughtSignature(
+            budget,
+            partIndex,
+            "functionCall",
+            signature,
+            fail,
           );
         }
-        if (
-          budget.tools.metadataBytes + metadataEntryBytes >
-          MAX_MESSAGE_PROVIDER_METADATA_BYTES
-        ) {
-          throw fail(
-            `Google Gemini stream tool-call metadata exceeded the maximum response metadata size of ${MAX_MESSAGE_PROVIDER_METADATA_BYTES} bytes.`,
-          );
-        }
-        budget.tools.metadataBytes += metadataEntryBytes;
-        budget.tools.metadataEntries.push(metadataEntry);
         if (openReasoning) {
           events.push({ type: "reasoning_end" });
           openReasoning = false;
@@ -277,7 +329,9 @@ function prepareCandidateEvents(
       }
       if (typeof rawPart.text !== "string") {
         throw fail(
-          "Google Gemini stream contained an unsupported or malformed content part.",
+          signature !== undefined
+            ? "Google Gemini stream contained a thoughtSignature without matching content metadata."
+            : "Google Gemini stream contained an unsupported or malformed content part.",
         );
       }
 
@@ -290,16 +344,53 @@ function prepareCandidateEvents(
           );
         }
         budget.reasoningBytes += bytes;
-        if (text !== "") {
-          openReasoning = true;
-          events.push({ type: "reasoning_delta", text });
+        if (text === "") {
+          if (signature !== undefined) {
+            if (
+              budget.partState.activeKind !== "thought" ||
+              budget.partState.activeIndex === undefined
+            ) {
+              throw fail(
+                "Google Gemini stream contained a thoughtSignature without a matching thought part.",
+              );
+            }
+            recordGoogleGeminiThoughtSignature(
+              budget,
+              budget.partState.activeIndex,
+              "thought",
+              signature,
+              fail,
+            );
+          }
+          continue;
         }
+        if (budget.partState.activeKind !== "thought") {
+          budget.partState.activeKind = "thought";
+          budget.partState.activeIndex = budget.partState.nextIndex;
+          budget.partState.nextIndex += 1;
+        }
+        if (
+          signature !== undefined &&
+          budget.partState.activeIndex !== undefined
+        ) {
+          recordGoogleGeminiThoughtSignature(
+            budget,
+            budget.partState.activeIndex,
+            "thought",
+            signature,
+            fail,
+          );
+        }
+        openReasoning = true;
+        events.push({ type: "reasoning_delta", text });
         continue;
       }
 
       if (openReasoning) {
         events.push({ type: "reasoning_end" });
         openReasoning = false;
+        budget.partState.activeKind = undefined;
+        budget.partState.activeIndex = undefined;
       }
       if (
         budget.outputTextBytes + bytes >
@@ -310,9 +401,44 @@ function prepareCandidateEvents(
         );
       }
       budget.outputTextBytes += bytes;
-      if (text !== "") {
-        events.push({ type: "text_delta", text });
+      if (text === "") {
+        if (signature !== undefined) {
+          if (
+            budget.partState.activeKind !== "text" ||
+            budget.partState.activeIndex === undefined
+          ) {
+            throw fail(
+              "Google Gemini stream contained a thoughtSignature without a matching text part.",
+            );
+          }
+          recordGoogleGeminiThoughtSignature(
+            budget,
+            budget.partState.activeIndex,
+            "text",
+            signature,
+            fail,
+          );
+        }
+        continue;
       }
+      if (budget.partState.activeKind !== "text") {
+        budget.partState.activeKind = "text";
+        budget.partState.activeIndex = budget.partState.nextIndex;
+        budget.partState.nextIndex += 1;
+      }
+      if (
+        signature !== undefined &&
+        budget.partState.activeIndex !== undefined
+      ) {
+        recordGoogleGeminiThoughtSignature(
+          budget,
+          budget.partState.activeIndex,
+          "text",
+          signature,
+          fail,
+        );
+      }
+      events.push({ type: "text_delta", text });
     }
   }
 
@@ -351,9 +477,15 @@ export async function* streamGoogleGeminiContent(
     tools: {
       nextIndex: 0,
       usedIds: new Set<string>(),
-      metadataEntries: [],
-      metadataBytes: 0,
-      metadataTarget: {
+    },
+    partState: {
+      nextIndex: 0,
+      signedIndexes: new Set<number>(),
+    },
+    metadata: {
+      entries: [],
+      bytes: 0,
+      target: {
         adapter: options.adapterName ?? GOOGLE_GEMINI_ADAPTER_ID,
         model: options.model ?? errorMetadata.model ?? "unknown-model",
         apiVersion: options.apiVersion ?? GOOGLE_GEMINI_DEFAULT_API_VERSION,
@@ -513,8 +645,8 @@ export async function* streamGoogleGeminiContent(
   }
   const boundedRawFinishReason = boundRawFinishReason(rawFinishReason);
   const providerMetadata: ProviderMetadata | undefined =
-    budget.tools.metadataEntries.length > 0
-      ? [...budget.tools.metadataEntries]
+    budget.metadata.entries.length > 0
+      ? [...budget.metadata.entries]
       : undefined;
   yield {
     type: "done",

@@ -1,6 +1,8 @@
 export const GOOGLE_GEMINI_ADAPTER_ID = "google-gemini";
 export const GOOGLE_GEMINI_DEFAULT_CREDENTIAL_ENV = "GEMINI_API_KEY";
 export const GOOGLE_GEMINI_DEFAULT_API_VERSION = "v1beta";
+export const GOOGLE_GEMINI_DEFAULT_BASE_URL =
+  "https://generativelanguage.googleapis.com";
 export const MAX_GOOGLE_GEMINI_API_VERSION_LENGTH = 32;
 
 /** Protocol-owned headers that connection-level headers may never set. */

@@ -265,19 +265,20 @@ describe("google-gemini generation configuration mapping", () => {
     });
   });
 
-  it("rejects unsupported n values, reasoning controls, and invalid sampling options", () => {
+  it("rejects unsupported n values, effort without thinking config, and invalid sampling options", () => {
     expectPreflightIssue(baseRequest({ n: 1 }), {
       path: "n",
       code: "unsupported_capability",
     });
     expectPreflightIssue(baseRequest({ n: 2 }), { path: "n" });
-    expectPreflightIssue(
-      baseRequest({ generation: { reasoning: { budgetTokens: 10 } } }),
-      { path: "generation.reasoning", code: "unsupported_capability" },
-    );
+    expect(
+      preflightIssues(
+        baseRequest({ generation: { reasoning: { budgetTokens: 10 } } }),
+      ),
+    ).toEqual([]);
     expectPreflightIssue(
       baseRequest({ generation: { reasoning: { effort: "high" } } }),
-      { path: "generation.reasoning", code: "unsupported_capability" },
+      { path: "generation.reasoning.effort", code: "unsupported_capability" },
     );
     expectPreflightIssue(baseRequest({ generation: { topP: 1.5 } }), {
       path: "generation.topP",
