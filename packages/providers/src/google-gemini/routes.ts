@@ -7,9 +7,14 @@ import {
 import { GOOGLE_GEMINI_DEFAULT_API_VERSION } from "./constants.js";
 import { normalizeGoogleGeminiModelId } from "./models.js";
 
+export interface GoogleGeminiModelsQuery {
+  readonly pageSize?: number;
+  readonly pageToken?: string;
+}
+
 export interface GoogleGeminiRoutes {
   readonly apiVersion: GoogleGeminiApiVersion;
-  models(): string;
+  models(query?: GoogleGeminiModelsQuery): string;
   generateContent(model: string): string;
   streamGenerateContent(model: string): string;
 }
@@ -39,8 +44,18 @@ export function createGoogleGeminiRoutes(
   };
   return {
     apiVersion: profile.apiVersion,
-    models() {
-      return `${versionRoot}/models`;
+    models(query = {}) {
+      const params = new URLSearchParams();
+      if (query.pageSize !== undefined) {
+        params.set("pageSize", String(query.pageSize));
+      }
+      if (query.pageToken !== undefined) {
+        params.set("pageToken", query.pageToken);
+      }
+      const queryString = params.toString();
+      return queryString === ""
+        ? `${versionRoot}/models`
+        : `${versionRoot}/models?${queryString}`;
     },
     generateContent(model) {
       return `${modelPath(model)}:generateContent`;
