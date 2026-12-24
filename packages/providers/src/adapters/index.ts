@@ -8,6 +8,11 @@ export {
   ProviderDiscoveryError,
 } from "./discovery.js";
 export {
+  GOOGLE_GEMINI_ADAPTER_ID,
+  GOOGLE_GEMINI_DEFAULT_CREDENTIAL_ENV,
+  googleGeminiAdapterDefinition,
+} from "./google-gemini.js";
+export {
   OPENAI_COMPATIBLE_ADAPTER_ID,
   OPENAI_COMPATIBLE_DEFAULT_CREDENTIAL_ENV,
   openAICompatibleAdapterDefinition,

@@ -1,5 +1,6 @@
 import { ConfigError } from "@mini-agent/core";
 import { anthropicAdapterDefinition } from "./anthropic.js";
+import { googleGeminiAdapterDefinition } from "./google-gemini.js";
 import { openAICompatibleAdapterDefinition } from "./openai-compatible.js";
 import { openAIResponsesAdapterDefinition } from "./openai-responses.js";
 import type { ProviderAdapterDefinition } from "./types.js";
@@ -173,6 +174,7 @@ export function createProviderRegistry(): ProviderAdapterRegistry {
 export function createDefaultProviderRegistry(): ProviderAdapterRegistry {
   return new ProviderAdapterRegistryImpl([
     anthropicAdapterDefinition as unknown as StoredAdapter,
+    googleGeminiAdapterDefinition as unknown as StoredAdapter,
     openAICompatibleAdapterDefinition as unknown as StoredAdapter,
     openAIResponsesAdapterDefinition as unknown as StoredAdapter,
   ]);

@@ -1,0 +1,20 @@
+export const GOOGLE_GEMINI_ADAPTER_ID = "google-gemini";
+export const GOOGLE_GEMINI_DEFAULT_CREDENTIAL_ENV = "GEMINI_API_KEY";
+export const GOOGLE_GEMINI_DEFAULT_API_VERSION = "v1beta";
+export const MAX_GOOGLE_GEMINI_API_VERSION_LENGTH = 32;
+
+/** Protocol-owned headers that connection-level headers may never set. */
+export const GOOGLE_GEMINI_RESERVED_HEADERS: readonly string[] = Object.freeze([
+  "x-goog-api-key",
+]);
+
+export const MAX_GOOGLE_GEMINI_MODEL_ID_LENGTH = 256;
+
+/** Bound on output parts counted across one streaming response. */
+export const MAX_GOOGLE_GEMINI_PARTS_PER_CHUNK = 1_024;
+export const MAX_GOOGLE_GEMINI_STREAM_PARTS = 16_384;
+
+/** Bound on accumulated plain text emitted by one streaming response (4 MiB). */
+export const MAX_GOOGLE_GEMINI_OUTPUT_TEXT_BYTES = 4 * 1024 * 1024;
+/** Bound on accumulated thought summary text emitted by one response (1 MiB). */
+export const MAX_GOOGLE_GEMINI_REASONING_BYTES = 1024 * 1024;
