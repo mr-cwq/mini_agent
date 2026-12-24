@@ -47,7 +47,8 @@ apps/cli/src/
 - `providerMetadata` on message/part is an array `{ adapter, model, data }`;
   only entries matching the request's adapter AND model are sent; connection is
   not bound; foreign entries are dropped on switch. `data` is validated JSON,
-  never executed; serialized caps 64 KiB per entry and 256 KiB per message.
+  never executed; serialized caps 256 KiB per entry and 1 MiB per message
+  (raised in Stage 6 prefactor #226 for encrypted reasoning payloads).
   Writer refuses oversize; reader treats malformed/oversize metadata as a
   malformed message and skips the whole message with a warning.
 - `Citation`: `{ url?, title?, quote?, startIndex?, endIndex? }`; offsets are

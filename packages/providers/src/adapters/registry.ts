@@ -1,6 +1,7 @@
 import { ConfigError } from "@mini-agent/core";
 import { anthropicAdapterDefinition } from "./anthropic.js";
 import { openAICompatibleAdapterDefinition } from "./openai-compatible.js";
+import { openAIResponsesAdapterDefinition } from "./openai-responses.js";
 import type { ProviderAdapterDefinition } from "./types.js";
 
 /** Built-in adapter ids reserved against custom registration. */
@@ -173,5 +174,6 @@ export function createDefaultProviderRegistry(): ProviderAdapterRegistry {
   return new ProviderAdapterRegistryImpl([
     anthropicAdapterDefinition as unknown as StoredAdapter,
     openAICompatibleAdapterDefinition as unknown as StoredAdapter,
+    openAIResponsesAdapterDefinition as unknown as StoredAdapter,
   ]);
 }

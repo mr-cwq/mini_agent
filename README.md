@@ -2,9 +2,15 @@
 
 A production-minded, from-scratch multi-agent coding agent.
 
-> **Status: 0.2.0.** This release completes the v0.2.0 Delegation Engine module
-> program. See [docs/releases/0.2.0.md](docs/releases/0.2.0.md) for migration
-> notes, verification evidence, and known limitations.
+> **Status: v0.3.0 in development (Provider Gateway).** The latest release is
+> 0.2.0 (Delegation Engine). Provider-neutral contracts, transport/resilience,
+> configuration/credentials, the OpenAI-compatible and Anthropic Messages
+> adapters, and the OpenAI Responses foundation are implemented; the full
+> Responses adapter, Google Gemini, gateway routing/fallback, hardening, and the
+> 0.3.0 release remain in progress. See
+> [docs/releases/0.2.0.md](docs/releases/0.2.0.md) for the last release and
+> [docs/design/provider-gateway.md](docs/design/provider-gateway.md) for the
+> provider platform contract.
 
 ## Why
 
@@ -38,28 +44,30 @@ Create `.mini-agent/config.json` in your project:
 
 ```json
 {
-  "models": {
-    "main": {
-      "provider": "openai-compatible",
+  "providers": {
+    "deepseek": {
+      "adapter": "openai-compatible",
       "baseURL": "https://api.deepseek.com",
-      "model": "deepseek-chat",
-      "apiKeyEnv": "DEEPSEEK_API_KEY"
-    },
-    "cheap": {
-      "provider": "openai-compatible",
-      "baseURL": "https://api.deepseek.com",
-      "model": "deepseek-chat",
-      "apiKeyEnv": "DEEPSEEK_API_KEY"
+      "apiKeyEnv": "DEEPSEEK_API_KEY",
+      "dialect": "deepseek"
     }
   },
+  "models": {
+    "main": { "connection": "deepseek", "model": "deepseek-chat" },
+    "cheap": { "connection": "deepseek", "model": "deepseek-chat" }
+  },
   "roles": {
-    "orchestrator": "main",
-    "subagent": "cheap",
-    "compact": "cheap"
+    "orchestrator": { "candidates": ["main"] },
+    "subagent": { "candidates": ["cheap"] },
+    "compact": { "candidates": ["cheap"] }
   },
   "permissions": "ask"
 }
 ```
+
+The canonical `providers`/`models`/`roles` shape replaces the legacy inline
+`models.<name>.provider` shape, which still loads with a warning; convert an
+existing config with `mini-agent provider migrate --scope project --write`.
 
 Then run a headless prompt:
 
@@ -70,10 +78,38 @@ DEEPSEEK_API_KEY=... mini-agent -p "Explain the structure of this repository" --
 Without `-p`, mini-agent starts the interactive terminal UI when both stdin and
 stdout are a TTY. See [docs/cli.md](docs/cli.md) for every command and flag.
 
+## Providers
+
+The provider gateway owns connections, credentials, shared transport/resilience
+(timeouts, retries before semantic output, rate permits, circuit breaker),
+capability negotiation, model discovery, and provider operations.
+
+| Adapter             | Protocol                                                                                                                          | State                                            |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `openai-compatible` | Chat Completions: `standard`, Azure, `deepseek`, and `openrouter` dialects                                                        | Implemented                                      |
+| `anthropic`         | Messages: tools, thinking/signatures, structured output, multimodal, citations, explicit caching, token counting, models, batches | Implemented                                      |
+| `openai-responses`  | Responses: streaming text, usage, finish reasons, sanitized errors, sequence/terminal validation                                  | Foundation implemented; full adapter in progress |
+| `google-gemini`     | generateContent / streamGenerateContent                                                                                           | Planned                                          |
+
+Capability checks fail before network I/O when an adapter or model profile does
+not support a request. See
+[docs/configuration.md](docs/configuration.md) for connection fields,
+[docs/design/provider-conformance.md](docs/design/provider-conformance.md) for
+the adapter capability matrix, and `docs/design/provider-stage-*.md` for wire
+mappings and live-manual probes.
+
+```bash
+mini-agent provider list
+mini-agent provider check profile:main
+mini-agent provider models --live      # explicit live probe; skipped without credentials
+mini-agent provider auth set deepseek  # hidden TTY/stdin credential entry (OS keychain)
+mini-agent provider migrate --scope project --write
+```
+
 ## What it does
 
-- Streams an OpenAI Chat Completions tool loop with retries, step limits, and
-  cancellation.
+- Streams a provider-neutral tool loop with retries, step limits, cancellation,
+  capability negotiation, and sanitized errors.
 - Reads, writes, edits, searches, and runs commands inside a workspace jail.
 - Three permission modes: `plan` (read-only), `ask` (approve state changes), and
   `auto` (checkpoint first, then run).
@@ -111,9 +147,9 @@ Configuration layers, from lowest to highest precedence:
 3. `MINI_AGENT_*` environment variables
 4. CLI flags
 
-Secrets are read from the environment variable named by `apiKeyEnv`, never from
-config files. See [docs/configuration.md](docs/configuration.md) for the full
-reference.
+Secrets are resolved from the environment variable named by `apiKeyEnv` or the
+OS keychain (`mini-agent provider auth set`), never from config files. See
+[docs/configuration.md](docs/configuration.md) for the full reference.
 
 ## Supported platforms
 
@@ -133,10 +169,13 @@ the behavior is verified there.
 
 ## Known limitations
 
-- MCP, hooks, `web_fetch`, OpenAI Responses and Google Gemini adapters, and
-  learned memory are not implemented. The Anthropic Messages adapter is
-  implemented (`adapter: "anthropic"`; see
-  [docs/design/provider-stage-5.md](docs/design/provider-stage-5.md)).
+- MCP, hooks, `web_fetch`, and learned memory are not implemented. The
+  Anthropic Messages adapter is implemented (`adapter: "anthropic"`; see
+  [docs/design/provider-stage-5.md](docs/design/provider-stage-5.md));
+  `openai-compatible` supports standard, Azure, DeepSeek, and OpenRouter
+  dialects; the OpenAI Responses adapter currently ships its foundation
+  (streaming text, usage, finish, and errors) with the full adapter in
+  progress; Google Gemini is not implemented.
 - Delegation apply has no automatic conflict resolution, and rollback is an
   explicit terminal-graph audit action; Graph GC is explicit dry-run/apply
   (`graph gc`), never automatic, preserves preserved worktrees unless
@@ -171,6 +210,8 @@ Troubleshooting:
 - [docs/cli.md](docs/cli.md) — commands, flags, output formats, slash commands
 - [docs/configuration.md](docs/configuration.md) — configuration and environment
 - [docs/architecture.md](docs/architecture.md) — modules, run lifecycle, extension points
+- [docs/design/provider-gateway.md](docs/design/provider-gateway.md) — provider gateway contract and stages
+- [docs/design/provider-conformance.md](docs/design/provider-conformance.md) — adapter capability matrix and test layers
 - [docs/design-baseline.md](docs/design-baseline.md) — agreed design decisions
 - [docs/adr/](docs/adr/) — architecture decision records
 - [GLOSSARY.md](GLOSSARY.md) — domain vocabulary
@@ -216,14 +257,15 @@ terminal; no key or provider response body is written to the repository.
 
 ## Roadmap
 
-| Milestone | Scope                                                                                          | State |
-| --------- | ---------------------------------------------------------------------------------------------- | ----- |
-| M1        | Read-only loop, providers, read tools, headless CLI, sessions, CI                              | Done  |
-| M2        | Write tools, approvals, checkpoints, basic TUI                                                 | Done  |
-| M3        | Subagents, compaction, `--resume`, repo map, slash commands                                    | Done  |
-| M4        | Prepared tools, one Run recorder, one Session reader, one workspace walker                     | Done  |
-| M5        | Eval suite, self-contained packaging, docs, cross-platform hardening, 0.1                      | Done  |
-| v0.2.0    | Delegation Engine: protocol, scheduler, durability, isolation, apply, observability, hardening | Done  |
+| Milestone | Scope                                                                                                                 | State       |
+| --------- | --------------------------------------------------------------------------------------------------------------------- | ----------- |
+| M1        | Read-only loop, providers, read tools, headless CLI, sessions, CI                                                     | Done        |
+| M2        | Write tools, approvals, checkpoints, basic TUI                                                                        | Done        |
+| M3        | Subagents, compaction, `--resume`, repo map, slash commands                                                           | Done        |
+| M4        | Prepared tools, one Run recorder, one Session reader, one workspace walker                                            | Done        |
+| M5        | Eval suite, self-contained packaging, docs, cross-platform hardening, 0.1                                             | Done        |
+| v0.2.0    | Delegation Engine: protocol, scheduler, durability, isolation, apply, observability, hardening                        | Done        |
+| v0.3.0    | Provider Gateway: contracts, transport/resilience, config/credentials, adapters, routing/fallback, hardening, release | In progress |
 
 ## License
 

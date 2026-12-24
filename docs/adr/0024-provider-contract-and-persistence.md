@@ -29,7 +29,8 @@ adapter consume them.
   cleanup is Stage 9.
 - **Opaque provider metadata:** array of `{ adapter, model, data }`; sent only
   when adapter AND model match, connection-independent; canonical JSON bounded
-  64 KiB/entry and 256 KiB/message; foreign metadata stripped on switch; writer
+  64 KiB/entry and 256 KiB/message (raised in Stage 6 prefactor #226 to
+  256 KiB/entry and 1 MiB/message); foreign metadata stripped on switch; writer
   rejects oversize; reader skips the whole message with a warning on corrupt or
   oversize metadata.
 - **Session format:** new sessions write `formatVersion: 2`; missing = 1;

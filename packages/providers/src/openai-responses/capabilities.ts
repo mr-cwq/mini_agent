@@ -1,0 +1,20 @@
+import {
+  type CapabilityDescriptor,
+  createEmptyCapabilityDescriptor,
+} from "@mini-agent/core";
+
+function createOpenAIResponsesCapabilities(): CapabilityDescriptor {
+  const capabilities = createEmptyCapabilityDescriptor();
+  capabilities.streaming = true;
+  capabilities.inputModalities.text = true;
+  capabilities.usageDetails.cacheRead = true;
+  capabilities.usageDetails.reasoningTokens = true;
+  return capabilities;
+}
+
+/**
+ * Foundation capability descriptor for the OpenAI Responses adapter. Only
+ * implemented features are advertised; later Stage 6 tickets extend this.
+ */
+export const OPENAI_RESPONSES_CAPABILITIES: CapabilityDescriptor =
+  Object.freeze(createOpenAIResponsesCapabilities());

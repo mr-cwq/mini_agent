@@ -8,5 +8,6 @@ export * from "./diagnostics/index.js";
 export * from "./execution/index.js";
 export * from "./fake.js";
 export * from "./openai-compatible.js";
+export * from "./openai-responses.js";
 export * from "./provider-factory.js";
 export * from "./transport/index.js";

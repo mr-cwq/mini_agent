@@ -1,5 +1,6 @@
 import {
   type JsonValue,
+  MAX_PROVIDER_METADATA_ENTRY_BYTES,
   type Message,
   ProviderError,
   type ProviderEvent,
@@ -1465,7 +1466,9 @@ describe("OpenRouter dialect", () => {
                           {
                             type: "reasoning.text",
                             index: 0,
-                            text: "x".repeat(70_000),
+                            text: "x".repeat(
+                              MAX_PROVIDER_METADATA_ENTRY_BYTES + 1_000,
+                            ),
                           },
                         ],
                       },
