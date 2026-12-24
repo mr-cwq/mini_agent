@@ -88,11 +88,6 @@ export class GoogleGeminiProvider implements AttemptAwareLLMProvider {
     assertGoogleGeminiAuthStrategy(auth.id);
     this.name = options.name ?? GOOGLE_GEMINI_ADAPTER_ID;
     this.capabilities = options.capabilities ?? GOOGLE_GEMINI_CAPABILITIES;
-    this.preflightContext = {
-      capabilities: this.capabilities,
-      adapterName: this.name,
-      apiVersion: config.apiVersion,
-    };
     const client = createGoogleGeminiHttpClient(
       {
         connectionName: options.connection ?? this.name,
@@ -112,6 +107,12 @@ export class GoogleGeminiProvider implements AttemptAwareLLMProvider {
         accept: "text/event-stream",
       },
     );
+    this.preflightContext = {
+      capabilities: this.capabilities,
+      adapterName: this.name,
+      apiVersion: config.apiVersion,
+      baseURL: client.baseURL,
+    };
     this.routes = client.routes;
     this.headers = client.headers;
     this.knownSecrets = client.knownSecrets;

@@ -6,6 +6,7 @@ import {
   type ProviderValidationIssue,
   validateProviderRequest,
 } from "@mini-agent/core";
+import { validateGoogleGeminiCacheOptions } from "./caching.js";
 import { GOOGLE_GEMINI_CAPABILITIES } from "./capabilities.js";
 import {
   GOOGLE_GEMINI_ADAPTER_ID,
@@ -28,6 +29,11 @@ import {
   validateGoogleGeminiResponseFormat,
 } from "./structured.js";
 import {
+  type GoogleGeminiThinkingConfig,
+  mapGoogleGeminiThinkingConfig,
+  validateGoogleGeminiThinking,
+} from "./thinking.js";
+import {
   type GoogleGeminiTool,
   type GoogleGeminiToolConfig,
   mapGoogleGeminiToolConfig,
@@ -40,6 +46,7 @@ export interface GoogleGeminiPreflightContext {
   readonly capabilities?: CapabilityDescriptor;
   readonly adapterName?: string;
   readonly apiVersion?: string;
+  readonly baseURL?: string;
 }
 
 export interface GoogleGeminiGenerationConfig {
@@ -51,6 +58,7 @@ export interface GoogleGeminiGenerationConfig {
   readonly seed?: number;
   readonly responseMimeType?: "application/json";
   readonly responseJsonSchema?: JsonSchema;
+  readonly thinkingConfig?: GoogleGeminiThinkingConfig;
 }
 
 export interface GoogleGeminiGenerateContentRequest {
@@ -60,23 +68,10 @@ export interface GoogleGeminiGenerateContentRequest {
   };
   readonly tools?: readonly GoogleGeminiTool[];
   readonly toolConfig?: GoogleGeminiToolConfig;
+  readonly cachedContent?: string;
   readonly generationConfig?: GoogleGeminiGenerationConfig;
   readonly safetySettings?: readonly GoogleGeminiSafetySetting[];
   readonly [field: string]: unknown;
-}
-
-function pushUniqueIssue(
-  issues: ProviderValidationIssue[],
-  issue: ProviderValidationIssue,
-): void {
-  if (
-    !issues.some(
-      (existing) =>
-        existing.path === issue.path && existing.code === issue.code,
-    )
-  ) {
-    issues.push(issue);
-  }
 }
 
 /**
@@ -110,14 +105,8 @@ export function preflightGoogleGeminiRequest(
     });
   }
 
-  if (request.generation?.reasoning !== undefined) {
-    pushUniqueIssue(issues, {
-      path: "generation.reasoning",
-      message:
-        "Google Gemini reasoning generation controls require reasoning support, which is not implemented.",
-      code: "unsupported_capability",
-    });
-  }
+  issues.push(...validateGoogleGeminiThinking(request, adapterName));
+  issues.push(...validateGoogleGeminiCacheOptions(request, adapterName));
   const stopSequences = request.generation?.stop;
   if (
     Array.isArray(stopSequences) &&
@@ -146,6 +135,7 @@ export function preflightGoogleGeminiRequest(
 
 function buildGoogleGeminiGenerationConfig(
   request: ProviderRequest,
+  adapterName: string,
 ): GoogleGeminiGenerationConfig | undefined {
   const config: {
     temperature?: number;
@@ -156,6 +146,7 @@ function buildGoogleGeminiGenerationConfig(
     seed?: number;
     responseMimeType?: "application/json";
     responseJsonSchema?: JsonSchema;
+    thinkingConfig?: GoogleGeminiThinkingConfig;
   } = {};
 
   if (request.maxOutputTokens !== undefined) {
@@ -183,6 +174,10 @@ function buildGoogleGeminiGenerationConfig(
   if (responseFormat.responseJsonSchema !== undefined) {
     config.responseJsonSchema = responseFormat.responseJsonSchema;
   }
+  const thinkingConfig = mapGoogleGeminiThinkingConfig(request, adapterName);
+  if (thinkingConfig !== undefined) {
+    config.thinkingConfig = thinkingConfig;
+  }
   return Object.keys(config).length > 0 ? config : undefined;
 }
 
@@ -208,20 +203,31 @@ export function buildGoogleGeminiRequestBody(
         model: request.model,
         apiVersion: context.apiVersion ?? GOOGLE_GEMINI_DEFAULT_API_VERSION,
       },
+      ...(context.baseURL !== undefined ? { baseURL: context.baseURL } : {}),
     }),
   };
-  if (request.system !== undefined && request.system !== "") {
-    body.systemInstruction = { parts: [{ text: request.system }] };
+  if (options.cachedContent !== undefined) {
+    body.cachedContent = options.cachedContent;
+  } else {
+    if (request.system !== undefined && request.system !== "") {
+      body.systemInstruction = { parts: [{ text: request.system }] };
+    }
+    const mappedTools = mapGoogleGeminiTools(request.tools);
+    if (mappedTools.length > 0) {
+      body.tools = mappedTools;
+    }
+    const toolConfig = mapGoogleGeminiToolConfig(
+      request,
+      mappedTools.length > 0,
+    );
+    if (toolConfig !== undefined) {
+      body.toolConfig = toolConfig;
+    }
   }
-  const mappedTools = mapGoogleGeminiTools(request.tools);
-  if (mappedTools.length > 0) {
-    body.tools = mappedTools;
-  }
-  const toolConfig = mapGoogleGeminiToolConfig(request, mappedTools.length > 0);
-  if (toolConfig !== undefined) {
-    body.toolConfig = toolConfig;
-  }
-  const generationConfig = buildGoogleGeminiGenerationConfig(request);
+  const generationConfig = buildGoogleGeminiGenerationConfig(
+    request,
+    adapterName,
+  );
   if (generationConfig !== undefined) {
     body.generationConfig = generationConfig;
   }

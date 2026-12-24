@@ -63,6 +63,7 @@ export interface GoogleGeminiHttpClient {
   readonly transport: ProviderHttpTransport;
   readonly connectionName: string;
   readonly apiVersion: string;
+  readonly baseURL: string;
 }
 
 /**
@@ -118,6 +119,7 @@ export function createGoogleGeminiHttpClient(
     transport,
     connectionName: context.connectionName,
     apiVersion: config.apiVersion,
+    baseURL,
   };
 }
 

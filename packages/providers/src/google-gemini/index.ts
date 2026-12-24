@@ -4,10 +4,19 @@ export {
   resolveGoogleGeminiApiProfile,
   supportedGoogleGeminiApiVersions,
 } from "./api-profiles.js";
+export {
+  GOOGLE_GEMINI_CACHED_CONTENT_PATTERN,
+  isValidGoogleGeminiCachedContentName,
+  MAX_GOOGLE_GEMINI_CACHED_CONTENT_ID_LENGTH,
+  MAX_GOOGLE_GEMINI_CACHED_CONTENT_LENGTH,
+  validateGoogleGeminiCachedContentOption,
+  validateGoogleGeminiCacheOptions,
+} from "./caching.js";
 export { GOOGLE_GEMINI_CAPABILITIES } from "./capabilities.js";
 export {
   GOOGLE_GEMINI_ADAPTER_ID,
   GOOGLE_GEMINI_DEFAULT_API_VERSION,
+  GOOGLE_GEMINI_DEFAULT_BASE_URL,
   GOOGLE_GEMINI_DEFAULT_CREDENTIAL_ENV,
   GOOGLE_GEMINI_MODELS_MAX_ENTRIES,
   GOOGLE_GEMINI_MODELS_PAGE_SIZE,
@@ -40,6 +49,25 @@ export {
 } from "./finish.js";
 export type { JsonRecord } from "./json.js";
 export {
+  canonicalGoogleGeminiMediaType,
+  GOOGLE_GEMINI_AUDIO_MEDIA_TYPES,
+  GOOGLE_GEMINI_DOCUMENT_MEDIA_TYPES,
+  GOOGLE_GEMINI_IMAGE_MEDIA_TYPES,
+  type GoogleGeminiFileData,
+  type GoogleGeminiFileDataPart,
+  type GoogleGeminiInlineData,
+  type GoogleGeminiInlineDataPart,
+  type GoogleGeminiMediaMappingContext,
+  type GoogleGeminiMediaPart,
+  type GoogleGeminiMediaPartType,
+  isSafeGoogleGeminiFileId,
+  mapGoogleGeminiMediaPart,
+  normalizeGoogleGeminiMediaType,
+  resolveGoogleGeminiFileUri,
+  validateGoogleGeminiMediaPart,
+  validateGoogleGeminiToolResultAttachments,
+} from "./media.js";
+export {
   type GoogleGeminiContent,
   type GoogleGeminiContentPart,
   type GoogleGeminiFunctionCall,
@@ -49,6 +77,7 @@ export {
   type GoogleGeminiFunctionResponsePart,
   type GoogleGeminiMessageMetadataTarget,
   type GoogleGeminiTextPart,
+  type GoogleGeminiThoughtPart,
   type MapGoogleGeminiMessagesOptions,
   mapGoogleGeminiMessages,
   parseGoogleGeminiToolCallArguments,
@@ -118,6 +147,30 @@ export {
   mapGoogleGeminiResponseFormat,
   validateGoogleGeminiResponseFormat,
 } from "./structured.js";
+export {
+  createGoogleGeminiThoughtSignatureMetadataEntry,
+  GOOGLE_GEMINI_THINKING_BUDGET_DISABLED,
+  GOOGLE_GEMINI_THINKING_BUDGET_DYNAMIC,
+  GOOGLE_GEMINI_THOUGHT_DIALECT_ID,
+  GOOGLE_GEMINI_THOUGHT_SIGNATURE_DIALECT_ID,
+  GOOGLE_GEMINI_THOUGHT_SIGNATURE_KIND,
+  type GoogleGeminiThinkingConfig,
+  type GoogleGeminiThinkingConfigOption,
+  type GoogleGeminiThoughtSignatureMetadataRecord,
+  type GoogleGeminiThoughtSignatureMetadataTarget,
+  type GoogleGeminiThoughtSignaturePartKind,
+  isValidGoogleGeminiThinkingBudget,
+  isValidGoogleGeminiThoughtSignature,
+  MAX_GOOGLE_GEMINI_THINKING_BUDGET,
+  mapGoogleGeminiThinkingConfig,
+  parseGoogleGeminiThinkingConfigOption,
+  parseGoogleGeminiThoughtSignature,
+  type SelectedGoogleGeminiThoughtSignature,
+  selectGoogleGeminiThoughtSignature,
+  selectGoogleGeminiThoughtSignatures,
+  validateGoogleGeminiThinking,
+  validateGoogleGeminiThinkingConfigOption,
+} from "./thinking.js";
 export {
   createGoogleGeminiToolCallIdMetadataEntry,
   GOOGLE_GEMINI_FUNCTION_NAME_PATTERN,

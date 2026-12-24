@@ -11,7 +11,14 @@ function createGoogleGeminiCapabilities(): CapabilityDescriptor {
   capabilities.parallelToolCalls = true;
   capabilities.structuredOutput = true;
   capabilities.modelListing = true;
+  capabilities.reasoning.blocks = true;
+  capabilities.reasoning.signatures = true;
+  capabilities.reasoning.summaries = true;
   capabilities.inputModalities.text = true;
+  capabilities.inputModalities.image = true;
+  capabilities.inputModalities.document = true;
+  capabilities.inputModalities.audio = true;
+  capabilities.promptCaching.auto = true;
   capabilities.usageDetails.cacheRead = true;
   capabilities.usageDetails.reasoningTokens = true;
   return capabilities;
