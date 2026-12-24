@@ -28,11 +28,14 @@ export {
 export { mapOpenAIResponsesIncompleteReason } from "./finish.js";
 export {
   mapOpenAIResponsesMessages,
+  type OpenAIResponsesFunctionCallItem,
+  type OpenAIResponsesFunctionCallOutputItem,
   type OpenAIResponsesInputContent,
   type OpenAIResponsesInputItem,
   type OpenAIResponsesInputMessage,
   type OpenAIResponsesInputTextPart,
   type OpenAIResponsesOutputTextPart,
+  parseOpenAIResponsesToolCallArguments,
   validateOpenAIResponsesMessages,
 } from "./messages.js";
 export {
@@ -61,8 +64,11 @@ export {
 } from "./reasoning.js";
 export {
   buildOpenAIResponsesRequestBody,
+  MAX_OPENAI_RESPONSES_TOOL_NAME_LENGTH,
+  mapOpenAIResponsesTools,
   type OpenAIResponsesPreflightContext,
   preflightOpenAIResponsesRequest,
+  validateOpenAIResponsesTools,
 } from "./request.js";
 export {
   createOpenAIResponsesRoutes,
@@ -71,6 +77,7 @@ export {
 export {
   MAX_OPENAI_RESPONSES_CONTENT_PARTS,
   MAX_OPENAI_RESPONSES_OUTPUT_ITEMS,
+  MAX_OPENAI_RESPONSES_TOOL_CALL_ARGUMENT_BYTES,
   type OpenAIResponsesStreamOptions,
   streamOpenAIResponses,
 } from "./stream.js";

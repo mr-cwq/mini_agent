@@ -25,9 +25,9 @@ describe("openAIResponsesAdapterDefinition", () => {
     );
     expect(openAIResponsesAdapterDefinition.defaultCapabilities).toMatchObject({
       streaming: true,
-      tools: false,
-      toolChoice: false,
-      parallelToolCalls: false,
+      tools: true,
+      toolChoice: true,
+      parallelToolCalls: true,
       structuredOutput: true,
       reasoning: { blocks: false, signatures: false, summaries: false },
       inputModalities: {
@@ -207,7 +207,9 @@ describe("openAIResponsesAdapterDefinition", () => {
     });
     expect(provider.name).toBe("openai-responses");
     expect(provider.capabilities?.streaming).toBe(true);
-    expect(provider.capabilities?.tools).toBe(false);
+    expect(provider.capabilities?.tools).toBe(true);
+    expect(provider.capabilities?.toolChoice).toBe(true);
+    expect(provider.capabilities?.parallelToolCalls).toBe(true);
 
     for (const credential of [
       "",

@@ -276,6 +276,9 @@ describe("OpenAIResponsesProvider foundation", () => {
     expect(provider.capabilities).toBe(OPENAI_RESPONSES_CAPABILITIES);
     expect(provider.capabilities).toMatchObject({
       streaming: true,
+      tools: true,
+      toolChoice: true,
+      parallelToolCalls: true,
       structuredOutput: true,
       inputModalities: { text: true },
       citations: true,
@@ -286,7 +289,6 @@ describe("OpenAIResponsesProvider foundation", () => {
         reasoningTokens: true,
       },
     });
-    expect(provider.capabilities?.tools).toBe(false);
     expect(provider.capabilities?.reasoning).toEqual({
       blocks: false,
       signatures: false,
@@ -323,6 +325,9 @@ describe("OpenAIResponsesProvider foundation", () => {
 
     expect(provider.capabilities).toMatchObject({
       streaming: true,
+      tools: true,
+      toolChoice: true,
+      parallelToolCalls: true,
       inputModalities: { text: true },
       citations: true,
       usageDetails: { cacheRead: true, reasoningTokens: true },
@@ -498,7 +503,7 @@ describe("OpenAIResponsesProvider request mapping and preflight", () => {
       code: "invalid_request",
     },
     {
-      name: "tool role unsupported",
+      name: "orphan tool result",
       request: baseRequest({
         messages: [
           {
@@ -514,8 +519,8 @@ describe("OpenAIResponsesProvider request mapping and preflight", () => {
           },
         ],
       }),
-      path: "messages.0",
-      code: "unsupported_capability",
+      path: "messages.0.parts.0.toolCallId",
+      code: "invalid_request",
     },
     {
       name: "image part unsupported",
@@ -541,7 +546,7 @@ describe("OpenAIResponsesProvider request mapping and preflight", () => {
       code: "unsupported_capability",
     },
     {
-      name: "assistant tool call unsupported",
+      name: "assistant tool call without tool result",
       request: baseRequest({
         messages: [
           {
@@ -557,8 +562,8 @@ describe("OpenAIResponsesProvider request mapping and preflight", () => {
           },
         ],
       }),
-      path: "messages.0.parts.0",
-      code: "unsupported_capability",
+      path: "messages.0.parts.0.id",
+      code: "invalid_request",
     },
     {
       name: "topK unsupported",
@@ -585,30 +590,38 @@ describe("OpenAIResponsesProvider request mapping and preflight", () => {
       code: "unsupported_capability",
     },
     {
-      name: "tools unsupported",
+      name: "invalid tool name",
       request: baseRequest({
         tools: [
           {
-            name: "read_file",
+            name: "bad name",
             description: "read",
             parameters: { type: "object" },
             readOnly: true,
           },
         ],
       }),
-      path: "tools",
-      code: "unsupported_capability",
+      path: "tools.0.name",
+      code: "invalid_request",
     },
     {
-      name: "tool choice unsupported",
+      name: "tool choice without declared tools",
       request: baseRequest({ toolChoice: "auto" }),
       path: "toolChoice",
-      code: "unsupported_capability",
+      code: "invalid_request",
     },
     {
-      name: "parallel tool calls unsupported",
-      request: baseRequest({ parallelToolCalls: true }),
-      path: "parallelToolCalls",
+      name: "parallel tool calls with reasoning part",
+      request: baseRequest({
+        parallelToolCalls: true,
+        messages: [
+          {
+            role: "assistant",
+            parts: [{ type: "reasoning", text: "thinking" }],
+          },
+        ],
+      }),
+      path: "messages.0.parts.0",
       code: "unsupported_capability",
     },
     {
@@ -890,11 +903,9 @@ describe("OpenAIResponsesProvider streaming state machine", () => {
       {
         output_index: 1,
         item: {
-          id: "msg_2",
-          type: "function_call",
-          call_id: "c",
-          name: "n",
-          arguments: "{}",
+          id: "rs_2",
+          type: "reasoning",
+          summary: [],
         },
       },
     ],

@@ -6,6 +6,9 @@ import {
 function createOpenAIResponsesCapabilities(): CapabilityDescriptor {
   const capabilities = createEmptyCapabilityDescriptor();
   capabilities.streaming = true;
+  capabilities.tools = true;
+  capabilities.toolChoice = true;
+  capabilities.parallelToolCalls = true;
   capabilities.structuredOutput = true;
   capabilities.inputModalities.text = true;
   capabilities.promptCaching.auto = true;
