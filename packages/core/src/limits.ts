@@ -44,6 +44,7 @@ export const MAX_PROVIDER_BATCH_LINE_BYTES = 1_048_576;
 export const MAX_PROVIDER_BATCH_JSONL_BYTES = 16_777_216;
 export const MAX_PROVIDER_BATCH_RESULT_BYTES = 16_777_216;
 export const MAX_PROVIDER_BATCH_LIST_LIMIT = 100;
+export const MAX_PROVIDER_BATCH_LIST_CURSOR_LENGTH = 1024;
 
 /** Bounded raw finish reason carried by provider `done` events. */
 export const MAX_RAW_FINISH_REASON_LENGTH = 256;

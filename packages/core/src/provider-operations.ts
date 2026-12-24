@@ -5,6 +5,7 @@ import {
   MAX_PROVIDER_BATCH_ITEMS,
   MAX_PROVIDER_BATCH_JSONL_BYTES,
   MAX_PROVIDER_BATCH_LINE_BYTES,
+  MAX_PROVIDER_BATCH_LIST_CURSOR_LENGTH,
   MAX_PROVIDER_BATCH_LIST_LIMIT,
   MAX_PROVIDER_BATCH_RESULT_BYTES,
   MAX_PROVIDER_EMBEDDING_INPUTS,
@@ -26,6 +27,7 @@ export {
   MAX_PROVIDER_BATCH_ITEMS,
   MAX_PROVIDER_BATCH_JSONL_BYTES,
   MAX_PROVIDER_BATCH_LINE_BYTES,
+  MAX_PROVIDER_BATCH_LIST_CURSOR_LENGTH,
   MAX_PROVIDER_BATCH_LIST_LIMIT,
   MAX_PROVIDER_BATCH_RESULT_BYTES,
   MAX_PROVIDER_EMBEDDING_INPUTS,
@@ -108,6 +110,7 @@ export interface ProviderBatchRequest {
 export interface ProviderBatchListRequest {
   readonly limit?: number;
   readonly after?: string;
+  readonly cursor?: string;
   readonly signal?: AbortSignal;
 }
 
@@ -145,6 +148,7 @@ export interface ProviderBatchListResponse {
   readonly hasMore?: boolean;
   readonly firstId?: string;
   readonly lastId?: string;
+  readonly nextCursor?: string;
 }
 
 export interface ProviderCompletion {
@@ -485,6 +489,18 @@ export function preflightProviderBatchRequest(
   throw new ProviderRequestError(result.issues);
 }
 
+/** True for bounded opaque batch list cursors without control characters. */
+export function isValidProviderBatchListCursor(
+  value: unknown,
+): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= MAX_PROVIDER_BATCH_LIST_CURSOR_LENGTH &&
+    !hasControlCharacters(value)
+  );
+}
+
 /** Validates batch list paging options before any provider I/O. */
 export function validateProviderBatchListRequest(
   request: unknown,
@@ -498,7 +514,12 @@ export function validateProviderBatchListRequest(
     return { ok: false, issues };
   }
   for (const key of Object.keys(request)) {
-    if (key !== "limit" && key !== "after" && key !== "signal") {
+    if (
+      key !== "limit" &&
+      key !== "after" &&
+      key !== "cursor" &&
+      key !== "signal"
+    ) {
       issue(key, `Unrecognized batch list option "${key}".`);
     }
   }
@@ -519,6 +540,20 @@ export function validateProviderBatchListRequest(
     issue(
       "after",
       `Batch list cursor must be a bounded id of at most ${MAX_PROVIDER_BATCH_ID_LENGTH} safe characters.`,
+    );
+  }
+  if (request.after !== undefined && request.cursor !== undefined) {
+    issue(
+      "cursor",
+      'Batch list request must not set both "after" and "cursor".',
+    );
+  } else if (
+    request.cursor !== undefined &&
+    !isValidProviderBatchListCursor(request.cursor)
+  ) {
+    issue(
+      "cursor",
+      `Batch list cursor must be a non-empty opaque token of at most ${MAX_PROVIDER_BATCH_LIST_CURSOR_LENGTH} printable characters without control characters.`,
     );
   }
   return { ok: issues.length === 0, issues };
