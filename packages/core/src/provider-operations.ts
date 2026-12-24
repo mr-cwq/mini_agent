@@ -195,7 +195,12 @@ const EMBEDDING_REQUEST_KEYS = new Set([
 function hasControlCharacters(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
-    if (code <= 0x1f || code === 0x7f) {
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
       return true;
     }
   }
@@ -539,7 +544,7 @@ export function validateProviderBatchListRequest(
   if (request.after !== undefined && !isValidProviderBatchId(request.after)) {
     issue(
       "after",
-      `Batch list cursor must be a bounded id of at most ${MAX_PROVIDER_BATCH_ID_LENGTH} safe characters.`,
+      `Batch list after id must be a bounded id of at most ${MAX_PROVIDER_BATCH_ID_LENGTH} safe characters.`,
     );
   }
   if (request.after !== undefined && request.cursor !== undefined) {

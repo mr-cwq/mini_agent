@@ -318,15 +318,10 @@ export class ProviderHttpTransport {
   }
 }
 
-interface ResolvedProviderHttpErrorHint {
-  retryAfterMs?: number;
-  category?: ProviderErrorCategory;
-}
-
 function extractErrorHint(
   parser: ProviderHttpErrorHintParser,
   input: ProviderHttpErrorHintInput,
-): ResolvedProviderHttpErrorHint {
+): ProviderHttpErrorHint {
   let raw: unknown;
   try {
     raw = parser(input);
@@ -341,34 +336,34 @@ function extractErrorHint(
     return {};
   }
 
-  let retryAfterMs: number | undefined;
-  try {
-    if (Object.hasOwn(raw, "retryAfterMs")) {
-      const value = (raw as ProviderHttpErrorHint).retryAfterMs;
-      if (isValidRetryAfterMs(value)) {
-        retryAfterMs = value;
-      }
-    }
-  } catch {
-    // A throwing or malformed getter only drops this field.
-  }
-
-  let category: ProviderErrorCategory | undefined;
-  try {
-    if (Object.hasOwn(raw, "category")) {
-      const value = (raw as ProviderHttpErrorHint).category;
-      if (isProviderErrorCategory(value)) {
-        category = value;
-      }
-    }
-  } catch {
-    // A throwing or malformed getter only drops this field.
-  }
+  const retryAfterMs = readOwnHintField(
+    raw,
+    "retryAfterMs",
+    isValidRetryAfterMs,
+  );
+  const category = readOwnHintField(raw, "category", isProviderErrorCategory);
 
   return {
     ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
     ...(category !== undefined ? { category } : {}),
   };
+}
+
+function readOwnHintField<T>(
+  raw: object,
+  key: string,
+  guard: (value: unknown) => value is T,
+): T | undefined {
+  try {
+    if (!Object.hasOwn(raw, key)) {
+      return undefined;
+    }
+    const value = (raw as Record<string, unknown>)[key];
+    return guard(value) ? value : undefined;
+  } catch {
+    // A throwing or malformed getter only drops this field.
+    return undefined;
+  }
 }
 
 function isValidRetryAfterMs(value: unknown): value is number {

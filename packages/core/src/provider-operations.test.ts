@@ -210,6 +210,10 @@ describe("provider batch list cursor contract", () => {
       "bad\u0000cursor",
       "bad\u001fcursor",
       "bad\u007fcursor",
+      "bad\u0080cursor",
+      "bad\u009fcursor",
+      "bad\u2028cursor",
+      "bad\u2029cursor",
     ];
     for (const value of invalid) {
       expect(isValidProviderBatchListCursor(value), String(value)).toBe(false);
@@ -227,6 +231,8 @@ describe("provider batch list cursor contract", () => {
       { cursor: "bad\rcursor" },
       { cursor: "bad\u0000cursor" },
       { cursor: "bad\u007fcursor" },
+      { cursor: "bad\u0085cursor" },
+      { cursor: "bad\u2028cursor" },
       { after: "batch_1", cursor: "cursor_1" },
       { after: "batch_1", cursor: 42 },
     ];
@@ -244,7 +250,7 @@ describe("provider batch list cursor contract", () => {
     }
   });
 
-  it("keeps existing limit, after, unknown-key, and response paging behavior", () => {
+  it("keeps existing limit, after, and unknown-key validation", () => {
     const invalidLimit = validateProviderBatchListRequest({ limit: 101 });
     expect(invalidLimit.ok).toBe(false);
     expect(invalidLimit.issues.some((issue) => issue.path === "limit")).toBe(
@@ -262,7 +268,13 @@ describe("provider batch list cursor contract", () => {
     expect(unknown.issues.some((issue) => issue.path === "pageToken")).toBe(
       true,
     );
+  });
 
+  it("round-trips paging fields through JSON and validates nextCursor", () => {
+    const request: ProviderBatchListRequest = {
+      limit: 5,
+      cursor: validCursor,
+    };
     const response: ProviderBatchListResponse = {
       jobs: [],
       hasMore: true,
@@ -270,7 +282,19 @@ describe("provider batch list cursor contract", () => {
       lastId: "batch_1",
       nextCursor: validCursor,
     };
-    expect(response.nextCursor).toBe(validCursor);
+
+    const parsedRequest = JSON.parse(
+      JSON.stringify(request),
+    ) as ProviderBatchListRequest;
+    const parsedResponse = JSON.parse(
+      JSON.stringify(response),
+    ) as ProviderBatchListResponse;
+
+    expect(parsedRequest).toEqual(request);
+    expect(parsedResponse).toEqual(response);
+    expect(isValidProviderBatchListCursor(parsedResponse.nextCursor)).toBe(
+      true,
+    );
   });
 });
 
