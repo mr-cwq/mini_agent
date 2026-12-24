@@ -1,5 +1,8 @@
 export type { ProviderTransportErrorMetadata } from "./errors.js";
 export {
+  type ProviderHttpErrorHint,
+  type ProviderHttpErrorHintInput,
+  type ProviderHttpErrorHintParser,
   type ProviderHttpRequest,
   type ProviderHttpResponse,
   ProviderHttpTransport,

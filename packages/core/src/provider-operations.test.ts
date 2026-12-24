@@ -1,16 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
+  isValidProviderBatchListCursor,
   MAX_PROVIDER_BATCH_ID_LENGTH,
+  MAX_PROVIDER_BATCH_LIST_CURSOR_LENGTH,
   MAX_PROVIDER_EMBEDDING_INPUTS,
   MAX_PROVIDER_EMBEDDING_TOTAL_INPUT_BYTES,
   type ProviderBatchJob,
+  type ProviderBatchListRequest,
+  type ProviderBatchListResponse,
   type ProviderBatchResultRef,
   type ProviderCompletion,
   type ProviderRequest,
   ProviderRequestError,
+  preflightProviderBatchListRequest,
   preflightProviderBatchResultRef,
   preflightProviderEmbeddingRequest,
   resolveCapabilities,
+  validateProviderBatchListRequest,
   validateProviderBatchResultRef,
   validateProviderEmbeddingRequest,
   validateProviderRequest,
@@ -156,6 +162,139 @@ describe("provider batch contract", () => {
     expect(job.requestCounts?.processing).toBe(1);
     expect(completion.reasoning).toBe("thinking");
     expect(completion.citations).toHaveLength(1);
+  });
+});
+
+describe("provider batch list cursor contract", () => {
+  const validCursor = "opaque/cursor:value+with=chars and spaces";
+
+  it("accepts valid cursors and preserves after behavior", () => {
+    const requests: ProviderBatchListRequest[] = [
+      {},
+      { limit: 10 },
+      { limit: 10, after: "batch_1" },
+      { cursor: validCursor },
+      {
+        limit: 10,
+        cursor: "x".repeat(MAX_PROVIDER_BATCH_LIST_CURSOR_LENGTH),
+      },
+    ];
+    for (const request of requests) {
+      expect(validateProviderBatchListRequest(request)).toEqual({
+        ok: true,
+        issues: [],
+      });
+      expect(preflightProviderBatchListRequest(request)).toBe(request);
+    }
+  });
+
+  it("exposes a reusable cursor guard through public exports", () => {
+    expect(isValidProviderBatchListCursor("cursor-1")).toBe(true);
+    expect(isValidProviderBatchListCursor(validCursor)).toBe(true);
+    expect(
+      isValidProviderBatchListCursor(
+        "x".repeat(MAX_PROVIDER_BATCH_LIST_CURSOR_LENGTH),
+      ),
+    ).toBe(true);
+    const invalid: unknown[] = [
+      123,
+      null,
+      undefined,
+      {},
+      [],
+      "",
+      "x".repeat(MAX_PROVIDER_BATCH_LIST_CURSOR_LENGTH + 1),
+      "bad\ncursor",
+      "bad\rcursor",
+      "bad\tcursor",
+      "bad\u0000cursor",
+      "bad\u001fcursor",
+      "bad\u007fcursor",
+      "bad\u0080cursor",
+      "bad\u009fcursor",
+      "bad\u2028cursor",
+      "bad\u2029cursor",
+    ];
+    for (const value of invalid) {
+      expect(isValidProviderBatchListCursor(value), String(value)).toBe(false);
+    }
+  });
+
+  it("rejects malformed cursors and after+cursor conflicts with path cursor", () => {
+    const requests: unknown[] = [
+      { cursor: 42 },
+      { cursor: null },
+      { cursor: {} },
+      { cursor: "" },
+      { cursor: "x".repeat(MAX_PROVIDER_BATCH_LIST_CURSOR_LENGTH + 1) },
+      { cursor: "bad\ncursor" },
+      { cursor: "bad\rcursor" },
+      { cursor: "bad\u0000cursor" },
+      { cursor: "bad\u007fcursor" },
+      { cursor: "bad\u0085cursor" },
+      { cursor: "bad\u2028cursor" },
+      { after: "batch_1", cursor: "cursor_1" },
+      { after: "batch_1", cursor: 42 },
+    ];
+    for (const request of requests) {
+      const label = JSON.stringify(request);
+      const result = validateProviderBatchListRequest(request);
+      expect(result.ok, label).toBe(false);
+      expect(
+        result.issues.some((issue) => issue.path === "cursor"),
+        label,
+      ).toBe(true);
+      expect(() => preflightProviderBatchListRequest(request)).toThrow(
+        ProviderRequestError,
+      );
+    }
+  });
+
+  it("keeps existing limit, after, and unknown-key validation", () => {
+    const invalidLimit = validateProviderBatchListRequest({ limit: 101 });
+    expect(invalidLimit.ok).toBe(false);
+    expect(invalidLimit.issues.some((issue) => issue.path === "limit")).toBe(
+      true,
+    );
+    const invalidAfter = validateProviderBatchListRequest({
+      after: "../escape",
+    });
+    expect(invalidAfter.ok).toBe(false);
+    expect(invalidAfter.issues.some((issue) => issue.path === "after")).toBe(
+      true,
+    );
+    const unknown = validateProviderBatchListRequest({ pageToken: "x" });
+    expect(unknown.ok).toBe(false);
+    expect(unknown.issues.some((issue) => issue.path === "pageToken")).toBe(
+      true,
+    );
+  });
+
+  it("round-trips paging fields through JSON and validates nextCursor", () => {
+    const request: ProviderBatchListRequest = {
+      limit: 5,
+      cursor: validCursor,
+    };
+    const response: ProviderBatchListResponse = {
+      jobs: [],
+      hasMore: true,
+      firstId: "batch_1",
+      lastId: "batch_1",
+      nextCursor: validCursor,
+    };
+
+    const parsedRequest = JSON.parse(
+      JSON.stringify(request),
+    ) as ProviderBatchListRequest;
+    const parsedResponse = JSON.parse(
+      JSON.stringify(response),
+    ) as ProviderBatchListResponse;
+
+    expect(parsedRequest).toEqual(request);
+    expect(parsedResponse).toEqual(response);
+    expect(isValidProviderBatchListCursor(parsedResponse.nextCursor)).toBe(
+      true,
+    );
   });
 });
 

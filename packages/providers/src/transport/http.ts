@@ -1,4 +1,6 @@
 import {
+  isProviderErrorCategory,
+  type ProviderErrorCategory,
   providerErrorCategoryFromStatus,
   sanitizeProviderErrorUrl,
 } from "@mini-agent/core";
@@ -34,6 +36,26 @@ import {
 /** Redirect modes accepted by the transport; defaults to `"manual"`. */
 export type ProviderRedirectMode = "error" | "follow" | "manual";
 
+/** Bounded error-response context passed to an error-hint parser. */
+export interface ProviderHttpErrorHintInput {
+  status: number;
+  errorText: string;
+}
+
+/** Provider-neutral retry and classification hints for an HTTP error. */
+export interface ProviderHttpErrorHint {
+  retryAfterMs?: number;
+  category?: ProviderErrorCategory;
+}
+
+/**
+ * Extracts bounded retry and classification hints from a provider error body.
+ * Invalid or malformed fields are ignored by the transport.
+ */
+export type ProviderHttpErrorHintParser = (
+  input: ProviderHttpErrorHintInput,
+) => ProviderHttpErrorHint | undefined;
+
 export interface ProviderHttpTransportOptions {
   /** Fetch implementation; defaults to global `fetch`. */
   fetchImpl?: typeof fetch;
@@ -49,6 +71,14 @@ export interface ProviderHttpTransportOptions {
   model?: string;
   /** Wall clock used for HTTP-date `Retry-After` headers. */
   now?: () => number;
+  /**
+   * Optional provider-neutral parser that derives retry metadata and
+   * classification from non-redirect HTTP error responses. It receives the
+   * status and error body text bounded by `maxErrorBodyBytes`. Valid hints
+   * take precedence over the `Retry-After` header and status classification;
+   * throwing parsers and malformed results are ignored.
+   */
+  errorHint?: ProviderHttpErrorHintParser;
 }
 
 export interface ProviderHttpRequest {
@@ -97,6 +127,7 @@ export class ProviderHttpTransport {
   private readonly connection: string | undefined;
   private readonly defaultModel: string | undefined;
   private readonly now: () => number;
+  private readonly errorHint: ProviderHttpErrorHintParser | undefined;
 
   constructor(options: ProviderHttpTransportOptions = {}) {
     this.fetchImpl =
@@ -108,6 +139,7 @@ export class ProviderHttpTransport {
     this.connection = options.connection;
     this.defaultModel = options.model;
     this.now = options.now ?? Date.now;
+    this.errorHint = options.errorHint;
   }
 
   /**
@@ -194,11 +226,15 @@ export class ProviderHttpTransport {
       this.limits.maxErrorBodyBytes,
     );
     throwIfAborted(signal);
-    const category = providerErrorCategoryFromStatus(status, errorText);
-    const retryAfterMs = parseRetryAfterHeader(
-      response.headers.get("retry-after"),
-      this.now,
-    );
+    const hint =
+      this.errorHint === undefined
+        ? undefined
+        : extractErrorHint(this.errorHint, { status, errorText });
+    const category =
+      hint?.category ?? providerErrorCategoryFromStatus(status, errorText);
+    const retryAfterMs =
+      hint?.retryAfterMs ??
+      parseRetryAfterHeader(response.headers.get("retry-after"), this.now);
     throw createHttpStatusError({
       status,
       category,
@@ -280,6 +316,58 @@ export class ProviderHttpTransport {
       },
     };
   }
+}
+
+function extractErrorHint(
+  parser: ProviderHttpErrorHintParser,
+  input: ProviderHttpErrorHintInput,
+): ProviderHttpErrorHint {
+  let raw: unknown;
+  try {
+    raw = parser(input);
+  } catch {
+    return {};
+  }
+  try {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      return {};
+    }
+  } catch {
+    return {};
+  }
+
+  const retryAfterMs = readOwnHintField(
+    raw,
+    "retryAfterMs",
+    isValidRetryAfterMs,
+  );
+  const category = readOwnHintField(raw, "category", isProviderErrorCategory);
+
+  return {
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    ...(category !== undefined ? { category } : {}),
+  };
+}
+
+function readOwnHintField<T>(
+  raw: object,
+  key: string,
+  guard: (value: unknown) => value is T,
+): T | undefined {
+  try {
+    if (!Object.hasOwn(raw, key)) {
+      return undefined;
+    }
+    const value = (raw as Record<string, unknown>)[key];
+    return guard(value) ? value : undefined;
+  } catch {
+    // A throwing or malformed getter only drops this field.
+    return undefined;
+  }
+}
+
+function isValidRetryAfterMs(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 async function cancelResponseBody(
