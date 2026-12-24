@@ -9,7 +9,7 @@ import {
 import { resolveProviderAuthStrategy } from "./security.js";
 
 describe("openAIResponsesAdapterDefinition", () => {
-  it("exposes identity, defaults, reserved headers, and foundation capabilities", () => {
+  it("exposes identity, defaults, reserved headers, and implemented capabilities", () => {
     expect(openAIResponsesAdapterDefinition.id).toBe(
       OPENAI_RESPONSES_ADAPTER_ID,
     );
@@ -28,7 +28,7 @@ describe("openAIResponsesAdapterDefinition", () => {
       tools: false,
       toolChoice: false,
       parallelToolCalls: false,
-      structuredOutput: false,
+      structuredOutput: true,
       reasoning: { blocks: false, signatures: false, summaries: false },
       inputModalities: {
         text: true,
@@ -37,7 +37,7 @@ describe("openAIResponsesAdapterDefinition", () => {
         audio: false,
       },
       citations: false,
-      promptCaching: { auto: false, explicitBreakpoints: false },
+      promptCaching: { auto: true, explicitBreakpoints: false },
       embeddings: false,
       batch: false,
       modelListing: true,

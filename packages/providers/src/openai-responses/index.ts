@@ -1,3 +1,7 @@
+export {
+  applyOpenAIResponsesCacheHints,
+  validateOpenAIResponsesCacheOptions,
+} from "./caching.js";
 export { OPENAI_RESPONSES_CAPABILITIES } from "./capabilities.js";
 export {
   OPENAI_RESPONSES_ADAPTER_ID,
@@ -29,10 +33,29 @@ export {
   type OpenAIResponsesProviderOptions,
 } from "./provider.js";
 export {
+  MAX_OPENAI_RESPONSES_PROMPT_CACHE_KEY_LENGTH,
+  MAX_OPENAI_RESPONSES_VENDOR_FIELD_BYTES,
+  MAX_OPENAI_RESPONSES_VENDOR_FIELD_DEPTH,
+  OPENAI_RESPONSES_PROMPT_CACHE_RETENTIONS,
+  OPENAI_RESPONSES_REASONING_EFFORTS,
+  OPENAI_RESPONSES_REASONING_SUMMARIES,
+  type OpenAIResponsesPromptCacheRetention,
+  type OpenAIResponsesReasoningEffort,
+  type OpenAIResponsesReasoningSummary,
+  PROTECTED_OPENAI_RESPONSES_FIELDS,
+  type ResolvedOpenAIResponsesProviderOptions,
+  resolveOpenAIResponsesProviderOptions,
+  validateOpenAIResponsesProviderOptions,
+} from "./provider-options.js";
+export {
+  type OpenAIResponsesReasoningBody,
+  toOpenAIResponsesReasoning,
+  validateOpenAIResponsesReasoning,
+} from "./reasoning.js";
+export {
   buildOpenAIResponsesRequestBody,
   type OpenAIResponsesPreflightContext,
   preflightOpenAIResponsesRequest,
-  validateOpenAIResponsesProviderOptions,
 } from "./request.js";
 export {
   createOpenAIResponsesRoutes,
@@ -44,6 +67,10 @@ export {
   type OpenAIResponsesStreamOptions,
   streamOpenAIResponses,
 } from "./stream.js";
+export {
+  toOpenAIResponsesTextFormat,
+  validateOpenAIResponsesResponseFormat,
+} from "./structured.js";
 export {
   normalizeOpenAIResponsesUsage,
   type OpenAIResponsesUsageFail,

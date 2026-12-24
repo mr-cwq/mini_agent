@@ -1,12 +1,14 @@
 import {
   type CapabilityDescriptor,
-  type JsonObject,
-  type ProviderOptionsValidationIssue,
   type ProviderRequest,
   ProviderRequestError,
   type ProviderValidationIssue,
   validateProviderRequest,
 } from "@mini-agent/core";
+import {
+  applyOpenAIResponsesCacheHints,
+  validateOpenAIResponsesCacheOptions,
+} from "./caching.js";
 import {
   OPENAI_RESPONSES_ADAPTER_ID,
   OPENAI_RESPONSES_ENCRYPTED_REASONING_INCLUDE,
@@ -15,31 +17,26 @@ import {
   mapOpenAIResponsesMessages,
   validateOpenAIResponsesMessages,
 } from "./messages.js";
+import {
+  resolveOpenAIResponsesProviderOptions,
+  validateOpenAIResponsesProviderOptions,
+} from "./provider-options.js";
+import {
+  toOpenAIResponsesReasoning,
+  validateOpenAIResponsesReasoning,
+} from "./reasoning.js";
+import {
+  toOpenAIResponsesTextFormat,
+  validateOpenAIResponsesResponseFormat,
+} from "./structured.js";
 
 export interface OpenAIResponsesPreflightContext {
   readonly capabilities: CapabilityDescriptor;
 }
 
 /**
- * Validates adapter-owned `providerOptions["openai-responses"]`. The foundation
- * slice implements no adapter options, so every key fails closed.
- */
-export function validateOpenAIResponsesProviderOptions(
-  options: JsonObject,
-): readonly ProviderOptionsValidationIssue[] {
-  const issues: ProviderOptionsValidationIssue[] = [];
-  for (const key of Object.keys(options)) {
-    issues.push({
-      path: key,
-      message: `Unknown openai-responses provider option "${key}".`,
-    });
-  }
-  return issues;
-}
-
-/**
- * Validates a normalized provider request against the Responses foundation
- * contract and fails with path-named issues before any I/O.
+ * Validates a normalized provider request against the Responses contract and
+ * fails with path-named issues before any I/O.
  */
 export function preflightOpenAIResponsesRequest(
   request: ProviderRequest,
@@ -76,6 +73,9 @@ export function preflightOpenAIResponsesRequest(
       code: "unsupported_capability",
     });
   }
+  issues.push(...validateOpenAIResponsesResponseFormat(request.responseFormat));
+  issues.push(...validateOpenAIResponsesReasoning(request));
+  issues.push(...validateOpenAIResponsesCacheOptions(request));
   issues.push(...validateOpenAIResponsesMessages(request.messages));
 
   if (issues.length > 0) {
@@ -86,11 +86,15 @@ export function preflightOpenAIResponsesRequest(
 /**
  * Builds the stateless Responses request body: full history input, no
  * server-side storage, encrypted reasoning included for adapter-bound replay,
- * and streaming enabled.
+ * and streaming enabled. Structured output, reasoning controls, cache hints,
+ * and vendor fields map per the Stage 6 request boundary contract.
  */
 export function buildOpenAIResponsesRequestBody(
   request: ProviderRequest,
 ): Record<string, unknown> {
+  const options = resolveOpenAIResponsesProviderOptions(
+    request.providerOptions,
+  );
   const body: Record<string, unknown> = {
     model: request.model,
     input: mapOpenAIResponsesMessages(request.messages),
@@ -109,6 +113,18 @@ export function buildOpenAIResponsesRequestBody(
   }
   if (request.generation?.topP !== undefined) {
     body.top_p = request.generation.topP;
+  }
+  const text = toOpenAIResponsesTextFormat(request.responseFormat);
+  if (text !== undefined) {
+    body.text = text;
+  }
+  const reasoning = toOpenAIResponsesReasoning(request);
+  if (reasoning !== undefined) {
+    body.reasoning = reasoning;
+  }
+  applyOpenAIResponsesCacheHints(request, options, body);
+  if (options.vendorFields !== undefined) {
+    Object.assign(body, options.vendorFields);
   }
   return body;
 }

@@ -267,7 +267,7 @@ async function collectProvider(
 }
 
 describe("OpenAIResponsesProvider foundation", () => {
-  it("exposes the foundation capability descriptor only", () => {
+  it("exposes the implemented capability descriptor", () => {
     const provider = new OpenAIResponsesProvider({
       baseURL: "https://api.openai.com/v1",
       apiKey: "secret",
@@ -276,11 +276,21 @@ describe("OpenAIResponsesProvider foundation", () => {
     expect(provider.capabilities).toBe(OPENAI_RESPONSES_CAPABILITIES);
     expect(provider.capabilities).toMatchObject({
       streaming: true,
+      structuredOutput: true,
       inputModalities: { text: true },
-      usageDetails: { cacheRead: true, reasoningTokens: true },
+      promptCaching: { auto: true, explicitBreakpoints: false },
+      usageDetails: {
+        cacheRead: true,
+        cacheWrite: false,
+        reasoningTokens: true,
+      },
     });
     expect(provider.capabilities?.tools).toBe(false);
-    expect(provider.capabilities?.structuredOutput).toBe(false);
+    expect(provider.capabilities?.reasoning).toEqual({
+      blocks: false,
+      signatures: false,
+      summaries: false,
+    });
   });
 
   it("streams text through ProviderFactory with bearer auth and stateless request mapping", async () => {
@@ -573,12 +583,6 @@ describe("OpenAIResponsesProvider request mapping and preflight", () => {
       code: "unsupported_capability",
     },
     {
-      name: "structured output unsupported",
-      request: baseRequest({ responseFormat: "json_object" }),
-      path: "responseFormat",
-      code: "unsupported_capability",
-    },
-    {
       name: "tools unsupported",
       request: baseRequest({
         tools: [
@@ -606,12 +610,6 @@ describe("OpenAIResponsesProvider request mapping and preflight", () => {
       code: "unsupported_capability",
     },
     {
-      name: "cache auto unsupported",
-      request: baseRequest({ cache: { mode: "auto" } }),
-      path: "cache",
-      code: "unsupported_capability",
-    },
-    {
       name: "cache explicit unsupported",
       request: baseRequest({
         cache: { mode: "explicit", breakpoints: [{ target: "system" }] },
@@ -622,9 +620,9 @@ describe("OpenAIResponsesProvider request mapping and preflight", () => {
     {
       name: "unknown adapter provider option",
       request: baseRequest({
-        providerOptions: { "openai-responses": { vendorFields: {} } },
+        providerOptions: { "openai-responses": { unknownOption: true } },
       }),
-      path: "providerOptions.openai-responses.vendorFields",
+      path: "providerOptions.openai-responses.unknownOption",
       code: "invalid_provider_options",
     },
     {
