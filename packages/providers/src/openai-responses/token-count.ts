@@ -1,6 +1,5 @@
 import {
   type CapabilityDescriptor,
-  ConfigError,
   type ProviderRequest,
   ProviderRequestError,
   type ProviderTokenCountRequest,
@@ -8,30 +7,14 @@ import {
   type ProviderValidationIssue,
   validateProviderRequest,
 } from "@mini-agent/core";
-import {
-  requireValidProviderBaseURL,
-  requireValidProviderCredential,
-  requireValidProviderHeaders,
-} from "../adapters/resolution.js";
-import {
-  isPlainRecord,
-  mergeProviderRequestHeaders,
-  PROVIDER_REDIRECT_POLICY,
-} from "../adapters/security.js";
-import type {
-  ProviderAdapterTokenCountProviderContext,
-  ProviderAuthStrategyId,
-} from "../adapters/types.js";
+import { isPlainRecord } from "../adapters/security.js";
+import type { ProviderAdapterTokenCountProviderContext } from "../adapters/types.js";
 import {
   createProtocolError,
   type ProviderTransportErrorMetadata,
 } from "../transport/errors.js";
-import { ProviderHttpTransport } from "../transport/index.js";
 import { OPENAI_RESPONSES_CAPABILITIES } from "./capabilities.js";
-import {
-  OPENAI_RESPONSES_ADAPTER_ID,
-  OPENAI_RESPONSES_RESERVED_HEADERS,
-} from "./constants.js";
+import { OPENAI_RESPONSES_ADAPTER_ID } from "./constants.js";
 import type { OpenAIResponsesFields } from "./fields.js";
 import { isJsonRecord, isNonNegativeSafeInteger } from "./json.js";
 import {
@@ -39,14 +22,13 @@ import {
   validateOpenAIResponsesMessages,
 } from "./messages.js";
 import {
+  createOpenAIResponsesHttpClient,
+  createOpenAIResponsesTransportMetadata,
+} from "./operation-client.js";
+import {
   mapOpenAIResponsesTools,
   validateOpenAIResponsesTools,
 } from "./request.js";
-import { createOpenAIResponsesRoutes } from "./routes.js";
-
-const OPENAI_RESPONSES_AUTH_STRATEGIES: readonly ProviderAuthStrategyId[] = [
-  "bearer",
-];
 
 const TOKEN_COUNT_REQUEST_KEYS = new Set([
   "model",
@@ -86,6 +68,15 @@ function collectOpenAIResponsesTokenCountIssues(
     }
   }
 
+  const capabilities = context.capabilities ?? OPENAI_RESPONSES_CAPABILITIES;
+  if (!capabilities.tokenCounting.provider) {
+    issues.push({
+      path: "tokenCounting.provider",
+      message: 'Token counting requires capability "tokenCounting.provider".',
+      code: "unsupported_capability",
+    });
+  }
+
   const candidate: Record<string, unknown> = {};
   if (Object.hasOwn(request, "model")) {
     candidate.model = request.model;
@@ -103,7 +94,7 @@ function collectOpenAIResponsesTokenCountIssues(
     candidate as unknown as ProviderRequest,
     {
       adapter: context.adapterName ?? OPENAI_RESPONSES_ADAPTER_ID,
-      capabilities: context.capabilities ?? OPENAI_RESPONSES_CAPABILITIES,
+      capabilities,
     },
   );
   if (!result.ok) {
@@ -197,45 +188,14 @@ export async function countOpenAIResponsesTokens(
     adapterName: OPENAI_RESPONSES_ADAPTER_ID,
   };
   preflightOpenAIResponsesTokenCountRequest(request, preflightContext);
-  if (!OPENAI_RESPONSES_AUTH_STRATEGIES.includes(context.auth.id)) {
-    throw new ConfigError(
-      `Adapter "${OPENAI_RESPONSES_ADAPTER_ID}" supports only ${OPENAI_RESPONSES_AUTH_STRATEGIES.join(" or ")} auth.`,
-    );
-  }
-  const credential = requireValidProviderCredential(context.credential);
-  const connectionHeaders = requireValidProviderHeaders(context.headers, [
-    ...OPENAI_RESPONSES_RESERVED_HEADERS,
-    ...context.auth.reservedHeaders,
-  ]);
-  const authHeaders = context.auth.createHeaders(credential);
-  const knownSecrets = [
-    credential,
-    ...Object.values(authHeaders),
-    ...Object.values(connectionHeaders),
-  ].filter((value) => value.length > 0);
-  const headers = mergeProviderRequestHeaders(connectionHeaders, {
-    ...authHeaders,
-    accept: "application/json",
-    "content-type": "application/json",
+  const client = createOpenAIResponsesHttpClient(context, {
+    contentType: "application/json",
   });
-  const baseURL = requireValidProviderBaseURL(context.baseURL);
-  const routes = createOpenAIResponsesRoutes(baseURL);
-  const transport = new ProviderHttpTransport({
-    ...(context.fetchImpl !== undefined
-      ? { fetchImpl: context.fetchImpl }
-      : {}),
-    redirect: PROVIDER_REDIRECT_POLICY,
-    provider: OPENAI_RESPONSES_ADAPTER_ID,
-    connection: context.connectionName,
-    knownSecrets,
-    ...(context.now !== undefined ? { now: context.now } : {}),
-  });
-
-  const response = await transport.send(
+  const response = await client.transport.send(
     {
-      url: routes.inputTokens(),
+      url: client.routes.inputTokens(),
       method: "POST",
-      headers,
+      headers: client.headers,
       body: JSON.stringify(
         buildOpenAIResponsesTokenCountRequestBody(request, preflightContext),
       ),
@@ -243,22 +203,24 @@ export async function countOpenAIResponsesTokens(
     },
     context.attempt,
   );
-  const metadata: ProviderTransportErrorMetadata = {
-    provider: OPENAI_RESPONSES_ADAPTER_ID,
-    connection: context.connectionName,
-    model: request.model,
+  const metadata = createOpenAIResponsesTransportMetadata({
+    connectionName: client.connectionName,
     attempt: context.attempt.attempt,
+    knownSecrets: client.knownSecrets,
+    model: request.model,
     ...(response.requestId !== undefined
       ? { requestId: response.requestId }
       : {}),
-    knownSecrets,
-  };
+  });
   if (response.body === null) {
     throw createProtocolError(
       "Provider returned an empty response body.",
       metadata,
     );
   }
-  const payload = await transport.readJson<unknown>(response, context.attempt);
+  const payload = await client.transport.readJson<unknown>(
+    response,
+    context.attempt,
+  );
   return parseOpenAIResponsesTokenCountResponse(payload, metadata);
 }

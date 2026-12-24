@@ -3,7 +3,6 @@ import {
   boundRawFinishReason,
   type CapabilityDescriptor,
   type Citation,
-  ConfigError,
   type FinishReason,
   isValidProviderBatchId,
   MAX_CITATIONS_PER_MESSAGE,
@@ -38,31 +37,21 @@ import {
   type Usage,
 } from "@mini-agent/core";
 import {
-  requireValidProviderBaseURL,
-  requireValidProviderCredential,
-  requireValidProviderHeaders,
-} from "../adapters/resolution.js";
-import {
   hasControlCharacters,
   mergeProviderRequestHeaders,
-  PROVIDER_REDIRECT_POLICY,
 } from "../adapters/security.js";
-import type {
-  ProviderAdapterOperationContext,
-  ProviderAuthStrategyId,
-} from "../adapters/types.js";
+import type { ProviderAdapterOperationContext } from "../adapters/types.js";
 import { parseOpenAIBatchJob } from "../openai/batch.js";
 import {
   createProtocolError,
   type ProviderTransportErrorMetadata,
 } from "../transport/errors.js";
-import { ProviderHttpTransport } from "../transport/index.js";
+import type { ProviderHttpTransport } from "../transport/index.js";
 import { OPENAI_RESPONSES_CAPABILITIES } from "./capabilities.js";
 import { normalizeOpenAIResponsesAnnotations } from "./citations.js";
 import {
   OPENAI_RESPONSES_ADAPTER_ID,
   OPENAI_RESPONSES_BATCH_ITEM_URL,
-  OPENAI_RESPONSES_RESERVED_HEADERS,
 } from "./constants.js";
 import type { OpenAIResponsesFields } from "./fields.js";
 import { mapOpenAIResponsesIncompleteReason } from "./finish.js";
@@ -73,14 +62,15 @@ import {
 } from "./json.js";
 import { parseOpenAIResponsesToolCallArguments } from "./messages.js";
 import {
+  createOpenAIResponsesHttpClient,
+  createOpenAIResponsesTransportMetadata,
+  type OpenAIResponsesHttpClient,
+} from "./operation-client.js";
+import {
   buildOpenAIResponsesRequestBody,
   type OpenAIResponsesPreflightContext,
   preflightOpenAIResponsesRequest,
 } from "./request.js";
-import {
-  createOpenAIResponsesRoutes,
-  type OpenAIResponsesRoutes,
-} from "./routes.js";
 import {
   MAX_OPENAI_RESPONSES_CONTENT_PARTS,
   MAX_OPENAI_RESPONSES_OUTPUT_ITEMS,
@@ -90,8 +80,6 @@ import { normalizeOpenAIResponsesUsage } from "./usage.js";
 
 const UTF8_ENCODER = new TextEncoder();
 const BATCH_COMPLETION_WINDOW = "24h";
-const OPENAI_RESPONSES_BATCH_AUTH_STRATEGIES: readonly ProviderAuthStrategyId[] =
-  ["bearer"];
 const RESPONSES_BATCH_STATUSES = [
   "completed",
   "incomplete",
@@ -204,23 +192,13 @@ export function buildOpenAIResponsesBatchJsonl(
   return bytes;
 }
 
-interface BatchClient {
-  readonly routes: OpenAIResponsesRoutes;
-  readonly headers: Record<string, string>;
-  readonly knownSecrets: readonly string[];
-  readonly transport: ProviderHttpTransport;
+interface BatchClient extends OpenAIResponsesHttpClient {
   readonly model: string;
-  readonly connection: string;
 }
 
 function createBatchClient(
   context: ProviderAdapterOperationContext<OpenAIResponsesFields>,
 ): BatchClient {
-  if (!OPENAI_RESPONSES_BATCH_AUTH_STRATEGIES.includes(context.auth.id)) {
-    throw new ConfigError(
-      `Adapter "${OPENAI_RESPONSES_ADAPTER_ID}" supports only ${OPENAI_RESPONSES_BATCH_AUTH_STRATEGIES.join(" or ")} auth.`,
-    );
-  }
   const capabilities = context.capabilities ?? OPENAI_RESPONSES_CAPABILITIES;
   if (!capabilities.batch) {
     throw new ProviderError(
@@ -235,41 +213,8 @@ function createBatchClient(
       },
     );
   }
-  const credential = requireValidProviderCredential(context.credential);
-  const connectionHeaders = requireValidProviderHeaders(context.headers, [
-    ...OPENAI_RESPONSES_RESERVED_HEADERS,
-    ...context.auth.reservedHeaders,
-  ]);
-  const authHeaders = context.auth.createHeaders(credential);
-  const knownSecrets = [
-    credential,
-    ...Object.values(authHeaders),
-    ...Object.values(connectionHeaders),
-  ].filter((value) => value.length > 0);
-  const headers = mergeProviderRequestHeaders(connectionHeaders, {
-    ...authHeaders,
-    accept: "application/json",
-  });
-  const baseURL = requireValidProviderBaseURL(context.baseURL);
-  const routes = createOpenAIResponsesRoutes(baseURL);
-  const transport = new ProviderHttpTransport({
-    ...(context.fetchImpl !== undefined
-      ? { fetchImpl: context.fetchImpl }
-      : {}),
-    redirect: PROVIDER_REDIRECT_POLICY,
-    provider: OPENAI_RESPONSES_ADAPTER_ID,
-    connection: context.connectionName,
-    knownSecrets,
-    ...(context.now !== undefined ? { now: context.now } : {}),
-  });
-  return {
-    routes,
-    headers,
-    knownSecrets,
-    transport,
-    model: context.model,
-    connection: context.connectionName,
-  };
+  const client = createOpenAIResponsesHttpClient(context);
+  return { ...client, model: context.model };
 }
 
 function metadataFor(
@@ -277,14 +222,13 @@ function metadataFor(
   context: ProviderAdapterOperationContext<OpenAIResponsesFields>,
   requestId?: string,
 ): ProviderTransportErrorMetadata {
-  return {
-    provider: OPENAI_RESPONSES_ADAPTER_ID,
-    connection: client.connection,
-    model: client.model,
+  return createOpenAIResponsesTransportMetadata({
+    connectionName: client.connectionName,
     attempt: context.attempt.attempt,
-    ...(requestId !== undefined ? { requestId } : {}),
     knownSecrets: client.knownSecrets,
-  };
+    model: client.model,
+    ...(requestId !== undefined ? { requestId } : {}),
+  });
 }
 
 function failProtocol(
@@ -599,6 +543,7 @@ export function parseOpenAIResponsesBatchResults(
   const maxItems = options.maxItems ?? MAX_PROVIDER_BATCH_ITEMS;
   const rawLines = text.split(/\r?\n/);
   const results: ProviderBatchResult[] = [];
+  const seenCustomIds = new Set<string>();
   for (const [lineIndex, rawLine] of rawLines.entries()) {
     if (rawLine.trim() === "") {
       continue;
@@ -632,7 +577,15 @@ export function parseOpenAIResponsesBatchResults(
         metadata,
       );
     }
-    results.push(parseBatchResultEntry(parsed, metadata));
+    const result = parseBatchResultEntry(parsed, metadata);
+    if (seenCustomIds.has(result.customId)) {
+      throw failProtocol(
+        "Batch result file contained duplicate custom_id entries.",
+        metadata,
+      );
+    }
+    seenCustomIds.add(result.customId);
+    results.push(result);
   }
   return { results };
 }
@@ -773,7 +726,7 @@ function normalizeBatchError(
   return { code, message };
 }
 
-function responseStatusFallback(
+function batchStatusErrorFallback(
   status: ResponsesBatchStatus,
 ): ProviderBatchJobError {
   switch (status) {
@@ -827,7 +780,7 @@ function normalizeResponsesBatchBody(
       kind: "error",
       error: normalizeBatchError(
         rawError,
-        responseStatusFallback(batchStatus),
+        batchStatusErrorFallback(batchStatus),
         metadata,
       ),
     };

@@ -16,6 +16,7 @@ import {
   PROVIDER_REDIRECT_POLICY,
 } from "../adapters/security.js";
 import type { ProviderAdapterOperationContext } from "../adapters/types.js";
+import type { ProviderAttemptContext } from "../attempt.js";
 import {
   createProtocolError,
   type ProviderTransportErrorMetadata,
@@ -38,6 +39,88 @@ export function resolveEmbeddingRequestInputCount(
   input: ProviderEmbeddingRequest["input"],
 ): number {
   return typeof input === "string" ? 1 : input.length;
+}
+
+export interface OpenAIEmbeddingRequestExecution {
+  readonly adapterId: string;
+  readonly model: string;
+  readonly url: string;
+  readonly headers: Record<string, string>;
+  readonly knownSecrets: readonly string[];
+  readonly connection?: string;
+  readonly fetchImpl?: typeof fetch;
+  readonly now?: () => number;
+  /** Prebuilt transport to reuse; when absent one is created from the fields above. */
+  readonly transport?: ProviderHttpTransport;
+  readonly attempt: ProviderAttemptContext;
+  readonly request: ProviderEmbeddingRequest;
+}
+
+/**
+ * Executes one OpenAI `/embeddings` request through the shared transport and
+ * strict response parser. Callers are responsible for request/capability
+ * preflight and header preparation before calling this function.
+ */
+export async function executeOpenAIEmbeddingRequest(
+  options: OpenAIEmbeddingRequestExecution,
+): Promise<ProviderEmbeddingResponse> {
+  const transport =
+    options.transport ??
+    new ProviderHttpTransport({
+      ...(options.fetchImpl !== undefined
+        ? { fetchImpl: options.fetchImpl }
+        : {}),
+      redirect: PROVIDER_REDIRECT_POLICY,
+      provider: options.adapterId,
+      ...(options.connection !== undefined
+        ? { connection: options.connection }
+        : {}),
+      knownSecrets: options.knownSecrets,
+      ...(options.now !== undefined ? { now: options.now } : {}),
+    });
+  const input = options.request.input;
+  const body: Record<string, unknown> = {
+    model: options.model,
+    input: Array.isArray(input) ? [...input] : input,
+    encoding_format: "float",
+  };
+  if (options.request.dimensions !== undefined) {
+    body.dimensions = options.request.dimensions;
+  }
+  if (options.request.user !== undefined) {
+    body.user = options.request.user;
+  }
+  const response = await transport.send(
+    {
+      url: options.url,
+      method: "POST",
+      headers: options.headers,
+      body: JSON.stringify(body),
+      model: options.model,
+    },
+    options.attempt,
+  );
+  const metadata: ProviderTransportErrorMetadata = {
+    provider: options.adapterId,
+    ...(options.connection !== undefined
+      ? { connection: options.connection }
+      : {}),
+    model: options.model,
+    attempt: options.attempt.attempt,
+    ...(response.requestId !== undefined
+      ? { requestId: response.requestId }
+      : {}),
+    knownSecrets: options.knownSecrets,
+  };
+  const payload = await transport.readJson<unknown>(response, options.attempt);
+  return parseEmbeddingResponse(payload, {
+    expectedCount: resolveEmbeddingRequestInputCount(options.request.input),
+    model: options.model,
+    ...(options.request.dimensions !== undefined
+      ? { dimensions: options.request.dimensions }
+      : {}),
+    metadata,
+  });
 }
 
 export async function embedOpenAICompatible(
@@ -69,58 +152,19 @@ export async function embedOpenAICompatible(
   });
   const baseURL = requireValidProviderBaseURL(context.baseURL);
   const routes = createOpenAICompatibleRoutes(config, baseURL);
-  const transport = new ProviderHttpTransport({
+  return executeOpenAIEmbeddingRequest({
+    adapterId: OPENAI_COMPATIBLE_ADAPTER_ID,
+    model: context.model,
+    url: routes.embeddings(context.model),
+    headers,
+    knownSecrets,
+    connection: context.connectionName,
     ...(context.fetchImpl !== undefined
       ? { fetchImpl: context.fetchImpl }
       : {}),
-    redirect: PROVIDER_REDIRECT_POLICY,
-    provider: OPENAI_COMPATIBLE_ADAPTER_ID,
-    connection: context.connectionName,
-    knownSecrets,
     ...(context.now !== undefined ? { now: context.now } : {}),
-  });
-
-  const input = request.input;
-  const body: Record<string, unknown> = {
-    model: context.model,
-    input: Array.isArray(input) ? [...input] : input,
-    encoding_format: "float",
-  };
-  if (request.dimensions !== undefined) {
-    body.dimensions = request.dimensions;
-  }
-  if (request.user !== undefined) {
-    body.user = request.user;
-  }
-
-  const response = await transport.send(
-    {
-      url: routes.embeddings(context.model),
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      model: context.model,
-    },
-    context.attempt,
-  );
-  const metadata: ProviderTransportErrorMetadata = {
-    provider: OPENAI_COMPATIBLE_ADAPTER_ID,
-    connection: context.connectionName,
-    model: context.model,
-    attempt: context.attempt.attempt,
-    ...(response.requestId !== undefined
-      ? { requestId: response.requestId }
-      : {}),
-    knownSecrets,
-  };
-  const payload = await transport.readJson<unknown>(response, context.attempt);
-  return parseEmbeddingResponse(payload, {
-    expectedCount: resolveEmbeddingRequestInputCount(request.input),
-    model: context.model,
-    ...(request.dimensions !== undefined
-      ? { dimensions: request.dimensions }
-      : {}),
-    metadata,
+    attempt: context.attempt,
+    request,
   });
 }
 

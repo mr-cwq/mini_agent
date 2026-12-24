@@ -9,10 +9,7 @@ import {
   PROVIDER_REDIRECT_POLICY,
   resolveProviderAuthStrategy,
 } from "../adapters/security.js";
-import type {
-  ProviderAuthStrategy,
-  ProviderAuthStrategyId,
-} from "../adapters/types.js";
+import type { ProviderAuthStrategy } from "../adapters/types.js";
 import type {
   AttemptAwareLLMProvider,
   ProviderAttemptContext,
@@ -24,6 +21,7 @@ import {
 import { ProviderHttpTransport } from "../transport/index.js";
 import { OPENAI_RESPONSES_CAPABILITIES } from "./capabilities.js";
 import { OPENAI_RESPONSES_ADAPTER_ID } from "./constants.js";
+import { assertOpenAIResponsesAuthStrategy } from "./operation-client.js";
 import {
   buildOpenAIResponsesRequestBody,
   type OpenAIResponsesPreflightContext,
@@ -35,10 +33,7 @@ import {
 } from "./routes.js";
 import { streamOpenAIResponses } from "./stream.js";
 
-const OPENAI_RESPONSES_AUTH_STRATEGIES: readonly ProviderAuthStrategyId[] = [
-  "bearer",
-];
-const DEFAULT_OPENAI_RESPONSES_AUTH_STRATEGY: ProviderAuthStrategyId = "bearer";
+const DEFAULT_OPENAI_RESPONSES_AUTH_STRATEGY = "bearer";
 
 export interface OpenAIResponsesProviderOptions {
   baseURL: string;
@@ -87,11 +82,7 @@ export class OpenAIResponsesProvider implements AttemptAwareLLMProvider {
         `Adapter "${OPENAI_RESPONSES_ADAPTER_ID}" has no auth strategy.`,
       );
     }
-    if (!OPENAI_RESPONSES_AUTH_STRATEGIES.includes(auth.id)) {
-      throw new ConfigError(
-        `Adapter "${OPENAI_RESPONSES_ADAPTER_ID}" supports only ${OPENAI_RESPONSES_AUTH_STRATEGIES.join(" or ")} auth.`,
-      );
-    }
+    assertOpenAIResponsesAuthStrategy(auth.id);
     this.name = options.name ?? OPENAI_RESPONSES_ADAPTER_ID;
     this.connection = options.connection;
     this.capabilities = options.capabilities ?? OPENAI_RESPONSES_CAPABILITIES;

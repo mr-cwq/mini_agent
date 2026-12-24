@@ -1540,6 +1540,30 @@ describe("OpenAI Responses provider token counting", () => {
         code: "unsupported_capability",
       }),
     );
+
+    const narrowedProviderCapabilities = {
+      ...OPENAI_RESPONSES_CAPABILITIES,
+      tokenCounting: { provider: false, estimated: false },
+    };
+    const providerCapabilityError = await captureError(() =>
+      countTokensHook()(
+        providerTokenCountContext({
+          capabilities: narrowedProviderCapabilities,
+          credential: "",
+          fetchImpl,
+        }),
+        baseTokenRequest,
+      ),
+    );
+    expect(providerCapabilityError).toBeInstanceOf(ProviderRequestError);
+    expect(
+      (providerCapabilityError as ProviderRequestError).issues,
+    ).toContainEqual(
+      expect.objectContaining({
+        path: "tokenCounting.provider",
+        code: "unsupported_capability",
+      }),
+    );
     expect(fetchCalls).toBe(0);
   });
 

@@ -1837,6 +1837,18 @@ describe("OpenAI Responses batch results parsing", () => {
       );
     }
 
+    protocolErrorFrom(
+      () =>
+        parseOpenAIResponsesBatchResults(
+          resultLines([
+            succeededEntry("duplicate-id"),
+            succeededEntry("duplicate-id"),
+          ]),
+          resultMetadata,
+        ),
+      "duplicate custom_id entries",
+    );
+
     const malformedBodies: Array<{ name: string; body: unknown }> = [
       { name: "missing status", body: { output: [] } },
       { name: "invalid status", body: { status: "in_progress", output: [] } },
