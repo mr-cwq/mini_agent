@@ -40,7 +40,7 @@ describe("openAIResponsesAdapterDefinition", () => {
       promptCaching: { auto: false, explicitBreakpoints: false },
       embeddings: false,
       batch: false,
-      modelListing: false,
+      modelListing: true,
       tokenCounting: { provider: false, estimated: false },
       usageDetails: {
         cacheRead: true,

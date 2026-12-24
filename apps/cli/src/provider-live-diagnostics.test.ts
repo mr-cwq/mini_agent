@@ -1291,3 +1291,476 @@ describe("anthropic provider live diagnostics", () => {
     expect(server.requests).toHaveLength(3);
   });
 });
+
+describe("openai-responses provider live diagnostics", () => {
+  function openAIResponsesProviderEntry(
+    baseURL: string,
+    apiKeyEnv: string,
+    extra: Record<string, unknown> = {},
+  ): Record<string, unknown> {
+    return {
+      adapter: "openai-responses",
+      baseURL: `${baseURL}/v1`,
+      apiKeyEnv,
+      ...extra,
+    };
+  }
+
+  function responsesListResponse(data: readonly unknown[]): {
+    status: number;
+    json: unknown;
+  } {
+    return {
+      status: 200,
+      json: { object: "list", data },
+    };
+  }
+
+  it("lists openai-responses profiles and modelListing capability offline without network", async () => {
+    const server = await startServer({
+      defaultResponse: { status: 500, body: "unexpected network access" },
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: openAIResponsesProviderEntry(
+          server.url,
+          "OPENAI_RESPONSES_KEY",
+          {
+            headers: { "OpenAI-Organization": "org_123" },
+          },
+        ),
+      },
+      models: {
+        main: { connection: "primary", model: "gpt-test" },
+      },
+      roles: {},
+    });
+    const captured = capture({
+      outputFormat: "json",
+      env: { OPENAI_RESPONSES_KEY: "list-secret-value" },
+    });
+
+    const code = await providerListCommand(captured.context);
+
+    expect(code).toBe(0);
+    expect(captured.fetchStub).not.toHaveBeenCalled();
+    expect(server.requests).toHaveLength(0);
+    const envelope = JSON.parse(captured.stdout());
+    expect(envelope).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        connections: [
+          {
+            name: "primary",
+            adapter: "openai-responses",
+            baseURL: `${server.url}/v1`,
+            apiKeyEnv: "OPENAI_RESPONSES_KEY",
+          },
+        ],
+        profiles: [
+          {
+            name: "main",
+            connection: "primary",
+            model: "gpt-test",
+            capabilities: {
+              streaming: true,
+              modelListing: true,
+            },
+          },
+        ],
+      },
+    });
+    expect(captured.stdout()).not.toContain("list-secret-value");
+    expect(captured.stderr()).toBe("");
+  });
+
+  it("runs provider models --live against an openai-responses mock with bearer auth, headers, and redacted JSON output", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          status: 200,
+          json: {
+            object: "list",
+            data: [
+              {
+                id: "gpt-z",
+                object: "model",
+                created: 1_700_000_000,
+                owned_by: "example",
+                unknown_field: "ignored",
+              },
+              { id: "gpt-a", extra_additive: true },
+            ],
+            unknown_root: "ignored",
+          },
+        },
+      ],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: openAIResponsesProviderEntry(
+          server.url,
+          "OPENAI_RESPONSES_KEY",
+          {
+            headers: { "x-trace": "yes" },
+          },
+        ),
+      },
+      models: {},
+      roles: {},
+    });
+    const captured = capture({
+      outputFormat: "json",
+      env: { OPENAI_RESPONSES_KEY: "openai-responses-secret" },
+    });
+
+    const code = await providerModelsCommand(captured.context, "primary", {
+      live: true,
+    });
+
+    expect(code).toBe(0);
+    expect(JSON.parse(captured.stdout())).toEqual({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        connection: "primary",
+        connections: [
+          {
+            connection: "primary",
+            adapter: "openai-responses",
+            models: [{ id: "gpt-a" }, { id: "gpt-z" }],
+          },
+        ],
+      },
+    });
+    expect(server.requests).toHaveLength(1);
+    expect(server.requests[0]?.method).toBe("GET");
+    expect(server.requests[0]?.path).toBe("/v1/models");
+    expect(server.requests[0]?.query).toBe("");
+    expect(server.requests[0]?.header("authorization")).toBe(
+      "Bearer openai-responses-secret",
+    );
+    expect(server.requests[0]?.header("x-api-key")).toBeUndefined();
+    expect(server.requests[0]?.header("accept")).toBe("application/json");
+    expect(server.requests[0]?.header("x-trace")).toBe("yes");
+    expect(captured.stdout()).not.toContain("openai-responses-secret");
+    expect(captured.stderr()).not.toContain("openai-responses-secret");
+    expect(captured.stderr()).toBe("");
+  });
+
+  it("renders openai-responses model listing in text mode with sorted ids", async () => {
+    const server = await startServer({
+      responses: [
+        responsesListResponse([
+          { id: "gpt-b", displayName: "Ignored" },
+          { id: "gpt-a" },
+        ]),
+      ],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: openAIResponsesProviderEntry(
+          server.url,
+          "OPENAI_RESPONSES_KEY",
+        ),
+      },
+      models: {},
+      roles: {},
+    });
+    const captured = capture({
+      env: { OPENAI_RESPONSES_KEY: "text-secret" },
+    });
+
+    const code = await providerModelsCommand(captured.context, "primary", {
+      live: true,
+    });
+
+    expect(code).toBe(0);
+    expect(captured.stdout()).toBe(
+      [
+        "live models:",
+        "  primary (openai-responses):",
+        "    gpt-a",
+        "    gpt-b",
+        "",
+      ].join("\n"),
+    );
+    expect(server.requests).toHaveLength(1);
+    expect(server.requests[0]?.path).toBe("/v1/models");
+    expect(server.requests[0]?.header("authorization")).toBe(
+      "Bearer text-secret",
+    );
+    expect(server.requests[0]?.header("x-api-key")).toBeUndefined();
+    expect(captured.stdout()).not.toContain("text-secret");
+  });
+
+  it("runs provider check --live for openai-responses while keeping offline runs network-free", async () => {
+    const server = await startServer({
+      responses: [responsesListResponse([{ id: "gpt-b" }, { id: "gpt-a" }])],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: openAIResponsesProviderEntry(
+          server.url,
+          "OPENAI_RESPONSES_KEY",
+        ),
+      },
+      models: {
+        main: { connection: "primary", model: "gpt-test" },
+      },
+      roles: { orchestrator: { candidates: ["main"] } },
+    });
+    const env = { OPENAI_RESPONSES_KEY: "openai-responses-secret" };
+
+    const offlineCheck = capture({ outputFormat: "json", env });
+    expect(
+      await providerCheckCommand(offlineCheck.context, {
+        target: "main",
+        capabilities: ["streaming", "modelListing"],
+      }),
+    ).toBe(0);
+    expect(offlineCheck.fetchStub).not.toHaveBeenCalled();
+    const offlineModels = capture({ env });
+    expect(await providerModelsCommand(offlineModels.context, "primary")).toBe(
+      0,
+    );
+    expect(offlineModels.fetchStub).not.toHaveBeenCalled();
+    expect(server.requests).toEqual([]);
+
+    const live = capture({ outputFormat: "json", env });
+    expect(
+      await providerCheckCommand(live.context, {
+        target: "main",
+        capabilities: ["streaming", "modelListing"],
+        live: true,
+      }),
+    ).toBe(0);
+    const envelope = JSON.parse(live.stdout());
+    expect(envelope).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: {
+        status: "pass",
+        targets: [
+          {
+            kind: "profile",
+            name: "main",
+            status: "pass",
+          },
+        ],
+        roles: [
+          {
+            name: "orchestrator",
+            status: "pass",
+            selected: "main",
+          },
+        ],
+      },
+    });
+    expect(envelope.data.targets[0].checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "config", status: "pass" }),
+        expect.objectContaining({
+          id: "capability:modelListing",
+          status: "pass",
+        }),
+        {
+          id: "live:models",
+          status: "pass",
+          detail: "Model listing reachable (2 models).",
+        },
+      ]),
+    );
+    expect(server.requests).toHaveLength(1);
+    expect(server.requests[0]?.path).toBe("/v1/models");
+    expect(server.requests[0]?.query).toBe("");
+    expect(server.requests[0]?.header("authorization")).toBe(
+      "Bearer openai-responses-secret",
+    );
+    expect(server.requests[0]?.header("x-api-key")).toBeUndefined();
+    expect(server.requests[0]?.header("accept")).toBe("application/json");
+    expect(live.stdout()).not.toContain("openai-responses-secret");
+    expect(live.stderr()).not.toContain("openai-responses-secret");
+    expect(live.stderr()).toBe("");
+  });
+
+  it("skips openai-responses live models and probe without network when credentials are missing", async () => {
+    const server = await startServer({
+      responses: [responsesListResponse([{ id: "gpt-a" }])],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: openAIResponsesProviderEntry(
+          server.url,
+          "OPENAI_RESPONSES_KEY",
+        ),
+      },
+      models: {
+        main: { connection: "primary", model: "gpt-test" },
+      },
+      roles: { orchestrator: { candidates: ["main"] } },
+    });
+
+    const models = capture({ outputFormat: "json" });
+    expect(
+      await providerModelsCommand(models.context, "primary", { live: true }),
+    ).toBe(2);
+    expect(models.fetchStub).not.toHaveBeenCalled();
+    expect(server.requests).toEqual([]);
+    expect(JSON.parse(models.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "credential_error", exitCode: 2 },
+    });
+
+    const check = capture({ outputFormat: "json" });
+    expect(
+      await providerCheckCommand(check.context, {
+        target: "connection:primary",
+        live: true,
+      }),
+    ).toBe(2);
+    expect(check.fetchStub).not.toHaveBeenCalled();
+    expect(server.requests).toEqual([]);
+    const envelope = JSON.parse(check.stdout());
+    expect(envelope).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: { status: "fail" },
+    });
+    expect(envelope.data.targets[0].checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "credential", status: "fail" }),
+        {
+          id: "live:probe",
+          status: "skip",
+          detail:
+            "Skipped because local configuration or credential checks failed.",
+        },
+      ]),
+    );
+  });
+
+  it("maps openai-responses live HTTP, protocol, and redirect failures to exit code 3 with redaction", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          status: 401,
+          headers: { "x-request-id": "req_responses_auth" },
+          body: "RESPONSES_BODY_SECRET openai-responses-secret",
+        },
+        {
+          status: 200,
+          json: {
+            object: "list",
+            data: [{ id: "dup" }, { id: "dup" }],
+          },
+        },
+        {
+          status: 302,
+          headers: {
+            location:
+              "https://evil.example/steal?api_key=openai-responses-secret",
+          },
+          body: "REDIRECT_BODY_SECRET openai-responses-secret",
+        },
+        {
+          status: 500,
+          body: "RESPONSES_BODY_SECRET openai-responses-secret",
+        },
+      ],
+    });
+    await writeProjectConfig({
+      providers: {
+        primary: openAIResponsesProviderEntry(
+          server.url,
+          "OPENAI_RESPONSES_KEY",
+          {
+            retry: { maxAttempts: 1, baseDelayMs: 0 },
+          },
+        ),
+      },
+      models: {
+        main: { connection: "primary", model: "gpt-test" },
+      },
+      roles: { orchestrator: { candidates: ["main"] } },
+    });
+    const env = { OPENAI_RESPONSES_KEY: "openai-responses-secret" };
+
+    const auth = capture({ outputFormat: "json", env });
+    expect(
+      await providerModelsCommand(auth.context, "primary", { live: true }),
+    ).toBe(3);
+    const authEnvelope = JSON.parse(auth.stdout());
+    expect(authEnvelope).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "provider_authentication", exitCode: 3 },
+    });
+    expect(authEnvelope.error.message).toContain("401");
+    expect(authEnvelope.error.message).not.toContain("RESPONSES_BODY_SECRET");
+    expect(authEnvelope.error.message).not.toContain("openai-responses-secret");
+    expect(auth.stdout()).not.toContain("openai-responses-secret");
+    expect(auth.stderr()).not.toContain("openai-responses-secret");
+
+    const duplicate = capture({ outputFormat: "json", env });
+    expect(
+      await providerModelsCommand(duplicate.context, "primary", {
+        live: true,
+      }),
+    ).toBe(3);
+    expect(JSON.parse(duplicate.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "provider_protocol", exitCode: 3 },
+    });
+    expect(duplicate.stdout()).not.toContain("RESPONSES_BODY_SECRET");
+    expect(duplicate.stdout()).not.toContain("openai-responses-secret");
+
+    const redirect = capture({ outputFormat: "json", env });
+    expect(
+      await providerModelsCommand(redirect.context, "primary", {
+        live: true,
+      }),
+    ).toBe(3);
+    expect(JSON.parse(redirect.stdout())).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "provider_protocol", exitCode: 3 },
+    });
+    expect(redirect.stdout()).not.toContain("evil.example");
+    expect(redirect.stdout()).not.toContain("REDIRECT_BODY_SECRET");
+    expect(redirect.stdout()).not.toContain("openai-responses-secret");
+    expect(redirect.stderr()).not.toContain("evil.example");
+    expect(redirect.stderr()).not.toContain("openai-responses-secret");
+
+    const check = capture({ outputFormat: "json", env });
+    expect(
+      await providerCheckCommand(check.context, {
+        target: "connection:primary",
+        live: true,
+      }),
+    ).toBe(3);
+    const checkEnvelope = JSON.parse(check.stdout());
+    expect(checkEnvelope).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      data: { status: "fail" },
+    });
+    const liveCheck = checkEnvelope.data.targets[0].checks.find(
+      (entry: { id: string }) => entry.id === "live:probe",
+    );
+    expect(liveCheck).toMatchObject({
+      id: "live:probe",
+      status: "fail",
+      failureKind: "live",
+    });
+    expect(liveCheck.detail).toContain("500");
+    expect(check.stdout()).not.toContain("RESPONSES_BODY_SECRET");
+    expect(check.stdout()).not.toContain("openai-responses-secret");
+    expect(check.stderr()).not.toContain("RESPONSES_BODY_SECRET");
+    expect(check.stderr()).not.toContain("openai-responses-secret");
+    expect(server.requests).toHaveLength(4);
+  });
+});
