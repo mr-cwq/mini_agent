@@ -21,13 +21,16 @@ function createOpenAIResponsesCapabilities(): CapabilityDescriptor {
   capabilities.citations = true;
   capabilities.usageDetails.cacheRead = true;
   capabilities.usageDetails.reasoningTokens = true;
+  capabilities.embeddings = true;
   capabilities.modelListing = true;
+  capabilities.tokenCounting.provider = true;
+  capabilities.tokenCounting.estimated = false;
   return capabilities;
 }
 
 /**
  * Capability descriptor for the OpenAI Responses adapter. Only implemented
- * features are advertised; later Stage 6 tickets extend this.
+ * features are advertised.
  */
 export const OPENAI_RESPONSES_CAPABILITIES: CapabilityDescriptor =
   Object.freeze(createOpenAIResponsesCapabilities());

@@ -1,7 +1,13 @@
-import { OPENAI_RESPONSES_PATH } from "./constants.js";
+import {
+  OPENAI_RESPONSES_EMBEDDINGS_PATH,
+  OPENAI_RESPONSES_INPUT_TOKENS_PATH,
+  OPENAI_RESPONSES_PATH,
+} from "./constants.js";
 
 export interface OpenAIResponsesRoutes {
   responses(): string;
+  inputTokens(): string;
+  embeddings(): string;
   models(): string;
 }
 
@@ -16,6 +22,12 @@ export function createOpenAIResponsesRoutes(
   return {
     responses() {
       return `${root}${OPENAI_RESPONSES_PATH}`;
+    },
+    inputTokens() {
+      return `${root}${OPENAI_RESPONSES_INPUT_TOKENS_PATH}`;
+    },
+    embeddings() {
+      return `${root}${OPENAI_RESPONSES_EMBEDDINGS_PATH}`;
     },
     models() {
       return `${root}/models`;

@@ -13,10 +13,13 @@ export {
 export {
   OPENAI_RESPONSES_ADAPTER_ID,
   OPENAI_RESPONSES_DEFAULT_CREDENTIAL_ENV,
+  OPENAI_RESPONSES_EMBEDDINGS_PATH,
   OPENAI_RESPONSES_ENCRYPTED_REASONING_INCLUDE,
+  OPENAI_RESPONSES_INPUT_TOKENS_PATH,
   OPENAI_RESPONSES_PATH,
   OPENAI_RESPONSES_RESERVED_HEADERS,
 } from "./constants.js";
+export { embedOpenAIResponses } from "./embeddings.js";
 export {
   createOpenAIResponsesStreamError,
   mapOpenAIResponsesErrorCategory,
@@ -107,6 +110,13 @@ export {
   toOpenAIResponsesTextFormat,
   validateOpenAIResponsesResponseFormat,
 } from "./structured.js";
+export {
+  buildOpenAIResponsesTokenCountRequestBody,
+  countOpenAIResponsesTokens,
+  type OpenAIResponsesTokenCountContext,
+  parseOpenAIResponsesTokenCountResponse,
+  preflightOpenAIResponsesTokenCountRequest,
+} from "./token-count.js";
 export {
   normalizeOpenAIResponsesUsage,
   type OpenAIResponsesUsageFail,

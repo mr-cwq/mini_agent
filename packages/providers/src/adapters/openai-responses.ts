@@ -1,16 +1,18 @@
-import { ConfigError } from "@mini-agent/core";
+import { ConfigError, ProviderError } from "@mini-agent/core";
 import { OPENAI_RESPONSES_CAPABILITIES } from "../openai-responses/capabilities.js";
 import {
   OPENAI_RESPONSES_ADAPTER_ID,
   OPENAI_RESPONSES_DEFAULT_CREDENTIAL_ENV,
   OPENAI_RESPONSES_RESERVED_HEADERS,
 } from "../openai-responses/constants.js";
+import { embedOpenAIResponses } from "../openai-responses/embeddings.js";
 import {
   type OpenAIResponsesFields,
   validateOpenAIResponsesFields,
 } from "../openai-responses/fields.js";
 import { OpenAIResponsesProvider } from "../openai-responses/provider.js";
 import { createOpenAIResponsesRoutes } from "../openai-responses/routes.js";
+import { countOpenAIResponsesTokens } from "../openai-responses/token-count.js";
 import {
   createProtocolError,
   type ProviderTransportErrorMetadata,
@@ -32,6 +34,7 @@ import {
   resolveSingleStrategyAuthConfig,
 } from "./security.js";
 import {
+  isProviderBackedTokenCountContext,
   MAX_PROVIDER_DISCOVERED_MODELS,
   type ProviderAdapterDefinition,
   type ProviderAdapterDiagnosticContext,
@@ -221,5 +224,23 @@ export const openAIResponsesAdapterDefinition: ProviderAdapterDefinition<OpenAIR
           },
         ],
       };
+    },
+    async embed(context, request) {
+      return embedOpenAIResponses(context, request);
+    },
+    async countTokens(context, request) {
+      if (!isProviderBackedTokenCountContext(context)) {
+        throw new ProviderError(
+          `${OPENAI_RESPONSES_ADAPTER_ID} requires provider-backed token counting; estimated token counting is not supported.`,
+          {
+            category: "unsupported_capability",
+            retryable: false,
+            provider: OPENAI_RESPONSES_ADAPTER_ID,
+            connection: context.connectionName,
+            model: context.model,
+          },
+        );
+      }
+      return countOpenAIResponsesTokens(context, request);
     },
   };

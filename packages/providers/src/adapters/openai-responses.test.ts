@@ -38,10 +38,10 @@ describe("openAIResponsesAdapterDefinition", () => {
       },
       citations: true,
       promptCaching: { auto: true, explicitBreakpoints: false },
-      embeddings: false,
+      embeddings: true,
       batch: false,
       modelListing: true,
-      tokenCounting: { provider: false, estimated: false },
+      tokenCounting: { provider: true, estimated: false },
       usageDetails: {
         cacheRead: true,
         cacheWrite: false,

@@ -124,14 +124,20 @@ export async function embedOpenAICompatible(
   });
 }
 
-interface ParseEmbeddingResponseOptions {
+export interface ParseEmbeddingResponseOptions {
   readonly expectedCount: number;
   readonly model: string;
   readonly dimensions?: number;
   readonly metadata: ProviderTransportErrorMetadata;
 }
 
-function parseEmbeddingResponse(
+/**
+ * Strictly validates an OpenAI `/embeddings` response payload: entry count and
+ * indices, finite equal-length float vectors, requested dimensions, and
+ * optional provider usage. Malformed payloads fail as sanitized non-retryable
+ * protocol errors. Shared by OpenAI-compatible and OpenAI Responses adapters.
+ */
+export function parseEmbeddingResponse(
   payload: unknown,
   options: ParseEmbeddingResponseOptions,
 ): ProviderEmbeddingResponse {

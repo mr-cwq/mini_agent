@@ -1,6 +1,8 @@
 export const OPENAI_RESPONSES_ADAPTER_ID = "openai-responses";
 export const OPENAI_RESPONSES_DEFAULT_CREDENTIAL_ENV = "OPENAI_API_KEY";
 export const OPENAI_RESPONSES_PATH = "/responses";
+export const OPENAI_RESPONSES_INPUT_TOKENS_PATH = "/responses/input_tokens";
+export const OPENAI_RESPONSES_EMBEDDINGS_PATH = "/embeddings";
 export const OPENAI_RESPONSES_ENCRYPTED_REASONING_INCLUDE =
   "reasoning.encrypted_content";
 
