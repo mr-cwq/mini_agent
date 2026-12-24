@@ -1582,6 +1582,41 @@ describe("OpenAIResponses function call streaming", () => {
         events: [created, functionCallAdded(0), argumentDone(0, 42)],
       },
       {
+        name: "arguments.done invalid JSON",
+        events: [created, functionCallAdded(0), argumentDone(0, "not-json")],
+      },
+      {
+        name: "arguments.done non-object JSON",
+        events: [
+          created,
+          functionCallAdded(0),
+          argumentDone(0, '["not","an","object"]'),
+        ],
+      },
+      {
+        name: "output_item.done invalid JSON arguments",
+        events: [
+          created,
+          functionCallAdded(0),
+          sse("response.output_item.done", {
+            output_index: 0,
+            item: { ...doneItem, arguments: "not-json" },
+          }),
+        ],
+      },
+      {
+        name: "terminal streamed function_call invalid JSON arguments",
+        events: [
+          created,
+          functionCallAdded(0),
+          completed([{ ...doneItem, arguments: "not-json" }]),
+        ],
+      },
+      {
+        name: "terminal new function_call invalid JSON arguments",
+        events: [created, completed([{ ...doneItem, arguments: "not-json" }])],
+      },
+      {
         name: "arguments.done conflicts with deltas",
         events: [
           created,

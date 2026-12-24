@@ -22,6 +22,7 @@ import {
   isNonNegativeSafeInteger,
   type JsonRecord,
 } from "./json.js";
+import { parseOpenAIResponsesToolCallArguments } from "./messages.js";
 import { normalizeOpenAIResponsesUsage } from "./usage.js";
 
 export const MAX_OPENAI_RESPONSES_OUTPUT_ITEMS = 1024;
@@ -695,6 +696,19 @@ function appendFunctionCallArguments(
   });
 }
 
+function validateFunctionCallArgumentsJson(
+  argumentsText: string,
+  fail: ResponsesFail,
+): void {
+  try {
+    parseOpenAIResponsesToolCallArguments(argumentsText);
+  } catch {
+    throw fail(
+      "Provider stream function_call arguments were not a valid JSON object string.",
+    );
+  }
+}
+
 function reconcileFunctionCallArguments(
   item: FunctionCallItemState,
   finalArguments: string,
@@ -709,6 +723,7 @@ function reconcileFunctionCallArguments(
     }
     return;
   }
+  validateFunctionCallArgumentsJson(finalArguments, fail);
   if (item.arguments !== "" && item.arguments !== finalArguments) {
     throw fail(
       "Provider stream function_call arguments did not match the final arguments snapshot.",
@@ -976,6 +991,7 @@ function processTerminalResponse(
         throw fail("Provider stream changed an output item type.");
       }
       if (item === undefined) {
+        validateFunctionCallArgumentsJson(parsed.arguments, fail);
         const argumentBytes = utf8ByteLength(parsed.arguments);
         if (argumentBytes > MAX_OPENAI_RESPONSES_TOOL_CALL_ARGUMENT_BYTES) {
           throw fail(
