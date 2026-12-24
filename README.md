@@ -4,10 +4,9 @@ A production-minded, from-scratch multi-agent coding agent.
 
 > **Status: v0.3.0 in development (Provider Gateway).** The latest release is
 > 0.2.0 (Delegation Engine). Provider-neutral contracts, transport/resilience,
-> configuration/credentials, the OpenAI-compatible and Anthropic Messages
-> adapters, and the OpenAI Responses foundation are implemented; the full
-> Responses adapter, Google Gemini, gateway routing/fallback, hardening, and the
-> 0.3.0 release remain in progress. See
+> configuration/credentials, and the OpenAI-compatible, Anthropic Messages, and
+> OpenAI Responses adapters are implemented; Google Gemini, gateway
+> routing/fallback, hardening, and the 0.3.0 release remain in progress. See
 > [docs/releases/0.2.0.md](docs/releases/0.2.0.md) for the last release and
 > [docs/design/provider-gateway.md](docs/design/provider-gateway.md) for the
 > provider platform contract.
@@ -84,12 +83,12 @@ The provider gateway owns connections, credentials, shared transport/resilience
 (timeouts, retries before semantic output, rate permits, circuit breaker),
 capability negotiation, model discovery, and provider operations.
 
-| Adapter             | Protocol                                                                                                                          | State                                            |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| `openai-compatible` | Chat Completions: `standard`, Azure, `deepseek`, and `openrouter` dialects                                                        | Implemented                                      |
-| `anthropic`         | Messages: tools, thinking/signatures, structured output, multimodal, citations, explicit caching, token counting, models, batches | Implemented                                      |
-| `openai-responses`  | Responses: streaming text, usage, finish reasons, sanitized errors, sequence/terminal validation                                  | Foundation implemented; full adapter in progress |
-| `google-gemini`     | generateContent / streamGenerateContent                                                                                           | Planned                                          |
+| Adapter             | Protocol                                                                                                                                                          | State       |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `openai-compatible` | Chat Completions: `standard`, Azure, `deepseek`, and `openrouter` dialects                                                                                        | Implemented |
+| `anthropic`         | Messages: tools, thinking/signatures, structured output, multimodal, citations, explicit caching, token counting, models, batches                                 | Implemented |
+| `openai-responses`  | Responses: streaming items, function tools, reasoning replay, structured output, multimodal, citations, auto caching, embeddings, token counting, models, batches | Implemented |
+| `google-gemini`     | generateContent / streamGenerateContent                                                                                                                           | Planned     |
 
 Capability checks fail before network I/O when an adapter or model profile does
 not support a request. See
@@ -173,9 +172,11 @@ the behavior is verified there.
   Anthropic Messages adapter is implemented (`adapter: "anthropic"`; see
   [docs/design/provider-stage-5.md](docs/design/provider-stage-5.md));
   `openai-compatible` supports standard, Azure, DeepSeek, and OpenRouter
-  dialects; the OpenAI Responses adapter currently ships its foundation
-  (streaming text, usage, finish, and errors) with the full adapter in
-  progress; Google Gemini is not implemented.
+  dialects; the OpenAI Responses adapter is implemented
+  (`adapter: "openai-responses"`; see
+  [docs/design/provider-stage-6.md](docs/design/provider-stage-6.md)) with
+  automatic prompt caching only (explicit cache breakpoints are unsupported);
+  Google Gemini is not implemented.
 - Delegation apply has no automatic conflict resolution, and rollback is an
   explicit terminal-graph audit action; Graph GC is explicit dry-run/apply
   (`graph gc`), never automatic, preserves preserved worktrees unless

@@ -83,5 +83,7 @@ pipeline or leaking vendor location policy into core.
 - Batch-generated thinking is normalized as reasoning text only; encrypted
   redacted data and signatures are not carried in `ProviderCompletion` and
   therefore are not replayable from batch results.
-- Further adapters (Responses, Gemini) remain future stages and must satisfy the
-  same capability, transport, redaction, and conformance gates.
+- Further adapters (Responses, Gemini) were future stages at Stage 5; OpenAI
+  Responses was completed in Stage 6 ([ADR-0028](0028-openai-responses-adapter-and-stateless-reasoning-replay.md)),
+  and Gemini remains a future stage. Both must satisfy the same capability,
+  transport, redaction, and conformance gates.
