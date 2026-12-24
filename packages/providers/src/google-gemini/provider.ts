@@ -174,6 +174,9 @@ export class GoogleGeminiProvider implements AttemptAwareLLMProvider {
       errorMetadata,
       adapterName: this.name,
       model: request.model,
+      ...(this.preflightContext.apiVersion !== undefined
+        ? { apiVersion: this.preflightContext.apiVersion }
+        : {}),
     });
   }
 }

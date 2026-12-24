@@ -317,6 +317,67 @@ describe("GoogleGeminiProvider resilience through ProviderFactory", () => {
     });
   });
 
+  it("never retries after a function call event is emitted", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          sse: {
+            events: [
+              sseChunk({
+                candidates: [
+                  {
+                    content: {
+                      role: "model",
+                      parts: [{ functionCall: { name: "lookup", args: {} } }],
+                    },
+                  },
+                ],
+              }),
+              errorChunk(503, "UNAVAILABLE", "late overload"),
+            ],
+          },
+        },
+        { sse: { events: successEvents("should-not-run") } },
+      ],
+    });
+    const observations: ProviderAttemptObservation[] = [];
+    const provider = await createFactoryProvider(server, {
+      retryMaxAttempts: 3,
+      observations,
+    });
+    const result = await collect(provider.stream(baseRequest()));
+
+    expect(server.requests).toHaveLength(1);
+    expect(result.events).toEqual([
+      {
+        type: "tool_call_delta",
+        index: 0,
+        id: "google-gemini-call-0",
+        name: "lookup",
+        argumentsDelta: "{}",
+      },
+      {
+        type: "tool_call_end",
+        index: 0,
+        id: "google-gemini-call-0",
+        name: "lookup",
+        arguments: "{}",
+      },
+    ]);
+    expect(result.error).toMatchObject({
+      category: "overloaded",
+      retryable: true,
+      attempt: 1,
+    });
+    expect(observations[0]).toMatchObject({
+      attempt: 1,
+      outcome: "error",
+      category: "overloaded",
+      retryable: true,
+      decision: "fail",
+    });
+  });
+
   it("does not retry non-retryable HTTP errors", async () => {
     const server = await startServer({
       responses: [

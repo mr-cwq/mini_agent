@@ -6,6 +6,9 @@ import {
 function createGoogleGeminiCapabilities(): CapabilityDescriptor {
   const capabilities = createEmptyCapabilityDescriptor();
   capabilities.streaming = true;
+  capabilities.tools = true;
+  capabilities.toolChoice = true;
+  capabilities.parallelToolCalls = true;
   capabilities.structuredOutput = true;
   capabilities.modelListing = true;
   capabilities.inputModalities.text = true;

@@ -9,11 +9,11 @@ import {
 import { GOOGLE_GEMINI_CAPABILITIES } from "./capabilities.js";
 import {
   GOOGLE_GEMINI_ADAPTER_ID,
+  GOOGLE_GEMINI_DEFAULT_API_VERSION,
   MAX_GOOGLE_GEMINI_STOP_SEQUENCES,
 } from "./constants.js";
 import {
   type GoogleGeminiContent,
-  type GoogleGeminiTextPart,
   mapGoogleGeminiMessages,
   validateGoogleGeminiMessages,
 } from "./messages.js";
@@ -27,6 +27,14 @@ import {
   mapGoogleGeminiResponseFormat,
   validateGoogleGeminiResponseFormat,
 } from "./structured.js";
+import {
+  type GoogleGeminiTool,
+  type GoogleGeminiToolConfig,
+  mapGoogleGeminiToolConfig,
+  mapGoogleGeminiTools,
+  validateGoogleGeminiToolChoice,
+  validateGoogleGeminiTools,
+} from "./tools.js";
 
 export interface GoogleGeminiPreflightContext {
   readonly capabilities?: CapabilityDescriptor;
@@ -48,8 +56,10 @@ export interface GoogleGeminiGenerationConfig {
 export interface GoogleGeminiGenerateContentRequest {
   readonly contents: readonly GoogleGeminiContent[];
   readonly systemInstruction?: {
-    readonly parts: readonly GoogleGeminiTextPart[];
+    readonly parts: readonly { readonly text: string }[];
   };
+  readonly tools?: readonly GoogleGeminiTool[];
+  readonly toolConfig?: GoogleGeminiToolConfig;
   readonly generationConfig?: GoogleGeminiGenerationConfig;
   readonly safetySettings?: readonly GoogleGeminiSafetySetting[];
   readonly [field: string]: unknown;
@@ -88,6 +98,17 @@ export function preflightGoogleGeminiRequest(
 
   issues.push(...validateGoogleGeminiModelId(request.model));
   issues.push(...validateGoogleGeminiMessages(request.messages));
+  issues.push(...validateGoogleGeminiTools(request.tools));
+  issues.push(...validateGoogleGeminiToolChoice(request));
+
+  if (request.parallelToolCalls === false) {
+    issues.push({
+      path: "parallelToolCalls",
+      message:
+        "Google Gemini cannot disable parallel function calls; omit parallelToolCalls or set it to true.",
+      code: "unsupported_capability",
+    });
+  }
 
   if (request.generation?.reasoning !== undefined) {
     pushUniqueIssue(issues, {
@@ -181,10 +202,24 @@ export function buildGoogleGeminiRequestBody(
     adapterName,
   );
   const body: Record<string, unknown> = {
-    contents: mapGoogleGeminiMessages(request.messages),
+    contents: mapGoogleGeminiMessages(request.messages, {
+      target: {
+        adapter: adapterName,
+        model: request.model,
+        apiVersion: context.apiVersion ?? GOOGLE_GEMINI_DEFAULT_API_VERSION,
+      },
+    }),
   };
   if (request.system !== undefined && request.system !== "") {
     body.systemInstruction = { parts: [{ text: request.system }] };
+  }
+  const mappedTools = mapGoogleGeminiTools(request.tools);
+  if (mappedTools.length > 0) {
+    body.tools = mappedTools;
+  }
+  const toolConfig = mapGoogleGeminiToolConfig(request, mappedTools.length > 0);
+  if (toolConfig !== undefined) {
+    body.toolConfig = toolConfig;
   }
   const generationConfig = buildGoogleGeminiGenerationConfig(request);
   if (generationConfig !== undefined) {
