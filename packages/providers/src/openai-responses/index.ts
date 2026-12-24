@@ -1,4 +1,15 @@
 export {
+  buildOpenAIResponsesBatchJsonl,
+  cancelOpenAIResponsesBatch,
+  downloadOpenAIResponsesBatchResults,
+  getOpenAIResponsesBatch,
+  listOpenAIResponsesBatches,
+  type OpenAIResponsesBatchBuildContext,
+  parseOpenAIResponsesBatchJob,
+  parseOpenAIResponsesBatchResults,
+  submitOpenAIResponsesBatch,
+} from "./batch.js";
+export {
   applyOpenAIResponsesCacheHints,
   validateOpenAIResponsesCacheOptions,
 } from "./caching.js";
@@ -12,6 +23,7 @@ export {
 } from "./citations.js";
 export {
   OPENAI_RESPONSES_ADAPTER_ID,
+  OPENAI_RESPONSES_BATCH_ITEM_URL,
   OPENAI_RESPONSES_DEFAULT_CREDENTIAL_ENV,
   OPENAI_RESPONSES_EMBEDDINGS_PATH,
   OPENAI_RESPONSES_ENCRYPTED_REASONING_INCLUDE,
@@ -87,6 +99,7 @@ export {
   validateOpenAIResponsesReasoning,
 } from "./reasoning.js";
 export {
+  type BuildOpenAIResponsesRequestBodyOptions,
   buildOpenAIResponsesRequestBody,
   MAX_OPENAI_RESPONSES_TOOL_NAME_LENGTH,
   mapOpenAIResponsesTools,
@@ -97,6 +110,7 @@ export {
 } from "./request.js";
 export {
   createOpenAIResponsesRoutes,
+  type OpenAIResponsesBatchListQuery,
   type OpenAIResponsesRoutes,
 } from "./routes.js";
 export {

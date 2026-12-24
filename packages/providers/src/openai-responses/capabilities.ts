@@ -19,6 +19,7 @@ function createOpenAIResponsesCapabilities(): CapabilityDescriptor {
   capabilities.inputModalities.audio = true;
   capabilities.promptCaching.auto = true;
   capabilities.citations = true;
+  capabilities.batch = true;
   capabilities.usageDetails.cacheRead = true;
   capabilities.usageDetails.reasoningTokens = true;
   capabilities.embeddings = true;

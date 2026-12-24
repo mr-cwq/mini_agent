@@ -45,6 +45,11 @@ export interface OpenAIResponsesRequestBodyContext {
   readonly adapterName?: string;
 }
 
+export interface BuildOpenAIResponsesRequestBodyOptions {
+  /** Emit `stream: true`; false for batch bodies. */
+  readonly includeStreamFields?: boolean;
+}
+
 /** Validates function tool definitions before any I/O. */
 export function validateOpenAIResponsesTools(
   rawTools: unknown,
@@ -289,6 +294,7 @@ function toOpenAIResponsesToolChoice(
 export function buildOpenAIResponsesRequestBody(
   request: ProviderRequest,
   context: OpenAIResponsesRequestBodyContext = {},
+  buildOptions: BuildOpenAIResponsesRequestBodyOptions = {},
 ): Record<string, unknown> {
   const adapterName = context.adapterName ?? OPENAI_RESPONSES_ADAPTER_ID;
   const options = resolveOpenAIResponsesProviderOptions(
@@ -303,7 +309,7 @@ export function buildOpenAIResponsesRequestBody(
       adapterName,
       model: request.model,
     }),
-    stream: true,
+    ...(buildOptions.includeStreamFields !== false ? { stream: true } : {}),
     store: false,
     include: [OPENAI_RESPONSES_ENCRYPTED_REASONING_INCLUDE],
   };

@@ -1,4 +1,11 @@
 import { ConfigError, ProviderError } from "@mini-agent/core";
+import {
+  cancelOpenAIResponsesBatch,
+  downloadOpenAIResponsesBatchResults,
+  getOpenAIResponsesBatch,
+  listOpenAIResponsesBatches,
+  submitOpenAIResponsesBatch,
+} from "../openai-responses/batch.js";
 import { OPENAI_RESPONSES_CAPABILITIES } from "../openai-responses/capabilities.js";
 import {
   OPENAI_RESPONSES_ADAPTER_ID,
@@ -227,6 +234,21 @@ export const openAIResponsesAdapterDefinition: ProviderAdapterDefinition<OpenAIR
     },
     async embed(context, request) {
       return embedOpenAIResponses(context, request);
+    },
+    async submitBatch(context, request) {
+      return submitOpenAIResponsesBatch(context, request);
+    },
+    async getBatch(context, batchId) {
+      return getOpenAIResponsesBatch(context, batchId);
+    },
+    async listBatches(context, request) {
+      return listOpenAIResponsesBatches(context, request);
+    },
+    async cancelBatch(context, batchId) {
+      return cancelOpenAIResponsesBatch(context, batchId);
+    },
+    async downloadBatchResults(context, resultRef) {
+      return downloadOpenAIResponsesBatchResults(context, resultRef);
     },
     async countTokens(context, request) {
       if (!isProviderBackedTokenCountContext(context)) {
