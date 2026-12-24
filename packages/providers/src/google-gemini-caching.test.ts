@@ -4,10 +4,10 @@ import {
   ProviderRequestError,
 } from "@mini-agent/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { GoogleGeminiProvider } from "./google-gemini/provider.js";
 import {
   buildGoogleGeminiRequestBody,
   GOOGLE_GEMINI_CAPABILITIES,
+  GoogleGeminiProvider,
   MAX_GOOGLE_GEMINI_CACHED_CONTENT_LENGTH,
   preflightGoogleGeminiRequest,
   resolveGoogleGeminiProviderOptions,

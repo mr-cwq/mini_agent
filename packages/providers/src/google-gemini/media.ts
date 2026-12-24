@@ -75,6 +75,7 @@ const AUDIO_MEDIA_TYPE_ALIASES: ReadonlyMap<string, string> = new Map([
   ["audio/mp3", "audio/mp3"],
   ["audio/mpeg", "audio/mp3"],
   ["audio/mpg", "audio/mp3"],
+  ["audio/x-mp3", "audio/mp3"],
   ["audio/aiff", "audio/aiff"],
   ["audio/x-aiff", "audio/aiff"],
   ["audio/aac", "audio/aac"],
@@ -119,15 +120,31 @@ export function canonicalGoogleGeminiMediaType(
 function hasUnsafeGcsPath(uri: string): boolean {
   const path = uri.slice("gs://".length);
   const segments = path.split("/");
-  return (
-    segments.length < 2 ||
-    segments.some(
-      (segment, index) =>
-        (segment === "" && index < segments.length - 1) ||
-        segment === "." ||
-        segment === "..",
-    )
-  );
+  if (segments.length < 2) {
+    return true;
+  }
+  for (const [index, segment] of segments.entries()) {
+    if (segment === "" && index < segments.length - 1) {
+      return true;
+    }
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return true;
+    }
+    if (
+      decoded === "." ||
+      decoded === ".." ||
+      decoded.includes("/") ||
+      decoded.includes("\\") ||
+      decoded.trim() !== decoded ||
+      hasControlCharacters(decoded)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function isSafeGoogleGeminiFileId(value: unknown): value is string {

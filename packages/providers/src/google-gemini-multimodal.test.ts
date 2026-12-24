@@ -4,9 +4,9 @@ import {
   ProviderRequestError,
 } from "@mini-agent/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { GoogleGeminiProvider } from "./google-gemini/provider.js";
 import {
   buildGoogleGeminiRequestBody,
+  GoogleGeminiProvider,
   mapGoogleGeminiMessages,
   preflightGoogleGeminiRequest,
   resolveGoogleGeminiFileUri,
@@ -453,6 +453,15 @@ describe("google-gemini multimodal inputs", () => {
         request: mediaCase({
           type: "image",
           source: fileId("gs://bucket/../secret.png", "image/png"),
+        }),
+        path: "messages.0.parts.0.source.fileId",
+        code: "invalid_request",
+      },
+      {
+        name: "GCS URI with encoded traversal",
+        request: mediaCase({
+          type: "image",
+          source: fileId("gs://bucket/%2e%2e/secret.png", "image/png"),
         }),
         path: "messages.0.parts.0.source.fileId",
         code: "invalid_request",

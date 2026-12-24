@@ -541,15 +541,17 @@ function mapAssistantMessage(
       continue;
     }
     if (part.type === "reasoning") {
-      if (
-        signature?.partKind !== "thought" ||
-        typeof part.text !== "string" ||
-        part.text === ""
-      ) {
+      const reasoningText =
+        typeof part.text === "string" && part.text !== ""
+          ? part.text
+          : typeof part.summary === "string" && part.summary !== ""
+            ? part.summary
+            : undefined;
+      if (signature?.partKind !== "thought" || reasoningText === undefined) {
         continue;
       }
       parts.push({
-        text: part.text,
+        text: reasoningText,
         thought: true,
         thoughtSignature: signature.signature,
       });

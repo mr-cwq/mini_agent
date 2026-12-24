@@ -375,6 +375,28 @@ describe("google-gemini thinking controls", () => {
         code: "unsupported_capability",
       },
     );
+    expectPreflightIssue(
+      baseRequest({
+        generation: { reasoning: { effort: "high" } },
+        providerOptions: { "google-gemini": { thinkingConfig: {} } },
+      }),
+      {
+        path: "generation.reasoning.effort",
+        code: "unsupported_capability",
+      },
+    );
+    expectPreflightIssue(
+      baseRequest({
+        generation: { reasoning: { effort: "high" } },
+        providerOptions: {
+          "google-gemini": { thinkingConfig: { unknown: true } },
+        },
+      }),
+      {
+        path: "generation.reasoning.effort",
+        code: "unsupported_capability",
+      },
+    );
     const explicitEffort = baseRequest({
       generation: { reasoning: { effort: "high" } },
       providerOptions: {
@@ -429,6 +451,58 @@ describe("google-gemini thought signatures and summaries", () => {
       finishReason: "tool_calls",
       rawFinishReason: "STOP",
     });
+  });
+
+  it("attaches late thought signatures to the active part and starts new parts after empty text", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          sse: {
+            events: [
+              thoughtChunk("first"),
+              thoughtChunk("", "sig_late"),
+              textChunk(""),
+              thoughtChunk("second", "sig_second"),
+              finishChunk("STOP"),
+            ],
+          },
+        },
+      ],
+    });
+    const provider = await createFactoryProvider(server);
+    const result = await collect(provider.stream(baseRequest()));
+    expect(result.error).toBeUndefined();
+    expect(result.events.slice(0, -1)).toEqual([
+      { type: "reasoning_delta", text: "first" },
+      { type: "reasoning_end" },
+      { type: "reasoning_delta", text: "second" },
+      { type: "reasoning_end" },
+    ]);
+    expect(result.events.at(-1)).toMatchObject({
+      type: "done",
+      finishReason: "stop",
+      rawFinishReason: "STOP",
+    });
+    const done = result.events.at(-1);
+    const metadata = done?.type === "done" ? done.providerMetadata : undefined;
+    expect(metadata).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          data: expect.objectContaining({
+            partIndex: 0,
+            partKind: "thought",
+            signature: "sig_late",
+          }),
+        }),
+        expect.objectContaining({
+          data: expect.objectContaining({
+            partIndex: 1,
+            partKind: "thought",
+            signature: "sig_second",
+          }),
+        }),
+      ]),
+    );
   });
 
   it("records message-level thoughtSignature provenance entries on done", async () => {
@@ -641,6 +715,34 @@ describe("google-gemini thought signatures and summaries", () => {
     expect(JSON.stringify(body)).not.toContain(
       "skip_thought_signature_validator",
     );
+  });
+
+  it("replays signed summary-only reasoning parts with their signature", () => {
+    const body = buildGoogleGeminiRequestBody(
+      baseRequest({
+        messages: [
+          {
+            role: "assistant",
+            providerMetadata: signatureMetadata([
+              { partIndex: 0, partKind: "thought", signature: "sig_summary" },
+            ]),
+            parts: [{ type: "reasoning", summary: "plan summary" }],
+          },
+        ],
+      }),
+    );
+    expect(body.contents).toEqual([
+      {
+        role: "model",
+        parts: [
+          {
+            text: "plan summary",
+            thought: true,
+            thoughtSignature: "sig_summary",
+          },
+        ],
+      },
+    ]);
   });
 
   it("drops foreign, mismatched, unbound, malformed, conflict, and oversized metadata while preserving content", () => {
@@ -867,6 +969,23 @@ describe("google-gemini thought signatures and summaries", () => {
         name: "signature without matching thought",
         events: [thoughtChunk("", "sig"), finishChunk("STOP")],
         message: /without a matching/i,
+      },
+      {
+        name: "signature without content metadata",
+        events: [
+          sseChunk({
+            candidates: [
+              {
+                content: {
+                  role: "model",
+                  parts: [{ thoughtSignature: "sig" }],
+                },
+              },
+            ],
+          }),
+          finishChunk("STOP"),
+        ],
+        message: /thoughtSignature.*metadata/i,
       },
       {
         name: "oversized signature metadata entry",

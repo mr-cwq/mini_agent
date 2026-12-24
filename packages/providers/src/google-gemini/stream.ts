@@ -329,7 +329,9 @@ function prepareCandidateEvents(
       }
       if (typeof rawPart.text !== "string") {
         throw fail(
-          "Google Gemini stream contained an unsupported or malformed content part.",
+          signature !== undefined
+            ? "Google Gemini stream contained a thoughtSignature without matching content metadata."
+            : "Google Gemini stream contained an unsupported or malformed content part.",
         );
       }
 

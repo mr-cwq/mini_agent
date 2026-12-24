@@ -181,7 +181,11 @@ export function validateGoogleGeminiThinking(
     }
   }
 
-  if (rawThinkingConfig === undefined && coreEffort !== undefined) {
+  const hasExplicitThinkingConfig =
+    providerConfig !== undefined &&
+    (providerConfig.includeThoughts !== undefined ||
+      providerConfig.thinkingBudget !== undefined);
+  if (!hasExplicitThinkingConfig && coreEffort !== undefined) {
     issues.push({
       path: "generation.reasoning.effort",
       message: `Google Gemini has no effort mapping; set providerOptions.${adapterName}.thinkingConfig explicitly to control thinking.`,
