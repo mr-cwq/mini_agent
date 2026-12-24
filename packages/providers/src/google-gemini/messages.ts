@@ -6,6 +6,7 @@ import type {
 } from "@mini-agent/core";
 import { isJsonRecord, type JsonRecord } from "./json.js";
 import {
+  type GoogleGeminiToolCallIdMetadataTarget,
   isValidGoogleGeminiFunctionName,
   isValidGoogleGeminiToolCallId,
   selectGoogleGeminiToolCallIdOrigin,
@@ -50,11 +51,8 @@ export interface GoogleGeminiContent {
   readonly parts: readonly GoogleGeminiContentPart[];
 }
 
-export interface GoogleGeminiMessageMetadataTarget {
-  readonly adapter: string;
-  readonly model: string;
-  readonly apiVersion: string;
-}
+export type GoogleGeminiMessageMetadataTarget =
+  GoogleGeminiToolCallIdMetadataTarget;
 
 export interface MapGoogleGeminiMessagesOptions {
   readonly target?: GoogleGeminiMessageMetadataTarget;
@@ -72,23 +70,33 @@ interface PendingToolCall {
  * validates this first; direct mapping callers still fail closed on invalid
  * arguments.
  */
-export function parseGoogleGeminiToolCallArguments(
+function parseToolCallArgumentValue(
   argumentsText: string,
-): JsonRecord {
+):
+  | { readonly ok: true; readonly value: JsonRecord }
+  | { readonly ok: false; readonly reason: "invalid_json" | "not_object" } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(argumentsText);
   } catch {
-    throw new Error(
-      "Google Gemini tool_call arguments must decode to a JSON object.",
-    );
+    return { ok: false, reason: "invalid_json" };
   }
   if (!isJsonRecord(parsed)) {
+    return { ok: false, reason: "not_object" };
+  }
+  return { ok: true, value: parsed };
+}
+
+export function parseGoogleGeminiToolCallArguments(
+  argumentsText: string,
+): JsonRecord {
+  const parsed = parseToolCallArgumentValue(argumentsText);
+  if (!parsed.ok) {
     throw new Error(
       "Google Gemini tool_call arguments must decode to a JSON object.",
     );
   }
-  return parsed;
+  return parsed.value;
 }
 
 function validateTextPart(
@@ -136,23 +144,96 @@ function validateToolCallPart(
     });
     return;
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawPart.arguments);
-  } catch {
+  const parsed = parseToolCallArgumentValue(rawPart.arguments);
+  if (!parsed.ok) {
     issues.push({
       path: `${partPath}.arguments`,
-      message: "Tool call arguments must be a valid JSON object string.",
+      message:
+        parsed.reason === "invalid_json"
+          ? "Tool call arguments must be a valid JSON object string."
+          : "Tool call arguments must decode to a JSON object.",
       code: "invalid_request",
     });
-    return;
   }
-  if (!isJsonRecord(parsed)) {
+}
+
+function requirePartObject(
+  rawPart: unknown,
+  partPath: string,
+  issues: ProviderValidationIssue[],
+): JsonRecord | undefined {
+  if (!isJsonRecord(rawPart)) {
     issues.push({
-      path: `${partPath}.arguments`,
-      message: "Tool call arguments must decode to a JSON object.",
+      path: partPath,
+      message: "Message content part must be an object.",
       code: "invalid_request",
     });
+    return undefined;
+  }
+  return rawPart;
+}
+
+/**
+ * Validates content part types shared by user and assistant messages. Returns
+ * false only for assistant `tool_call` parts, which the assistant branch
+ * handles separately because they carry pairing state.
+ */
+function validateCommonContentPart(
+  rawPart: JsonRecord,
+  partPath: string,
+  role: "user" | "assistant",
+  issues: ProviderValidationIssue[],
+): boolean {
+  switch (rawPart.type) {
+    case "text": {
+      validateTextPart(rawPart, partPath, issues);
+      return true;
+    }
+    case "image":
+    case "document":
+    case "audio":
+    case "reasoning": {
+      issues.push({
+        path: partPath,
+        message: `Google Gemini does not yet support ${String(rawPart.type)} content parts.`,
+        code: "unsupported_capability",
+      });
+      return true;
+    }
+    case "tool_call": {
+      if (role === "assistant") {
+        return false;
+      }
+      issues.push({
+        path: partPath,
+        message: "tool_call content parts are not valid in user messages.",
+        code: "invalid_request",
+      });
+      return true;
+    }
+    case "tool_result": {
+      issues.push({
+        path: partPath,
+        message:
+          role === "assistant"
+            ? "tool_result content parts are only valid in tool messages."
+            : "tool_result content parts are not valid in user messages.",
+        code: "invalid_request",
+      });
+      return true;
+    }
+    default: {
+      const type = rawPart.type;
+      const hasType = typeof type === "string" && type !== "";
+      issues.push({
+        path: partPath,
+        message: hasType
+          ? `Google Gemini does not support ${type} content parts.`
+          : "Message content part requires a valid type field.",
+        code: hasType ? "unsupported_capability" : "invalid_request",
+      });
+      return true;
+    }
   }
 }
 
@@ -271,53 +352,9 @@ export function validateGoogleGeminiMessages(
       finishActiveToolCalls();
       for (const [partIndex, rawPart] of rawMessage.parts.entries()) {
         const partPath = `${messagePath}.parts.${partIndex}`;
-        if (!isJsonRecord(rawPart)) {
-          issues.push({
-            path: partPath,
-            message: "Message content part must be an object.",
-            code: "invalid_request",
-          });
-          continue;
-        }
-        switch (rawPart.type) {
-          case "text": {
-            validateTextPart(rawPart, partPath, issues);
-            break;
-          }
-          case "image":
-          case "document":
-          case "audio":
-          case "reasoning": {
-            issues.push({
-              path: partPath,
-              message: `Google Gemini does not yet support ${String(rawPart.type)} content parts.`,
-              code: "unsupported_capability",
-            });
-            break;
-          }
-          case "tool_call":
-          case "tool_result": {
-            issues.push({
-              path: partPath,
-              message: `${String(rawPart.type)} content parts are not valid in user messages.`,
-              code: "invalid_request",
-            });
-            break;
-          }
-          default: {
-            issues.push({
-              path: partPath,
-              message:
-                typeof rawPart.type === "string" && rawPart.type !== ""
-                  ? `Google Gemini does not support ${rawPart.type} content parts.`
-                  : "Message content part requires a valid type field.",
-              code:
-                typeof rawPart.type === "string" && rawPart.type !== ""
-                  ? "unsupported_capability"
-                  : "invalid_request",
-            });
-            break;
-          }
+        const part = requirePartObject(rawPart, partPath, issues);
+        if (part !== undefined) {
+          validateCommonContentPart(part, partPath, "user", issues);
         }
       }
       continue;
@@ -329,76 +366,32 @@ export function validateGoogleGeminiMessages(
       const seenCallIds = new Set<string>();
       for (const [partIndex, rawPart] of rawMessage.parts.entries()) {
         const partPath = `${messagePath}.parts.${partIndex}`;
-        if (!isJsonRecord(rawPart)) {
+        const part = requirePartObject(rawPart, partPath, issues);
+        if (part === undefined) {
+          continue;
+        }
+        if (validateCommonContentPart(part, partPath, "assistant", issues)) {
+          continue;
+        }
+        validateToolCallPart(part, partPath, issues);
+        if (!isValidGoogleGeminiToolCallId(part.id)) {
+          continue;
+        }
+        if (seenCallIds.has(part.id)) {
           issues.push({
-            path: partPath,
-            message: "Message content part must be an object.",
+            path: `${partPath}.id`,
+            message: `Duplicate tool call id "${part.id}" in assistant history.`,
             code: "invalid_request",
           });
           continue;
         }
-        switch (rawPart.type) {
-          case "text": {
-            validateTextPart(rawPart, partPath, issues);
-            break;
-          }
-          case "tool_call": {
-            validateToolCallPart(rawPart, partPath, issues);
-            if (!isValidGoogleGeminiToolCallId(rawPart.id)) {
-              break;
-            }
-            if (seenCallIds.has(rawPart.id)) {
-              issues.push({
-                path: `${partPath}.id`,
-                message: `Duplicate tool call id "${rawPart.id}" in assistant history.`,
-                code: "invalid_request",
-              });
-              break;
-            }
-            seenCallIds.add(rawPart.id);
-            turnCalls.set(rawPart.id, {
-              id: rawPart.id,
-              name: typeof rawPart.name === "string" ? rawPart.name : "",
-              callPath: partPath,
-              resultPresent: false,
-            });
-            break;
-          }
-          case "image":
-          case "document":
-          case "audio":
-          case "reasoning": {
-            issues.push({
-              path: partPath,
-              message: `Google Gemini does not yet support ${String(rawPart.type)} content parts.`,
-              code: "unsupported_capability",
-            });
-            break;
-          }
-          case "tool_result": {
-            issues.push({
-              path: partPath,
-              message:
-                "tool_result content parts are only valid in tool messages.",
-              code: "invalid_request",
-            });
-            break;
-          }
-          default: {
-            issues.push({
-              path: partPath,
-              message:
-                typeof rawPart.type === "string" && rawPart.type !== ""
-                  ? `Google Gemini does not support ${rawPart.type} content parts.`
-                  : "Message content part requires a valid type field.",
-              code:
-                typeof rawPart.type === "string" && rawPart.type !== ""
-                  ? "unsupported_capability"
-                  : "invalid_request",
-            });
-            break;
-          }
-        }
+        seenCallIds.add(part.id);
+        turnCalls.set(part.id, {
+          id: part.id,
+          name: typeof part.name === "string" ? part.name : "",
+          callPath: partPath,
+          resultPresent: false,
+        });
       }
       if (turnCalls.size > 0) {
         activeCalls = turnCalls;
@@ -409,15 +402,11 @@ export function validateGoogleGeminiMessages(
     // role === "tool"
     for (const [partIndex, rawPart] of rawMessage.parts.entries()) {
       const partPath = `${messagePath}.parts.${partIndex}`;
-      if (!isJsonRecord(rawPart)) {
-        issues.push({
-          path: partPath,
-          message: "Message content part must be an object.",
-          code: "invalid_request",
-        });
+      const part = requirePartObject(rawPart, partPath, issues);
+      if (part === undefined) {
         continue;
       }
-      if (rawPart.type !== "tool_result") {
+      if (part.type !== "tool_result") {
         issues.push({
           path: partPath,
           message: "Tool messages support only tool_result content parts.",
@@ -425,7 +414,7 @@ export function validateGoogleGeminiMessages(
         });
         continue;
       }
-      const toolCallId = validateToolResultPart(rawPart, partPath, issues);
+      const toolCallId = validateToolResultPart(part, partPath, issues);
       if (toolCallId === undefined) {
         continue;
       }

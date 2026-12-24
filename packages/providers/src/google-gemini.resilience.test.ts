@@ -660,4 +660,71 @@ describe("GoogleGeminiProvider resilience through ProviderFactory", () => {
     expect(caught).not.toBeInstanceOf(ProviderError);
     expect((caught as Error).name).toBe("AbortError");
   });
+
+  it("cancels an in-flight function-call stream promptly", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          sse: {
+            events: [
+              sseChunk({
+                candidates: [
+                  {
+                    content: {
+                      role: "model",
+                      parts: [
+                        {
+                          functionCall: {
+                            id: "provider_call",
+                            name: "lookup",
+                            args: { query: "a" },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              textChunk("late", 5_000),
+              finishChunk("STOP"),
+            ],
+          },
+        },
+      ],
+    });
+    const provider = await createFactoryProvider(server, {
+      retryMaxAttempts: 1,
+    });
+    const controller = new AbortController();
+    const reason = new DOMException("stop after function call", "AbortError");
+    const events: ProviderEvent[] = [];
+    let caught: unknown;
+    const startedAt = Date.now();
+    try {
+      for await (const event of provider.stream(
+        baseRequest({ signal: controller.signal }),
+      )) {
+        events.push(event);
+        if (event.type === "tool_call_end") {
+          controller.abort(reason);
+        }
+      }
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+    expect(events.map((event) => event.type)).toEqual([
+      "tool_call_delta",
+      "tool_call_end",
+    ]);
+    expect(events[1]).toMatchObject({
+      id: "provider_call",
+      name: "lookup",
+      arguments: '{"query":"a"}',
+    });
+    expect(caught).toBe(reason);
+    expect(caught).not.toBeInstanceOf(ProviderError);
+    expect((caught as Error).name).toBe("AbortError");
+  });
 });

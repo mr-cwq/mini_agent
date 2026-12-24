@@ -9,6 +9,7 @@ import {
   type ProviderValidationIssue,
   providerMetadataEntryByteLength,
 } from "@mini-agent/core";
+import { hasControlCharacters } from "../adapters/security.js";
 import { isJsonRecord, type JsonRecord, utf8ByteLength } from "./json.js";
 import { validateGoogleGeminiJsonSchema } from "./schema.js";
 
@@ -64,21 +65,6 @@ export interface ParsedGoogleGeminiFunctionCallPart {
   readonly args: JsonRecord;
   readonly argumentsText: string;
   readonly providerId?: string;
-}
-
-function hasControlCharacters(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (
-      code <= 0x1f ||
-      (code >= 0x7f && code <= 0x9f) ||
-      code === 0x2028 ||
-      code === 0x2029
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 export function isValidGoogleGeminiFunctionName(
@@ -207,6 +193,19 @@ export function selectGoogleGeminiToolCallIdOrigin(
 }
 
 /**
+ * Strips the root `$schema` dialect marker that core tool conversion (Zod)
+ * emits. Gemini function declarations use the supported JSON Schema subset
+ * directly; nested `$schema` keywords are still rejected by the validator.
+ */
+function stripRootSchemaDialect(parameters: unknown): unknown {
+  if (!isJsonRecord(parameters) || !Object.hasOwn(parameters, "$schema")) {
+    return parameters;
+  }
+  const { $schema: _dialect, ...rest } = parameters;
+  return rest;
+}
+
+/**
  * Validates function tool declarations: unique bounded Gemini-valid names,
  * string descriptions, and reusable Gemini JSON Schema validation for
  * `parametersJsonSchema`.
@@ -260,9 +259,22 @@ export function validateGoogleGeminiTools(
       });
     }
 
+    if (
+      isJsonRecord(rawTool.parameters) &&
+      Object.hasOwn(rawTool.parameters, "$schema") &&
+      (typeof rawTool.parameters.$schema !== "string" ||
+        rawTool.parameters.$schema.trim() === "")
+    ) {
+      issues.push({
+        path: `${toolPath}.parameters.$schema`,
+        message: "Google Gemini schema $schema must be a non-empty string.",
+        code: "invalid_request",
+      });
+    }
+
     issues.push(
       ...validateGoogleGeminiJsonSchema(
-        rawTool.parameters,
+        stripRootSchemaDialect(rawTool.parameters),
         `${toolPath}.parameters`,
       ),
     );
@@ -339,7 +351,9 @@ export function mapGoogleGeminiTools(rawTools: unknown): GoogleGeminiTool[] {
       name: rawTool.name,
       description:
         typeof rawTool.description === "string" ? rawTool.description : "",
-      parametersJsonSchema: rawTool.parameters as JsonSchema,
+      parametersJsonSchema: stripRootSchemaDialect(
+        rawTool.parameters,
+      ) as JsonSchema,
     });
   }
   return declarations.length > 0
@@ -357,7 +371,7 @@ export function mapGoogleGeminiToolConfig(
     return undefined;
   }
   if (toolChoice === "none") {
-    return hasTools ? { functionCallingConfig: { mode: "NONE" } } : undefined;
+    return { functionCallingConfig: { mode: "NONE" } };
   }
   if (!hasTools) {
     return undefined;

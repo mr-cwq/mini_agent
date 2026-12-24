@@ -1,12 +1,15 @@
 import { inspect } from "node:util";
 import {
+  createPermissionPolicy,
   ProviderError,
   type ProviderEvent,
   type ProviderMetadata,
   type ProviderRequest,
   ProviderRequestError,
+  runAgent,
 } from "@mini-agent/core";
 import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { createDefaultProviderRegistry } from "./adapters/registry.js";
 import { normalizeProviderConfig } from "./config/normalize.js";
 import {
@@ -273,6 +276,25 @@ describe("google-gemini tool declarations and tool choice", () => {
     const noTools = buildGoogleGeminiRequestBody(baseRequest());
     expect(noTools.tools).toBeUndefined();
     expect(noTools.toolConfig).toBeUndefined();
+
+    const noToolsNone = buildGoogleGeminiRequestBody(
+      baseRequest({ toolChoice: "none" }),
+    );
+    expect(noToolsNone.tools).toBeUndefined();
+    expect(noToolsNone.toolConfig).toEqual({
+      functionCallingConfig: { mode: "NONE" },
+    });
+
+    const dialectSchema = {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      ...schema,
+    };
+    const dialectBody = buildGoogleGeminiRequestBody(
+      baseRequest({ tools: [toolDefinition("lookup", dialectSchema)] }),
+    );
+    expect(
+      dialectBody.tools?.[0]?.functionDeclarations[0]?.parametersJsonSchema,
+    ).toEqual(schema);
   });
 
   it("rejects invalid or duplicate tool names, schemas, and descriptions", () => {
@@ -622,6 +644,114 @@ describe("google-gemini streaming function calls", () => {
     });
   });
 
+  it("replays provider-originated ids through the core agent loop", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          sse: {
+            events: [
+              functionCallChunk({
+                id: "provider_call",
+                name: "lookup",
+                args: { query: "a" },
+              }),
+              functionCallChunk({
+                name: "echo",
+                args: { text: "b" },
+              }),
+              finishChunk("STOP"),
+            ],
+          },
+        },
+        {
+          sse: {
+            events: [textCatalog("done"), finishChunk("STOP")],
+          },
+        },
+      ],
+    });
+    const provider = await createFactoryProvider(server);
+    const result = await runAgent("call tools", {
+      execution: {
+        provider,
+        model: "gemini-test",
+        permissions: createPermissionPolicy("auto"),
+        workspaceRoot: process.cwd(),
+        maxOutputTokens: 128,
+      },
+      tools: [
+        {
+          name: "lookup",
+          description: "Look up a value",
+          schema: z.object({ query: z.string() }),
+          readOnly: true,
+          async execute(args) {
+            return {
+              content: `lookup:${JSON.stringify(args)}`,
+              isError: false,
+            };
+          },
+        },
+        {
+          name: "echo",
+          description: "Echo text",
+          schema: z.object({ text: z.string() }),
+          readOnly: true,
+          async execute(args) {
+            return {
+              content: `echo:${JSON.stringify(args)}`,
+              isError: false,
+            };
+          },
+        },
+      ],
+    });
+
+    const assistantMessage = result.messages.find(
+      (message) => message.role === "assistant",
+    );
+    expect(assistantMessage?.providerMetadata).toBeDefined();
+    expect(server.requests).toHaveLength(2);
+    const replayBody = server.requests[1]?.json() as {
+      contents: Array<{
+        role: string;
+        parts: Array<Record<string, unknown>>;
+      }>;
+    };
+    expect(replayBody.contents).toHaveLength(3);
+    expect(replayBody.contents[1]?.parts).toEqual([
+      {
+        functionCall: {
+          id: "provider_call",
+          name: "lookup",
+          args: { query: "a" },
+        },
+      },
+      {
+        functionCall: {
+          name: "echo",
+          args: { text: "b" },
+        },
+      },
+    ]);
+    const responseParts = replayBody.contents[2]?.parts;
+    expect(responseParts).toEqual([
+      {
+        functionResponse: {
+          id: "provider_call",
+          name: "lookup",
+          response: { output: 'lookup:{"query":"a"}' },
+        },
+      },
+      {
+        functionResponse: {
+          name: "echo",
+          response: { output: 'echo:{"text":"b"}' },
+        },
+      },
+    ]);
+  });
+
   it("rejects malformed, fragmented, duplicate-id, and oversized function calls", async () => {
     const cases: Array<{
       name: string;
@@ -796,6 +926,53 @@ describe("google-gemini streaming function calls", () => {
       ),
     ).toThrow(/maximum tool call arguments/i);
   });
+
+  it("rejects oversized streamed function call arguments through the SSE path", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          sse: {
+            events: [
+              sseChunk({
+                candidates: [
+                  {
+                    content: {
+                      role: "model",
+                      parts: [
+                        {
+                          functionCall: {
+                            name: "lookup",
+                            args: {
+                              data: `OVERSIZE_SECRET_${"x".repeat(
+                                MAX_GOOGLE_GEMINI_TOOL_CALL_ARGUMENT_BYTES,
+                              )}`,
+                            },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              finishChunk("STOP"),
+            ],
+          },
+        },
+      ],
+    });
+    const provider = await createFactoryProvider(server);
+    const result = await collect(provider.stream(baseRequest()));
+    expect(result.error).toBeInstanceOf(ProviderError);
+    expect(result.error).toMatchObject({
+      category: "protocol",
+      retryable: false,
+      provider: "google-gemini",
+    });
+    expect((result.error as ProviderError).message).toMatch(
+      /maximum (tool call arguments|size)/i,
+    );
+    expect(inspect(result.error)).not.toContain("OVERSIZE_SECRET");
+  }, 15_000);
 });
 
 function textCatalog(text: string): MockSseEvent {
