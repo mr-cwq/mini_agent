@@ -227,3 +227,11 @@ apps/cli/src/
   `ProviderBatchResultRef` are exercised by the `anthropic` adapter; batch
   completions carry reasoning text only (no provider metadata replay). Details:
   [provider-stage-5.md](./provider-stage-5.md).
+- Stage 6 adapter addition (`#226`–`#236`): no new provider-neutral contract
+  types; `openai-responses` composes existing request/event/metadata and
+  provider-operation contracts. The #226 prefactor raises opaque provider
+  metadata limits to 256 KiB/entry and 1 MiB/message across all adapters (see
+  §2 and [ADR-0024](../adr/0024-provider-contract-and-persistence.md)); stateless
+  encrypted reasoning replay stays adapter/model-bound in provider metadata and
+  never sends summary text as input. Details:
+  [provider-stage-6.md](./provider-stage-6.md).

@@ -117,6 +117,16 @@ capabilities are passed into adapter construction/operation contexts and
 fingerprint. Engine details:
 [provider-stage-5.md](./provider-stage-5.md), [provider-stage-1.md](./provider-stage-1.md).
 
+**Stage 6 additive notes.** The `openai-responses` adapter uses existing
+provider-neutral content/event/metadata and provider-operation contracts, with
+no new vendor policy in core. Stage 6 prefactor #226 raised opaque provider
+metadata caps to 256 KiB/entry and 1 MiB/message for all adapters (schema,
+limits, persistence, tests); session format version is unchanged. Responses
+stateless encrypted reasoning replay is adapter/model-bound through existing
+`reasoning` parts and provider metadata. Details:
+[provider-stage-6.md](./provider-stage-6.md),
+[ADR-0028](../adr/0028-openai-responses-adapter-and-stateless-reasoning-replay.md).
+
 ## 4. Resilience execution
 
 One pipeline for loop, compaction, subagents, graph nodes, embeddings, batch,
@@ -179,14 +189,19 @@ candidate selection.
   structured output, thinking/signatures, citations, image/PDF/plain-text
   documents, explicit prompt caching, provider token counting, bounded model
   discovery/probe, and Message Batches; see
-  [provider-stage-5.md](./provider-stage-5.md)), `openai-responses`,
-  `google-gemini` (generateContent/streamGenerateContent). Custom adapters
+  [provider-stage-5.md](./provider-stage-5.md)), `openai-responses` (Responses;
+  stateless streaming/items, function tools/history, encrypted reasoning replay,
+  structured output, multimodal input/attachments, citations, automatic prompt
+  caching, embeddings, provider token counting, bounded model discovery/probe,
+  and the OpenAI Batch lifecycle; see
+  [provider-stage-6.md](./provider-stage-6.md)), `google-gemini`
+  (generateContent/streamGenerateContent; future stage). Custom adapters
   register programmatically; config never loads JavaScript.
 - Every adapter implements the full normalized contract/capability descriptor;
   unsupported upstream features fail preflight. Token count marks `provider` or
   `estimated`. Metadata is adapter-scoped. Embeddings/batch work where upstream
-  provides them. Anthropic declares embeddings unsupported; OpenAI Responses and
-  Google Gemini remain future stages.
+  provides them. Anthropic declares embeddings unsupported; Google Gemini
+  remains a future stage.
 
 ## 8. CLI and public API
 

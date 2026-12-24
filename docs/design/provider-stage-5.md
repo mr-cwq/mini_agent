@@ -10,8 +10,8 @@
   text/tools/thinking, structured output, citations, multimodal input and
   tool-result attachments, explicit prompt caching, provider token counting,
   bounded model discovery, Message Batches, and diagnostics. Embeddings remain
-  unsupported (`false` preflight); OpenAI Responses and Gemini adapters remain
-  future stages.
+  unsupported (`false` preflight); OpenAI Responses was completed in Stage 6
+  ([provider-stage-6.md](./provider-stage-6.md)); Gemini remains a future stage.
 
 ## 1. Confirmed decisions
 
