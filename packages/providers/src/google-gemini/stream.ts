@@ -1,8 +1,13 @@
 import {
   boundRawFinishReason,
   type FinishReason,
+  MAX_MESSAGE_PROVIDER_METADATA_BYTES,
+  MAX_PROVIDER_METADATA_ENTRY_BYTES,
   type ProviderError,
   type ProviderEvent,
+  type ProviderMetadata,
+  type ProviderMetadataEntry,
+  providerMetadataEntryByteLength,
 } from "@mini-agent/core";
 import type { ProviderAttemptContext } from "../attempt.js";
 import {
@@ -14,6 +19,8 @@ import type {
   ProviderHttpTransport,
 } from "../transport/index.js";
 import {
+  GOOGLE_GEMINI_ADAPTER_ID,
+  GOOGLE_GEMINI_DEFAULT_API_VERSION,
   MAX_GOOGLE_GEMINI_OUTPUT_TEXT_BYTES,
   MAX_GOOGLE_GEMINI_PARTS_PER_CHUNK,
   MAX_GOOGLE_GEMINI_REASONING_BYTES,
@@ -22,6 +29,12 @@ import {
 import { createGoogleGeminiStreamError } from "./errors.js";
 import { mapGoogleGeminiFinishReason } from "./finish.js";
 import { isJsonRecord, type JsonRecord, utf8ByteLength } from "./json.js";
+import {
+  createGoogleGeminiToolCallIdMetadataEntry,
+  type GoogleGeminiToolCallIdMetadataTarget,
+  parseGoogleGeminiFunctionCallPart,
+  synthesizeUniqueGoogleGeminiToolCallId,
+} from "./tools.js";
 import {
   type GoogleGeminiUsageSnapshot,
   googleGeminiUsageToUsage,
@@ -37,14 +50,24 @@ export interface GoogleGeminiStreamOptions {
   readonly errorMetadata: ProviderTransportErrorMetadata;
   readonly adapterName?: string;
   readonly model?: string;
+  readonly apiVersion?: string;
 }
 
 type GoogleGeminiFail = (message: string) => ProviderError;
+
+interface StreamToolState {
+  nextIndex: number;
+  readonly usedIds: Set<string>;
+  readonly metadataEntries: ProviderMetadataEntry[];
+  metadataBytes: number;
+  readonly metadataTarget: GoogleGeminiToolCallIdMetadataTarget;
+}
 
 interface StreamBudget {
   outputTextBytes: number;
   reasoningBytes: number;
   parts: number;
+  readonly tools: StreamToolState;
 }
 
 function parsePromptBlockReason(
@@ -158,11 +181,6 @@ function prepareCandidateEvents(
       if (!isJsonRecord(rawPart)) {
         throw fail("Google Gemini stream contained a malformed content part.");
       }
-      if (typeof rawPart.text !== "string") {
-        throw fail(
-          "Google Gemini stream contained an unsupported or malformed content part.",
-        );
-      }
       if (
         Object.hasOwn(rawPart, "thought") &&
         rawPart.thought !== undefined &&
@@ -177,6 +195,89 @@ function prepareCandidateEvents(
       ) {
         throw fail(
           "Google Gemini stream contained a malformed thoughtSignature field.",
+        );
+      }
+      const hasFunctionCall =
+        Object.hasOwn(rawPart, "functionCall") &&
+        rawPart.functionCall !== undefined;
+      const hasText =
+        Object.hasOwn(rawPart, "text") && rawPart.text !== undefined;
+      if (hasFunctionCall) {
+        if (hasText) {
+          throw fail(
+            "Google Gemini stream content part cannot contain both text and functionCall.",
+          );
+        }
+        if (rawPart.thought === true) {
+          throw fail(
+            "Google Gemini stream functionCall part cannot be marked as thought.",
+          );
+        }
+        const call = parseGoogleGeminiFunctionCallPart(rawPart, fail);
+        const callIndex = budget.tools.nextIndex;
+        budget.tools.nextIndex += 1;
+        let id: string;
+        let origin: "provider" | "synthetic";
+        if (call.providerId !== undefined) {
+          if (budget.tools.usedIds.has(call.providerId)) {
+            throw fail(
+              "Google Gemini stream contained a duplicate functionCall id.",
+            );
+          }
+          id = call.providerId;
+          origin = "provider";
+        } else {
+          id = synthesizeUniqueGoogleGeminiToolCallId(
+            callIndex,
+            budget.tools.usedIds,
+          );
+          origin = "synthetic";
+        }
+        budget.tools.usedIds.add(id);
+        const metadataEntry = createGoogleGeminiToolCallIdMetadataEntry(
+          budget.tools.metadataTarget,
+          { callIndex, callId: id, origin },
+        );
+        const metadataEntryBytes =
+          providerMetadataEntryByteLength(metadataEntry);
+        if (metadataEntryBytes > MAX_PROVIDER_METADATA_ENTRY_BYTES) {
+          throw fail(
+            `Google Gemini stream tool-call metadata exceeded the maximum entry size of ${MAX_PROVIDER_METADATA_ENTRY_BYTES} bytes.`,
+          );
+        }
+        if (
+          budget.tools.metadataBytes + metadataEntryBytes >
+          MAX_MESSAGE_PROVIDER_METADATA_BYTES
+        ) {
+          throw fail(
+            `Google Gemini stream tool-call metadata exceeded the maximum response metadata size of ${MAX_MESSAGE_PROVIDER_METADATA_BYTES} bytes.`,
+          );
+        }
+        budget.tools.metadataBytes += metadataEntryBytes;
+        budget.tools.metadataEntries.push(metadataEntry);
+        if (openReasoning) {
+          events.push({ type: "reasoning_end" });
+          openReasoning = false;
+        }
+        events.push({
+          type: "tool_call_delta",
+          index: callIndex,
+          id,
+          name: call.name,
+          argumentsDelta: call.argumentsText,
+        });
+        events.push({
+          type: "tool_call_end",
+          index: callIndex,
+          id,
+          name: call.name,
+          arguments: call.argumentsText,
+        });
+        continue;
+      }
+      if (typeof rawPart.text !== "string") {
+        throw fail(
+          "Google Gemini stream contained an unsupported or malformed content part.",
         );
       }
 
@@ -247,6 +348,17 @@ export async function* streamGoogleGeminiContent(
     outputTextBytes: 0,
     reasoningBytes: 0,
     parts: 0,
+    tools: {
+      nextIndex: 0,
+      usedIds: new Set<string>(),
+      metadataEntries: [],
+      metadataBytes: 0,
+      metadataTarget: {
+        adapter: options.adapterName ?? GOOGLE_GEMINI_ADAPTER_ID,
+        model: options.model ?? errorMetadata.model ?? "unknown-model",
+        apiVersion: options.apiVersion ?? GOOGLE_GEMINI_DEFAULT_API_VERSION,
+      },
+    },
   };
 
   for await (const sseEvent of transport.streamSse(response, context)) {
@@ -350,7 +462,9 @@ export async function* streamGoogleGeminiContent(
 
     let mappedFinish: FinishReason | undefined;
     if (candidateFinish !== undefined) {
-      mappedFinish = mapGoogleGeminiFinishReason(candidateFinish);
+      mappedFinish = mapGoogleGeminiFinishReason(candidateFinish, {
+        hasToolCalls: budget.tools.nextIndex > 0,
+      });
       if (mappedFinish === undefined) {
         throw fail("Google Gemini stream contained an unknown finishReason.");
       }
@@ -398,11 +512,16 @@ export async function* streamGoogleGeminiContent(
     };
   }
   const boundedRawFinishReason = boundRawFinishReason(rawFinishReason);
+  const providerMetadata: ProviderMetadata | undefined =
+    budget.tools.metadataEntries.length > 0
+      ? [...budget.tools.metadataEntries]
+      : undefined;
   yield {
     type: "done",
     finishReason: finishReason ?? "incomplete",
     ...(boundedRawFinishReason !== undefined
       ? { rawFinishReason: boundedRawFinishReason }
       : {}),
+    ...(providerMetadata !== undefined ? { providerMetadata } : {}),
   };
 }

@@ -357,9 +357,9 @@ describe("google-gemini routes and configuration", () => {
   it("exposes only implemented foundation capabilities", () => {
     expect(GOOGLE_GEMINI_CAPABILITIES).toMatchObject({
       streaming: true,
-      tools: false,
-      toolChoice: false,
-      parallelToolCalls: false,
+      tools: true,
+      toolChoice: true,
+      parallelToolCalls: true,
       structuredOutput: true,
       reasoning: { blocks: false, signatures: false, summaries: false },
       inputModalities: {
@@ -525,7 +525,7 @@ describe("google-gemini request mapping and preflight", () => {
         request: baseRequest({
           messages: [{ role: "tool", parts: [] }],
         }),
-        path: "messages.0.role",
+        path: "messages.0.parts",
       },
       {
         request: baseRequest({
@@ -537,33 +537,20 @@ describe("google-gemini request mapping and preflight", () => {
                   type: "tool_call",
                   id: "call_1",
                   name: "lookup",
-                  arguments: "{}",
+                  arguments: "not-json",
                 },
               ],
             },
           ],
         }),
-        path: "messages.0.parts.0",
-      },
-      {
-        request: baseRequest({
-          tools: [
-            {
-              name: "lookup",
-              description: "Lookup",
-              parameters: { type: "object" },
-              readOnly: false,
-            },
-          ],
-        }),
-        path: "tools",
+        path: "messages.0.parts.0.arguments",
       },
       {
         request: baseRequest({ toolChoice: "auto", tools: [] }),
         path: "toolChoice",
       },
       {
-        request: baseRequest({ parallelToolCalls: true }),
+        request: baseRequest({ parallelToolCalls: false }),
         path: "parallelToolCalls",
       },
       {
@@ -1109,7 +1096,11 @@ describe("google-gemini streaming foundation", () => {
           candidates: [
             {
               content: {
-                parts: [{ functionCall: { name: "lookup", args: {} } }],
+                parts: [
+                  {
+                    inlineData: { mimeType: "image/png", data: "AA==" },
+                  },
+                ],
               },
             },
           ],

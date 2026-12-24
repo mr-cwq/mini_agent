@@ -41,8 +41,17 @@ export {
 export type { JsonRecord } from "./json.js";
 export {
   type GoogleGeminiContent,
+  type GoogleGeminiContentPart,
+  type GoogleGeminiFunctionCall,
+  type GoogleGeminiFunctionCallPart,
+  type GoogleGeminiFunctionResponse,
+  type GoogleGeminiFunctionResponseEnvelope,
+  type GoogleGeminiFunctionResponsePart,
+  type GoogleGeminiMessageMetadataTarget,
   type GoogleGeminiTextPart,
+  type MapGoogleGeminiMessagesOptions,
   mapGoogleGeminiMessages,
+  parseGoogleGeminiToolCallArguments,
   validateGoogleGeminiMessages,
 } from "./messages.js";
 export {
@@ -109,6 +118,34 @@ export {
   mapGoogleGeminiResponseFormat,
   validateGoogleGeminiResponseFormat,
 } from "./structured.js";
+export {
+  createGoogleGeminiToolCallIdMetadataEntry,
+  GOOGLE_GEMINI_FUNCTION_NAME_PATTERN,
+  GOOGLE_GEMINI_SYNTHETIC_TOOL_CALL_ID_PREFIX,
+  GOOGLE_GEMINI_TOOL_CALL_ID_DIALECT_ID,
+  type GoogleGeminiFunctionCallingConfig,
+  type GoogleGeminiFunctionCallingMode,
+  type GoogleGeminiFunctionDeclaration,
+  type GoogleGeminiTool,
+  type GoogleGeminiToolCallIdMetadataRecord,
+  type GoogleGeminiToolCallIdMetadataTarget,
+  type GoogleGeminiToolCallIdOrigin,
+  type GoogleGeminiToolConfig,
+  isValidGoogleGeminiFunctionName,
+  isValidGoogleGeminiToolCallId,
+  MAX_GOOGLE_GEMINI_TOOL_CALL_ARGUMENT_BYTES,
+  MAX_GOOGLE_GEMINI_TOOL_CALL_ID_LENGTH,
+  MAX_GOOGLE_GEMINI_TOOL_NAME_LENGTH,
+  mapGoogleGeminiToolConfig,
+  mapGoogleGeminiTools,
+  type ParsedGoogleGeminiFunctionCallPart,
+  parseGoogleGeminiFunctionCallPart,
+  selectGoogleGeminiToolCallIdOrigin,
+  synthesizeGoogleGeminiToolCallId,
+  synthesizeUniqueGoogleGeminiToolCallId,
+  validateGoogleGeminiToolChoice,
+  validateGoogleGeminiTools,
+} from "./tools.js";
 export {
   type GoogleGeminiUsageFail,
   type GoogleGeminiUsageSnapshot,

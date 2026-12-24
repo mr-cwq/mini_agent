@@ -317,6 +317,67 @@ describe("GoogleGeminiProvider resilience through ProviderFactory", () => {
     });
   });
 
+  it("never retries after a function call event is emitted", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          sse: {
+            events: [
+              sseChunk({
+                candidates: [
+                  {
+                    content: {
+                      role: "model",
+                      parts: [{ functionCall: { name: "lookup", args: {} } }],
+                    },
+                  },
+                ],
+              }),
+              errorChunk(503, "UNAVAILABLE", "late overload"),
+            ],
+          },
+        },
+        { sse: { events: successEvents("should-not-run") } },
+      ],
+    });
+    const observations: ProviderAttemptObservation[] = [];
+    const provider = await createFactoryProvider(server, {
+      retryMaxAttempts: 3,
+      observations,
+    });
+    const result = await collect(provider.stream(baseRequest()));
+
+    expect(server.requests).toHaveLength(1);
+    expect(result.events).toEqual([
+      {
+        type: "tool_call_delta",
+        index: 0,
+        id: "google-gemini-call-0",
+        name: "lookup",
+        argumentsDelta: "{}",
+      },
+      {
+        type: "tool_call_end",
+        index: 0,
+        id: "google-gemini-call-0",
+        name: "lookup",
+        arguments: "{}",
+      },
+    ]);
+    expect(result.error).toMatchObject({
+      category: "overloaded",
+      retryable: true,
+      attempt: 1,
+    });
+    expect(observations[0]).toMatchObject({
+      attempt: 1,
+      outcome: "error",
+      category: "overloaded",
+      retryable: true,
+      decision: "fail",
+    });
+  });
+
   it("does not retry non-retryable HTTP errors", async () => {
     const server = await startServer({
       responses: [
@@ -595,6 +656,73 @@ describe("GoogleGeminiProvider resilience through ProviderFactory", () => {
 
     expect(Date.now() - startedAt).toBeLessThan(2_000);
     expect(events).toEqual([{ type: "text_delta", text: "first" }]);
+    expect(caught).toBe(reason);
+    expect(caught).not.toBeInstanceOf(ProviderError);
+    expect((caught as Error).name).toBe("AbortError");
+  });
+
+  it("cancels an in-flight function-call stream promptly", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          sse: {
+            events: [
+              sseChunk({
+                candidates: [
+                  {
+                    content: {
+                      role: "model",
+                      parts: [
+                        {
+                          functionCall: {
+                            id: "provider_call",
+                            name: "lookup",
+                            args: { query: "a" },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              textChunk("late", 5_000),
+              finishChunk("STOP"),
+            ],
+          },
+        },
+      ],
+    });
+    const provider = await createFactoryProvider(server, {
+      retryMaxAttempts: 1,
+    });
+    const controller = new AbortController();
+    const reason = new DOMException("stop after function call", "AbortError");
+    const events: ProviderEvent[] = [];
+    let caught: unknown;
+    const startedAt = Date.now();
+    try {
+      for await (const event of provider.stream(
+        baseRequest({ signal: controller.signal }),
+      )) {
+        events.push(event);
+        if (event.type === "tool_call_end") {
+          controller.abort(reason);
+        }
+      }
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+    expect(events.map((event) => event.type)).toEqual([
+      "tool_call_delta",
+      "tool_call_end",
+    ]);
+    expect(events[1]).toMatchObject({
+      id: "provider_call",
+      name: "lookup",
+      arguments: '{"query":"a"}',
+    });
     expect(caught).toBe(reason);
     expect(caught).not.toBeInstanceOf(ProviderError);
     expect((caught as Error).name).toBe("AbortError");
