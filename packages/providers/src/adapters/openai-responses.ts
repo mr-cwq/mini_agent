@@ -1,21 +1,34 @@
-import { ConfigError } from "@mini-agent/core";
+import { ProviderError } from "@mini-agent/core";
+import {
+  cancelOpenAIResponsesBatch,
+  downloadOpenAIResponsesBatchResults,
+  getOpenAIResponsesBatch,
+  listOpenAIResponsesBatches,
+  submitOpenAIResponsesBatch,
+} from "../openai-responses/batch.js";
 import { OPENAI_RESPONSES_CAPABILITIES } from "../openai-responses/capabilities.js";
 import {
   OPENAI_RESPONSES_ADAPTER_ID,
   OPENAI_RESPONSES_DEFAULT_CREDENTIAL_ENV,
   OPENAI_RESPONSES_RESERVED_HEADERS,
 } from "../openai-responses/constants.js";
+import { embedOpenAIResponses } from "../openai-responses/embeddings.js";
 import {
   type OpenAIResponsesFields,
   validateOpenAIResponsesFields,
 } from "../openai-responses/fields.js";
+import {
+  assertOpenAIResponsesAuthStrategy,
+  createOpenAIResponsesHttpClient,
+  createOpenAIResponsesTransportMetadata,
+  OPENAI_RESPONSES_AUTH_STRATEGIES,
+} from "../openai-responses/operation-client.js";
 import { OpenAIResponsesProvider } from "../openai-responses/provider.js";
-import { createOpenAIResponsesRoutes } from "../openai-responses/routes.js";
+import { countOpenAIResponsesTokens } from "../openai-responses/token-count.js";
 import {
   createProtocolError,
   type ProviderTransportErrorMetadata,
 } from "../transport/errors.js";
-import { ProviderHttpTransport } from "../transport/index.js";
 import {
   normalizeProviderDiscoveredModels,
   ProviderDiscoveryError,
@@ -25,67 +38,17 @@ import {
   requireValidProviderCredential,
   requireValidProviderHeaders,
 } from "./resolution.js";
+import { isPlainRecord, resolveSingleStrategyAuthConfig } from "./security.js";
 import {
-  isPlainRecord,
-  mergeProviderRequestHeaders,
-  PROVIDER_REDIRECT_POLICY,
-  resolveSingleStrategyAuthConfig,
-} from "./security.js";
-import {
+  isProviderBackedTokenCountContext,
   MAX_PROVIDER_DISCOVERED_MODELS,
   type ProviderAdapterDefinition,
   type ProviderAdapterDiagnosticContext,
-  type ProviderAuthStrategyId,
   type ProviderDiscoveredModelCandidate,
 } from "./types.js";
 import { validationOk } from "./validation.js";
 
 export { OPENAI_RESPONSES_ADAPTER_ID, OPENAI_RESPONSES_DEFAULT_CREDENTIAL_ENV };
-
-const OPENAI_RESPONSES_AUTH_STRATEGIES: readonly ProviderAuthStrategyId[] = [
-  "bearer",
-];
-
-function adapterKnownSecrets(
-  context: ProviderAdapterDiagnosticContext<OpenAIResponsesFields>,
-  authHeaders: Readonly<Record<string, string>>,
-): readonly string[] {
-  return [
-    context.credential,
-    ...Object.values(authHeaders),
-    ...Object.values(context.headers),
-  ].filter((value) => value.length > 0);
-}
-
-function createAdapterTransport(
-  context: ProviderAdapterDiagnosticContext<OpenAIResponsesFields>,
-  knownSecrets: readonly string[],
-): ProviderHttpTransport {
-  return new ProviderHttpTransport({
-    ...(context.fetchImpl !== undefined
-      ? { fetchImpl: context.fetchImpl }
-      : {}),
-    redirect: PROVIDER_REDIRECT_POLICY,
-    provider: OPENAI_RESPONSES_ADAPTER_ID,
-    connection: context.connectionName,
-    knownSecrets,
-    ...(context.now !== undefined ? { now: context.now } : {}),
-  });
-}
-
-function adapterTransportMetadata(
-  context: ProviderAdapterDiagnosticContext<OpenAIResponsesFields>,
-  knownSecrets: readonly string[],
-  requestId: string | undefined,
-): ProviderTransportErrorMetadata {
-  return {
-    provider: OPENAI_RESPONSES_ADAPTER_ID,
-    connection: context.connectionName,
-    attempt: context.attempt.attempt,
-    ...(requestId !== undefined ? { requestId } : {}),
-    knownSecrets,
-  };
-}
 
 function parseModelList(
   payload: unknown,
@@ -131,37 +94,29 @@ function parseModelList(
 async function fetchModels(
   context: ProviderAdapterDiagnosticContext<OpenAIResponsesFields>,
 ): Promise<readonly ProviderDiscoveredModelCandidate[]> {
-  const credential = requireValidProviderCredential(context.credential);
-  if (!OPENAI_RESPONSES_AUTH_STRATEGIES.includes(context.auth.id)) {
-    throw new ConfigError(
-      `Adapter "${OPENAI_RESPONSES_ADAPTER_ID}" supports only ${OPENAI_RESPONSES_AUTH_STRATEGIES.join(" or ")} auth.`,
-    );
-  }
-  const baseURL = requireValidProviderBaseURL(context.baseURL);
-  const connectionHeaders = requireValidProviderHeaders(context.headers, [
-    ...OPENAI_RESPONSES_RESERVED_HEADERS,
-    ...context.auth.reservedHeaders,
-  ]);
-  const authHeaders = context.auth.createHeaders(credential);
-  const knownSecrets = adapterKnownSecrets(context, authHeaders);
-  const headers = mergeProviderRequestHeaders(connectionHeaders, {
-    ...authHeaders,
-    accept: "application/json",
-  });
-  const transport = createAdapterTransport(context, knownSecrets);
-  const routes = createOpenAIResponsesRoutes(baseURL);
-  const response = await transport.send(
+  const client = createOpenAIResponsesHttpClient(context);
+  const response = await client.transport.send(
     {
-      url: routes.models(),
+      url: client.routes.models(),
       method: "GET",
-      headers,
+      headers: client.headers,
     },
     context.attempt,
   );
-  const payload = await transport.readJson<unknown>(response, context.attempt);
+  const payload = await client.transport.readJson<unknown>(
+    response,
+    context.attempt,
+  );
   return parseModelList(
     payload,
-    adapterTransportMetadata(context, knownSecrets, response.requestId),
+    createOpenAIResponsesTransportMetadata({
+      connectionName: client.connectionName,
+      attempt: context.attempt.attempt,
+      knownSecrets: client.knownSecrets,
+      ...(response.requestId !== undefined
+        ? { requestId: response.requestId }
+        : {}),
+    }),
   );
 }
 
@@ -184,11 +139,7 @@ export const openAIResponsesAdapterDefinition: ProviderAdapterDefinition<OpenAIR
       return validationOk(baseURL.normalized);
     },
     createProvider(input) {
-      if (!OPENAI_RESPONSES_AUTH_STRATEGIES.includes(input.auth.id)) {
-        throw new ConfigError(
-          `Adapter "${OPENAI_RESPONSES_ADAPTER_ID}" supports only ${OPENAI_RESPONSES_AUTH_STRATEGIES.join(" or ")} auth.`,
-        );
-      }
+      assertOpenAIResponsesAuthStrategy(input.auth.id);
       return new OpenAIResponsesProvider({
         baseURL: requireValidProviderBaseURL(input.baseURL),
         apiKey: requireValidProviderCredential(input.credential),
@@ -221,5 +172,38 @@ export const openAIResponsesAdapterDefinition: ProviderAdapterDefinition<OpenAIR
           },
         ],
       };
+    },
+    async embed(context, request) {
+      return embedOpenAIResponses(context, request);
+    },
+    async submitBatch(context, request) {
+      return submitOpenAIResponsesBatch(context, request);
+    },
+    async getBatch(context, batchId) {
+      return getOpenAIResponsesBatch(context, batchId);
+    },
+    async listBatches(context, request) {
+      return listOpenAIResponsesBatches(context, request);
+    },
+    async cancelBatch(context, batchId) {
+      return cancelOpenAIResponsesBatch(context, batchId);
+    },
+    async downloadBatchResults(context, resultRef) {
+      return downloadOpenAIResponsesBatchResults(context, resultRef);
+    },
+    async countTokens(context, request) {
+      if (!isProviderBackedTokenCountContext(context)) {
+        throw new ProviderError(
+          `${OPENAI_RESPONSES_ADAPTER_ID} requires provider-backed token counting; estimated token counting is not supported.`,
+          {
+            category: "unsupported_capability",
+            retryable: false,
+            provider: OPENAI_RESPONSES_ADAPTER_ID,
+            connection: context.connectionName,
+            model: context.model,
+          },
+        );
+      }
+      return countOpenAIResponsesTokens(context, request);
     },
   };
