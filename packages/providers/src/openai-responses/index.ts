@@ -1,4 +1,15 @@
+export {
+  applyOpenAIResponsesCacheHints,
+  validateOpenAIResponsesCacheOptions,
+} from "./caching.js";
 export { OPENAI_RESPONSES_CAPABILITIES } from "./capabilities.js";
+export {
+  createOpenAIResponsesCitationKey,
+  mapOpenAIResponsesCitationAnnotation,
+  normalizeOpenAIResponsesAnnotations,
+  normalizeOpenAIResponsesCitation,
+  type OpenAIResponsesCitationNormalizeOptions,
+} from "./citations.js";
 export {
   OPENAI_RESPONSES_ADAPTER_ID,
   OPENAI_RESPONSES_DEFAULT_CREDENTIAL_ENV,
@@ -17,11 +28,14 @@ export {
 export { mapOpenAIResponsesIncompleteReason } from "./finish.js";
 export {
   mapOpenAIResponsesMessages,
+  type OpenAIResponsesFunctionCallItem,
+  type OpenAIResponsesFunctionCallOutputItem,
   type OpenAIResponsesInputContent,
   type OpenAIResponsesInputItem,
   type OpenAIResponsesInputMessage,
   type OpenAIResponsesInputTextPart,
   type OpenAIResponsesOutputTextPart,
+  parseOpenAIResponsesToolCallArguments,
   validateOpenAIResponsesMessages,
 } from "./messages.js";
 export {
@@ -29,10 +43,32 @@ export {
   type OpenAIResponsesProviderOptions,
 } from "./provider.js";
 export {
+  MAX_OPENAI_RESPONSES_PROMPT_CACHE_KEY_LENGTH,
+  MAX_OPENAI_RESPONSES_VENDOR_FIELD_BYTES,
+  MAX_OPENAI_RESPONSES_VENDOR_FIELD_DEPTH,
+  OPENAI_RESPONSES_PROMPT_CACHE_RETENTIONS,
+  OPENAI_RESPONSES_REASONING_EFFORTS,
+  OPENAI_RESPONSES_REASONING_SUMMARIES,
+  type OpenAIResponsesPromptCacheRetention,
+  type OpenAIResponsesReasoningEffort,
+  type OpenAIResponsesReasoningSummary,
+  PROTECTED_OPENAI_RESPONSES_FIELDS,
+  type ResolvedOpenAIResponsesProviderOptions,
+  resolveOpenAIResponsesProviderOptions,
+  validateOpenAIResponsesProviderOptions,
+} from "./provider-options.js";
+export {
+  type OpenAIResponsesReasoningBody,
+  toOpenAIResponsesReasoning,
+  validateOpenAIResponsesReasoning,
+} from "./reasoning.js";
+export {
   buildOpenAIResponsesRequestBody,
+  MAX_OPENAI_RESPONSES_TOOL_NAME_LENGTH,
+  mapOpenAIResponsesTools,
   type OpenAIResponsesPreflightContext,
   preflightOpenAIResponsesRequest,
-  validateOpenAIResponsesProviderOptions,
+  validateOpenAIResponsesTools,
 } from "./request.js";
 export {
   createOpenAIResponsesRoutes,
@@ -41,9 +77,14 @@ export {
 export {
   MAX_OPENAI_RESPONSES_CONTENT_PARTS,
   MAX_OPENAI_RESPONSES_OUTPUT_ITEMS,
+  MAX_OPENAI_RESPONSES_TOOL_CALL_ARGUMENT_BYTES,
   type OpenAIResponsesStreamOptions,
   streamOpenAIResponses,
 } from "./stream.js";
+export {
+  toOpenAIResponsesTextFormat,
+  validateOpenAIResponsesResponseFormat,
+} from "./structured.js";
 export {
   normalizeOpenAIResponsesUsage,
   type OpenAIResponsesUsageFail,

@@ -6,15 +6,22 @@ import {
 function createOpenAIResponsesCapabilities(): CapabilityDescriptor {
   const capabilities = createEmptyCapabilityDescriptor();
   capabilities.streaming = true;
+  capabilities.tools = true;
+  capabilities.toolChoice = true;
+  capabilities.parallelToolCalls = true;
+  capabilities.structuredOutput = true;
   capabilities.inputModalities.text = true;
+  capabilities.promptCaching.auto = true;
+  capabilities.citations = true;
   capabilities.usageDetails.cacheRead = true;
   capabilities.usageDetails.reasoningTokens = true;
+  capabilities.modelListing = true;
   return capabilities;
 }
 
 /**
- * Foundation capability descriptor for the OpenAI Responses adapter. Only
- * implemented features are advertised; later Stage 6 tickets extend this.
+ * Capability descriptor for the OpenAI Responses adapter. Only implemented
+ * features are advertised; later Stage 6 tickets extend this.
  */
 export const OPENAI_RESPONSES_CAPABILITIES: CapabilityDescriptor =
   Object.freeze(createOpenAIResponsesCapabilities());

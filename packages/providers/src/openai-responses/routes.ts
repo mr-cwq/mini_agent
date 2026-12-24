@@ -2,6 +2,7 @@ import { OPENAI_RESPONSES_PATH } from "./constants.js";
 
 export interface OpenAIResponsesRoutes {
   responses(): string;
+  models(): string;
 }
 
 /**
@@ -15,6 +16,9 @@ export function createOpenAIResponsesRoutes(
   return {
     responses() {
       return `${root}${OPENAI_RESPONSES_PATH}`;
+    },
+    models() {
+      return `${root}/models`;
     },
   };
 }

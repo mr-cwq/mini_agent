@@ -9,7 +9,7 @@ import {
 import { resolveProviderAuthStrategy } from "./security.js";
 
 describe("openAIResponsesAdapterDefinition", () => {
-  it("exposes identity, defaults, reserved headers, and foundation capabilities", () => {
+  it("exposes identity, defaults, reserved headers, and implemented capabilities", () => {
     expect(openAIResponsesAdapterDefinition.id).toBe(
       OPENAI_RESPONSES_ADAPTER_ID,
     );
@@ -25,10 +25,10 @@ describe("openAIResponsesAdapterDefinition", () => {
     );
     expect(openAIResponsesAdapterDefinition.defaultCapabilities).toMatchObject({
       streaming: true,
-      tools: false,
-      toolChoice: false,
-      parallelToolCalls: false,
-      structuredOutput: false,
+      tools: true,
+      toolChoice: true,
+      parallelToolCalls: true,
+      structuredOutput: true,
       reasoning: { blocks: false, signatures: false, summaries: false },
       inputModalities: {
         text: true,
@@ -36,11 +36,11 @@ describe("openAIResponsesAdapterDefinition", () => {
         document: false,
         audio: false,
       },
-      citations: false,
-      promptCaching: { auto: false, explicitBreakpoints: false },
+      citations: true,
+      promptCaching: { auto: true, explicitBreakpoints: false },
       embeddings: false,
       batch: false,
-      modelListing: false,
+      modelListing: true,
       tokenCounting: { provider: false, estimated: false },
       usageDetails: {
         cacheRead: true,
@@ -207,7 +207,9 @@ describe("openAIResponsesAdapterDefinition", () => {
     });
     expect(provider.name).toBe("openai-responses");
     expect(provider.capabilities?.streaming).toBe(true);
-    expect(provider.capabilities?.tools).toBe(false);
+    expect(provider.capabilities?.tools).toBe(true);
+    expect(provider.capabilities?.toolChoice).toBe(true);
+    expect(provider.capabilities?.parallelToolCalls).toBe(true);
 
     for (const credential of [
       "",
