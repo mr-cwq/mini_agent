@@ -807,7 +807,7 @@ describe("OpenAIResponses tool history preflight", () => {
         code: "invalid_request",
       },
       {
-        name: "tool result attachments unsupported",
+        name: "audio tool result attachment unsupported",
         request: baseRequest({
           messages: [
             msg("tool", [
@@ -815,11 +815,11 @@ describe("OpenAIResponses tool history preflight", () => {
                 ...toolResult,
                 attachments: [
                   {
-                    type: "image",
+                    type: "audio",
                     source: {
                       type: "inline",
                       base64: Buffer.from("x").toString("base64"),
-                      mediaType: "image/png",
+                      mediaType: "audio/wav",
                       bytes: 1,
                     },
                   },
@@ -828,7 +828,7 @@ describe("OpenAIResponses tool history preflight", () => {
             ]),
           ],
         }),
-        path: "messages.0.parts.0.attachments",
+        path: "messages.0.parts.0.attachments.0",
         code: "unsupported_capability",
       },
       {

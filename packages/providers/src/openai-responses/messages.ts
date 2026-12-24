@@ -1,10 +1,18 @@
 import type {
+  ContentPart,
+  MediaContentPart,
   Message,
   ProviderValidationIssue,
   ToolCallPart,
   ToolResultPart,
 } from "@mini-agent/core";
 import { isJsonRecord } from "./json.js";
+import {
+  mapOpenAIResponsesMediaPart,
+  type OpenAIResponsesInputMediaPart,
+  validateOpenAIResponsesMediaPart,
+  validateOpenAIResponsesToolResultAttachments,
+} from "./multimodal.js";
 
 export interface OpenAIResponsesInputTextPart {
   readonly type: "input_text";
@@ -17,7 +25,9 @@ export interface OpenAIResponsesOutputTextPart {
 }
 
 export type OpenAIResponsesInputContent =
-  OpenAIResponsesInputTextPart | OpenAIResponsesOutputTextPart;
+  | OpenAIResponsesInputTextPart
+  | OpenAIResponsesOutputTextPart
+  | OpenAIResponsesInputMediaPart;
 
 export interface OpenAIResponsesInputMessage {
   readonly type: "message";
@@ -32,10 +42,15 @@ export interface OpenAIResponsesFunctionCallItem {
   readonly arguments: string;
 }
 
+export type OpenAIResponsesFunctionCallOutputContentPart =
+  OpenAIResponsesInputTextPart | OpenAIResponsesInputMediaPart;
+
 export interface OpenAIResponsesFunctionCallOutputItem {
   readonly type: "function_call_output";
   readonly call_id: string;
-  readonly output: string;
+  readonly output:
+    | string
+    | readonly OpenAIResponsesFunctionCallOutputContentPart[];
 }
 
 export type OpenAIResponsesInputItem =
@@ -160,21 +175,17 @@ function validateToolResultPart(
     });
   }
   if (rawPart.attachments !== undefined) {
-    issues.push({
-      path: `${partPath}.attachments`,
-      message:
-        "OpenAI Responses tool result attachments are not supported in this slice.",
-      code: "unsupported_capability",
-    });
+    validateOpenAIResponsesToolResultAttachments(
+      rawPart.attachments,
+      `${partPath}.attachments`,
+      issues,
+    );
   }
 }
 
 function unsupportedPartMessage(partType: string): string {
   if (partType === "reasoning") {
     return "OpenAI Responses reasoning content parts are not supported in this slice.";
-  }
-  if (partType === "image" || partType === "document" || partType === "audio") {
-    return `OpenAI Responses ${partType} content parts are not supported in this slice.`;
   }
   return "Unsupported OpenAI Responses message content part type.";
 }
@@ -259,6 +270,20 @@ export function validateOpenAIResponsesMessages(
         continue;
       }
 
+      const partType = rawPart.type;
+      if (
+        (partType === "image" ||
+          partType === "document" ||
+          partType === "audio") &&
+        role !== "user"
+      ) {
+        issues.push({
+          path: partPath,
+          message: `${partType} input is only supported in user messages.`,
+          code: "unsupported_capability",
+        });
+        continue;
+      }
       if (role === "tool") {
         if (rawPart.type !== "tool_result") {
           issues.push({
@@ -346,11 +371,7 @@ export function validateOpenAIResponsesMessages(
         case "image":
         case "document":
         case "audio": {
-          issues.push({
-            path: partPath,
-            message: unsupportedPartMessage(rawPart.type),
-            code: "unsupported_capability",
-          });
+          validateOpenAIResponsesMediaPart(rawPart, partPath, issues);
           break;
         }
         default: {
@@ -381,11 +402,51 @@ export function validateOpenAIResponsesMessages(
   return issues;
 }
 
+function isMediaPart(part: ContentPart): part is MediaContentPart {
+  return (
+    part.type === "image" || part.type === "document" || part.type === "audio"
+  );
+}
+
+function mapToolResultOutput(
+  result: ToolResultPart,
+): string | readonly OpenAIResponsesFunctionCallOutputContentPart[] {
+  const attachments = result.attachments;
+  if (attachments === undefined) {
+    return result.content;
+  }
+  if (!Array.isArray(attachments)) {
+    throw new Error("Tool result attachments must be an array.");
+  }
+  if (attachments.length === 0) {
+    return result.content;
+  }
+  const content: OpenAIResponsesFunctionCallOutputContentPart[] = [];
+  if (result.content !== "") {
+    content.push({ type: "input_text", text: result.content });
+  }
+  for (const attachment of attachments) {
+    if (attachment.type === "audio") {
+      throw new Error(
+        "The OpenAI Responses adapter does not support audio tool-result attachments.",
+      );
+    }
+    if (attachment.type !== "image" && attachment.type !== "document") {
+      throw new Error(
+        "OpenAI Responses tool results support only image and document attachments.",
+      );
+    }
+    content.push(mapOpenAIResponsesMediaPart(attachment));
+  }
+  return content;
+}
+
 /**
  * Maps validated core history to stateless Responses input items. Assistant
  * text runs merge into one message item, each assistant tool_call becomes a
  * function_call item in part order, and tool-role results map to
- * function_call_output items in part order.
+ * function_call_output items in part order. User text and media parts preserve
+ * order, and tool-result attachments follow optional leading text.
  */
 export function mapOpenAIResponsesMessages(
   messages: readonly Message[],
@@ -393,14 +454,23 @@ export function mapOpenAIResponsesMessages(
   const items: OpenAIResponsesInputItem[] = [];
   for (const message of messages) {
     if (message.role === "user") {
-      const content: OpenAIResponsesInputTextPart[] = [];
+      const hasMedia = message.parts.some(isMediaPart);
+      const content: OpenAIResponsesInputContent[] = [];
       for (const part of message.parts) {
-        if (part.type !== "text") {
-          throw new Error(
-            "OpenAI Responses user messages support only text content parts.",
-          );
+        if (part.type === "text") {
+          if (hasMedia && part.text === "") {
+            continue;
+          }
+          content.push({ type: "input_text", text: part.text });
+          continue;
         }
-        content.push({ type: "input_text", text: part.text });
+        if (isMediaPart(part)) {
+          content.push(mapOpenAIResponsesMediaPart(part));
+          continue;
+        }
+        throw new Error(
+          "OpenAI Responses user messages support only text and media content parts.",
+        );
       }
       if (content.length === 0) {
         throw new Error("OpenAI Responses messages require a content part.");
@@ -470,15 +540,10 @@ export function mapOpenAIResponsesMessages(
           );
         }
         const result = part as ToolResultPart;
-        if (result.attachments !== undefined) {
-          throw new Error(
-            "OpenAI Responses tool result attachments are not supported in this slice.",
-          );
-        }
         items.push({
           type: "function_call_output",
           call_id: result.toolCallId,
-          output: result.content,
+          output: mapToolResultOutput(result),
         });
       }
       continue;

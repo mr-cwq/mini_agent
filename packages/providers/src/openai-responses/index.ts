@@ -29,6 +29,7 @@ export { mapOpenAIResponsesIncompleteReason } from "./finish.js";
 export {
   mapOpenAIResponsesMessages,
   type OpenAIResponsesFunctionCallItem,
+  type OpenAIResponsesFunctionCallOutputContentPart,
   type OpenAIResponsesFunctionCallOutputItem,
   type OpenAIResponsesInputContent,
   type OpenAIResponsesInputItem,
@@ -38,6 +39,18 @@ export {
   parseOpenAIResponsesToolCallArguments,
   validateOpenAIResponsesMessages,
 } from "./messages.js";
+export {
+  mapOpenAIResponsesMediaPart,
+  normalizeOpenAIResponsesMediaType,
+  type OpenAIResponsesAudioFormat,
+  type OpenAIResponsesInputAudioPart,
+  type OpenAIResponsesInputFilePart,
+  type OpenAIResponsesInputImagePart,
+  type OpenAIResponsesInputMediaPart,
+  type OpenAIResponsesMediaPartType,
+  validateOpenAIResponsesMediaPart,
+  validateOpenAIResponsesToolResultAttachments,
+} from "./multimodal.js";
 export {
   OpenAIResponsesProvider,
   type OpenAIResponsesProviderOptions,

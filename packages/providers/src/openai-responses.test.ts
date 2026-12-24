@@ -280,7 +280,12 @@ describe("OpenAIResponsesProvider foundation", () => {
       toolChoice: true,
       parallelToolCalls: true,
       structuredOutput: true,
-      inputModalities: { text: true },
+      inputModalities: {
+        text: true,
+        image: true,
+        document: true,
+        audio: true,
+      },
       citations: true,
       promptCaching: { auto: true, explicitBreakpoints: false },
       usageDetails: {
@@ -328,7 +333,12 @@ describe("OpenAIResponsesProvider foundation", () => {
       tools: true,
       toolChoice: true,
       parallelToolCalls: true,
-      inputModalities: { text: true },
+      inputModalities: {
+        text: true,
+        image: true,
+        document: true,
+        audio: true,
+      },
       citations: true,
       usageDetails: { cacheRead: true, reasoningTokens: true },
     });
@@ -523,7 +533,7 @@ describe("OpenAIResponsesProvider request mapping and preflight", () => {
       code: "invalid_request",
     },
     {
-      name: "image part unsupported",
+      name: "artifact image unsupported",
       request: baseRequest({
         messages: [
           {
@@ -532,8 +542,8 @@ describe("OpenAIResponsesProvider request mapping and preflight", () => {
               {
                 type: "image",
                 source: {
-                  type: "inline",
-                  base64: Buffer.from("x").toString("base64"),
+                  type: "artifact",
+                  sha256: "0".repeat(64),
                   mediaType: "image/png",
                   bytes: 1,
                 },
@@ -542,7 +552,7 @@ describe("OpenAIResponsesProvider request mapping and preflight", () => {
           },
         ],
       }),
-      path: "messages.0.parts.0",
+      path: "messages.0.parts.0.source",
       code: "unsupported_capability",
     },
     {

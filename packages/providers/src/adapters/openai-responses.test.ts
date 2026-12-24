@@ -32,9 +32,9 @@ describe("openAIResponsesAdapterDefinition", () => {
       reasoning: { blocks: false, signatures: false, summaries: false },
       inputModalities: {
         text: true,
-        image: false,
-        document: false,
-        audio: false,
+        image: true,
+        document: true,
+        audio: true,
       },
       citations: true,
       promptCaching: { auto: true, explicitBreakpoints: false },

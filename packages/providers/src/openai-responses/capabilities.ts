@@ -11,6 +11,9 @@ function createOpenAIResponsesCapabilities(): CapabilityDescriptor {
   capabilities.parallelToolCalls = true;
   capabilities.structuredOutput = true;
   capabilities.inputModalities.text = true;
+  capabilities.inputModalities.image = true;
+  capabilities.inputModalities.document = true;
+  capabilities.inputModalities.audio = true;
   capabilities.promptCaching.auto = true;
   capabilities.citations = true;
   capabilities.usageDetails.cacheRead = true;
