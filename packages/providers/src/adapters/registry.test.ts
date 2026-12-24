@@ -180,9 +180,15 @@ describe("provider adapter registry", () => {
     const registry = createDefaultProviderRegistry();
     expect(registry.ids()).toEqual([
       "anthropic",
+      "google-gemini",
       "openai-compatible",
       "openai-responses",
     ]);
+    expect(registry.has("google-gemini")).toBe(true);
+    const googleGemini = registry.require("google-gemini");
+    expect(googleGemini.id).toBe("google-gemini");
+    expect(googleGemini.defaultCredentialEnv).toBe("GEMINI_API_KEY");
+    expect(googleGemini.defaultCapabilities.streaming).toBe(true);
     expect(registry.has("anthropic")).toBe(true);
     const anthropic = registry.require("anthropic");
     expect(anthropic.id).toBe("anthropic");

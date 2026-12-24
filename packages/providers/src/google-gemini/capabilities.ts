@@ -1,0 +1,19 @@
+import {
+  type CapabilityDescriptor,
+  createEmptyCapabilityDescriptor,
+} from "@mini-agent/core";
+
+function createGoogleGeminiCapabilities(): CapabilityDescriptor {
+  const capabilities = createEmptyCapabilityDescriptor();
+  capabilities.streaming = true;
+  capabilities.inputModalities.text = true;
+  return capabilities;
+}
+
+/**
+ * Foundation capability descriptor for the Google Gemini adapter. Only
+ * implemented features are advertised; later Stage 7 tickets extend this.
+ */
+export const GOOGLE_GEMINI_CAPABILITIES: CapabilityDescriptor = Object.freeze(
+  createGoogleGeminiCapabilities(),
+);

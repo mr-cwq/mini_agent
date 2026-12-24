@@ -1,0 +1,408 @@
+import {
+  boundRawFinishReason,
+  type FinishReason,
+  type ProviderError,
+  type ProviderEvent,
+} from "@mini-agent/core";
+import type { ProviderAttemptContext } from "../attempt.js";
+import {
+  createProtocolError,
+  type ProviderTransportErrorMetadata,
+} from "../transport/errors.js";
+import type {
+  ProviderHttpResponse,
+  ProviderHttpTransport,
+} from "../transport/index.js";
+import {
+  MAX_GOOGLE_GEMINI_OUTPUT_TEXT_BYTES,
+  MAX_GOOGLE_GEMINI_PARTS_PER_CHUNK,
+  MAX_GOOGLE_GEMINI_REASONING_BYTES,
+  MAX_GOOGLE_GEMINI_STREAM_PARTS,
+} from "./constants.js";
+import { createGoogleGeminiStreamError } from "./errors.js";
+import { mapGoogleGeminiFinishReason } from "./finish.js";
+import { isJsonRecord, type JsonRecord, utf8ByteLength } from "./json.js";
+import {
+  type GoogleGeminiUsageSnapshot,
+  googleGeminiUsageToUsage,
+  hasGoogleGeminiUsage,
+  mergeGoogleGeminiUsage,
+  parseGoogleGeminiUsage,
+} from "./usage.js";
+
+export interface GoogleGeminiStreamOptions {
+  readonly transport: ProviderHttpTransport;
+  readonly response: ProviderHttpResponse;
+  readonly context: ProviderAttemptContext;
+  readonly errorMetadata: ProviderTransportErrorMetadata;
+  readonly adapterName?: string;
+  readonly model?: string;
+}
+
+type GoogleGeminiFail = (message: string) => ProviderError;
+
+interface StreamBudget {
+  outputTextBytes: number;
+  reasoningBytes: number;
+  parts: number;
+}
+
+function parsePromptBlockReason(
+  record: JsonRecord,
+  fail: GoogleGeminiFail,
+): string | undefined {
+  if (
+    !Object.hasOwn(record, "promptFeedback") ||
+    record.promptFeedback === undefined
+  ) {
+    return undefined;
+  }
+  const feedback = record.promptFeedback;
+  if (!isJsonRecord(feedback)) {
+    throw fail(
+      "Google Gemini stream contained an invalid promptFeedback field.",
+    );
+  }
+  if (
+    !Object.hasOwn(feedback, "blockReason") ||
+    feedback.blockReason === undefined
+  ) {
+    return undefined;
+  }
+  const blockReason = feedback.blockReason;
+  if (typeof blockReason !== "string" || blockReason.trim() === "") {
+    throw fail(
+      "Google Gemini stream contained an invalid promptFeedback.blockReason.",
+    );
+  }
+  return blockReason.trim();
+}
+
+function prepareCandidateEvents(
+  candidate: JsonRecord,
+  budget: StreamBudget,
+  reasoningOpen: boolean,
+  fail: GoogleGeminiFail,
+): {
+  readonly candidateFinish: string | undefined;
+  readonly events: readonly ProviderEvent[];
+  readonly reasoningOpen: boolean;
+} {
+  if (
+    Object.hasOwn(candidate, "index") &&
+    candidate.index !== undefined &&
+    candidate.index !== 0
+  ) {
+    throw fail(
+      "Google Gemini stream contained a candidate index other than 0.",
+    );
+  }
+
+  let candidateFinish: string | undefined;
+  if (
+    Object.hasOwn(candidate, "finishReason") &&
+    candidate.finishReason !== undefined
+  ) {
+    if (
+      typeof candidate.finishReason !== "string" ||
+      candidate.finishReason.trim() === ""
+    ) {
+      throw fail("Google Gemini stream contained an invalid finishReason.");
+    }
+    candidateFinish = candidate.finishReason.trim();
+  }
+
+  const hasContent =
+    Object.hasOwn(candidate, "content") && candidate.content !== undefined;
+  if (!hasContent && candidateFinish === undefined) {
+    throw fail(
+      "Google Gemini stream contained a malformed candidate without content or finishReason.",
+    );
+  }
+
+  const events: ProviderEvent[] = [];
+  let openReasoning = reasoningOpen;
+  if (hasContent) {
+    const content = candidate.content;
+    if (!isJsonRecord(content)) {
+      throw fail(
+        "Google Gemini stream contained an invalid candidate content field.",
+      );
+    }
+    if (Object.hasOwn(content, "role") && content.role !== undefined) {
+      if (content.role !== "model") {
+        throw fail(
+          "Google Gemini stream contained an unsupported candidate content role.",
+        );
+      }
+    }
+    if (!Object.hasOwn(content, "parts") || !Array.isArray(content.parts)) {
+      throw fail(
+        "Google Gemini stream contained candidate content without a parts array.",
+      );
+    }
+    const parts = content.parts;
+    if (parts.length > MAX_GOOGLE_GEMINI_PARTS_PER_CHUNK) {
+      throw fail(
+        `Google Gemini stream chunk exceeded the maximum of ${MAX_GOOGLE_GEMINI_PARTS_PER_CHUNK} content parts.`,
+      );
+    }
+
+    for (const rawPart of parts) {
+      budget.parts += 1;
+      if (budget.parts > MAX_GOOGLE_GEMINI_STREAM_PARTS) {
+        throw fail(
+          `Google Gemini stream exceeded the maximum of ${MAX_GOOGLE_GEMINI_STREAM_PARTS} content parts.`,
+        );
+      }
+      if (!isJsonRecord(rawPart)) {
+        throw fail("Google Gemini stream contained a malformed content part.");
+      }
+      if (typeof rawPart.text !== "string") {
+        throw fail(
+          "Google Gemini stream contained an unsupported or malformed content part.",
+        );
+      }
+      if (
+        Object.hasOwn(rawPart, "thought") &&
+        rawPart.thought !== undefined &&
+        typeof rawPart.thought !== "boolean"
+      ) {
+        throw fail("Google Gemini stream contained a malformed thought flag.");
+      }
+      if (
+        Object.hasOwn(rawPart, "thoughtSignature") &&
+        rawPart.thoughtSignature !== undefined &&
+        typeof rawPart.thoughtSignature !== "string"
+      ) {
+        throw fail(
+          "Google Gemini stream contained a malformed thoughtSignature field.",
+        );
+      }
+
+      const text = rawPart.text;
+      const bytes = utf8ByteLength(text);
+      if (rawPart.thought === true) {
+        if (budget.reasoningBytes + bytes > MAX_GOOGLE_GEMINI_REASONING_BYTES) {
+          throw fail(
+            `Google Gemini stream exceeded the maximum accumulated reasoning content of ${MAX_GOOGLE_GEMINI_REASONING_BYTES} bytes.`,
+          );
+        }
+        budget.reasoningBytes += bytes;
+        openReasoning = true;
+        if (text !== "") {
+          events.push({ type: "reasoning_delta", text });
+        }
+        continue;
+      }
+
+      if (openReasoning) {
+        events.push({ type: "reasoning_end" });
+        openReasoning = false;
+      }
+      if (
+        budget.outputTextBytes + bytes >
+        MAX_GOOGLE_GEMINI_OUTPUT_TEXT_BYTES
+      ) {
+        throw fail(
+          `Google Gemini stream exceeded the maximum accumulated output text of ${MAX_GOOGLE_GEMINI_OUTPUT_TEXT_BYTES} bytes.`,
+        );
+      }
+      budget.outputTextBytes += bytes;
+      if (text !== "") {
+        events.push({ type: "text_delta", text });
+      }
+    }
+  }
+
+  return {
+    candidateFinish,
+    events,
+    reasoningOpen: openReasoning,
+  };
+}
+
+/**
+ * Parses a Gemini `streamGenerateContent?alt=sse` response into normalized
+ * provider events. Gemini streams full GenerateContentResponse chunks without
+ * SSE event names or `[DONE]`; a single candidate at index 0 is supported.
+ * Malformed chunks, unsupported parts, conflicting terminal state, missing
+ * terminal finish/prompt block, and oversized output fail closed as
+ * non-retryable protocol errors.
+ */
+export async function* streamGoogleGeminiContent(
+  options: GoogleGeminiStreamOptions,
+): AsyncGenerator<ProviderEvent> {
+  const { transport, response, context, errorMetadata } = options;
+  const fail: GoogleGeminiFail = (message) =>
+    createProtocolError(message, errorMetadata);
+
+  let sawEvent = false;
+  let terminalSeen = false;
+  let finishReason: FinishReason | undefined;
+  let rawFinishReason: string | undefined;
+  let usageSnapshot: GoogleGeminiUsageSnapshot | undefined;
+  let reasoningOpen = false;
+  const budget: StreamBudget = {
+    outputTextBytes: 0,
+    reasoningBytes: 0,
+    parts: 0,
+  };
+
+  for await (const sseEvent of transport.streamSse(response, context)) {
+    sawEvent = true;
+    if (sseEvent.event !== undefined) {
+      throw fail("Google Gemini SSE stream must not contain event names.");
+    }
+    const data = sseEvent.data.trim();
+    if (data === "[DONE]") {
+      throw fail(
+        "Google Gemini SSE stream must not contain the [DONE] marker.",
+      );
+    }
+    if (data === "") {
+      throw fail("Google Gemini SSE stream contained an empty data event.");
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(data);
+    } catch {
+      throw fail("Google Gemini SSE stream contained malformed JSON SSE data.");
+    }
+    if (!isJsonRecord(parsed)) {
+      throw fail(
+        "Google Gemini SSE stream event payload must be a JSON object.",
+      );
+    }
+    if (Object.hasOwn(parsed, "error")) {
+      throw createGoogleGeminiStreamError(parsed.error, errorMetadata);
+    }
+
+    const hasCandidates =
+      Object.hasOwn(parsed, "candidates") && parsed.candidates !== undefined;
+    const hasPromptFeedback =
+      Object.hasOwn(parsed, "promptFeedback") &&
+      parsed.promptFeedback !== undefined;
+    const hasUsage =
+      Object.hasOwn(parsed, "usageMetadata") &&
+      parsed.usageMetadata !== undefined;
+    if (!hasCandidates && !hasPromptFeedback && !hasUsage) {
+      throw fail(
+        "Google Gemini stream chunk contained no candidates, promptFeedback, or usageMetadata.",
+      );
+    }
+
+    const promptBlock = parsePromptBlockReason(parsed, fail);
+
+    let candidates: readonly unknown[] = [];
+    if (hasCandidates) {
+      if (!Array.isArray(parsed.candidates)) {
+        throw fail(
+          "Google Gemini stream contained an invalid candidates field.",
+        );
+      }
+      candidates = parsed.candidates;
+      if (candidates.length > 1) {
+        throw fail(
+          "Google Gemini stream contained multiple candidates; only a single candidate is supported.",
+        );
+      }
+    }
+
+    if (promptBlock !== undefined && candidates.length > 0) {
+      throw fail(
+        "Google Gemini stream contained conflicting promptFeedback and candidate terminal state.",
+      );
+    }
+
+    let candidateFinish: string | undefined;
+    let events: readonly ProviderEvent[] = [];
+    let nextReasoningOpen: boolean = reasoningOpen;
+    if (candidates.length === 1) {
+      const candidate = candidates[0];
+      if (!isJsonRecord(candidate)) {
+        throw fail("Google Gemini stream contained a malformed candidate.");
+      }
+      const prepared = prepareCandidateEvents(
+        candidate,
+        budget,
+        reasoningOpen,
+        fail,
+      );
+      candidateFinish = prepared.candidateFinish;
+      events = prepared.events;
+      nextReasoningOpen = prepared.reasoningOpen;
+    }
+
+    if (terminalSeen) {
+      if (candidates.length > 0) {
+        throw fail(
+          "Google Gemini stream contained candidate data after a terminal state.",
+        );
+      }
+      if (promptBlock !== undefined) {
+        throw fail(
+          "Google Gemini stream contained a duplicate promptFeedback block after a terminal state.",
+        );
+      }
+    }
+
+    let mappedFinish: FinishReason | undefined;
+    if (candidateFinish !== undefined) {
+      mappedFinish = mapGoogleGeminiFinishReason(candidateFinish);
+      if (mappedFinish === undefined) {
+        throw fail("Google Gemini stream contained an unknown finishReason.");
+      }
+    }
+
+    const nextUsage = hasUsage
+      ? parseGoogleGeminiUsage(parsed.usageMetadata, fail)
+      : undefined;
+
+    reasoningOpen = nextReasoningOpen;
+    if (promptBlock !== undefined) {
+      terminalSeen = true;
+      finishReason = "content_filter";
+      rawFinishReason = promptBlock;
+    } else if (mappedFinish !== undefined) {
+      terminalSeen = true;
+      finishReason = mappedFinish;
+      rawFinishReason = candidateFinish;
+    }
+    if (nextUsage !== undefined && hasGoogleGeminiUsage(nextUsage)) {
+      usageSnapshot = mergeGoogleGeminiUsage(usageSnapshot, nextUsage);
+    }
+
+    for (const event of events) {
+      yield event;
+    }
+  }
+
+  if (!sawEvent) {
+    throw fail("Google Gemini stream ended without any SSE data events.");
+  }
+  if (!terminalSeen) {
+    throw fail(
+      "Google Gemini stream ended without a terminal finishReason or promptFeedback block.",
+    );
+  }
+  if (reasoningOpen) {
+    reasoningOpen = false;
+    yield { type: "reasoning_end" };
+  }
+  if (usageSnapshot !== undefined) {
+    yield {
+      type: "usage",
+      usage: googleGeminiUsageToUsage(usageSnapshot, fail),
+    };
+  }
+  const boundedRawFinishReason = boundRawFinishReason(rawFinishReason);
+  yield {
+    type: "done",
+    finishReason: finishReason ?? "incomplete",
+    ...(boundedRawFinishReason !== undefined
+      ? { rawFinishReason: boundedRawFinishReason }
+      : {}),
+  };
+}
