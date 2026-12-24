@@ -41,6 +41,10 @@ export interface OpenAIResponsesPreflightContext {
   readonly adapterName?: string;
 }
 
+export interface OpenAIResponsesRequestBodyContext {
+  readonly adapterName?: string;
+}
+
 /** Validates function tool definitions before any I/O. */
 export function validateOpenAIResponsesTools(
   rawTools: unknown,
@@ -284,7 +288,7 @@ function toOpenAIResponsesToolChoice(
  */
 export function buildOpenAIResponsesRequestBody(
   request: ProviderRequest,
-  context: Partial<OpenAIResponsesPreflightContext> = {},
+  context: OpenAIResponsesRequestBodyContext = {},
 ): Record<string, unknown> {
   const adapterName = context.adapterName ?? OPENAI_RESPONSES_ADAPTER_ID;
   const options = resolveOpenAIResponsesProviderOptions(

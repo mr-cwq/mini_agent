@@ -1,10 +1,13 @@
-import type {
-  ContentPart,
-  MediaContentPart,
-  Message,
-  ProviderValidationIssue,
-  ToolCallPart,
-  ToolResultPart,
+import {
+  type ContentPart,
+  MAX_MESSAGE_PROVIDER_METADATA_BYTES,
+  type MediaContentPart,
+  type Message,
+  type ProviderMetadata,
+  type ProviderValidationIssue,
+  providerMetadataByteLength,
+  type ToolCallPart,
+  type ToolResultPart,
 } from "@mini-agent/core";
 import { OPENAI_RESPONSES_ADAPTER_ID } from "./constants.js";
 import { isJsonRecord } from "./json.js";
@@ -14,7 +17,10 @@ import {
   validateOpenAIResponsesMediaPart,
   validateOpenAIResponsesToolResultAttachments,
 } from "./multimodal.js";
-import { selectOpenAIResponsesReasoningMetadata } from "./reasoning.js";
+import {
+  type OpenAIResponsesReasoningMetadataTarget,
+  selectOpenAIResponsesReasoningMetadata,
+} from "./reasoning.js";
 
 export interface OpenAIResponsesInputTextPart {
   readonly type: "input_text";
@@ -196,13 +202,6 @@ function validateToolResultPart(
       issues,
     );
   }
-}
-
-function unsupportedPartMessage(partType: string): string {
-  if (partType === "reasoning") {
-    return "OpenAI Responses reasoning content parts are not supported in this slice.";
-  }
-  return "Unsupported OpenAI Responses message content part type.";
 }
 
 /**
@@ -408,9 +407,7 @@ export function validateOpenAIResponsesMessages(
         default: {
           issues.push({
             path: partPath,
-            message: unsupportedPartMessage(
-              typeof rawPart.type === "string" ? rawPart.type : "",
-            ),
+            message: "Unsupported OpenAI Responses message content part type.",
             code: "unsupported_capability",
           });
           break;
@@ -472,9 +469,36 @@ function mapToolResultOutput(
   return content;
 }
 
+function metadataArrayByteLength(value: unknown): number {
+  return Array.isArray(value)
+    ? providerMetadataByteLength(value as ProviderMetadata)
+    : 0;
+}
+
+/**
+ * Mirrors core's per-message metadata bound for untrusted history: a message
+ * whose metadata (message, parts, and attachments) exceeds 1 MiB is malformed
+ * and its reasoning is dropped rather than replayed.
+ */
+function messageMetadataWithinBounds(message: Message): boolean {
+  let total = metadataArrayByteLength(message.providerMetadata);
+  for (const part of message.parts) {
+    total += metadataArrayByteLength(part.providerMetadata);
+    if (part.type === "tool_result" && Array.isArray(part.attachments)) {
+      for (const attachment of part.attachments) {
+        total += metadataArrayByteLength(attachment.providerMetadata);
+      }
+    }
+    if (total > MAX_MESSAGE_PROVIDER_METADATA_BYTES) {
+      return false;
+    }
+  }
+  return total <= MAX_MESSAGE_PROVIDER_METADATA_BYTES;
+}
+
 export interface MapOpenAIResponsesMessagesOptions {
-  readonly adapterName?: string;
-  readonly model?: string;
+  readonly adapterName?: OpenAIResponsesReasoningMetadataTarget["adapter"];
+  readonly model?: OpenAIResponsesReasoningMetadataTarget["model"];
 }
 
 /**
@@ -493,7 +517,7 @@ export function mapOpenAIResponsesMessages(
 ): OpenAIResponsesInputItem[] {
   const items: OpenAIResponsesInputItem[] = [];
   const adapterName = options.adapterName ?? OPENAI_RESPONSES_ADAPTER_ID;
-  const target =
+  const target: OpenAIResponsesReasoningMetadataTarget | undefined =
     options.model !== undefined && options.model !== ""
       ? { adapter: adapterName, model: options.model }
       : undefined;
@@ -529,6 +553,7 @@ export function mapOpenAIResponsesMessages(
       if (message.parts.length === 0) {
         throw new Error("OpenAI Responses messages require a content part.");
       }
+      const metadataWithinBounds = messageMetadataWithinBounds(message);
       let textRun: OpenAIResponsesOutputTextPart[] = [];
       const flushTextRun = (): void => {
         if (textRun.length === 0) {
@@ -543,20 +568,23 @@ export function mapOpenAIResponsesMessages(
           continue;
         }
         if (part.type === "reasoning") {
-          if (target === undefined) {
+          if (target === undefined || !metadataWithinBounds) {
             continue;
           }
-          // A part that explicitly carries metadata is authoritative
-          // (including foreign metadata); only an unbound part falls back to
-          // message metadata.
+          // Non-empty part metadata is authoritative (including foreign
+          // metadata); absent or empty part metadata falls back to message
+          // metadata, matching core projection semantics.
+          const partMetadata = part.providerMetadata;
           const metadata =
-            part.providerMetadata !== undefined
-              ? part.providerMetadata
+            partMetadata !== undefined && partMetadata.length > 0
+              ? partMetadata
               : message.providerMetadata;
           const [selected] = selectOpenAIResponsesReasoningMetadata(
             metadata,
             target,
           );
+          // Replaying the same reasoning item id twice is malformed; this also
+          // keeps message-level metadata fallback from duplicating one item.
           if (selected === undefined || seenReasoningIds.has(selected.itemId)) {
             continue;
           }

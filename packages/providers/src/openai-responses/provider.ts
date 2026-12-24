@@ -142,7 +142,9 @@ export class OpenAIResponsesProvider implements AttemptAwareLLMProvider {
         method: "POST",
         headers: this.headers,
         body: JSON.stringify(
-          buildOpenAIResponsesRequestBody(request, this.preflightContext),
+          buildOpenAIResponsesRequestBody(request, {
+            adapterName: this.name,
+          }),
         ),
         model: request.model,
       },

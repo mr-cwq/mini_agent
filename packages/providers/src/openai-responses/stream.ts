@@ -30,7 +30,10 @@ import {
   type JsonRecord,
 } from "./json.js";
 import { parseOpenAIResponsesToolCallArguments } from "./messages.js";
-import { createOpenAIResponsesReasoningMetadata } from "./reasoning.js";
+import {
+  createOpenAIResponsesReasoningMetadata,
+  type OpenAIResponsesReasoningMetadataTarget,
+} from "./reasoning.js";
 import { normalizeOpenAIResponsesUsage } from "./usage.js";
 
 export const MAX_OPENAI_RESPONSES_OUTPUT_ITEMS = 1024;
@@ -158,7 +161,10 @@ export async function* streamOpenAIResponses(
     createProtocolError(message, errorMetadata);
   const adapterName = options.adapterName ?? OPENAI_RESPONSES_ADAPTER_ID;
   const model = options.model ?? errorMetadata.model ?? "unknown-model";
-  const reasoningTarget = { adapter: adapterName, model };
+  const reasoningTarget: OpenAIResponsesReasoningMetadataTarget = {
+    adapter: adapterName,
+    model,
+  };
   const metadataBudget: ReasoningMetadataBudget = { bytes: 0 };
   const items = new Map<number, OutputItemState>();
   const sequence: SequenceState = { last: undefined };
@@ -853,7 +859,7 @@ function reconcileReasoningSnapshot(
 
 function completeReasoningItem(
   item: ReasoningItemState,
-  target: { readonly adapter: string; readonly model: string },
+  target: OpenAIResponsesReasoningMetadataTarget,
   metadataBudget: ReasoningMetadataBudget,
   events: ProviderEvent[],
   fail: ResponsesFail,
@@ -1283,7 +1289,7 @@ function processOutputItemDone(
   items: Map<number, OutputItemState>,
   events: ProviderEvent[],
   citations: CitationCollector,
-  reasoningTarget: { readonly adapter: string; readonly model: string },
+  reasoningTarget: OpenAIResponsesReasoningMetadataTarget,
   metadataBudget: ReasoningMetadataBudget,
   fail: ResponsesFail,
 ): void {
@@ -1401,7 +1407,7 @@ function processTerminalResponse(
   record: JsonRecord,
   items: Map<number, OutputItemState>,
   citations: CitationCollector,
-  reasoningTarget: { readonly adapter: string; readonly model: string },
+  reasoningTarget: OpenAIResponsesReasoningMetadataTarget,
   metadataBudget: ReasoningMetadataBudget,
   fail: ResponsesFail,
 ): ProviderEvent[] {

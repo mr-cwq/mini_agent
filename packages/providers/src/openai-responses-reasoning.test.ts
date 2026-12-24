@@ -1445,4 +1445,70 @@ describe("OpenAI Responses reasoning history replay", () => {
       },
     ]);
   });
+
+  it("drops reasoning when a message's combined metadata exceeds 1 MiB", () => {
+    const largeEncrypted = `e-${"y".repeat(250 * 1024)}`;
+    const reasoningParts = Array.from({ length: 5 }, (_, index) => ({
+      type: "reasoning",
+      text: `secret-${index}`,
+      providerMetadata: metadataFor({
+        itemId: `rs_${index}`,
+        encryptedContent: largeEncrypted,
+      }),
+    }));
+    const messages = [
+      msg("user", [{ type: "text", text: "hi" }]),
+      msg("assistant", [{ type: "text", text: "visible" }, ...reasoningParts]),
+    ] as unknown as ProviderRequest["messages"];
+    expect(mapOpenAIResponsesMessages(messages, { model: "gpt-test" })).toEqual(
+      [
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "hi" }],
+        },
+        {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "visible" }],
+        },
+      ],
+    );
+  });
+
+  it("falls back to message metadata when part metadata is empty", () => {
+    const messageMetadata = metadataFor({
+      itemId: "rs_message_empty_part",
+      encryptedContent: "enc_message_empty_part",
+    });
+    const messages = [
+      msg("user", [{ type: "text", text: "hi" }]),
+      {
+        role: "assistant",
+        providerMetadata: messageMetadata,
+        parts: [
+          {
+            type: "reasoning",
+            text: "effective message metadata",
+            providerMetadata: [],
+          },
+        ],
+      },
+    ] as unknown as ProviderRequest["messages"];
+    expect(mapOpenAIResponsesMessages(messages, { model: "gpt-test" })).toEqual(
+      [
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "hi" }],
+        },
+        {
+          type: "reasoning",
+          id: "rs_message_empty_part",
+          summary: [],
+          encrypted_content: "enc_message_empty_part",
+        },
+      ],
+    );
+  });
 });

@@ -88,6 +88,7 @@ export {
   MAX_OPENAI_RESPONSES_TOOL_NAME_LENGTH,
   mapOpenAIResponsesTools,
   type OpenAIResponsesPreflightContext,
+  type OpenAIResponsesRequestBodyContext,
   preflightOpenAIResponsesRequest,
   validateOpenAIResponsesTools,
 } from "./request.js";

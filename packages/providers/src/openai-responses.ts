@@ -60,6 +60,7 @@ export {
   type OpenAIResponsesReasoningMetadataTarget,
   type OpenAIResponsesReasoningSummary,
   type OpenAIResponsesReasoningSummaryTextPart,
+  type OpenAIResponsesRequestBodyContext,
   type OpenAIResponsesRoutes,
   type OpenAIResponsesStreamOptions,
   type OpenAIResponsesUsageFail,
