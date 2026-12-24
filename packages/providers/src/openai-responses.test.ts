@@ -280,7 +280,12 @@ describe("OpenAIResponsesProvider foundation", () => {
       toolChoice: true,
       parallelToolCalls: true,
       structuredOutput: true,
-      inputModalities: { text: true },
+      inputModalities: {
+        text: true,
+        image: true,
+        document: true,
+        audio: true,
+      },
       citations: true,
       promptCaching: { auto: true, explicitBreakpoints: false },
       usageDetails: {
@@ -290,9 +295,9 @@ describe("OpenAIResponsesProvider foundation", () => {
       },
     });
     expect(provider.capabilities?.reasoning).toEqual({
-      blocks: false,
-      signatures: false,
-      summaries: false,
+      blocks: true,
+      signatures: true,
+      summaries: true,
     });
   });
 
@@ -328,7 +333,12 @@ describe("OpenAIResponsesProvider foundation", () => {
       tools: true,
       toolChoice: true,
       parallelToolCalls: true,
-      inputModalities: { text: true },
+      inputModalities: {
+        text: true,
+        image: true,
+        document: true,
+        audio: true,
+      },
       citations: true,
       usageDetails: { cacheRead: true, reasoningTokens: true },
     });
@@ -523,7 +533,7 @@ describe("OpenAIResponsesProvider request mapping and preflight", () => {
       code: "invalid_request",
     },
     {
-      name: "image part unsupported",
+      name: "artifact image unsupported",
       request: baseRequest({
         messages: [
           {
@@ -532,8 +542,8 @@ describe("OpenAIResponsesProvider request mapping and preflight", () => {
               {
                 type: "image",
                 source: {
-                  type: "inline",
-                  base64: Buffer.from("x").toString("base64"),
+                  type: "artifact",
+                  sha256: "0".repeat(64),
                   mediaType: "image/png",
                   bytes: 1,
                 },
@@ -542,7 +552,7 @@ describe("OpenAIResponsesProvider request mapping and preflight", () => {
           },
         ],
       }),
-      path: "messages.0.parts.0",
+      path: "messages.0.parts.0.source",
       code: "unsupported_capability",
     },
     {
@@ -584,9 +594,11 @@ describe("OpenAIResponsesProvider request mapping and preflight", () => {
       code: "unsupported_capability",
     },
     {
-      name: "reasoning unsupported",
-      request: baseRequest({ generation: { reasoning: { effort: "high" } } }),
-      path: "generation.reasoning",
+      name: "reasoning budget unsupported",
+      request: baseRequest({
+        generation: { reasoning: { effort: "high", budgetTokens: 1024 } },
+      }),
+      path: "generation.reasoning.budgetTokens",
       code: "unsupported_capability",
     },
     {
@@ -611,18 +623,18 @@ describe("OpenAIResponsesProvider request mapping and preflight", () => {
       code: "invalid_request",
     },
     {
-      name: "parallel tool calls with reasoning part",
+      name: "non-string reasoning text part",
       request: baseRequest({
         parallelToolCalls: true,
         messages: [
           {
             role: "assistant",
-            parts: [{ type: "reasoning", text: "thinking" }],
-          },
+            parts: [{ type: "reasoning", text: 5 }],
+          } as unknown as ProviderRequest["messages"][number],
         ],
       }),
-      path: "messages.0.parts.0",
-      code: "unsupported_capability",
+      path: "messages.0.parts.0.text",
+      code: "invalid_request",
     },
     {
       name: "cache explicit unsupported",

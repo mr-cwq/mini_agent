@@ -1,10 +1,26 @@
-import type {
-  Message,
-  ProviderValidationIssue,
-  ToolCallPart,
-  ToolResultPart,
+import {
+  type ContentPart,
+  MAX_MESSAGE_PROVIDER_METADATA_BYTES,
+  type MediaContentPart,
+  type Message,
+  type ProviderMetadata,
+  type ProviderValidationIssue,
+  providerMetadataByteLength,
+  type ToolCallPart,
+  type ToolResultPart,
 } from "@mini-agent/core";
+import { OPENAI_RESPONSES_ADAPTER_ID } from "./constants.js";
 import { isJsonRecord } from "./json.js";
+import {
+  mapOpenAIResponsesMediaPart,
+  type OpenAIResponsesInputMediaPart,
+  validateOpenAIResponsesMediaPart,
+  validateOpenAIResponsesToolResultAttachments,
+} from "./multimodal.js";
+import {
+  type OpenAIResponsesReasoningMetadataTarget,
+  selectOpenAIResponsesReasoningMetadata,
+} from "./reasoning.js";
 
 export interface OpenAIResponsesInputTextPart {
   readonly type: "input_text";
@@ -17,7 +33,9 @@ export interface OpenAIResponsesOutputTextPart {
 }
 
 export type OpenAIResponsesInputContent =
-  OpenAIResponsesInputTextPart | OpenAIResponsesOutputTextPart;
+  | OpenAIResponsesInputTextPart
+  | OpenAIResponsesOutputTextPart
+  | OpenAIResponsesInputMediaPart;
 
 export interface OpenAIResponsesInputMessage {
   readonly type: "message";
@@ -32,16 +50,34 @@ export interface OpenAIResponsesFunctionCallItem {
   readonly arguments: string;
 }
 
+export type OpenAIResponsesFunctionCallOutputContentPart =
+  OpenAIResponsesInputTextPart | OpenAIResponsesInputMediaPart;
+
 export interface OpenAIResponsesFunctionCallOutputItem {
   readonly type: "function_call_output";
   readonly call_id: string;
-  readonly output: string;
+  readonly output:
+    | string
+    | readonly OpenAIResponsesFunctionCallOutputContentPart[];
+}
+
+export interface OpenAIResponsesReasoningSummaryTextPart {
+  readonly type: "summary_text";
+  readonly text: string;
+}
+
+export interface OpenAIResponsesReasoningItem {
+  readonly type: "reasoning";
+  readonly id: string;
+  readonly summary: readonly OpenAIResponsesReasoningSummaryTextPart[];
+  readonly encrypted_content: string;
 }
 
 export type OpenAIResponsesInputItem =
   | OpenAIResponsesInputMessage
   | OpenAIResponsesFunctionCallItem
-  | OpenAIResponsesFunctionCallOutputItem;
+  | OpenAIResponsesFunctionCallOutputItem
+  | OpenAIResponsesReasoningItem;
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
@@ -160,23 +196,12 @@ function validateToolResultPart(
     });
   }
   if (rawPart.attachments !== undefined) {
-    issues.push({
-      path: `${partPath}.attachments`,
-      message:
-        "OpenAI Responses tool result attachments are not supported in this slice.",
-      code: "unsupported_capability",
-    });
+    validateOpenAIResponsesToolResultAttachments(
+      rawPart.attachments,
+      `${partPath}.attachments`,
+      issues,
+    );
   }
-}
-
-function unsupportedPartMessage(partType: string): string {
-  if (partType === "reasoning") {
-    return "OpenAI Responses reasoning content parts are not supported in this slice.";
-  }
-  if (partType === "image" || partType === "document" || partType === "audio") {
-    return `OpenAI Responses ${partType} content parts are not supported in this slice.`;
-  }
-  return "Unsupported OpenAI Responses message content part type.";
 }
 
 /**
@@ -259,6 +284,20 @@ export function validateOpenAIResponsesMessages(
         continue;
       }
 
+      const partType = rawPart.type;
+      if (
+        (partType === "image" ||
+          partType === "document" ||
+          partType === "audio") &&
+        role !== "user"
+      ) {
+        issues.push({
+          path: partPath,
+          message: `${partType} input is only supported in user messages.`,
+          code: "unsupported_capability",
+        });
+        continue;
+      }
       if (role === "tool") {
         if (rawPart.type !== "tool_result") {
           issues.push({
@@ -336,29 +375,39 @@ export function validateOpenAIResponsesMessages(
             });
             break;
           }
-          issues.push({
-            path: partPath,
-            message: unsupportedPartMessage(rawPart.type),
-            code: "unsupported_capability",
-          });
+          // Metadata is untrusted history: foreign, malformed, or oversized
+          // entries are dropped during mapping rather than rejected here.
+          if (rawPart.text !== undefined && typeof rawPart.text !== "string") {
+            issues.push({
+              path: `${partPath}.text`,
+              message:
+                "Reasoning content parts require a string text field when present.",
+              code: "invalid_request",
+            });
+          }
+          if (
+            rawPart.summary !== undefined &&
+            typeof rawPart.summary !== "string"
+          ) {
+            issues.push({
+              path: `${partPath}.summary`,
+              message:
+                "Reasoning content parts require a string summary field when present.",
+              code: "invalid_request",
+            });
+          }
           break;
         }
         case "image":
         case "document":
         case "audio": {
-          issues.push({
-            path: partPath,
-            message: unsupportedPartMessage(rawPart.type),
-            code: "unsupported_capability",
-          });
+          validateOpenAIResponsesMediaPart(rawPart, partPath, issues);
           break;
         }
         default: {
           issues.push({
             path: partPath,
-            message: unsupportedPartMessage(
-              typeof rawPart.type === "string" ? rawPart.type : "",
-            ),
+            message: "Unsupported OpenAI Responses message content part type.",
             code: "unsupported_capability",
           });
           break;
@@ -381,26 +430,117 @@ export function validateOpenAIResponsesMessages(
   return issues;
 }
 
+function isMediaPart(part: ContentPart): part is MediaContentPart {
+  return (
+    part.type === "image" || part.type === "document" || part.type === "audio"
+  );
+}
+
+function mapToolResultOutput(
+  result: ToolResultPart,
+): string | readonly OpenAIResponsesFunctionCallOutputContentPart[] {
+  const attachments = result.attachments;
+  if (attachments === undefined) {
+    return result.content;
+  }
+  if (!Array.isArray(attachments)) {
+    throw new Error("Tool result attachments must be an array.");
+  }
+  if (attachments.length === 0) {
+    return result.content;
+  }
+  const content: OpenAIResponsesFunctionCallOutputContentPart[] = [];
+  if (result.content !== "") {
+    content.push({ type: "input_text", text: result.content });
+  }
+  for (const attachment of attachments) {
+    if (attachment.type === "audio") {
+      throw new Error(
+        "The OpenAI Responses adapter does not support audio tool-result attachments.",
+      );
+    }
+    if (attachment.type !== "image" && attachment.type !== "document") {
+      throw new Error(
+        "OpenAI Responses tool results support only image and document attachments.",
+      );
+    }
+    content.push(mapOpenAIResponsesMediaPart(attachment));
+  }
+  return content;
+}
+
+function metadataArrayByteLength(value: unknown): number {
+  return Array.isArray(value)
+    ? providerMetadataByteLength(value as ProviderMetadata)
+    : 0;
+}
+
+/**
+ * Mirrors core's per-message metadata bound for untrusted history: a message
+ * whose metadata (message, parts, and attachments) exceeds 1 MiB is malformed
+ * and its reasoning is dropped rather than replayed.
+ */
+function messageMetadataWithinBounds(message: Message): boolean {
+  let total = metadataArrayByteLength(message.providerMetadata);
+  for (const part of message.parts) {
+    total += metadataArrayByteLength(part.providerMetadata);
+    if (part.type === "tool_result" && Array.isArray(part.attachments)) {
+      for (const attachment of part.attachments) {
+        total += metadataArrayByteLength(attachment.providerMetadata);
+      }
+    }
+    if (total > MAX_MESSAGE_PROVIDER_METADATA_BYTES) {
+      return false;
+    }
+  }
+  return total <= MAX_MESSAGE_PROVIDER_METADATA_BYTES;
+}
+
+export interface MapOpenAIResponsesMessagesOptions {
+  readonly adapterName?: OpenAIResponsesReasoningMetadataTarget["adapter"];
+  readonly model?: OpenAIResponsesReasoningMetadataTarget["model"];
+}
+
 /**
  * Maps validated core history to stateless Responses input items. Assistant
  * text runs merge into one message item, each assistant tool_call becomes a
  * function_call item in part order, and tool-role results map to
- * function_call_output items in part order.
+ * function_call_output items in part order. User text and media parts preserve
+ * order, and tool-result attachments follow optional leading text. Reasoning
+ * parts replay as encrypted reasoning items only when their effective metadata
+ * is bound to the exact target adapter/model; foreign, unbound, malformed, or
+ * oversized reasoning is dropped without sending reasoning text to the model.
  */
 export function mapOpenAIResponsesMessages(
   messages: readonly Message[],
+  options: MapOpenAIResponsesMessagesOptions = {},
 ): OpenAIResponsesInputItem[] {
   const items: OpenAIResponsesInputItem[] = [];
+  const adapterName = options.adapterName ?? OPENAI_RESPONSES_ADAPTER_ID;
+  const target: OpenAIResponsesReasoningMetadataTarget | undefined =
+    options.model !== undefined && options.model !== ""
+      ? { adapter: adapterName, model: options.model }
+      : undefined;
+  const seenReasoningIds = new Set<string>();
   for (const message of messages) {
     if (message.role === "user") {
-      const content: OpenAIResponsesInputTextPart[] = [];
+      const hasMedia = message.parts.some(isMediaPart);
+      const content: OpenAIResponsesInputContent[] = [];
       for (const part of message.parts) {
-        if (part.type !== "text") {
-          throw new Error(
-            "OpenAI Responses user messages support only text content parts.",
-          );
+        if (part.type === "text") {
+          if (hasMedia && part.text === "") {
+            continue;
+          }
+          content.push({ type: "input_text", text: part.text });
+          continue;
         }
-        content.push({ type: "input_text", text: part.text });
+        if (isMediaPart(part)) {
+          content.push(mapOpenAIResponsesMediaPart(part));
+          continue;
+        }
+        throw new Error(
+          "OpenAI Responses user messages support only text and media content parts.",
+        );
       }
       if (content.length === 0) {
         throw new Error("OpenAI Responses messages require a content part.");
@@ -413,6 +553,7 @@ export function mapOpenAIResponsesMessages(
       if (message.parts.length === 0) {
         throw new Error("OpenAI Responses messages require a content part.");
       }
+      const metadataWithinBounds = messageMetadataWithinBounds(message);
       let textRun: OpenAIResponsesOutputTextPart[] = [];
       const flushTextRun = (): void => {
         if (textRun.length === 0) {
@@ -424,6 +565,37 @@ export function mapOpenAIResponsesMessages(
       for (const part of message.parts) {
         if (part.type === "text") {
           textRun.push({ type: "output_text", text: part.text });
+          continue;
+        }
+        if (part.type === "reasoning") {
+          if (target === undefined || !metadataWithinBounds) {
+            continue;
+          }
+          // Non-empty part metadata is authoritative (including foreign
+          // metadata); absent or empty part metadata falls back to message
+          // metadata, matching core projection semantics.
+          const partMetadata = part.providerMetadata;
+          const metadata =
+            partMetadata !== undefined && partMetadata.length > 0
+              ? partMetadata
+              : message.providerMetadata;
+          const [selected] = selectOpenAIResponsesReasoningMetadata(
+            metadata,
+            target,
+          );
+          // Replaying the same reasoning item id twice is malformed; this also
+          // keeps message-level metadata fallback from duplicating one item.
+          if (selected === undefined || seenReasoningIds.has(selected.itemId)) {
+            continue;
+          }
+          seenReasoningIds.add(selected.itemId);
+          flushTextRun();
+          items.push({
+            type: "reasoning",
+            id: selected.itemId,
+            summary: [],
+            encrypted_content: selected.encryptedContent,
+          });
           continue;
         }
         if (part.type === "tool_call") {
@@ -452,7 +624,7 @@ export function mapOpenAIResponsesMessages(
           );
         }
         throw new Error(
-          "OpenAI Responses assistant messages support only text and tool_call content parts.",
+          "OpenAI Responses assistant messages support only text, reasoning, and tool_call content parts.",
         );
       }
       flushTextRun();
@@ -470,15 +642,10 @@ export function mapOpenAIResponsesMessages(
           );
         }
         const result = part as ToolResultPart;
-        if (result.attachments !== undefined) {
-          throw new Error(
-            "OpenAI Responses tool result attachments are not supported in this slice.",
-          );
-        }
         items.push({
           type: "function_call_output",
           call_id: result.toolCallId,
-          output: result.content,
+          output: mapToolResultOutput(result),
         });
       }
       continue;

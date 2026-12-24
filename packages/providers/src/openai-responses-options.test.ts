@@ -763,22 +763,32 @@ describe("OpenAIResponsesProvider reasoning request controls", () => {
     }
   });
 
-  it("keeps reasoning capability flags false while still mapping providerOptions reasoning", async () => {
+  it("advertises reasoning capabilities while mapping providerOptions and core reasoning", async () => {
     expect(OPENAI_RESPONSES_CAPABILITIES.reasoning).toEqual({
-      blocks: false,
-      signatures: false,
-      summaries: false,
+      blocks: true,
+      signatures: true,
+      summaries: true,
     });
     const server = await startServer({
-      responses: [{ sse: { events: okEvents() } }],
+      responses: [
+        { sse: { events: okEvents() } },
+        { sse: { events: okEvents() } },
+      ],
     });
     const provider = createProvider(server);
-    const result = await collectRequest(
+    const providerOnly = await collectRequest(
       provider,
       withOpenAIResponsesOptions({ reasoning: { effort: "high" } }),
     );
-    expect(result.error).toBeUndefined();
+    expect(providerOnly.error).toBeUndefined();
     expect(lastBody(server).reasoning).toEqual({ effort: "high" });
+
+    const coreOnly = await collectRequest(
+      provider,
+      baseRequest({ generation: { reasoning: { effort: "medium" } } }),
+    );
+    expect(coreOnly.error).toBeUndefined();
+    expect(lastBody(server).reasoning).toEqual({ effort: "medium" });
   });
 });
 

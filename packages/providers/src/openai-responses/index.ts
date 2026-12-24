@@ -27,17 +27,33 @@ export {
 } from "./fields.js";
 export { mapOpenAIResponsesIncompleteReason } from "./finish.js";
 export {
+  type MapOpenAIResponsesMessagesOptions,
   mapOpenAIResponsesMessages,
   type OpenAIResponsesFunctionCallItem,
+  type OpenAIResponsesFunctionCallOutputContentPart,
   type OpenAIResponsesFunctionCallOutputItem,
   type OpenAIResponsesInputContent,
   type OpenAIResponsesInputItem,
   type OpenAIResponsesInputMessage,
   type OpenAIResponsesInputTextPart,
   type OpenAIResponsesOutputTextPart,
+  type OpenAIResponsesReasoningItem,
+  type OpenAIResponsesReasoningSummaryTextPart,
   parseOpenAIResponsesToolCallArguments,
   validateOpenAIResponsesMessages,
 } from "./messages.js";
+export {
+  mapOpenAIResponsesMediaPart,
+  normalizeOpenAIResponsesMediaType,
+  type OpenAIResponsesAudioFormat,
+  type OpenAIResponsesInputAudioPart,
+  type OpenAIResponsesInputFilePart,
+  type OpenAIResponsesInputImagePart,
+  type OpenAIResponsesInputMediaPart,
+  type OpenAIResponsesMediaPartType,
+  validateOpenAIResponsesMediaPart,
+  validateOpenAIResponsesToolResultAttachments,
+} from "./multimodal.js";
 export {
   OpenAIResponsesProvider,
   type OpenAIResponsesProviderOptions,
@@ -58,7 +74,12 @@ export {
   validateOpenAIResponsesProviderOptions,
 } from "./provider-options.js";
 export {
+  createOpenAIResponsesReasoningMetadata,
+  OPENAI_RESPONSES_REASONING_DIALECT_ID,
   type OpenAIResponsesReasoningBody,
+  type OpenAIResponsesReasoningMetadataContent,
+  type OpenAIResponsesReasoningMetadataTarget,
+  selectOpenAIResponsesReasoningMetadata,
   toOpenAIResponsesReasoning,
   validateOpenAIResponsesReasoning,
 } from "./reasoning.js";
@@ -67,6 +88,7 @@ export {
   MAX_OPENAI_RESPONSES_TOOL_NAME_LENGTH,
   mapOpenAIResponsesTools,
   type OpenAIResponsesPreflightContext,
+  type OpenAIResponsesRequestBodyContext,
   preflightOpenAIResponsesRequest,
   validateOpenAIResponsesTools,
 } from "./request.js";

@@ -807,7 +807,7 @@ describe("OpenAIResponses tool history preflight", () => {
         code: "invalid_request",
       },
       {
-        name: "tool result attachments unsupported",
+        name: "audio tool result attachment unsupported",
         request: baseRequest({
           messages: [
             msg("tool", [
@@ -815,11 +815,11 @@ describe("OpenAIResponses tool history preflight", () => {
                 ...toolResult,
                 attachments: [
                   {
-                    type: "image",
+                    type: "audio",
                     source: {
                       type: "inline",
                       base64: Buffer.from("x").toString("base64"),
-                      mediaType: "image/png",
+                      mediaType: "audio/wav",
                       bytes: 1,
                     },
                   },
@@ -828,18 +828,16 @@ describe("OpenAIResponses tool history preflight", () => {
             ]),
           ],
         }),
-        path: "messages.0.parts.0.attachments",
+        path: "messages.0.parts.0.attachments.0",
         code: "unsupported_capability",
       },
       {
-        name: "assistant reasoning unsupported",
+        name: "assistant reasoning non-string text",
         request: baseRequest({
-          messages: [
-            msg("assistant", [{ type: "reasoning", text: "thinking" }]),
-          ],
+          messages: [msg("assistant", [{ type: "reasoning", text: 5 }])],
         }),
-        path: "messages.0.parts.0",
-        code: "unsupported_capability",
+        path: "messages.0.parts.0.text",
+        code: "invalid_request",
       },
       {
         name: "reasoning outside assistant role",
@@ -1750,7 +1748,7 @@ describe("OpenAIResponses function call streaming", () => {
           sse("response.completed", {
             response: {
               status: "completed",
-              output: [{ type: "reasoning", id: "rs_1", summary: [] }],
+              output: [{ type: "image_generation_call", id: "ig_1" }],
               usage: DEFAULT_USAGE,
             },
           }),
