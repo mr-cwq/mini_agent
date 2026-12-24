@@ -2,6 +2,7 @@ import { inspect } from "node:util";
 import {
   MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH,
   ProviderError,
+  type ProviderErrorCategory,
 } from "@mini-agent/core";
 import { describe, expect, it } from "vitest";
 import {
@@ -9,6 +10,10 @@ import {
   ProviderHttpTransport,
   type ProviderHttpTransportOptions,
 } from "./http.js";
+import type {
+  ProviderHttpErrorHintInput,
+  ProviderHttpErrorHintParser,
+} from "./index.js";
 import type { ProviderSseEvent } from "./sse.js";
 import {
   bytesStream,
@@ -743,6 +748,557 @@ describe("ProviderHttpTransport.send", () => {
     expect(lateError).toBe(lateReason);
     expect(lateContext.counts.responseStarts).toBe(1);
     expect(lateFixture.state.cancelCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it("applies a valid error hint's retryAfterMs and category to HTTP errors", async () => {
+    const seen: ProviderHttpErrorHintInput[] = [];
+    const body = '{"error":{"message":"BODY_MARKER","retry":"1.5s"}}';
+    const stub = createFetchStub(
+      () =>
+        new Response(body, {
+          status: 503,
+          headers: { "retry-after": "10" },
+        }),
+    );
+    const transport = new ProviderHttpTransport({
+      fetchImpl: stub.fetchImpl,
+      provider: "gemini",
+      errorHint: (input) => {
+        seen.push(input);
+        return { retryAfterMs: 1_500, category: "rate_limit" };
+      },
+    });
+    const context = createTestContext({ attempt: 2 });
+
+    const error = await captureError(() =>
+      transport.send(
+        { url: "https://api.example.com/v1/chat" },
+        context.context,
+      ),
+    );
+
+    expect(seen).toEqual([{ status: 503, errorText: body }]);
+    expect(error).toBeInstanceOf(ProviderError);
+    expect(error).toMatchObject({
+      category: "rate_limit",
+      retryable: true,
+      status: 503,
+      retryAfterMs: 1_500,
+      provider: "gemini",
+      attempt: 2,
+    });
+    expect((error as ProviderError).message).toContain("503");
+    expect((error as ProviderError).message).toContain("rate_limit");
+    expect(inspect(error)).not.toContain("BODY_MARKER");
+  });
+
+  it("falls back to Retry-After and status classification when hints are absent", async () => {
+    const cases: Array<{
+      name: string;
+      hint?: ProviderHttpErrorHintParser;
+      body?: string;
+      status?: number;
+      expectedCategory: string;
+      expectedRetryable: boolean;
+      expectedRetryAfterMs: number;
+    }> = [
+      {
+        name: "no hook",
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 2_000,
+      },
+      {
+        name: "undefined hint",
+        hint: () => undefined,
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 2_000,
+      },
+      {
+        name: "empty hint",
+        hint: () => ({}),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 2_000,
+      },
+      {
+        name: "retry-only hint",
+        hint: () => ({ retryAfterMs: 1_500 }),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 1_500,
+      },
+      {
+        name: "category-only hint",
+        hint: () => ({ category: "server" }),
+        expectedCategory: "server",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 2_000,
+      },
+      {
+        name: "status text fallback",
+        hint: () => ({ retryAfterMs: 500 }),
+        body: '{"error":{"code":"insufficient_quota"}}',
+        status: 429,
+        expectedCategory: "quota",
+        expectedRetryable: false,
+        expectedRetryAfterMs: 500,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const stub = createFetchStub(
+        () =>
+          new Response(testCase.body ?? "busy", {
+            status: testCase.status ?? 503,
+            headers: { "retry-after": "2" },
+          }),
+      );
+      const transport = new ProviderHttpTransport({
+        fetchImpl: stub.fetchImpl,
+        ...(testCase.hint === undefined ? {} : { errorHint: testCase.hint }),
+      });
+
+      const error = await captureError(() =>
+        transport.send(
+          { url: "https://api.example.com/v1/chat" },
+          createTestContext().context,
+        ),
+      );
+
+      expect(error, testCase.name).toMatchObject({
+        category: testCase.expectedCategory,
+        retryable: testCase.expectedRetryable,
+        retryAfterMs: testCase.expectedRetryAfterMs,
+        status: testCase.status ?? 503,
+      });
+    }
+  });
+
+  it("ignores malformed error hints field by field without masking the HTTP error", async () => {
+    const asParser = (value: unknown): ProviderHttpErrorHintParser => {
+      return () => value as never;
+    };
+    const cases: Array<{
+      name: string;
+      hint: ProviderHttpErrorHintParser;
+      expectedCategory: string;
+      expectedRetryable: boolean;
+      expectedRetryAfterMs: number;
+    }> = [
+      {
+        name: "null",
+        hint: asParser(null),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 4_000,
+      },
+      {
+        name: "string",
+        hint: asParser("quota"),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 4_000,
+      },
+      {
+        name: "number",
+        hint: asParser(1_000),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 4_000,
+      },
+      {
+        name: "array",
+        hint: asParser([{ retryAfterMs: 100, category: "quota" }]),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 4_000,
+      },
+      {
+        name: "negative retryAfterMs",
+        hint: asParser({ retryAfterMs: -1 }),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 4_000,
+      },
+      {
+        name: "fractional retryAfterMs",
+        hint: asParser({ retryAfterMs: 1.5 }),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 4_000,
+      },
+      {
+        name: "NaN retryAfterMs",
+        hint: asParser({ retryAfterMs: Number.NaN }),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 4_000,
+      },
+      {
+        name: "infinite retryAfterMs",
+        hint: asParser({ retryAfterMs: Number.POSITIVE_INFINITY }),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 4_000,
+      },
+      {
+        name: "unsafe integer retryAfterMs",
+        hint: asParser({ retryAfterMs: Number.MAX_SAFE_INTEGER + 1 }),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 4_000,
+      },
+      {
+        name: "string retryAfterMs",
+        hint: asParser({ retryAfterMs: "1000" }),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 4_000,
+      },
+      {
+        name: "invalid category",
+        hint: asParser({ category: "not-a-category" }),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 4_000,
+      },
+      {
+        name: "non-string category",
+        hint: asParser({ category: 42 }),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 4_000,
+      },
+      {
+        name: "inherited fields",
+        hint: asParser(
+          Object.create({ retryAfterMs: 100, category: "quota" }) as object,
+        ),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 4_000,
+      },
+      {
+        name: "valid retry with invalid category",
+        hint: asParser({ retryAfterMs: 250, category: "bogus" }),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 250,
+      },
+      {
+        name: "valid category with invalid retry",
+        hint: asParser({ retryAfterMs: -5, category: "quota" }),
+        expectedCategory: "quota",
+        expectedRetryable: false,
+        expectedRetryAfterMs: 4_000,
+      },
+      {
+        name: "zero retryAfterMs is valid",
+        hint: asParser({ retryAfterMs: 0 }),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: 0,
+      },
+      {
+        name: "max safe retryAfterMs is valid",
+        hint: asParser({ retryAfterMs: Number.MAX_SAFE_INTEGER }),
+        expectedCategory: "overloaded",
+        expectedRetryable: true,
+        expectedRetryAfterMs: Number.MAX_SAFE_INTEGER,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const body = `BODY_MARKER ${testCase.name}`;
+      const stub = createFetchStub(
+        () =>
+          new Response(body, {
+            status: 503,
+            headers: { "retry-after": "4", "x-request-id": "req_hint" },
+          }),
+      );
+      const transport = new ProviderHttpTransport({
+        fetchImpl: stub.fetchImpl,
+        provider: "gemini",
+        errorHint: testCase.hint,
+      });
+
+      const error = await captureError(() =>
+        transport.send(
+          { url: "https://api.example.com/v1/chat" },
+          createTestContext({ attempt: 2 }).context,
+        ),
+      );
+
+      expect(error, testCase.name).toBeInstanceOf(ProviderError);
+      expect(error, testCase.name).toMatchObject({
+        category: testCase.expectedCategory,
+        retryable: testCase.expectedRetryable,
+        status: 503,
+        retryAfterMs: testCase.expectedRetryAfterMs,
+        provider: "gemini",
+        requestId: "req_hint",
+      });
+      expect(inspect(error), testCase.name).not.toContain("BODY_MARKER");
+    }
+  });
+
+  it("ignores throwing error hints and getters without leaking bodies or masking status", async () => {
+    const secret = "SECRET_HINT_BODY";
+    const cases: Array<{
+      name: string;
+      hint: ProviderHttpErrorHintParser;
+      expectedCategory: string;
+      expectedRetryAfterMs: number;
+    }> = [
+      {
+        name: "throwing parser",
+        hint: () => {
+          throw new Error(`parser failed with ${secret}`);
+        },
+        expectedCategory: "overloaded",
+        expectedRetryAfterMs: 4_000,
+      },
+      {
+        name: "throwing retry getter keeps valid category",
+        hint: () =>
+          ({
+            get retryAfterMs(): number {
+              throw new Error(`getter failed with ${secret}`);
+            },
+            category: "quota",
+          }) as never,
+        expectedCategory: "quota",
+        expectedRetryAfterMs: 4_000,
+      },
+      {
+        name: "throwing category getter keeps valid retry",
+        hint: () =>
+          ({
+            retryAfterMs: 1_250,
+            get category(): never {
+              throw new Error(`getter failed with ${secret}`);
+            },
+          }) as never,
+        expectedCategory: "overloaded",
+        expectedRetryAfterMs: 1_250,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const stub = createFetchStub(
+        () =>
+          new Response(`{"error":{"message":"${secret}"}}`, {
+            status: 503,
+            headers: { "retry-after": "4" },
+          }),
+      );
+      const transport = new ProviderHttpTransport({
+        fetchImpl: stub.fetchImpl,
+        errorHint: testCase.hint,
+      });
+
+      const error = await captureError(() =>
+        transport.send(
+          { url: "https://api.example.com/v1/chat" },
+          createTestContext().context,
+        ),
+      );
+
+      expect(error, testCase.name).toBeInstanceOf(ProviderError);
+      expect(error, testCase.name).toMatchObject({
+        category: testCase.expectedCategory,
+        retryable: testCase.expectedCategory !== "quota",
+        status: 503,
+        retryAfterMs: testCase.expectedRetryAfterMs,
+      });
+      expect((error as ProviderError).message, testCase.name).not.toContain(
+        secret,
+      );
+      expect(inspect(error), testCase.name).not.toContain(secret);
+    }
+  });
+
+  it("only calls error hints for non-redirect error responses with bounded error text", async () => {
+    const seen: ProviderHttpErrorHintInput[] = [];
+    const errorHint: ProviderHttpErrorHintParser = (input) => {
+      seen.push(input);
+      return input.errorText === "SECRET_MORE"
+        ? { category: "quota", retryAfterMs: 0 }
+        : undefined;
+    };
+
+    const okStub = createFetchStub(() => new Response("{}", { status: 200 }));
+    const okTransport = new ProviderHttpTransport({
+      fetchImpl: okStub.fetchImpl,
+      errorHint,
+    });
+    await okTransport.send(
+      { url: "https://api.example.com/v1/chat" },
+      createTestContext().context,
+    );
+    expect(seen).toHaveLength(0);
+
+    const redirectStub = createFetchStub(
+      () =>
+        new Response("redirect body", {
+          status: 302,
+          headers: { location: "https://example.com/next" },
+        }),
+    );
+    const redirectTransport = new ProviderHttpTransport({
+      fetchImpl: redirectStub.fetchImpl,
+      errorHint,
+    });
+    const redirectError = await captureError(() =>
+      redirectTransport.send(
+        { url: "https://api.example.com/v1/chat" },
+        createTestContext().context,
+      ),
+    );
+    expect(redirectError).toMatchObject({ category: "protocol", status: 302 });
+    expect(seen).toHaveLength(0);
+
+    const fetchFailureStub = createFetchStub(() => {
+      throw new Error("connect failed");
+    });
+    const fetchFailureTransport = new ProviderHttpTransport({
+      fetchImpl: fetchFailureStub.fetchImpl,
+      errorHint,
+    });
+    const fetchError = await captureError(() =>
+      fetchFailureTransport.send(
+        { url: "https://api.example.com/v1/chat" },
+        createTestContext().context,
+      ),
+    );
+    expect(fetchError).toMatchObject({ category: "network" });
+    expect(seen).toHaveLength(0);
+
+    const boundedStub = createFetchStub(
+      () =>
+        new Response("SECRET_MOREEXTRA", {
+          status: 429,
+          headers: { "retry-after": "9" },
+        }),
+    );
+    const boundedTransport = new ProviderHttpTransport({
+      fetchImpl: boundedStub.fetchImpl,
+      limits: { maxErrorBodyBytes: 11 },
+      errorHint,
+    });
+    const boundedContext = createTestContext();
+    const boundedError = await captureError(() =>
+      boundedTransport.send(
+        { url: "https://api.example.com/v1/chat" },
+        boundedContext.context,
+      ),
+    );
+    expect(seen).toEqual([{ status: 429, errorText: "SECRET_MORE" }]);
+    expect(boundedError).toMatchObject({
+      category: "quota",
+      retryable: false,
+      status: 429,
+      retryAfterMs: 0,
+    });
+    expect(boundedContext.counts.activity).toBe(1);
+  });
+
+  it("keeps request-id and secret redaction while applying an error hint", async () => {
+    const apiKey = "sk-live-hint-secret-123456";
+    const bodySecret = "SECRET_UPSTREAM_BODY";
+    const stub = createFetchStub(
+      () =>
+        new Response(
+          JSON.stringify({
+            error: { message: bodySecret, authorization: `Bearer ${apiKey}` },
+          }),
+          {
+            status: 503,
+            headers: {
+              "x-request-id": `req_${apiKey}`,
+              "retry-after": "30",
+            },
+          },
+        ),
+    );
+    const transport = new ProviderHttpTransport({
+      fetchImpl: stub.fetchImpl,
+      provider: "gemini",
+      knownSecrets: [apiKey, bodySecret],
+      errorHint: () => ({ category: "overloaded", retryAfterMs: 750 }),
+    });
+
+    const error = (await captureError(() =>
+      transport.send(
+        {
+          url: "https://user:pass@api.example.com/v1/chat?api_key=query-secret",
+        },
+        createTestContext({ attempt: 2 }).context,
+      ),
+    )) as ProviderError;
+
+    expect(error).toMatchObject({
+      category: "overloaded",
+      retryable: true,
+      status: 503,
+      retryAfterMs: 750,
+      provider: "gemini",
+      requestId: "req_[REDACTED]",
+      attempt: 2,
+    });
+    expect(error.message).toContain("req_[REDACTED]");
+    for (const forbidden of [
+      apiKey,
+      bodySecret,
+      "user:pass",
+      "query-secret",
+      "api_key=",
+    ]) {
+      expect(error.message).not.toContain(forbidden);
+      expect(inspect(error)).not.toContain(forbidden);
+    }
+    expect(error.detail).toBeUndefined();
+  });
+
+  it("derives retry eligibility from the hook-supplied category", async () => {
+    const cases: Array<{
+      category: ProviderErrorCategory;
+      retryable: boolean;
+    }> = [
+      { category: "quota", retryable: false },
+      { category: "invalid_request", retryable: false },
+      { category: "overloaded", retryable: true },
+      { category: "timeout", retryable: true },
+    ];
+
+    for (const testCase of cases) {
+      const stub = createFetchStub(
+        () => new Response("error", { status: 500 }),
+      );
+      const transport = new ProviderHttpTransport({
+        fetchImpl: stub.fetchImpl,
+        errorHint: () => ({
+          category: testCase.category,
+          retryAfterMs: 2_500,
+        }),
+      });
+      const error = await captureError(() =>
+        transport.send(
+          { url: "https://api.example.com/v1/chat" },
+          createTestContext().context,
+        ),
+      );
+
+      expect(error, testCase.category).toMatchObject({
+        category: testCase.category,
+        retryable: testCase.retryable,
+        status: 500,
+        retryAfterMs: 2_500,
+      });
+    }
   });
 
   it("reports activity for each error-body chunk and abort during error body read", async () => {
