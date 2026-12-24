@@ -165,6 +165,7 @@ export class OpenAIResponsesProvider implements AttemptAwareLLMProvider {
       response,
       context,
       errorMetadata,
+      enableCitations: this.capabilities.citations,
     });
   }
 }

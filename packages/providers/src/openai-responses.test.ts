@@ -278,6 +278,7 @@ describe("OpenAIResponsesProvider foundation", () => {
       streaming: true,
       structuredOutput: true,
       inputModalities: { text: true },
+      citations: true,
       promptCaching: { auto: true, explicitBreakpoints: false },
       usageDetails: {
         cacheRead: true,
@@ -323,6 +324,7 @@ describe("OpenAIResponsesProvider foundation", () => {
     expect(provider.capabilities).toMatchObject({
       streaming: true,
       inputModalities: { text: true },
+      citations: true,
       usageDetails: { cacheRead: true, reasoningTokens: true },
     });
 

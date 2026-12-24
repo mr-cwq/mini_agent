@@ -9,6 +9,7 @@ function createOpenAIResponsesCapabilities(): CapabilityDescriptor {
   capabilities.structuredOutput = true;
   capabilities.inputModalities.text = true;
   capabilities.promptCaching.auto = true;
+  capabilities.citations = true;
   capabilities.usageDetails.cacheRead = true;
   capabilities.usageDetails.reasoningTokens = true;
   capabilities.modelListing = true;

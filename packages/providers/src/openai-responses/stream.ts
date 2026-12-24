@@ -1,6 +1,7 @@
 import {
   boundRawFinishReason,
   type FinishReason,
+  MAX_CITATIONS_PER_MESSAGE,
   type ProviderError,
   type ProviderEvent,
 } from "@mini-agent/core";
@@ -13,6 +14,7 @@ import type {
   ProviderHttpResponse,
   ProviderHttpTransport,
 } from "../transport/index.js";
+import { normalizeOpenAIResponsesAnnotations } from "./citations.js";
 import { createOpenAIResponsesStreamError } from "./errors.js";
 import { mapOpenAIResponsesIncompleteReason } from "./finish.js";
 import {
@@ -42,16 +44,29 @@ interface SequenceState {
   last: number | undefined;
 }
 
+interface CitationCollector {
+  readonly enable: boolean;
+  remaining: number;
+  readonly seen: Set<string>;
+}
+
 export interface OpenAIResponsesStreamOptions {
   readonly transport: ProviderHttpTransport;
   readonly response: ProviderHttpResponse;
   readonly context: ProviderAttemptContext;
   readonly errorMetadata: ProviderTransportErrorMetadata;
+  /** Whether output annotation citations are mapped for this response. */
+  readonly enableCitations?: boolean;
+}
+
+interface ParsedOutputTextPart {
+  readonly text: string;
+  readonly annotations: readonly unknown[];
 }
 
 interface ParsedOutputMessage {
   readonly itemId?: string;
-  readonly content?: readonly { readonly text: string }[];
+  readonly content?: readonly ParsedOutputTextPart[];
 }
 
 /**
@@ -69,6 +84,11 @@ export async function* streamOpenAIResponses(
     createProtocolError(message, errorMetadata);
   const messageItems = new Map<number, MessageItemState>();
   const sequence: SequenceState = { last: undefined };
+  const citations: CitationCollector = {
+    enable: options.enableCitations !== false,
+    remaining: MAX_CITATIONS_PER_MESSAGE,
+    seen: new Set<string>(),
+  };
   let terminalSeen = false;
 
   for await (const sseEvent of transport.streamSse(response, context)) {
@@ -104,22 +124,38 @@ export async function* streamOpenAIResponses(
         processOutputTextDelta(record, messageItems, events, fail);
         break;
       }
+      case "response.output_text.annotation.added": {
+        processOutputTextAnnotationAdded(
+          record,
+          messageItems,
+          events,
+          citations,
+          fail,
+        );
+        break;
+      }
       case "response.output_text.done": {
         processOutputTextDone(record, messageItems, events, fail);
         break;
       }
       case "response.content_part.done": {
-        processContentPartDone(record, messageItems, events, fail);
+        processContentPartDone(record, messageItems, events, citations, fail);
         break;
       }
       case "response.output_item.done": {
-        processOutputItemDone(record, messageItems, events, fail);
+        processOutputItemDone(record, messageItems, events, citations, fail);
         break;
       }
       case "response.completed":
       case "response.incomplete": {
         events.push(
-          ...processTerminalResponse(type, record, messageItems, fail),
+          ...processTerminalResponse(
+            type,
+            record,
+            messageItems,
+            citations,
+            fail,
+          ),
         );
         terminalSeen = true;
         break;
@@ -249,10 +285,28 @@ function resolveItemIdReference(
   }
 }
 
+function collectCitations(
+  citations: CitationCollector,
+  raw: unknown,
+): ProviderEvent[] {
+  if (!citations.enable || citations.remaining <= 0) {
+    return [];
+  }
+  const normalized = normalizeOpenAIResponsesAnnotations(raw, {
+    limit: citations.remaining,
+    seen: citations.seen,
+  });
+  if (normalized.length === 0) {
+    return [];
+  }
+  citations.remaining -= normalized.length;
+  return [{ type: "citations", citations: normalized }];
+}
+
 function parseOutputTextPart(
   rawPart: unknown,
   fail: ResponsesFail,
-): { readonly text: string } {
+): ParsedOutputTextPart {
   if (!isJsonRecord(rawPart)) {
     throw fail("Provider stream contained an invalid output content part.");
   }
@@ -264,7 +318,12 @@ function parseOutputTextPart(
   if (typeof rawPart.text !== "string") {
     throw fail("Provider stream contained an invalid output text part.");
   }
-  return { text: rawPart.text };
+  // Annotation payloads are untrusted data: non-array fields are treated as
+  // empty and malformed entries are dropped during normalization.
+  return {
+    text: rawPart.text,
+    annotations: Array.isArray(rawPart.annotations) ? rawPart.annotations : [],
+  };
 }
 
 function parseOutputMessageItem(
@@ -287,7 +346,7 @@ function parseOutputMessageItem(
     );
   }
   const itemId = readOptionalItemId(rawItem.id, fail);
-  let content: { readonly text: string }[] | undefined;
+  let content: ParsedOutputTextPart[] | undefined;
   if (rawItem.content !== undefined && rawItem.content !== null) {
     if (!Array.isArray(rawItem.content)) {
       throw fail(
@@ -434,21 +493,37 @@ function processOutputTextDone(
   reconcileContentText(part, record.text, events, fail);
 }
 
+function processOutputTextAnnotationAdded(
+  record: JsonRecord,
+  messageItems: Map<number, MessageItemState>,
+  events: ProviderEvent[],
+  citations: CitationCollector,
+  fail: ResponsesFail,
+): void {
+  // Annotation payloads are untrusted data; the part reference must still be
+  // valid and open, but malformed annotation entries are dropped silently.
+  resolveContentPart(record, messageItems, fail);
+  events.push(...collectCitations(citations, [record.annotation]));
+}
+
 function processContentPartDone(
   record: JsonRecord,
   messageItems: Map<number, MessageItemState>,
   events: ProviderEvent[],
+  citations: CitationCollector,
   fail: ResponsesFail,
 ): void {
   const { part } = resolveContentPart(record, messageItems, fail);
   const parsed = parseOutputTextPart(record.part, fail);
   reconcileContentText(part, parsed.text, events, fail);
+  events.push(...collectCitations(citations, parsed.annotations));
 }
 
 function processOutputItemDone(
   record: JsonRecord,
   messageItems: Map<number, MessageItemState>,
   events: ProviderEvent[],
+  citations: CitationCollector,
   fail: ResponsesFail,
 ): void {
   const outputIndex = readRequiredIndex(
@@ -468,7 +543,9 @@ function processOutputItemDone(
   if (parsed.content === undefined) {
     throw fail("Provider stream contained an output message missing content.");
   }
-  reconcileMessageSnapshot(item, parsed, events, fail);
+  const rawAnnotations: unknown[] = [];
+  reconcileMessageSnapshot(item, parsed, events, fail, rawAnnotations);
+  events.push(...collectCitations(citations, rawAnnotations));
   item.done = true;
 }
 
@@ -503,6 +580,7 @@ function reconcileMessageSnapshot(
   parsed: ParsedOutputMessage,
   events: ProviderEvent[],
   fail: ResponsesFail,
+  rawAnnotations: unknown[],
 ): void {
   if (parsed.itemId !== undefined) {
     if (item.itemId !== undefined && item.itemId !== parsed.itemId) {
@@ -528,6 +606,7 @@ function reconcileMessageSnapshot(
       item.content.set(contentIndex, part);
     }
     reconcileContentText(part, rawPart.text, events, fail);
+    rawAnnotations.push(...rawPart.annotations);
   }
 }
 
@@ -535,6 +614,7 @@ function processTerminalResponse(
   eventType: "response.completed" | "response.incomplete",
   record: JsonRecord,
   messageItems: Map<number, MessageItemState>,
+  citations: CitationCollector,
   fail: ResponsesFail,
 ): ProviderEvent[] {
   const response = record.response;
@@ -567,6 +647,7 @@ function processTerminalResponse(
     );
   }
   const seen = new Set<number>();
+  const rawAnnotations: unknown[] = [];
   for (const [index, rawItem] of response.output.entries()) {
     const parsed = parseOutputMessageItem(rawItem, fail);
     if (parsed.content === undefined) {
@@ -583,7 +664,7 @@ function processTerminalResponse(
       };
       messageItems.set(index, item);
     }
-    reconcileMessageSnapshot(item, parsed, events, fail);
+    reconcileMessageSnapshot(item, parsed, events, fail, rawAnnotations);
     item.done = true;
     seen.add(index);
   }
@@ -594,6 +675,7 @@ function processTerminalResponse(
       );
     }
   }
+  events.push(...collectCitations(citations, rawAnnotations));
 
   if (response.usage === undefined || response.usage === null) {
     throw fail(

@@ -4,6 +4,13 @@ export {
 } from "./caching.js";
 export { OPENAI_RESPONSES_CAPABILITIES } from "./capabilities.js";
 export {
+  createOpenAIResponsesCitationKey,
+  mapOpenAIResponsesCitationAnnotation,
+  normalizeOpenAIResponsesAnnotations,
+  normalizeOpenAIResponsesCitation,
+  type OpenAIResponsesCitationNormalizeOptions,
+} from "./citations.js";
+export {
   OPENAI_RESPONSES_ADAPTER_ID,
   OPENAI_RESPONSES_DEFAULT_CREDENTIAL_ENV,
   OPENAI_RESPONSES_ENCRYPTED_REASONING_INCLUDE,

@@ -36,7 +36,7 @@ describe("openAIResponsesAdapterDefinition", () => {
         document: false,
         audio: false,
       },
-      citations: false,
+      citations: true,
       promptCaching: { auto: true, explicitBreakpoints: false },
       embeddings: false,
       batch: false,
