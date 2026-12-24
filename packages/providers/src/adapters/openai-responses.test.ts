@@ -29,7 +29,7 @@ describe("openAIResponsesAdapterDefinition", () => {
       toolChoice: true,
       parallelToolCalls: true,
       structuredOutput: true,
-      reasoning: { blocks: false, signatures: false, summaries: false },
+      reasoning: { blocks: true, signatures: true, summaries: true },
       inputModalities: {
         text: true,
         image: true,

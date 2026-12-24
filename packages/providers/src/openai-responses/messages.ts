@@ -6,6 +6,7 @@ import type {
   ToolCallPart,
   ToolResultPart,
 } from "@mini-agent/core";
+import { OPENAI_RESPONSES_ADAPTER_ID } from "./constants.js";
 import { isJsonRecord } from "./json.js";
 import {
   mapOpenAIResponsesMediaPart,
@@ -13,6 +14,7 @@ import {
   validateOpenAIResponsesMediaPart,
   validateOpenAIResponsesToolResultAttachments,
 } from "./multimodal.js";
+import { selectOpenAIResponsesReasoningMetadata } from "./reasoning.js";
 
 export interface OpenAIResponsesInputTextPart {
   readonly type: "input_text";
@@ -53,10 +55,23 @@ export interface OpenAIResponsesFunctionCallOutputItem {
     | readonly OpenAIResponsesFunctionCallOutputContentPart[];
 }
 
+export interface OpenAIResponsesReasoningSummaryTextPart {
+  readonly type: "summary_text";
+  readonly text: string;
+}
+
+export interface OpenAIResponsesReasoningItem {
+  readonly type: "reasoning";
+  readonly id: string;
+  readonly summary: readonly OpenAIResponsesReasoningSummaryTextPart[];
+  readonly encrypted_content: string;
+}
+
 export type OpenAIResponsesInputItem =
   | OpenAIResponsesInputMessage
   | OpenAIResponsesFunctionCallItem
-  | OpenAIResponsesFunctionCallOutputItem;
+  | OpenAIResponsesFunctionCallOutputItem
+  | OpenAIResponsesReasoningItem;
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
@@ -361,11 +376,27 @@ export function validateOpenAIResponsesMessages(
             });
             break;
           }
-          issues.push({
-            path: partPath,
-            message: unsupportedPartMessage(rawPart.type),
-            code: "unsupported_capability",
-          });
+          // Metadata is untrusted history: foreign, malformed, or oversized
+          // entries are dropped during mapping rather than rejected here.
+          if (rawPart.text !== undefined && typeof rawPart.text !== "string") {
+            issues.push({
+              path: `${partPath}.text`,
+              message:
+                "Reasoning content parts require a string text field when present.",
+              code: "invalid_request",
+            });
+          }
+          if (
+            rawPart.summary !== undefined &&
+            typeof rawPart.summary !== "string"
+          ) {
+            issues.push({
+              path: `${partPath}.summary`,
+              message:
+                "Reasoning content parts require a string summary field when present.",
+              code: "invalid_request",
+            });
+          }
           break;
         }
         case "image":
@@ -441,17 +472,32 @@ function mapToolResultOutput(
   return content;
 }
 
+export interface MapOpenAIResponsesMessagesOptions {
+  readonly adapterName?: string;
+  readonly model?: string;
+}
+
 /**
  * Maps validated core history to stateless Responses input items. Assistant
  * text runs merge into one message item, each assistant tool_call becomes a
  * function_call item in part order, and tool-role results map to
  * function_call_output items in part order. User text and media parts preserve
- * order, and tool-result attachments follow optional leading text.
+ * order, and tool-result attachments follow optional leading text. Reasoning
+ * parts replay as encrypted reasoning items only when their effective metadata
+ * is bound to the exact target adapter/model; foreign, unbound, malformed, or
+ * oversized reasoning is dropped without sending reasoning text to the model.
  */
 export function mapOpenAIResponsesMessages(
   messages: readonly Message[],
+  options: MapOpenAIResponsesMessagesOptions = {},
 ): OpenAIResponsesInputItem[] {
   const items: OpenAIResponsesInputItem[] = [];
+  const adapterName = options.adapterName ?? OPENAI_RESPONSES_ADAPTER_ID;
+  const target =
+    options.model !== undefined && options.model !== ""
+      ? { adapter: adapterName, model: options.model }
+      : undefined;
+  const seenReasoningIds = new Set<string>();
   for (const message of messages) {
     if (message.role === "user") {
       const hasMedia = message.parts.some(isMediaPart);
@@ -496,6 +542,34 @@ export function mapOpenAIResponsesMessages(
           textRun.push({ type: "output_text", text: part.text });
           continue;
         }
+        if (part.type === "reasoning") {
+          if (target === undefined) {
+            continue;
+          }
+          // A part that explicitly carries metadata is authoritative
+          // (including foreign metadata); only an unbound part falls back to
+          // message metadata.
+          const metadata =
+            part.providerMetadata !== undefined
+              ? part.providerMetadata
+              : message.providerMetadata;
+          const [selected] = selectOpenAIResponsesReasoningMetadata(
+            metadata,
+            target,
+          );
+          if (selected === undefined || seenReasoningIds.has(selected.itemId)) {
+            continue;
+          }
+          seenReasoningIds.add(selected.itemId);
+          flushTextRun();
+          items.push({
+            type: "reasoning",
+            id: selected.itemId,
+            summary: [],
+            encrypted_content: selected.encryptedContent,
+          });
+          continue;
+        }
         if (part.type === "tool_call") {
           const toolCall = part as ToolCallPart;
           if (
@@ -522,7 +596,7 @@ export function mapOpenAIResponsesMessages(
           );
         }
         throw new Error(
-          "OpenAI Responses assistant messages support only text and tool_call content parts.",
+          "OpenAI Responses assistant messages support only text, reasoning, and tool_call content parts.",
         );
       }
       flushTextRun();

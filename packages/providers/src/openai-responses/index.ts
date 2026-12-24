@@ -27,6 +27,7 @@ export {
 } from "./fields.js";
 export { mapOpenAIResponsesIncompleteReason } from "./finish.js";
 export {
+  type MapOpenAIResponsesMessagesOptions,
   mapOpenAIResponsesMessages,
   type OpenAIResponsesFunctionCallItem,
   type OpenAIResponsesFunctionCallOutputContentPart,
@@ -36,6 +37,8 @@ export {
   type OpenAIResponsesInputMessage,
   type OpenAIResponsesInputTextPart,
   type OpenAIResponsesOutputTextPart,
+  type OpenAIResponsesReasoningItem,
+  type OpenAIResponsesReasoningSummaryTextPart,
   parseOpenAIResponsesToolCallArguments,
   validateOpenAIResponsesMessages,
 } from "./messages.js";
@@ -71,7 +74,12 @@ export {
   validateOpenAIResponsesProviderOptions,
 } from "./provider-options.js";
 export {
+  createOpenAIResponsesReasoningMetadata,
+  OPENAI_RESPONSES_REASONING_DIALECT_ID,
   type OpenAIResponsesReasoningBody,
+  type OpenAIResponsesReasoningMetadataContent,
+  type OpenAIResponsesReasoningMetadataTarget,
+  selectOpenAIResponsesReasoningMetadata,
   toOpenAIResponsesReasoning,
   validateOpenAIResponsesReasoning,
 } from "./reasoning.js";

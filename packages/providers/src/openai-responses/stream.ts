@@ -2,8 +2,14 @@ import {
   boundRawFinishReason,
   type FinishReason,
   MAX_CITATIONS_PER_MESSAGE,
+  MAX_MESSAGE_PROVIDER_METADATA_BYTES,
+  MAX_PROVIDER_METADATA_ENTRY_BYTES,
+  MAX_REASONING_MESSAGE_BYTES,
   type ProviderError,
   type ProviderEvent,
+  type ProviderMetadata,
+  type ProviderMetadataEntry,
+  providerMetadataEntryByteLength,
 } from "@mini-agent/core";
 import type { ProviderAttemptContext } from "../attempt.js";
 import {
@@ -15,6 +21,7 @@ import type {
   ProviderHttpTransport,
 } from "../transport/index.js";
 import { normalizeOpenAIResponsesAnnotations } from "./citations.js";
+import { OPENAI_RESPONSES_ADAPTER_ID } from "./constants.js";
 import { createOpenAIResponsesStreamError } from "./errors.js";
 import { mapOpenAIResponsesIncompleteReason } from "./finish.js";
 import {
@@ -23,6 +30,7 @@ import {
   type JsonRecord,
 } from "./json.js";
 import { parseOpenAIResponsesToolCallArguments } from "./messages.js";
+import { createOpenAIResponsesReasoningMetadata } from "./reasoning.js";
 import { normalizeOpenAIResponsesUsage } from "./usage.js";
 
 export const MAX_OPENAI_RESPONSES_OUTPUT_ITEMS = 1024;
@@ -62,7 +70,24 @@ interface FunctionCallItemState {
   done: boolean;
 }
 
-type OutputItemState = MessageItemState | FunctionCallItemState;
+interface ReasoningSummaryPartState {
+  text: string;
+  finalText: string | undefined;
+}
+
+interface ReasoningItemState {
+  readonly kind: "reasoning";
+  readonly index: number;
+  itemId: string | undefined;
+  readonly summary: Map<number, ReasoningSummaryPartState>;
+  summaryBytes: number;
+  encryptedContent: string | undefined;
+  ended: boolean;
+  done: boolean;
+}
+
+type OutputItemState =
+  MessageItemState | FunctionCallItemState | ReasoningItemState;
 
 interface SequenceState {
   last: number | undefined;
@@ -79,6 +104,10 @@ export interface OpenAIResponsesStreamOptions {
   readonly response: ProviderHttpResponse;
   readonly context: ProviderAttemptContext;
   readonly errorMetadata: ProviderTransportErrorMetadata;
+  /** Adapter id bound into opaque reasoning metadata. */
+  readonly adapterName?: string;
+  /** Request model bound into opaque reasoning metadata. */
+  readonly model?: string;
   /** Whether output annotation citations are mapped for this response. */
   readonly enableCitations?: boolean;
 }
@@ -100,6 +129,20 @@ interface ParsedFunctionCall {
   readonly arguments: string;
 }
 
+interface ParsedReasoningSummaryPart {
+  readonly text: string;
+}
+
+interface ParsedReasoningItem {
+  readonly itemId?: string;
+  readonly summary?: readonly ParsedReasoningSummaryPart[];
+  readonly encryptedContent?: string;
+}
+
+interface ReasoningMetadataBudget {
+  bytes: number;
+}
+
 /**
  * Parses a Responses API SSE response into normalized provider events.
  * Malformed framing, conflicting snapshots, duplicate or out-of-order
@@ -113,6 +156,10 @@ export async function* streamOpenAIResponses(
   const { transport, response, context, errorMetadata } = options;
   const fail: ResponsesFail = (message) =>
     createProtocolError(message, errorMetadata);
+  const adapterName = options.adapterName ?? OPENAI_RESPONSES_ADAPTER_ID;
+  const model = options.model ?? errorMetadata.model ?? "unknown-model";
+  const reasoningTarget = { adapter: adapterName, model };
+  const metadataBudget: ReasoningMetadataBudget = { bytes: 0 };
   const items = new Map<number, OutputItemState>();
   const sequence: SequenceState = { last: undefined };
   const citations: CitationCollector = {
@@ -173,8 +220,32 @@ export async function* streamOpenAIResponses(
         processContentPartDone(record, items, events, citations, fail);
         break;
       }
+      case "response.reasoning_summary_part.added": {
+        processReasoningSummaryPartAdded(record, items, events, fail);
+        break;
+      }
+      case "response.reasoning_summary_part.done": {
+        processReasoningSummaryPartDone(record, items, events, fail);
+        break;
+      }
+      case "response.reasoning_summary_text.delta": {
+        processReasoningSummaryTextDelta(record, items, events, fail);
+        break;
+      }
+      case "response.reasoning_summary_text.done": {
+        processReasoningSummaryTextDone(record, items, events, fail);
+        break;
+      }
       case "response.output_item.done": {
-        processOutputItemDone(record, items, events, citations, fail);
+        processOutputItemDone(
+          record,
+          items,
+          events,
+          citations,
+          reasoningTarget,
+          metadataBudget,
+          fail,
+        );
         break;
       }
       case "response.function_call_arguments.delta": {
@@ -188,7 +259,15 @@ export async function* streamOpenAIResponses(
       case "response.completed":
       case "response.incomplete": {
         events.push(
-          ...processTerminalResponse(type, record, items, citations, fail),
+          ...processTerminalResponse(
+            type,
+            record,
+            items,
+            citations,
+            reasoningTarget,
+            metadataBudget,
+            fail,
+          ),
         );
         terminalSeen = true;
         break;
@@ -296,6 +375,15 @@ function readOptionalItemId(
   }
   if (typeof value !== "string" || value === "") {
     throw fail("Provider stream contained an invalid output item id.");
+  }
+  return value;
+}
+
+function readRequiredItemId(value: unknown, fail: ResponsesFail): string {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw fail(
+      "Provider stream contained a reasoning output item without a valid id.",
+    );
   }
   return value;
 }
@@ -450,6 +538,363 @@ function parseFunctionCallItem(
   };
 }
 
+function parseReasoningSummaryPart(
+  rawPart: unknown,
+  fail: ResponsesFail,
+): ParsedReasoningSummaryPart {
+  if (!isJsonRecord(rawPart)) {
+    throw fail("Provider stream contained an invalid reasoning summary part.");
+  }
+  if (rawPart.type !== "summary_text") {
+    throw fail(
+      "Provider stream contained an unsupported reasoning summary part type.",
+    );
+  }
+  if (typeof rawPart.text !== "string") {
+    throw fail("Provider stream contained an invalid reasoning summary part.");
+  }
+  if (utf8ByteLength(rawPart.text) > MAX_REASONING_MESSAGE_BYTES) {
+    throw fail(
+      `Provider stream exceeded the maximum accumulated reasoning summary of ${MAX_REASONING_MESSAGE_BYTES} bytes.`,
+    );
+  }
+  return { text: rawPart.text };
+}
+
+function parseReasoningItem(
+  rawItem: unknown,
+  options: { readonly requireFinal: boolean },
+  fail: ResponsesFail,
+): ParsedReasoningItem {
+  if (!isJsonRecord(rawItem)) {
+    throw fail("Provider stream contained an invalid output item.");
+  }
+  if (rawItem.type !== "reasoning") {
+    throw fail("Provider stream contained an unsupported output item type.");
+  }
+  let itemId: string | undefined;
+  if (options.requireFinal) {
+    itemId = readRequiredItemId(rawItem.id, fail);
+  } else {
+    itemId = readOptionalItemId(rawItem.id, fail);
+  }
+  let summary: ParsedReasoningSummaryPart[] | undefined;
+  if (rawItem.summary !== undefined && rawItem.summary !== null) {
+    if (!Array.isArray(rawItem.summary)) {
+      throw fail(
+        "Provider stream contained an invalid reasoning summary field.",
+      );
+    }
+    if (rawItem.summary.length > MAX_OPENAI_RESPONSES_CONTENT_PARTS) {
+      throw fail(
+        `Provider stream exceeded the maximum of ${MAX_OPENAI_RESPONSES_CONTENT_PARTS} reasoning summary parts per output item.`,
+      );
+    }
+    summary = rawItem.summary.map((part) =>
+      parseReasoningSummaryPart(part, fail),
+    );
+  }
+  let encryptedContent: string | undefined;
+  if (
+    rawItem.encrypted_content !== undefined &&
+    rawItem.encrypted_content !== null
+  ) {
+    if (
+      typeof rawItem.encrypted_content !== "string" ||
+      rawItem.encrypted_content.trim() === ""
+    ) {
+      throw fail(
+        "Provider stream contained an invalid reasoning encrypted_content field.",
+      );
+    }
+    encryptedContent = rawItem.encrypted_content;
+  } else if (options.requireFinal) {
+    throw fail(
+      "Provider stream contained a reasoning output item without encrypted_content.",
+    );
+  }
+  return {
+    ...(itemId !== undefined ? { itemId } : {}),
+    ...(summary !== undefined ? { summary } : {}),
+    ...(encryptedContent !== undefined ? { encryptedContent } : {}),
+  };
+}
+
+function resolveReasoningItem(
+  record: JsonRecord,
+  items: Map<number, OutputItemState>,
+  fail: ResponsesFail,
+): ReasoningItemState {
+  const outputIndex = readRequiredIndex(
+    record,
+    "output_index",
+    MAX_OPENAI_RESPONSES_OUTPUT_ITEMS,
+    fail,
+  );
+  const item = items.get(outputIndex);
+  if (item === undefined || item.kind !== "reasoning") {
+    throw fail("Provider stream referenced an unknown reasoning output item.");
+  }
+  resolveItemIdReference(record, item, fail);
+  if (item.done) {
+    throw fail(
+      "Provider stream contained an event for a completed output item.",
+    );
+  }
+  return item;
+}
+
+function resolveReasoningSummaryPart(
+  record: JsonRecord,
+  items: Map<number, OutputItemState>,
+  fail: ResponsesFail,
+): {
+  readonly item: ReasoningItemState;
+  readonly part: ReasoningSummaryPartState;
+} {
+  const item = resolveReasoningItem(record, items, fail);
+  const summaryIndex = readRequiredIndex(
+    record,
+    "summary_index",
+    MAX_OPENAI_RESPONSES_CONTENT_PARTS,
+    fail,
+  );
+  const part = item.summary.get(summaryIndex);
+  if (part === undefined) {
+    throw fail("Provider stream referenced an unknown reasoning summary part.");
+  }
+  return { item, part };
+}
+
+function appendReasoningSummaryText(
+  item: ReasoningItemState,
+  part: ReasoningSummaryPartState,
+  text: string,
+  events: ProviderEvent[],
+  fail: ResponsesFail,
+): void {
+  const deltaBytes = utf8ByteLength(text);
+  if (item.summaryBytes + deltaBytes > MAX_REASONING_MESSAGE_BYTES) {
+    throw fail(
+      `Provider stream exceeded the maximum accumulated reasoning summary of ${MAX_REASONING_MESSAGE_BYTES} bytes.`,
+    );
+  }
+  item.summaryBytes += deltaBytes;
+  part.text += text;
+  if (text !== "") {
+    events.push({ type: "reasoning_delta", text });
+  }
+}
+
+function reconcileReasoningSummaryText(
+  item: ReasoningItemState,
+  part: ReasoningSummaryPartState,
+  text: string,
+  events: ProviderEvent[],
+  fail: ResponsesFail,
+): void {
+  if (part.finalText !== undefined) {
+    if (part.finalText !== text) {
+      throw fail(
+        "Provider stream contained conflicting final reasoning summary text.",
+      );
+    }
+    return;
+  }
+  if (part.text !== "" && part.text !== text) {
+    throw fail(
+      "Provider stream reasoning summary text did not match the final summary snapshot.",
+    );
+  }
+  if (part.text === "" && text !== "") {
+    appendReasoningSummaryText(item, part, text, events, fail);
+  }
+  part.finalText = text;
+}
+
+function processReasoningSummaryPartAdded(
+  record: JsonRecord,
+  items: Map<number, OutputItemState>,
+  events: ProviderEvent[],
+  fail: ResponsesFail,
+): void {
+  const item = resolveReasoningItem(record, items, fail);
+  const summaryIndex = readRequiredIndex(
+    record,
+    "summary_index",
+    MAX_OPENAI_RESPONSES_CONTENT_PARTS,
+    fail,
+  );
+  if (item.summary.has(summaryIndex)) {
+    throw fail(
+      "Provider stream contained a duplicate reasoning summary part index.",
+    );
+  }
+  const parsed = parseReasoningSummaryPart(record.part, fail);
+  const part: ReasoningSummaryPartState = {
+    text: "",
+    finalText: undefined,
+  };
+  item.summary.set(summaryIndex, part);
+  if (parsed.text !== "") {
+    appendReasoningSummaryText(item, part, parsed.text, events, fail);
+  }
+}
+
+function processReasoningSummaryTextDelta(
+  record: JsonRecord,
+  items: Map<number, OutputItemState>,
+  events: ProviderEvent[],
+  fail: ResponsesFail,
+): void {
+  const { item, part } = resolveReasoningSummaryPart(record, items, fail);
+  if (typeof record.delta !== "string") {
+    throw fail(
+      "Provider stream contained an invalid reasoning summary delta field.",
+    );
+  }
+  if (part.finalText !== undefined) {
+    throw fail(
+      "Provider stream contained a reasoning summary delta after final text.",
+    );
+  }
+  if (record.delta === "") {
+    return;
+  }
+  appendReasoningSummaryText(item, part, record.delta, events, fail);
+}
+
+function processReasoningSummaryTextDone(
+  record: JsonRecord,
+  items: Map<number, OutputItemState>,
+  events: ProviderEvent[],
+  fail: ResponsesFail,
+): void {
+  const { item, part } = resolveReasoningSummaryPart(record, items, fail);
+  if (typeof record.text !== "string") {
+    throw fail(
+      "Provider stream contained an invalid reasoning summary done field.",
+    );
+  }
+  reconcileReasoningSummaryText(item, part, record.text, events, fail);
+}
+
+function processReasoningSummaryPartDone(
+  record: JsonRecord,
+  items: Map<number, OutputItemState>,
+  events: ProviderEvent[],
+  fail: ResponsesFail,
+): void {
+  const { item, part } = resolveReasoningSummaryPart(record, items, fail);
+  const parsed = parseReasoningSummaryPart(record.part, fail);
+  reconcileReasoningSummaryText(item, part, parsed.text, events, fail);
+}
+
+function reconcileReasoningSnapshot(
+  item: ReasoningItemState,
+  parsed: ParsedReasoningItem,
+  events: ProviderEvent[],
+  fail: ResponsesFail,
+): void {
+  if (parsed.itemId !== undefined) {
+    if (item.itemId !== undefined && item.itemId !== parsed.itemId) {
+      throw fail("Provider stream changed an output item id.");
+    }
+    item.itemId = parsed.itemId;
+  }
+  const summary = parsed.summary ?? [];
+  if (item.done) {
+    // Completed items already emitted reasoning_end; late snapshots must match
+    // exactly and never produce additional summary deltas.
+    for (const [summaryIndex, part] of item.summary) {
+      const snapshotPart = summary[summaryIndex];
+      if (snapshotPart === undefined || part.text !== snapshotPart.text) {
+        throw fail(
+          "Provider stream contained conflicting reasoning summary for a completed output item.",
+        );
+      }
+    }
+    for (const [summaryIndex] of summary.entries()) {
+      if (!item.summary.has(summaryIndex)) {
+        throw fail(
+          "Provider stream contained conflicting reasoning summary for a completed output item.",
+        );
+      }
+    }
+  } else {
+    for (const [summaryIndex] of item.summary) {
+      if (summaryIndex >= summary.length) {
+        throw fail(
+          "Provider stream reasoning summary snapshot was missing a summary part.",
+        );
+      }
+    }
+    for (const [summaryIndex, rawPart] of summary.entries()) {
+      let part = item.summary.get(summaryIndex);
+      if (part === undefined) {
+        part = { text: "", finalText: undefined };
+        item.summary.set(summaryIndex, part);
+      }
+      reconcileReasoningSummaryText(item, part, rawPart.text, events, fail);
+    }
+  }
+  if (parsed.encryptedContent !== undefined) {
+    if (
+      item.encryptedContent !== undefined &&
+      item.encryptedContent !== parsed.encryptedContent
+    ) {
+      throw fail(
+        "Provider stream contained conflicting encrypted content for a reasoning item.",
+      );
+    }
+    item.encryptedContent = parsed.encryptedContent;
+  }
+}
+
+function completeReasoningItem(
+  item: ReasoningItemState,
+  target: { readonly adapter: string; readonly model: string },
+  metadataBudget: ReasoningMetadataBudget,
+  events: ProviderEvent[],
+  fail: ResponsesFail,
+): void {
+  if (item.ended) {
+    return;
+  }
+  const itemId = item.itemId;
+  const encryptedContent = item.encryptedContent;
+  if (
+    itemId === undefined ||
+    itemId.trim() === "" ||
+    encryptedContent === undefined ||
+    encryptedContent.trim() === ""
+  ) {
+    throw fail("Provider stream reasoning item was missing final metadata.");
+  }
+  const metadata: ProviderMetadata = createOpenAIResponsesReasoningMetadata(
+    target,
+    { itemId, encryptedContent },
+  );
+  const entry = metadata[0] as ProviderMetadataEntry | undefined;
+  if (entry === undefined) {
+    throw fail("Provider stream reasoning metadata could not be created.");
+  }
+  const entryBytes = providerMetadataEntryByteLength(entry);
+  if (entryBytes > MAX_PROVIDER_METADATA_ENTRY_BYTES) {
+    throw fail(
+      `Provider stream reasoning metadata exceeded the maximum entry size of ${MAX_PROVIDER_METADATA_ENTRY_BYTES} bytes.`,
+    );
+  }
+  if (metadataBudget.bytes + entryBytes > MAX_MESSAGE_PROVIDER_METADATA_BYTES) {
+    throw fail(
+      `Provider stream reasoning metadata exceeded the maximum response metadata size of ${MAX_MESSAGE_PROVIDER_METADATA_BYTES} bytes.`,
+    );
+  }
+  metadataBudget.bytes += entryBytes;
+  events.push({ type: "reasoning_end", providerMetadata: metadata });
+  item.ended = true;
+}
+
 function processOutputItemAdded(
   record: JsonRecord,
   items: Map<number, OutputItemState>,
@@ -477,6 +922,33 @@ function processOutputItemAdded(
       content: new Map(),
       done: false,
     });
+    return;
+  }
+  if (rawItem.type === "reasoning") {
+    const parsed = parseReasoningItem(rawItem, { requireFinal: false }, fail);
+    const item: ReasoningItemState = {
+      kind: "reasoning",
+      index: outputIndex,
+      itemId: parsed.itemId,
+      summary: new Map(),
+      summaryBytes: 0,
+      encryptedContent: parsed.encryptedContent,
+      ended: false,
+      done: false,
+    };
+    items.set(outputIndex, item);
+    if (parsed.summary !== undefined) {
+      for (const [summaryIndex, parsedPart] of parsed.summary.entries()) {
+        const part: ReasoningSummaryPartState = {
+          text: "",
+          finalText: undefined,
+        };
+        item.summary.set(summaryIndex, part);
+        if (parsedPart.text !== "") {
+          appendReasoningSummaryText(item, part, parsedPart.text, events, fail);
+        }
+      }
+    }
     return;
   }
   if (rawItem.type === "function_call") {
@@ -811,6 +1283,8 @@ function processOutputItemDone(
   items: Map<number, OutputItemState>,
   events: ProviderEvent[],
   citations: CitationCollector,
+  reasoningTarget: { readonly adapter: string; readonly model: string },
+  metadataBudget: ReasoningMetadataBudget,
   fail: ResponsesFail,
 ): void {
   const outputIndex = readRequiredIndex(
@@ -836,6 +1310,17 @@ function processOutputItemDone(
     const rawAnnotations: unknown[] = [];
     reconcileMessageSnapshot(item, parsed, events, fail, rawAnnotations);
     events.push(...collectCitations(citations, rawAnnotations));
+    item.done = true;
+    return;
+  }
+  if (item.kind === "reasoning") {
+    const parsed = parseReasoningItem(
+      record.item,
+      { requireFinal: true },
+      fail,
+    );
+    reconcileReasoningSnapshot(item, parsed, events, fail);
+    completeReasoningItem(item, reasoningTarget, metadataBudget, events, fail);
     item.done = true;
     return;
   }
@@ -916,6 +1401,8 @@ function processTerminalResponse(
   record: JsonRecord,
   items: Map<number, OutputItemState>,
   citations: CitationCollector,
+  reasoningTarget: { readonly adapter: string; readonly model: string },
+  metadataBudget: ReasoningMetadataBudget,
   fail: ResponsesFail,
 ): ProviderEvent[] {
   const response = record.response;
@@ -974,6 +1461,38 @@ function processTerminalResponse(
         throw fail("Provider stream changed an output item type.");
       }
       reconcileMessageSnapshot(item, parsed, events, fail, rawAnnotations);
+      item.done = true;
+      seen.add(index);
+      continue;
+    }
+
+    if (rawItem.type === "reasoning") {
+      const parsed = parseReasoningItem(rawItem, { requireFinal: true }, fail);
+      let item = items.get(index);
+      if (item !== undefined && item.kind !== "reasoning") {
+        throw fail("Provider stream changed an output item type.");
+      }
+      if (item === undefined) {
+        item = {
+          kind: "reasoning",
+          index,
+          itemId: parsed.itemId,
+          summary: new Map(),
+          summaryBytes: 0,
+          encryptedContent: parsed.encryptedContent,
+          ended: false,
+          done: false,
+        };
+        items.set(index, item);
+      }
+      reconcileReasoningSnapshot(item, parsed, events, fail);
+      completeReasoningItem(
+        item,
+        reasoningTarget,
+        metadataBudget,
+        events,
+        fail,
+      );
       item.done = true;
       seen.add(index);
       continue;

@@ -1,9 +1,13 @@
-import type {
-  ProviderRequest,
-  ProviderValidationIssue,
+import {
+  MAX_PROVIDER_METADATA_ENTRY_BYTES,
+  type ProviderMetadata,
+  type ProviderMetadataEntry,
+  type ProviderRequest,
+  type ProviderValidationIssue,
+  providerMetadataEntryByteLength,
 } from "@mini-agent/core";
 import { OPENAI_RESPONSES_ADAPTER_ID } from "./constants.js";
-import { isPlainObject } from "./json.js";
+import { isJsonRecord, isPlainObject } from "./json.js";
 import {
   type OpenAIResponsesReasoningEffort,
   type OpenAIResponsesReasoningSummary,
@@ -103,4 +107,100 @@ export function toOpenAIResponsesReasoning(
     ...(effort !== undefined ? { effort } : {}),
     ...(summary !== undefined ? { summary } : {}),
   };
+}
+
+/** Dialect marker stored inside reasoning metadata to avoid cross-adapter reuse. */
+export const OPENAI_RESPONSES_REASONING_DIALECT_ID =
+  "openai-responses-reasoning";
+
+export interface OpenAIResponsesReasoningMetadataTarget {
+  readonly adapter: string;
+  readonly model: string;
+}
+
+export interface OpenAIResponsesReasoningMetadataContent {
+  readonly itemId: string;
+  readonly encryptedContent: string;
+}
+
+/**
+ * Creates provider metadata bound to one exact adapter/model pair for a
+ * Responses reasoning item. The dialect and kind intentionally live inside the
+ * opaque data payload so foreign dialects are never replayed.
+ */
+export function createOpenAIResponsesReasoningMetadata(
+  target: OpenAIResponsesReasoningMetadataTarget,
+  content: OpenAIResponsesReasoningMetadataContent,
+): ProviderMetadata {
+  return [
+    {
+      adapter: target.adapter,
+      model: target.model,
+      data: {
+        kind: "reasoning",
+        dialect: OPENAI_RESPONSES_REASONING_DIALECT_ID,
+        itemId: content.itemId,
+        encryptedContent: content.encryptedContent,
+      },
+    },
+  ];
+}
+
+/**
+ * Selects replayable reasoning item payloads for the exact adapter/model
+ * target. Entries that are malformed, foreign, dialect/kind mismatched, missing
+ * non-empty item id or encrypted content, or over the metadata entry bound are
+ * dropped instead of throwing during history mapping.
+ */
+export function selectOpenAIResponsesReasoningMetadata(
+  metadata: ProviderMetadata | undefined,
+  target: OpenAIResponsesReasoningMetadataTarget,
+): OpenAIResponsesReasoningMetadataContent[] {
+  if (
+    !Array.isArray(metadata) ||
+    typeof target.adapter !== "string" ||
+    target.adapter === "" ||
+    typeof target.model !== "string" ||
+    target.model === ""
+  ) {
+    return [];
+  }
+  const matching: OpenAIResponsesReasoningMetadataContent[] = [];
+  for (const entry of metadata) {
+    if (!isJsonRecord(entry)) {
+      continue;
+    }
+    if (entry.adapter !== target.adapter || entry.model !== target.model) {
+      continue;
+    }
+    if (
+      providerMetadataEntryByteLength(entry as ProviderMetadataEntry) >
+      MAX_PROVIDER_METADATA_ENTRY_BYTES
+    ) {
+      continue;
+    }
+    const data = entry.data;
+    if (!isJsonRecord(data)) {
+      continue;
+    }
+    if (
+      data.kind !== "reasoning" ||
+      data.dialect !== OPENAI_RESPONSES_REASONING_DIALECT_ID
+    ) {
+      continue;
+    }
+    if (
+      typeof data.itemId !== "string" ||
+      data.itemId.trim() === "" ||
+      typeof data.encryptedContent !== "string" ||
+      data.encryptedContent.trim() === ""
+    ) {
+      continue;
+    }
+    matching.push({
+      itemId: data.itemId,
+      encryptedContent: data.encryptedContent,
+    });
+  }
+  return matching;
 }

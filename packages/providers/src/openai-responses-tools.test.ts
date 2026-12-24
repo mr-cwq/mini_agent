@@ -832,14 +832,12 @@ describe("OpenAIResponses tool history preflight", () => {
         code: "unsupported_capability",
       },
       {
-        name: "assistant reasoning unsupported",
+        name: "assistant reasoning non-string text",
         request: baseRequest({
-          messages: [
-            msg("assistant", [{ type: "reasoning", text: "thinking" }]),
-          ],
+          messages: [msg("assistant", [{ type: "reasoning", text: 5 }])],
         }),
-        path: "messages.0.parts.0",
-        code: "unsupported_capability",
+        path: "messages.0.parts.0.text",
+        code: "invalid_request",
       },
       {
         name: "reasoning outside assistant role",
@@ -1750,7 +1748,7 @@ describe("OpenAIResponses function call streaming", () => {
           sse("response.completed", {
             response: {
               status: "completed",
-              output: [{ type: "reasoning", id: "rs_1", summary: [] }],
+              output: [{ type: "image_generation_call", id: "ig_1" }],
               usage: DEFAULT_USAGE,
             },
           }),

@@ -38,6 +38,7 @@ const OPENAI_RESPONSES_TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 export interface OpenAIResponsesPreflightContext {
   readonly capabilities: CapabilityDescriptor;
+  readonly adapterName?: string;
 }
 
 /** Validates function tool definitions before any I/O. */
@@ -187,8 +188,9 @@ export function preflightOpenAIResponsesRequest(
   request: ProviderRequest,
   context: OpenAIResponsesPreflightContext,
 ): void {
+  const adapterName = context.adapterName ?? OPENAI_RESPONSES_ADAPTER_ID;
   const result = validateProviderRequest(request, {
-    adapter: OPENAI_RESPONSES_ADAPTER_ID,
+    adapter: adapterName,
     capabilities: context.capabilities,
     validateProviderOptions: validateOpenAIResponsesProviderOptions,
   });
@@ -219,8 +221,8 @@ export function preflightOpenAIResponsesRequest(
     });
   }
   issues.push(...validateOpenAIResponsesResponseFormat(request.responseFormat));
-  issues.push(...validateOpenAIResponsesReasoning(request));
-  issues.push(...validateOpenAIResponsesCacheOptions(request));
+  issues.push(...validateOpenAIResponsesReasoning(request, adapterName));
+  issues.push(...validateOpenAIResponsesCacheOptions(request, adapterName));
   issues.push(...validateOpenAIResponsesMessages(request.messages));
   issues.push(...validateOpenAIResponsesTools(request.tools));
   issues.push(...validateOpenAIResponsesToolChoice(request));
@@ -282,15 +284,21 @@ function toOpenAIResponsesToolChoice(
  */
 export function buildOpenAIResponsesRequestBody(
   request: ProviderRequest,
+  context: Partial<OpenAIResponsesPreflightContext> = {},
 ): Record<string, unknown> {
+  const adapterName = context.adapterName ?? OPENAI_RESPONSES_ADAPTER_ID;
   const options = resolveOpenAIResponsesProviderOptions(
     request.providerOptions,
+    adapterName,
   );
   const rawTools = (request as { readonly tools?: unknown }).tools;
   const tools = mapOpenAIResponsesTools(rawTools);
   const body: Record<string, unknown> = {
     model: request.model,
-    input: mapOpenAIResponsesMessages(request.messages),
+    input: mapOpenAIResponsesMessages(request.messages, {
+      adapterName,
+      model: request.model,
+    }),
     stream: true,
     store: false,
     include: [OPENAI_RESPONSES_ENCRYPTED_REASONING_INCLUDE],
@@ -321,7 +329,7 @@ export function buildOpenAIResponsesRequestBody(
   if (text !== undefined) {
     body.text = text;
   }
-  const reasoning = toOpenAIResponsesReasoning(request);
+  const reasoning = toOpenAIResponsesReasoning(request, adapterName);
   if (reasoning !== undefined) {
     body.reasoning = reasoning;
   }
