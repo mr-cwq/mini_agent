@@ -10,6 +10,9 @@ export const GOOGLE_GEMINI_RESERVED_HEADERS: readonly string[] = Object.freeze([
 
 export const MAX_GOOGLE_GEMINI_MODEL_ID_LENGTH = 256;
 
+/** Gemini GenerateContent accepts at most five stop sequences. */
+export const MAX_GOOGLE_GEMINI_STOP_SEQUENCES = 5;
+
 /** Bound on output parts counted across one streaming response. */
 export const MAX_GOOGLE_GEMINI_PARTS_PER_CHUNK = 1_024;
 export const MAX_GOOGLE_GEMINI_STREAM_PARTS = 16_384;
