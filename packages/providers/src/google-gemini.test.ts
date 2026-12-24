@@ -22,6 +22,7 @@ import {
   GoogleGeminiProvider,
   MAX_GOOGLE_GEMINI_OUTPUT_TEXT_BYTES,
   MAX_GOOGLE_GEMINI_PARTS_PER_CHUNK,
+  MAX_GOOGLE_GEMINI_STREAM_PARTS,
   mapGoogleGeminiErrorCategory,
   mapGoogleGeminiFinishReason,
   normalizeGoogleGeminiModelId,
@@ -29,7 +30,6 @@ import {
   parseGoogleGeminiRetryDelay,
   preflightGoogleGeminiRequest,
   resolveGoogleGeminiConfig,
-  streamGoogleGeminiContent,
   validateGoogleGeminiFields,
 } from "./google-gemini.js";
 import { ProviderFactory } from "./provider-factory.js";
@@ -38,7 +38,6 @@ import {
   type MockSseEvent,
   startMockProviderServer,
 } from "./testing/mock-server.js";
-import type { ProviderHttpTransport } from "./transport/index.js";
 
 const servers: MockProviderServer[] = [];
 
@@ -125,6 +124,43 @@ function createProvider(
       ? { fetchImpl: options.fetchImpl }
       : {}),
   });
+}
+
+async function createFactoryProvider(
+  server: MockProviderServer,
+  options: {
+    readonly apiKey?: string;
+    readonly retryMaxAttempts?: number;
+  } = {},
+): Promise<ReturnType<ProviderFactory["createProvider"]>> {
+  const apiKey = options.apiKey ?? "test-api-key";
+  const { config } = normalizeProviderConfig(
+    {
+      providers: {
+        primary: {
+          adapter: "google-gemini",
+          baseURL: server.url,
+          retry: {
+            maxAttempts: options.retryMaxAttempts ?? 1,
+            baseDelayMs: 0,
+          },
+          limits: { rateLimit: null },
+        },
+      },
+      models: {
+        main: { connection: "primary", model: "gemini-test" },
+      },
+    },
+    {
+      registry: createDefaultProviderRegistry(),
+      env: { GEMINI_API_KEY: apiKey },
+    },
+  );
+  const factory = new ProviderFactory({
+    config,
+    env: { GEMINI_API_KEY: apiKey },
+  });
+  return factory.createProvider("main");
 }
 
 async function collect(
@@ -339,9 +375,9 @@ describe("google-gemini routes and configuration", () => {
       modelListing: false,
       tokenCounting: { provider: false, estimated: false },
       usageDetails: {
-        cacheRead: false,
+        cacheRead: true,
         cacheWrite: false,
-        reasoningTokens: false,
+        reasoningTokens: true,
       },
     });
   });
@@ -921,6 +957,36 @@ describe("google-gemini streaming foundation", () => {
     ]);
   });
 
+  it("does not open reasoning for empty thought parts", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          sse: {
+            events: [
+              sseChunk({
+                candidates: [
+                  {
+                    content: {
+                      role: "model",
+                      parts: [{ text: "", thought: true }, { text: "answer" }],
+                    },
+                  },
+                ],
+              }),
+              finishChunk("STOP"),
+            ],
+          },
+        },
+      ],
+    });
+    const result = await collect(createProvider(server));
+    expect(result.error).toBeUndefined();
+    expect(result.events).toEqual([
+      { type: "text_delta", text: "answer" },
+      { type: "done", finishReason: "stop", rawFinishReason: "STOP" },
+    ]);
+  });
+
   it("normalizes promptFeedback blocks as content_filter with raw reason", async () => {
     const server = await startServer({
       responses: [
@@ -936,7 +1002,7 @@ describe("google-gemini streaming foundation", () => {
         },
       ],
     });
-    const result = await collect(createProvider(server));
+    const result = await collect(await createFactoryProvider(server));
     expect(result.error).toBeUndefined();
     expect(result.events).toEqual([
       {
@@ -1186,7 +1252,7 @@ describe("google-gemini streaming foundation", () => {
         },
       ],
     });
-    const result = await collect(createProvider(server));
+    const result = await collect(await createFactoryProvider(server));
     expect(result.events).toEqual([]);
     expect(result.error).toBeInstanceOf(ProviderError);
     const error = result.error as ProviderError;
@@ -1196,6 +1262,7 @@ describe("google-gemini streaming foundation", () => {
       status: 503,
       retryAfterMs: 2_000,
       provider: "google-gemini",
+      connection: "primary",
       model: "gemini-test",
       attempt: 1,
     });
@@ -1284,73 +1351,51 @@ describe("google-gemini streaming foundation", () => {
     );
   });
 
-  it("rejects oversized accumulated output and part counts as protocol errors", async () => {
-    const controller = new AbortController();
-    const context = {
-      attempt: 1,
-      signal: controller.signal,
-      reportResponseStart() {},
-      reportActivity() {},
-    };
-    const response = {
-      status: 200,
-      headers: new Headers(),
-      url: "https://example.com",
-      body: null,
-    };
-    const errorMetadata = { provider: "google-gemini", attempt: 1 };
-    const streamFrom = (events: readonly MockSseEvent[]) => {
-      const transport = {
-        async *streamSse() {
-          for (const event of events) {
-            yield {
-              data:
-                typeof event.data === "string"
-                  ? event.data
-                  : JSON.stringify(event.data),
-            };
-          }
-        },
-      } as unknown as ProviderHttpTransport;
-      return streamGoogleGeminiContent({
-        transport,
-        response,
-        context,
-        errorMetadata,
-      });
-    };
-
-    const oversizedText = await collect({
-      stream: () =>
-        streamFrom([
+  it("rejects oversized accumulated output, reasoning, and part counts as protocol errors", async () => {
+    const chunkCountForCap = Math.floor(
+      MAX_GOOGLE_GEMINI_OUTPUT_TEXT_BYTES / 900_000,
+    );
+    const cases: Array<{
+      name: string;
+      events: MockSseEvent[];
+      message: RegExp;
+    }> = [
+      {
+        name: "accumulated text",
+        events: Array.from({ length: chunkCountForCap + 1 }, () =>
+          textChunk("x".repeat(900_000)),
+        ),
+        message: /maximum accumulated output text/i,
+      },
+      {
+        name: "accumulated reasoning",
+        events: [
           sseChunk({
             candidates: [
               {
                 content: {
-                  parts: [
-                    {
-                      text: "x".repeat(MAX_GOOGLE_GEMINI_OUTPUT_TEXT_BYTES - 1),
-                    },
-                  ],
+                  role: "model",
+                  parts: [{ text: "t".repeat(600_000), thought: true }],
                 },
               },
             ],
           }),
-          textChunk("yz"),
-        ]),
-    });
-    expect(oversizedText.error).toBeInstanceOf(ProviderError);
-    expect(oversizedText.error).toMatchObject({
-      category: "protocol",
-      retryable: false,
-    });
-    expect((oversizedText.error as ProviderError).message).toMatch(
-      /maximum accumulated output text/i,
-    );
-
-    const tooManyParts = await collect({
-      stream: () =>
-        streamFrom([
+          sseChunk({
+            candidates: [
+              {
+                content: {
+                  role: "model",
+                  parts: [{ text: "t".repeat(600_000), thought: true }],
+                },
+              },
+            ],
+          }),
+        ],
+        message: /maximum accumulated reasoning content/i,
+      },
+      {
+        name: "parts per chunk",
+        events: [
           sseChunk({
             candidates: [
               {
@@ -1363,48 +1408,55 @@ describe("google-gemini streaming foundation", () => {
               },
             ],
           }),
-        ]),
-    });
-    expect(tooManyParts.error).toBeInstanceOf(ProviderError);
-    expect(tooManyParts.error).toMatchObject({
-      category: "protocol",
-      retryable: false,
-    });
-    expect((tooManyParts.error as ProviderError).message).toMatch(
-      /content parts/i,
-    );
+        ],
+        message: /content parts/i,
+      },
+      {
+        name: "total stream parts",
+        events: Array.from(
+          {
+            length:
+              Math.floor(
+                MAX_GOOGLE_GEMINI_STREAM_PARTS /
+                  MAX_GOOGLE_GEMINI_PARTS_PER_CHUNK,
+              ) + 2,
+          },
+          () =>
+            sseChunk({
+              candidates: [
+                {
+                  content: {
+                    parts: Array.from(
+                      { length: MAX_GOOGLE_GEMINI_PARTS_PER_CHUNK },
+                      () => ({ text: "" }),
+                    ),
+                  },
+                },
+              ],
+            }),
+        ),
+        message: /content parts/i,
+      },
+    ];
+
+    for (const scenario of cases) {
+      const server = await startServer({
+        responses: [{ sse: { events: scenario.events } }],
+      });
+      const result = await collect(createProvider(server));
+      expect(result.error, scenario.name).toBeInstanceOf(ProviderError);
+      expect(result.error, scenario.name).toMatchObject({
+        category: "protocol",
+        retryable: false,
+      });
+      expect((result.error as ProviderError).message, scenario.name).toMatch(
+        scenario.message,
+      );
+    }
   });
 });
 
 describe("google-gemini HTTP error mapping and redaction", () => {
-  async function createSingleAttemptFactory(
-    server: MockProviderServer,
-  ): Promise<ProviderFactory> {
-    const { config } = normalizeProviderConfig(
-      {
-        providers: {
-          primary: {
-            adapter: "google-gemini",
-            baseURL: server.url,
-            retry: { maxAttempts: 1, baseDelayMs: 0 },
-            limits: { rateLimit: null },
-          },
-        },
-        models: {
-          main: { connection: "primary", model: "gemini-test" },
-        },
-      },
-      {
-        registry: createDefaultProviderRegistry(),
-        env: { GEMINI_API_KEY: "sk-gemini-secret-123" },
-      },
-    );
-    return new ProviderFactory({
-      config,
-      env: { GEMINI_API_KEY: "sk-gemini-secret-123" },
-    });
-  }
-
   it("maps RPC errors, applies RetryInfo hints, and redacts secrets", async () => {
     const apiKey = "sk-gemini-secret-123";
     const bodySecret = "BODY_SECRET_MARKER";
@@ -1432,8 +1484,9 @@ describe("google-gemini HTTP error mapping and redaction", () => {
         },
       ],
     });
-    const factory = await createSingleAttemptFactory(server);
-    const provider = await factory.createProvider("main");
+    const provider = await createFactoryProvider(server, {
+      apiKey: "sk-gemini-secret-123",
+    });
     const result = await collect(provider);
     expect(result.events).toEqual([]);
     expect(result.error).toBeInstanceOf(ProviderError);
@@ -1472,8 +1525,9 @@ describe("google-gemini HTTP error mapping and redaction", () => {
         },
       ],
     });
-    const factory = await createSingleAttemptFactory(server);
-    const provider = await factory.createProvider("main");
+    const provider = await createFactoryProvider(server, {
+      apiKey: "sk-gemini-secret-123",
+    });
     const result = await collect(provider);
     expect(result.error).toMatchObject({
       category: "overloaded",
@@ -1502,8 +1556,9 @@ describe("google-gemini HTTP error mapping and redaction", () => {
         },
       ],
     });
-    const factory = await createSingleAttemptFactory(server);
-    const provider = await factory.createProvider("main");
+    const provider = await createFactoryProvider(server, {
+      apiKey: "sk-gemini-secret-123",
+    });
     const result = await collect(provider);
     expect(result.error).toBeInstanceOf(ProviderError);
     const error = result.error as ProviderError;

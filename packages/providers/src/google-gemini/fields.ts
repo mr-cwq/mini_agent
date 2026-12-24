@@ -8,6 +8,7 @@ import type {
 import { validationOk } from "../adapters/validation.js";
 import {
   type GoogleGeminiApiProfile,
+  type GoogleGeminiApiVersion,
   resolveGoogleGeminiApiProfile,
   supportedGoogleGeminiApiVersions,
 } from "./api-profiles.js";
@@ -26,7 +27,7 @@ export interface GoogleGeminiFields {
 }
 
 export interface ResolvedGoogleGeminiConfig {
-  readonly apiVersion: string;
+  readonly apiVersion: GoogleGeminiApiVersion;
   readonly profile: GoogleGeminiApiProfile;
 }
 

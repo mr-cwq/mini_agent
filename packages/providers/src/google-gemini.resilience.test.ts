@@ -120,6 +120,7 @@ async function createFactoryProvider(
       readonly totalTimeoutMs?: number;
     };
     readonly observations?: ProviderAttemptObservation[];
+    readonly fetchImpl?: typeof fetch;
   } = {},
 ): Promise<ReturnType<ProviderFactory["createProvider"]>> {
   const { config } = normalizeProviderConfig(
@@ -164,6 +165,9 @@ async function createFactoryProvider(
     config,
     env: { GEMINI_API_KEY: "retry-secret" },
     ...(executionRuntime !== undefined ? { executionRuntime } : {}),
+    ...(options.fetchImpl !== undefined
+      ? { fetchImpl: options.fetchImpl }
+      : {}),
   });
   return factory.createProvider("main");
 }
@@ -515,6 +519,43 @@ describe("GoogleGeminiProvider resilience through ProviderFactory", () => {
       retryable: false,
       timeoutKind: "total",
     });
+  });
+
+  it("cancels before output while waiting for response headers", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          sse: {
+            events: [textChunk("late", 5_000), finishChunk("STOP")],
+          },
+        },
+      ],
+    });
+    let startedResolve!: () => void;
+    const started = new Promise<void>((resolve) => {
+      startedResolve = resolve;
+    });
+    const provider = await createFactoryProvider(server, {
+      retryMaxAttempts: 1,
+      fetchImpl: async (input, init) => {
+        startedResolve();
+        return fetch(input, init);
+      },
+    });
+    const controller = new AbortController();
+    const reason = new DOMException("stop before output", "AbortError");
+    const startedAt = Date.now();
+    const pending = collect(
+      provider.stream(baseRequest({ signal: controller.signal })),
+    );
+    await started;
+    controller.abort(reason);
+    const result = await pending;
+
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+    expect(result.events).toEqual([]);
+    expect(result.error).toBe(reason);
+    expect(result.error).not.toBeInstanceOf(ProviderError);
   });
 
   it("cancels an in-flight stream promptly through the shared wrapper", async () => {

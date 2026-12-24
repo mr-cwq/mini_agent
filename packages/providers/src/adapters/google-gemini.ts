@@ -1,4 +1,3 @@
-import { ConfigError } from "@mini-agent/core";
 import { GOOGLE_GEMINI_CAPABILITIES } from "../google-gemini/capabilities.js";
 import {
   GOOGLE_GEMINI_ADAPTER_ID,
@@ -47,11 +46,6 @@ export const googleGeminiAdapterDefinition: ProviderAdapterDefinition<GoogleGemi
     createProvider(input) {
       const config = resolveGoogleGeminiConfig(input.fields);
       assertGoogleGeminiAuthStrategy(input.auth.id);
-      if (!GOOGLE_GEMINI_AUTH_STRATEGIES.includes(input.auth.id)) {
-        throw new ConfigError(
-          `Adapter "${GOOGLE_GEMINI_ADAPTER_ID}" supports only ${GOOGLE_GEMINI_AUTH_STRATEGIES.join(" or ")} auth.`,
-        );
-      }
       return new GoogleGeminiProvider({
         baseURL: requireValidProviderBaseURL(input.baseURL),
         apiKey: requireValidProviderCredential(input.credential),

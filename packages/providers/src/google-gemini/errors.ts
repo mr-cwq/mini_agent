@@ -178,6 +178,21 @@ function readStrictRpcError(
   };
 }
 
+function categoryFromHintMessage(
+  hint: string,
+): ProviderErrorCategory | undefined {
+  if (AUTH_HINT_PATTERN.test(hint)) {
+    return "authentication";
+  }
+  if (CONTEXT_HINT_PATTERN.test(hint)) {
+    return "context_length";
+  }
+  if (SAFETY_HINT_PATTERN.test(hint)) {
+    return "content_filter";
+  }
+  return undefined;
+}
+
 /**
  * Classifies a Gemini Google RPC status (plus optional message hints) onto
  * the provider-neutral error taxonomy. HTTP status mapping is the fallback
@@ -201,16 +216,7 @@ export function mapGoogleGeminiErrorCategory(
       return quotaHint ? "quota" : "rate_limit";
     }
     case "INVALID_ARGUMENT": {
-      if (AUTH_HINT_PATTERN.test(hint)) {
-        return "authentication";
-      }
-      if (CONTEXT_HINT_PATTERN.test(hint)) {
-        return "context_length";
-      }
-      if (SAFETY_HINT_PATTERN.test(hint)) {
-        return "content_filter";
-      }
-      return "invalid_request";
+      return categoryFromHintMessage(hint) ?? "invalid_request";
     }
     case "FAILED_PRECONDITION":
     case "OUT_OF_RANGE":
@@ -242,16 +248,7 @@ export function mapGoogleGeminiErrorCategory(
   }
 
   if (status === 400 || status === 422) {
-    if (AUTH_HINT_PATTERN.test(hint)) {
-      return "authentication";
-    }
-    if (CONTEXT_HINT_PATTERN.test(hint)) {
-      return "context_length";
-    }
-    if (SAFETY_HINT_PATTERN.test(hint)) {
-      return "content_filter";
-    }
-    return "invalid_request";
+    return categoryFromHintMessage(hint) ?? "invalid_request";
   }
   return providerErrorCategoryFromStatus(status, message);
 }

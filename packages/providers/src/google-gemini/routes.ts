@@ -1,5 +1,6 @@
 import { ConfigError } from "@mini-agent/core";
 import {
+  type GoogleGeminiApiVersion,
   resolveGoogleGeminiApiProfile,
   supportedGoogleGeminiApiVersions,
 } from "./api-profiles.js";
@@ -7,7 +8,7 @@ import { GOOGLE_GEMINI_DEFAULT_API_VERSION } from "./constants.js";
 import { normalizeGoogleGeminiModelId } from "./models.js";
 
 export interface GoogleGeminiRoutes {
-  readonly apiVersion: string;
+  readonly apiVersion: GoogleGeminiApiVersion;
   models(): string;
   generateContent(model: string): string;
   streamGenerateContent(model: string): string;

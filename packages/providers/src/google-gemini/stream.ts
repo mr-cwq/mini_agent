@@ -189,8 +189,8 @@ function prepareCandidateEvents(
           );
         }
         budget.reasoningBytes += bytes;
-        openReasoning = true;
         if (text !== "") {
+          openReasoning = true;
           events.push({ type: "reasoning_delta", text });
         }
         continue;
@@ -343,7 +343,7 @@ export async function* streamGoogleGeminiContent(
       }
       if (promptBlock !== undefined) {
         throw fail(
-          "Google Gemini stream contained a duplicate promptFeedback block after a terminal state.",
+          "Google Gemini stream contained a conflicting promptFeedback block after a terminal state.",
         );
       }
     }
