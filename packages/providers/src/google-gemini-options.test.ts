@@ -359,6 +359,27 @@ describe("google-gemini structured output and schema validation", () => {
     expect(schema).toEqual(snapshot);
   });
 
+  it("rejects strict: false because Gemini always enforces the supplied schema", () => {
+    const issues = preflightIssues(
+      baseRequest({
+        responseFormat: {
+          type: "json_schema",
+          name: "Answer",
+          schema: { type: "object" },
+          strict: false,
+        },
+      }),
+    );
+    expect(issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: "responseFormat.strict",
+          code: "unsupported_capability",
+        }),
+      ]),
+    );
+  });
+
   it("accepts the documented Gemini schema keyword subset", () => {
     expect(validateGoogleGeminiJsonSchema(validComplexSchema)).toEqual([]);
     expect(
@@ -611,6 +632,43 @@ describe("google-gemini structured output and schema validation", () => {
         },
       },
       path: "responseFormat.schema.properties.value.format",
+      code: "invalid_request",
+    },
+    {
+      name: "non-Gemini documented format",
+      schema: {
+        type: "object",
+        properties: { value: { type: "string", format: "email" } },
+      },
+      path: "responseFormat.schema.properties.value.format",
+      code: "invalid_request",
+    },
+    {
+      name: "type combined with anyOf",
+      schema: {
+        type: "object",
+        properties: {
+          value: {
+            type: "string",
+            anyOf: [{ type: "string" }],
+          },
+        },
+      },
+      path: "responseFormat.schema.properties.value.anyOf",
+      code: "invalid_request",
+    },
+    {
+      name: "object keyword on anyOf-only node",
+      schema: {
+        type: "object",
+        properties: {
+          value: {
+            anyOf: [{ type: "string" }, { type: "integer" }],
+            properties: { nested: { type: "string" } },
+          },
+        },
+      },
+      path: "responseFormat.schema.properties.value.properties",
       code: "invalid_request",
     },
     {

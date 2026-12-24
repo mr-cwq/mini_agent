@@ -30,30 +30,13 @@ export type GoogleGeminiSchemaType =
   (typeof GOOGLE_GEMINI_SCHEMA_TYPES)[number];
 
 /**
- * Supported `format` values per scalar schema type: Gemini's documented
- * values plus common standard JSON Schema string annotations passed through
- * verbatim by `responseJsonSchema`.
+ * Supported `format` values per scalar schema type as documented by Gemini
+ * structured output; unknown formats fail closed preflight.
  */
 export const GOOGLE_GEMINI_SCHEMA_FORMATS: Readonly<
   Record<"string" | "number" | "integer", readonly string[]>
 > = Object.freeze({
-  string: Object.freeze([
-    "enum",
-    "date-time",
-    "date",
-    "time",
-    "duration",
-    "email",
-    "hostname",
-    "ipv4",
-    "ipv6",
-    "uri",
-    "uri-reference",
-    "uuid",
-    "regex",
-    "json-pointer",
-    "relative-json-pointer",
-  ]),
+  string: Object.freeze(["enum", "date", "date-time", "time", "duration"]),
   number: Object.freeze(["float", "double"]),
   integer: Object.freeze(["int32", "int64"]),
 });
@@ -69,7 +52,8 @@ export const GOOGLE_GEMINI_SCHEMA_FORMATS: Readonly<
  *   closed;
  * - every node declares a single `type` from `GOOGLE_GEMINI_SCHEMA_TYPES`
  *   (the root must be `"object"`); union nodes may use a non-empty `anyOf`
- *   array of child schemas instead of `type`;
+ *   array of child schemas instead of `type` (combining `type` and `anyOf`
+ *   fails closed);
  * - `object` keywords (`properties`, `required`, `additionalProperties`,
  *   `propertyOrdering`, `minProperties`, `maxProperties`) are only valid on
  *   object schemas; `required` entries must be unique and declared in
@@ -220,6 +204,13 @@ function validateSchemaNode(
       code: "invalid_request",
     });
   }
+  if (hasType && hasAnyOf) {
+    issues.push({
+      path: joinPath(path, "anyOf"),
+      message: 'Google Gemini schema nodes cannot combine "type" and "anyOf".',
+      code: "invalid_request",
+    });
+  }
 
   for (const metadataKey of ["description", "title"] as const) {
     if (
@@ -321,7 +312,7 @@ function validateSchemaNode(
   let propertyNames: readonly string[] = [];
   if (properties !== undefined) {
     const propertiesPath = joinPath(path, "properties");
-    if (type !== undefined && type !== "object") {
+    if (type !== "object") {
       issues.push({
         path: propertiesPath,
         message:
@@ -351,7 +342,7 @@ function validateSchemaNode(
 
   if (schema.required !== undefined) {
     const requiredPath = joinPath(path, "required");
-    if (type !== undefined && type !== "object") {
+    if (type !== "object") {
       issues.push({
         path: requiredPath,
         message:
@@ -400,7 +391,7 @@ function validateSchemaNode(
 
   if (schema.additionalProperties !== undefined) {
     const additionalPath = joinPath(path, "additionalProperties");
-    if (type !== undefined && type !== "object") {
+    if (type !== "object") {
       issues.push({
         path: additionalPath,
         message:
@@ -429,7 +420,7 @@ function validateSchemaNode(
 
   if (schema.propertyOrdering !== undefined) {
     const orderingPath = joinPath(path, "propertyOrdering");
-    if (type !== undefined && type !== "object") {
+    if (type !== "object") {
       issues.push({
         path: orderingPath,
         message:
@@ -547,7 +538,7 @@ function validateSchemaNode(
           "Google Gemini schema does not support tuple-style items arrays.",
         code: "unsupported_capability",
       });
-    } else if (type !== undefined && type !== "array") {
+    } else if (type !== "array") {
       issues.push({
         path: itemsPath,
         message: 'Google Gemini schema items is only valid on type "array".',
@@ -572,7 +563,7 @@ function validateSchemaNode(
 
   if (schema.pattern !== undefined) {
     const patternPath = joinPath(path, "pattern");
-    if (type !== undefined && type !== "string") {
+    if (type !== "string") {
       issues.push({
         path: patternPath,
         message: 'Google Gemini schema pattern is only valid on type "string".',

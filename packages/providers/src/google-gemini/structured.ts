@@ -10,10 +10,27 @@ export interface GoogleGeminiResponseFormatConfig {
   readonly responseJsonSchema?: JsonSchema;
 }
 
+interface JsonSchemaResponseFormat {
+  readonly type: "json_schema";
+  readonly schema: JsonSchema;
+  readonly strict?: boolean;
+}
+
+function isJsonSchemaResponseFormat(
+  value: unknown,
+): value is JsonSchemaResponseFormat {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const candidate = value as { readonly type?: unknown };
+  return candidate.type === "json_schema";
+}
+
 /**
  * Validates core `responseFormat` for the Gemini structured-output contract.
  * `text` and `json_object` need no schema validation; `json_schema` schemas
  * are validated against the reusable Gemini subset without rewriting them.
+ * Gemini always enforces the supplied schema, so `strict: false` is rejected.
  */
 export function validateGoogleGeminiResponseFormat(
   responseFormat: ResponseFormat | undefined,
@@ -25,12 +42,7 @@ export function validateGoogleGeminiResponseFormat(
   ) {
     return [];
   }
-  if (
-    responseFormat === null ||
-    typeof responseFormat !== "object" ||
-    Array.isArray(responseFormat) ||
-    responseFormat.type !== "json_schema"
-  ) {
+  if (!isJsonSchemaResponseFormat(responseFormat)) {
     return [
       {
         path: "responseFormat",
@@ -39,10 +51,22 @@ export function validateGoogleGeminiResponseFormat(
       },
     ];
   }
-  return validateGoogleGeminiJsonSchema(
-    responseFormat.schema,
-    "responseFormat.schema",
+  const issues: ProviderValidationIssue[] = [];
+  if (responseFormat.strict === false) {
+    issues.push({
+      path: "responseFormat.strict",
+      message:
+        "Google Gemini structured output does not support strict: false; omit strict or set strict: true.",
+      code: "unsupported_capability",
+    });
+  }
+  issues.push(
+    ...validateGoogleGeminiJsonSchema(
+      responseFormat.schema,
+      "responseFormat.schema",
+    ),
   );
+  return issues;
 }
 
 /**
@@ -59,12 +83,7 @@ export function mapGoogleGeminiResponseFormat(
   if (responseFormat === "json_object") {
     return { responseMimeType: "application/json" };
   }
-  if (
-    typeof responseFormat !== "object" ||
-    responseFormat === null ||
-    Array.isArray(responseFormat) ||
-    responseFormat.type !== "json_schema"
-  ) {
+  if (!isJsonSchemaResponseFormat(responseFormat)) {
     return {};
   }
   return {
