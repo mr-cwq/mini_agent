@@ -6,6 +6,7 @@ import {
   acquireRunLock,
   addUsage,
   buildSystemPrompt,
+  type Compaction,
   composeCompactedSystem,
   createPermissionPolicy,
   emptyUsage,
@@ -492,8 +493,16 @@ class CliInteractiveSession implements InteractiveSession {
     // A standalone `/compact` is its own top-level Run scope. Legacy runtimes
     // receive their prebuilt compaction; gateway runtimes get a fresh scope
     // with compact-role providers.
-    const scope = createRuntimeRunScope(this.runtime);
-    const compaction = scope.compaction;
+    let compaction: Compaction | undefined;
+    try {
+      compaction = createRuntimeRunScope(this.runtime).compaction;
+    } catch (error) {
+      return {
+        handled: true,
+        ignored: false,
+        messages: [`compact failed: ${errorMessage(error)}`],
+      };
+    }
     const messages = this.contextState.messages;
     if (!compaction || keepBoundary(messages, compaction.keepMessages) <= 0) {
       return {

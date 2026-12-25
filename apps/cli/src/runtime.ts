@@ -38,6 +38,7 @@ import {
   ModelGateway,
   type ModelProfile,
   type ProviderAdapterRegistry,
+  type ProviderConfig,
   type ProviderConfigWarning,
   type ProviderCredentialService,
   ProviderExecutionRuntime,
@@ -103,7 +104,12 @@ export interface Runtime {
    * resolved profile. Explicit selections never fall back across candidates.
    */
   explicitModelProfile?: string;
+  /**
+   * Baseline orchestrator provider. Kept for identity, resume checks, and
+   * legacy programmatic runtimes; gateway-backed Runs use run-scoped scopes.
+   */
   provider: LLMProvider;
+  /** Baseline subagent provider view; gateway Runs resolve it per scope. */
   subagentProvider?: LLMProvider;
   subagentModel?: string;
   permissions: PermissionPolicy;
@@ -116,6 +122,10 @@ export interface Runtime {
   sessionDirectory: string;
   sessionStore?: SessionStore;
   initialMessages?: Message[];
+  /**
+   * Baseline compaction configuration. Gateway-backed top-level Runs build a
+   * fresh compaction with run-scoped providers and effective context window.
+   */
   compaction?: Compaction;
   /** Shared provider execution pipeline; optional so test literals remain valid. */
   executionRuntime?: ProviderExecutionRuntime;
@@ -269,10 +279,58 @@ interface RuntimeGatewaySelection {
   readonly compactionContextWindow: number;
 }
 
+function resolveCompactionContextWindow(
+  config: ProviderConfig,
+  registry: ProviderAdapterRegistry,
+  explicitModelProfile: string | undefined,
+  orchestrator: ResolvedProviderProfile,
+): number {
+  if (
+    explicitModelProfile === undefined &&
+    config.roles.orchestrator !== undefined
+  ) {
+    return resolveRoleMinimumContextWindow(config, registry, "orchestrator");
+  }
+  return orchestrator.contextWindow;
+}
+
+function executionContextBase(
+  runtime: Runtime,
+  options: RunScopeOptions,
+): Pick<
+  RunExecutionContext,
+  | "permissions"
+  | "workspaceRoot"
+  | "delegationPolicy"
+  | "maxSteps"
+  | "subagentBudget"
+  | "approvalRules"
+  | "checkpoint"
+  | "approver"
+> {
+  return {
+    permissions: options.permissions ?? runtime.permissions,
+    workspaceRoot: runtime.cwd,
+    delegationPolicy: {
+      nonGitImplementers: runtime.config.delegation.nonGitImplementers,
+      graphMaxTokens: runtime.config.delegation.graphMaxTokens,
+      graphTimeoutMs: runtime.config.delegation.graphTimeoutMs,
+      applyMaxPatchBytes: runtime.config.delegation.applyMaxPatchBytes,
+      applyMaxPatchFiles: runtime.config.delegation.applyMaxPatchFiles,
+    },
+    maxSteps: runtime.config.maxSteps,
+    subagentBudget: runtime.config.subagents,
+    approvalRules: runtime.approvalRules,
+    checkpoint: runtime.checkpoints,
+    ...(options.approver ? { approver: options.approver } : {}),
+  };
+}
+
 function resolveRuntimeGatewaySelection(
   runtime: Runtime,
   gateway: ModelGateway,
 ): RuntimeGatewaySelection {
+  const { config, registry } = gateway.factory;
   if (runtime.explicitModelProfile !== undefined) {
     const orchestrator = gateway.factory.resolveProfile(
       runtime.explicitModelProfile,
@@ -280,22 +338,24 @@ function resolveRuntimeGatewaySelection(
     return {
       kind: "profile",
       orchestrator,
-      compactionContextWindow: orchestrator.contextWindow,
+      compactionContextWindow: resolveCompactionContextWindow(
+        config,
+        registry,
+        runtime.explicitModelProfile,
+        orchestrator,
+      ),
     };
   }
-  const registry = gateway.factory.registry;
-  if (runtime.config.roles.orchestrator !== undefined) {
+  if (config.roles.orchestrator !== undefined) {
+    const orchestrator = resolveProviderRole(config, registry, "orchestrator");
     return {
       kind: "role",
-      orchestrator: resolveProviderRole(
-        runtime.config,
+      orchestrator,
+      compactionContextWindow: resolveCompactionContextWindow(
+        config,
         registry,
-        "orchestrator",
-      ),
-      compactionContextWindow: resolveRoleMinimumContextWindow(
-        runtime.config,
-        registry,
-        "orchestrator",
+        undefined,
+        orchestrator,
       ),
     };
   }
@@ -303,7 +363,12 @@ function resolveRuntimeGatewaySelection(
   return {
     kind: "profile",
     orchestrator,
-    compactionContextWindow: orchestrator.contextWindow,
+    compactionContextWindow: resolveCompactionContextWindow(
+      config,
+      registry,
+      undefined,
+      orchestrator,
+    ),
   };
 }
 
@@ -320,21 +385,8 @@ function createLegacyRuntimeRunScope(
           subagentModel: runtime.subagentModel,
         }
       : {}),
-    permissions: options.permissions ?? runtime.permissions,
-    workspaceRoot: runtime.cwd,
-    delegationPolicy: {
-      nonGitImplementers: runtime.config.delegation.nonGitImplementers,
-      graphMaxTokens: runtime.config.delegation.graphMaxTokens,
-      graphTimeoutMs: runtime.config.delegation.graphTimeoutMs,
-      applyMaxPatchBytes: runtime.config.delegation.applyMaxPatchBytes,
-      applyMaxPatchFiles: runtime.config.delegation.applyMaxPatchFiles,
-    },
-    maxSteps: runtime.config.maxSteps,
-    subagentBudget: runtime.config.subagents,
-    approvalRules: runtime.approvalRules,
-    checkpoint: runtime.checkpoints,
+    ...executionContextBase(runtime, options),
     ...(runtime.compaction ? { compaction: runtime.compaction } : {}),
-    ...(options.approver ? { approver: options.approver } : {}),
     ...profileRequestOptions(runtime.profile),
   };
   return {
@@ -364,6 +416,8 @@ function createGatewayRuntimeRunScope(
 
   // Preserve role resolution precedence: an explicitly configured role uses
   // its run-scoped gateway chain; otherwise existing profile fallback applies.
+  // Explicit `--model`/`/model` selection swaps the orchestrator profile while
+  // configured compact/subagent roles stay role-scoped (legacy precedence).
   const subagent = resolveSubagentProfile(
     runtime.config,
     registry,
@@ -399,21 +453,8 @@ function createGatewayRuntimeRunScope(
     model: selection.orchestrator.profile.model,
     subagentProvider,
     subagentModel: subagent.profile.model,
-    permissions: options.permissions ?? runtime.permissions,
-    workspaceRoot: runtime.cwd,
-    delegationPolicy: {
-      nonGitImplementers: runtime.config.delegation.nonGitImplementers,
-      graphMaxTokens: runtime.config.delegation.graphMaxTokens,
-      graphTimeoutMs: runtime.config.delegation.graphTimeoutMs,
-      applyMaxPatchBytes: runtime.config.delegation.applyMaxPatchBytes,
-      applyMaxPatchFiles: runtime.config.delegation.applyMaxPatchFiles,
-    },
-    maxSteps: runtime.config.maxSteps,
-    subagentBudget: runtime.config.subagents,
-    approvalRules: runtime.approvalRules,
-    checkpoint: runtime.checkpoints,
+    ...executionContextBase(runtime, options),
     compaction,
-    ...(options.approver ? { approver: options.approver } : {}),
   };
   return {
     gatewayRun,
@@ -487,11 +528,16 @@ export function createGraphNodeExecution(
   options: GraphNodeExecutionOptions,
 ): GraphNodeExecution {
   const delegationRuntime = new DelegationRuntime({ depth: 0 });
-  const execution =
+  const scopedExecution =
     options.scope?.execution ??
     createRuntimeRunScope(runtime, {
       ...(options.approver ? { approver: options.approver } : {}),
     }).execution;
+  const execution =
+    options.approver !== undefined &&
+    scopedExecution.approver !== options.approver
+      ? { ...scopedExecution, approver: options.approver }
+      : scopedExecution;
   const executor: NodeExecutor = {
     execute: (input) =>
       runDelegationExecution(
@@ -724,12 +770,12 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
   // Gateway-backed runs never pre-bake profile request defaults; the selected
   // candidate profile supplies them per call. Role-backed compaction uses the
   // smallest static candidate context window so any selectable candidate fits.
-  const roleBacked =
-    options.modelProfile === undefined &&
-    config.roles.orchestrator !== undefined;
-  const compactionWindow = roleBacked
-    ? resolveRoleMinimumContextWindow(config, registry, "orchestrator")
-    : orchestrator.contextWindow;
+  const compactionWindow = resolveCompactionContextWindow(
+    config,
+    registry,
+    options.modelProfile,
+    orchestrator,
+  );
   const compaction = new Compaction({
     provider: compactProvider,
     model: compactProfile.profile.model,

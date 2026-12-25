@@ -102,16 +102,19 @@ const SUMMARY = {
   errors: [],
 };
 
+function serverFailure(message: string, status = 500): ProviderError {
+  return new ProviderError(message, {
+    category: "server",
+    retryable: false,
+    status,
+  });
+}
+
 describe("gateway-backed CLI runtime", () => {
   it("runs role launches through a gateway scope with candidate rewriting and profile defaults", async () => {
-    const failure = new ProviderError("primary down", {
-      category: "server",
-      retryable: false,
-      status: 500,
-    });
     const harness = createRuntimeScriptedHarness({
       behaviors: {
-        "primary-model": scriptedError(failure),
+        "primary-model": scriptedError(serverFailure("primary down")),
         "backup-model": scriptedText("fallback answer"),
       },
     });
@@ -185,13 +188,7 @@ describe("gateway-backed CLI runtime", () => {
   it("starts a fresh gateway scope and reset pins for every interactive prompt", async () => {
     const harness = createRuntimeScriptedHarness({
       behaviors: {
-        "primary-model": scriptedError(
-          new ProviderError("primary down", {
-            category: "server",
-            retryable: false,
-            status: 500,
-          }),
-        ),
+        "primary-model": scriptedError(serverFailure("primary down")),
         "backup-model": scriptedText("backup answer"),
       },
     });
@@ -227,13 +224,7 @@ describe("gateway-backed CLI runtime", () => {
   it("uses a no-fallback explicit profile for --model and /model with gateway defaults", async () => {
     const harness = createRuntimeScriptedHarness({
       behaviors: {
-        "primary-model": scriptedError(
-          new ProviderError("primary down", {
-            category: "server",
-            retryable: false,
-            status: 500,
-          }),
-        ),
+        "primary-model": scriptedError(serverFailure("primary down")),
         "backup-model": scriptedText("backup answer"),
         "chosen-model": scriptedText("chosen answer"),
       },
@@ -322,13 +313,7 @@ describe("gateway-backed CLI runtime", () => {
         "primary-model": scriptedText("done"),
         "backup-model": scriptedText("done"),
         "narrow-model": scriptedText("done"),
-        "compactA-model": scriptedError(
-          new ProviderError("compact a down", {
-            category: "server",
-            retryable: false,
-            status: 503,
-          }),
-        ),
+        "compactA-model": scriptedError(serverFailure("compact a down", 503)),
         "compactB-model": scriptedText(JSON.stringify(SUMMARY)),
       },
     });
@@ -448,13 +433,7 @@ describe("gateway-backed CLI runtime", () => {
     const harness = createRuntimeScriptedHarness({
       behaviors: {
         "main-model": (request) => parent.stream(request),
-        "subagentA-model": scriptedError(
-          new ProviderError("subagent a down", {
-            category: "server",
-            retryable: false,
-            status: 500,
-          }),
-        ),
+        "subagentA-model": scriptedError(serverFailure("subagent a down")),
         "subagentB-model": (request) =>
           new FakeProvider([
             {
@@ -581,13 +560,7 @@ describe("gateway-backed CLI runtime", () => {
     ];
     const harness = createRuntimeScriptedHarness({
       behaviors: {
-        "primary-model": scriptedError(
-          new ProviderError("primary down", {
-            category: "server",
-            retryable: false,
-            status: 500,
-          }),
-        ),
+        "primary-model": scriptedError(serverFailure("primary down")),
         "backup-model": scriptedText("from backup"),
       },
     });

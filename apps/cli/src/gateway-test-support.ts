@@ -31,11 +31,8 @@ export type RuntimeScriptedBehavior = (
   info: RuntimeScriptedCallInfo,
 ) => AsyncIterable<ProviderEvent>;
 
-export interface RuntimeScriptedCall {
-  readonly connectionName: string;
-  readonly model: string;
+export interface RuntimeScriptedCall extends RuntimeScriptedCallInfo {
   readonly request: ProviderRequest;
-  readonly call: number;
 }
 
 export interface RuntimeScriptedHarness {
@@ -69,46 +66,50 @@ async function* failingIterable(error: unknown): AsyncGenerator<ProviderEvent> {
   throw error;
 }
 
+interface ScriptedProviderOptions {
+  readonly connectionName: string;
+  readonly capabilities: CapabilityDescriptor;
+  readonly behaviors: Readonly<Record<string, RuntimeScriptedBehavior>>;
+  readonly defaultBehavior: RuntimeScriptedBehavior | undefined;
+  readonly calls: RuntimeScriptedCall[];
+  readonly callCounts: Map<string, number>;
+}
+
 class ScriptedProvider implements LLMProvider {
   readonly name = RUNTIME_TEST_ADAPTER_ID;
   readonly capabilities: CapabilityDescriptor;
+  private readonly options: ScriptedProviderOptions;
 
-  constructor(
-    private readonly connectionName: string,
-    capabilities: CapabilityDescriptor,
-    private readonly behaviors: Readonly<
-      Record<string, RuntimeScriptedBehavior>
-    >,
-    private readonly defaultBehavior: RuntimeScriptedBehavior | undefined,
-    private readonly calls: RuntimeScriptedCall[],
-    private readonly callCounts: Map<string, number>,
-  ) {
-    this.capabilities = capabilities;
+  constructor(options: ScriptedProviderOptions) {
+    this.options = options;
+    this.capabilities = options.capabilities;
   }
 
   stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
-    const key = `${this.connectionName}\u0000${request.model}`;
-    const call = (this.callCounts.get(key) ?? 0) + 1;
-    this.callCounts.set(key, call);
-    this.calls.push({
-      connectionName: this.connectionName,
+    const { connectionName, behaviors, defaultBehavior, calls, callCounts } =
+      this.options;
+    const key = `${connectionName}\u0000${request.model}`;
+    const call = (callCounts.get(key) ?? 0) + 1;
+    callCounts.set(key, call);
+    calls.push({
+      connectionName,
       model: request.model,
       request,
       call,
     });
     const behavior =
-      this.behaviors[`${this.connectionName}/${request.model}`] ??
-      this.behaviors[request.model] ??
-      this.defaultBehavior;
+      behaviors[`${connectionName}/${request.model}`] ??
+      behaviors[request.model] ??
+      defaultBehavior;
     if (behavior === undefined) {
       return failingIterable(
         new Error(
-          `Missing runtime test behavior for model "${request.model}" on connection "${this.connectionName}".`,
+          `Missing runtime test behavior for model "${request.model}" on connection "${connectionName}".`,
         ),
       );
     }
     return behavior(request, {
-      connectionName: this.connectionName,
+      connectionName,
       model: request.model,
       call,
     });
@@ -146,14 +147,14 @@ export function createRuntimeScriptedHarness(
         return { ok: true, value: bearer };
       },
       createProvider(input) {
-        return new ScriptedProvider(
-          input.connectionName,
-          input.capabilities ?? defaultCapabilities,
+        return new ScriptedProvider({
+          connectionName: input.connectionName,
+          capabilities: input.capabilities ?? defaultCapabilities,
           behaviors,
-          options.defaultBehavior,
+          defaultBehavior: options.defaultBehavior,
           calls,
           callCounts,
-        );
+        });
       },
     }),
   );

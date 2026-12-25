@@ -106,6 +106,72 @@ export function resolveProviderProfile(
   };
 }
 
+interface EvaluatedRoleCandidate {
+  readonly candidate: string;
+  readonly resolved?: ResolvedProviderProfile;
+  readonly missing?: readonly string[];
+  readonly error?: string;
+}
+
+interface EvaluatedRole {
+  readonly required: readonly ProviderCapabilityRequirementPath[];
+  readonly candidates: readonly EvaluatedRoleCandidate[];
+}
+
+function evaluateRoleCandidates(
+  config: ProviderConfig,
+  registry: ProviderAdapterRegistry,
+  roleName: string,
+): EvaluatedRole {
+  const role = config.roles[roleName];
+  if (role === undefined) {
+    throw new ConfigError(
+      `Unknown model role "${roleName}". Configured roles: ${
+        Object.keys(config.roles).sort().join(", ") || "(none)"
+      }.`,
+    );
+  }
+  const required: readonly ProviderCapabilityRequirementPath[] =
+    role.require ?? [];
+  const candidates: EvaluatedRoleCandidate[] = [];
+  for (const candidate of role.candidates) {
+    try {
+      const resolved = resolveProviderProfile(config, candidate, registry);
+      candidates.push({
+        candidate,
+        resolved,
+        missing: missingCapabilities(resolved.capabilities, required),
+      });
+    } catch (error) {
+      if (!(error instanceof ConfigError)) {
+        throw error;
+      }
+      candidates.push({ candidate, error: error.message });
+    }
+  }
+  return { required, candidates };
+}
+
+function roleNoCandidateError(
+  roleName: string,
+  evaluated: EvaluatedRole,
+): ConfigError {
+  const failures = evaluated.candidates.flatMap((entry) => {
+    if (entry.error !== undefined) {
+      return [`${entry.candidate}: ${entry.error}`];
+    }
+    const missing = entry.missing ?? [];
+    return missing.length > 0
+      ? [`${entry.candidate}: missing ${missing.join(", ")}`]
+      : [];
+  });
+  return new ConfigError(
+    `Model role "${roleName}" has no candidate satisfying require [${
+      evaluated.required.join(", ") || "none"
+    }]. Candidates: ${failures.join("; ")}.`,
+  );
+}
+
 /**
  * Returns the smallest effective context window among the role's static
  * candidates that satisfy `role.require`. This is the compaction window for a
@@ -118,40 +184,19 @@ export function resolveRoleMinimumContextWindow(
   registry: ProviderAdapterRegistry,
   roleName: string,
 ): number {
-  const role = config.roles[roleName];
-  if (role === undefined) {
-    throw new ConfigError(
-      `Unknown model role "${roleName}". Configured roles: ${
-        Object.keys(config.roles).sort().join(", ") || "(none)"
-      }.`,
-    );
-  }
-  const required = role.require ?? [];
+  const evaluated = evaluateRoleCandidates(config, registry, roleName);
   let minimum: number | undefined;
-  for (const candidate of role.candidates) {
-    let resolved: ResolvedProviderProfile;
-    try {
-      resolved = resolveProviderProfile(config, candidate, registry);
-    } catch (error) {
-      if (error instanceof ConfigError) {
-        continue;
-      }
-      throw error;
-    }
-    if (missingCapabilities(resolved.capabilities, required).length > 0) {
+  for (const entry of evaluated.candidates) {
+    if (entry.resolved === undefined || (entry.missing?.length ?? 0) > 0) {
       continue;
     }
     minimum =
       minimum === undefined
-        ? resolved.contextWindow
-        : Math.min(minimum, resolved.contextWindow);
+        ? entry.resolved.contextWindow
+        : Math.min(minimum, entry.resolved.contextWindow);
   }
   if (minimum === undefined) {
-    // Reuse the canonical role resolution error for the no-eligible case.
-    resolveProviderRole(config, registry, roleName);
-    throw new ConfigError(
-      `Model role "${roleName}" has no static candidate satisfying require [${required.join(", ") || "none"}].`,
-    );
+    throw roleNoCandidateError(roleName, evaluated);
   }
   return minimum;
 }
@@ -162,39 +207,13 @@ export function resolveProviderRole(
   registry: ProviderAdapterRegistry,
   roleName: string,
 ): ResolvedProviderProfile {
-  const role = config.roles[roleName];
-  if (role === undefined) {
-    throw new ConfigError(
-      `Unknown model role "${roleName}". Configured roles: ${
-        Object.keys(config.roles).sort().join(", ") || "(none)"
-      }.`,
-    );
-  }
-  const required: readonly ProviderCapabilityRequirementPath[] =
-    role.require ?? [];
-  const failures: string[] = [];
-  for (const candidate of role.candidates) {
-    let resolved: ResolvedProviderProfile;
-    try {
-      resolved = resolveProviderProfile(config, candidate, registry);
-    } catch (error) {
-      if (error instanceof ConfigError) {
-        failures.push(`${candidate}: ${error.message}`);
-        continue;
-      }
-      throw error;
+  const evaluated = evaluateRoleCandidates(config, registry, roleName);
+  for (const entry of evaluated.candidates) {
+    if (entry.resolved !== undefined && (entry.missing?.length ?? 0) === 0) {
+      return entry.resolved;
     }
-    const missing = missingCapabilities(resolved.capabilities, required);
-    if (missing.length === 0) {
-      return resolved;
-    }
-    failures.push(`${candidate}: missing ${missing.join(", ")}`);
   }
-  throw new ConfigError(
-    `Model role "${roleName}" has no candidate satisfying require [${
-      required.join(", ") || "none"
-    }]. Candidates: ${failures.join("; ")}.`,
-  );
+  throw roleNoCandidateError(roleName, evaluated);
 }
 
 function resolveDefaultProfile(
