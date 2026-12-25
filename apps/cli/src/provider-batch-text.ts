@@ -6,6 +6,7 @@ import {
   type RedactionOptions,
   redactSecrets,
 } from "@mini-agent/core";
+import type { ProviderBatchDownloadData } from "./provider-batch.js";
 
 export interface ProviderBatchTextOptions {
   readonly knownSecrets?: readonly string[];
@@ -158,5 +159,20 @@ export function renderProviderBatchListText(
       options,
     )} nextCursor=${renderOptionalField(response.nextCursor, options)}`,
   );
+  return `${lines.join("\n")}\n`;
+}
+
+export function renderProviderBatchDownloadText(
+  data: ProviderBatchDownloadData,
+  options: ProviderBatchTextOptions = {},
+): string {
+  const { manifest } = data;
+  const total = manifest.resultCounts.success + manifest.resultCounts.error;
+  const lines = [
+    `batch download: profile=${safeText(manifest.profile, options)} adapter=${safeText(manifest.adapter, options)} ref=${safeText(manifest.resultRef.kind, options)}:${safeText(manifest.resultRef.id, options)}`,
+    `results: total=${formatCount(total)} success=${formatCount(manifest.resultCounts.success)} error=${formatCount(manifest.resultCounts.error)} bytes=${formatCount(manifest.bytes)}`,
+    `manifest: ${safeText(data.manifestPath, options)}`,
+    `results file: ${safeText(data.resultsPath, options)}`,
+  ];
   return `${lines.join("\n")}\n`;
 }

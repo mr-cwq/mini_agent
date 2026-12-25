@@ -7,6 +7,7 @@ import {
 } from "./provider-auth.js";
 import {
   providerBatchCancelCommand,
+  providerBatchDownloadCommand,
   providerBatchListCommand,
   providerBatchStatusCommand,
   providerBatchSubmitCommand,
@@ -300,7 +301,9 @@ export function registerProviderCommands(
 
   const batch = provider
     .command("batch")
-    .description("Submit, inspect, list, and cancel provider batch jobs");
+    .description(
+      "Submit, inspect, list, cancel, and download provider batch jobs",
+    );
   attachExitOverride(batch, createContext);
 
   const batchSubmit = batch
@@ -412,6 +415,55 @@ export function registerProviderCommands(
       },
     );
   attachExitOverride(batchCancel, createContext);
+
+  const batchDownload = batch
+    .command("download <batchId>")
+    .description(
+      "Download normalized batch results into an explicit empty destination",
+    )
+    .requiredOption(
+      "--model <profile>",
+      "model profile to use (no role fallback)",
+    )
+    .requiredOption(
+      "--destination <dir>",
+      "explicit destination directory (missing with real parent, or empty)",
+    )
+    .option(
+      "--result-kind <kind>",
+      "override result reference kind: file | batch (requires --result-id)",
+    )
+    .option(
+      "--result-id <id>",
+      "override result reference id (requires --result-kind)",
+    )
+    .action(
+      async (
+        batchId: string,
+        commandOptions: {
+          model: string;
+          destination: string;
+          resultKind?: string;
+          resultId?: string;
+        },
+        command: Command,
+      ): Promise<void> => {
+        await executeProviderCommand(createContext, command, (context) =>
+          providerBatchDownloadCommand(context, batchId, {
+            model: commandOptions.model,
+            destination: commandOptions.destination,
+            ...(commandOptions.resultKind !== undefined
+              ? { resultKind: commandOptions.resultKind }
+              : {}),
+            ...(commandOptions.resultId !== undefined
+              ? { resultId: commandOptions.resultId }
+              : {}),
+          }),
+        );
+      },
+    );
+  attachExitOverride(batchDownload, createContext);
+
   const embed = provider
     .command("embed")
     .description(

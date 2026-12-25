@@ -214,6 +214,8 @@ describe("provider migrate command", () => {
         writes += 1;
         await delegate.atomicReplaceTextFile(filePath, content);
       },
+      preflightDownloadDestination: delegate.preflightDownloadDestination,
+      writeExclusiveDownloadFiles: delegate.writeExclusiveDownloadFiles,
     };
     const second = makeContext("text", { files });
     const secondCode = await providerMigrateCommand(second.context, {
@@ -399,6 +401,8 @@ describe("provider migrate command", () => {
         writes += 1;
         await delegate.atomicReplaceTextFile(filePath, content);
       },
+      preflightDownloadDestination: delegate.preflightDownloadDestination,
+      writeExclusiveDownloadFiles: delegate.writeExclusiveDownloadFiles,
     };
     const captured = makeContext("text", { files });
 
@@ -559,6 +563,8 @@ describe("provider migrate failures", () => {
         },
         readBoundedTextFile: async () => "",
         atomicReplaceTextFile: async () => undefined,
+        preflightDownloadDestination: async () => undefined,
+        writeExclusiveDownloadFiles: async () => undefined,
       },
     });
 

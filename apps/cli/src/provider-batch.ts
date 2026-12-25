@@ -1,23 +1,32 @@
+import path from "node:path";
 import {
   errorMessage,
+  isValidProviderBatchResultRefKind,
   MAX_PROVIDER_BATCH_JSONL_BYTES,
   MAX_PROVIDER_BATCH_LIST_LIMIT,
+  MAX_PROVIDER_BATCH_RESULT_BYTES,
   type ProviderBatchJob,
   type ProviderBatchListRequest,
   type ProviderBatchListResponse,
   type ProviderBatchRequest,
+  type ProviderBatchResult,
+  type ProviderBatchResultRef,
+  type ProviderBatchResults,
   ProviderRequestError,
   preflightProviderBatchId,
   preflightProviderBatchListRequest,
+  preflightProviderBatchResultRef,
   redactSecrets,
   validateProviderBatchRequest,
 } from "@mini-agent/core";
 import {
+  hasControlCharacters,
   PROVIDER_NAME_PATTERN,
   type ProviderConfig,
   ProviderFactory,
 } from "@mini-agent/providers";
 import {
+  renderProviderBatchDownloadText,
   renderProviderBatchJobText,
   renderProviderBatchListText,
 } from "./provider-batch-text.js";
@@ -28,9 +37,17 @@ import {
   type ProviderCliExitCode,
   runProviderCliCommand,
 } from "./provider-cli.js";
-import { ProviderCliFileReadError } from "./provider-cli-files.js";
+import {
+  ProviderCliDownloadWriteError,
+  type ProviderCliExclusiveDownloadFile,
+  ProviderCliFileReadError,
+} from "./provider-cli-files.js";
 import { loadProviderCliConfig } from "./provider-config.js";
 import { ProviderBoundedInputError } from "./provider-input.js";
+
+export const PROVIDER_BATCH_DOWNLOAD_SCHEMA_VERSION = 1 as const;
+export const PROVIDER_BATCH_DOWNLOAD_MANIFEST_FILENAME = "manifest.json";
+export const PROVIDER_BATCH_DOWNLOAD_RESULTS_FILENAME = "results.jsonl";
 
 /** Batch submit input read bound: 16 MiB, matching the batch JSONL budget. */
 export const MAX_PROVIDER_BATCH_INPUT_BYTES = MAX_PROVIDER_BATCH_JSONL_BYTES;
@@ -54,6 +71,47 @@ export interface ProviderBatchListOptions {
 
 export interface ProviderBatchCancelOptions {
   readonly model: string;
+}
+
+export interface ProviderBatchDownloadOptions {
+  readonly model: string;
+  /** Explicit destination directory: missing with real parent, or empty real. */
+  readonly destination: string;
+  /** Override result reference kind; must be paired with `resultId`. */
+  readonly resultKind?: string;
+  /** Override result reference id; must be paired with `resultKind`. */
+  readonly resultId?: string;
+}
+
+export interface ProviderBatchDownloadResultCounts {
+  readonly success: number;
+  readonly error: number;
+}
+
+export interface ProviderBatchDownloadManifest {
+  readonly schemaVersion: typeof PROVIDER_BATCH_DOWNLOAD_SCHEMA_VERSION;
+  readonly profile: string;
+  readonly adapter: string;
+  readonly resultRef: ProviderBatchResultRef;
+  readonly resultCounts: ProviderBatchDownloadResultCounts;
+  readonly bytes: number;
+  readonly files: {
+    readonly manifest: string;
+    readonly results: string;
+  };
+}
+
+export interface ProviderBatchDownloadData {
+  readonly destination: string;
+  readonly manifestPath: string;
+  readonly resultsPath: string;
+  readonly manifest: ProviderBatchDownloadManifest;
+}
+
+export interface ProviderBatchSerializedResults {
+  readonly content: Buffer;
+  readonly counts: ProviderBatchDownloadResultCounts;
+  readonly bytes: number;
 }
 
 function requireModelProfileName(model: string | undefined): string {
@@ -363,6 +421,311 @@ export function providerBatchCancelCommand(
         context.signal !== undefined ? { signal: context.signal } : {},
       );
       return jobResult(context, job, warnings);
+    },
+  );
+}
+
+function parseProviderBatchDownloadResultOptions(
+  options: ProviderBatchDownloadOptions,
+): ProviderBatchResultRef | undefined {
+  if (options.resultKind === undefined && options.resultId === undefined) {
+    return undefined;
+  }
+  if (options.resultKind === undefined || options.resultId === undefined) {
+    throw new ProviderCliError(
+      "invalid_argument",
+      'Options "--result-kind" and "--result-id" must be provided together.',
+    );
+  }
+  if (!isValidProviderBatchResultRefKind(options.resultKind)) {
+    throw new ProviderCliError(
+      "invalid_argument",
+      `Invalid --result-kind "${options.resultKind}". Expected one of: file, batch.`,
+    );
+  }
+  return preflightProviderBatchResultRef(
+    { kind: options.resultKind, id: options.resultId },
+    { path: "resultRef" },
+  );
+}
+
+function resolveProviderBatchDownloadDestination(
+  cwd: string,
+  destination: string,
+): string {
+  if (
+    typeof destination !== "string" ||
+    destination === "" ||
+    hasControlCharacters(destination)
+  ) {
+    throw new ProviderCliError(
+      "invalid_argument",
+      "Destination must be a non-empty path without control characters.",
+    );
+  }
+  return path.resolve(cwd, destination);
+}
+
+/**
+ * Serializes normalized batch results as one JSON object per line in provider
+ * order, enforcing the 16 MiB written-bytes bound before any destination write.
+ */
+export function serializeProviderBatchResults(
+  results: readonly ProviderBatchResult[],
+): ProviderBatchSerializedResults {
+  let success = 0;
+  let error = 0;
+  let bytes = 0;
+  const lines: string[] = [];
+  for (const result of results) {
+    if (result.status === "succeeded") {
+      success += 1;
+    } else if (result.status === "error") {
+      error += 1;
+    } else {
+      throw new ProviderCliError(
+        "invalid_response",
+        "Batch result entry had an unrecognized status.",
+      );
+    }
+    let line: string;
+    try {
+      line = JSON.stringify(result);
+    } catch (cause) {
+      throw new ProviderCliError(
+        "invalid_response",
+        "Batch result entry could not be serialized.",
+        { cause },
+      );
+    }
+    if (typeof line !== "string") {
+      throw new ProviderCliError(
+        "invalid_response",
+        "Batch result entry could not be serialized.",
+      );
+    }
+    const lineBytes = Buffer.byteLength(line, "utf8") + 1;
+    if (bytes + lineBytes > MAX_PROVIDER_BATCH_RESULT_BYTES) {
+      throw new ProviderCliError(
+        "result_too_large",
+        `Batch results exceed the ${MAX_PROVIDER_BATCH_RESULT_BYTES}-byte limit.`,
+      );
+    }
+    bytes += lineBytes;
+    lines.push(`${line}\n`);
+  }
+  return {
+    content: Buffer.from(lines.join(""), "utf8"),
+    counts: { success, error },
+    bytes,
+  };
+}
+
+function buildProviderBatchDownloadManifest(
+  profile: string,
+  adapter: string,
+  resultRef: ProviderBatchResultRef,
+  serialized: ProviderBatchSerializedResults,
+): ProviderBatchDownloadManifest {
+  return {
+    schemaVersion: PROVIDER_BATCH_DOWNLOAD_SCHEMA_VERSION,
+    profile,
+    adapter,
+    resultRef: { kind: resultRef.kind, id: resultRef.id },
+    resultCounts: {
+      success: serialized.counts.success,
+      error: serialized.counts.error,
+    },
+    bytes: serialized.bytes,
+    files: {
+      manifest: PROVIDER_BATCH_DOWNLOAD_MANIFEST_FILENAME,
+      results: PROVIDER_BATCH_DOWNLOAD_RESULTS_FILENAME,
+    },
+  };
+}
+
+async function resolveProviderBatchDownloadResultRef(
+  context: ProviderCliContext,
+  factory: ProviderFactory,
+  model: string,
+  batchId: string,
+  explicitRef: ProviderBatchResultRef | undefined,
+): Promise<ProviderBatchResultRef> {
+  if (explicitRef !== undefined) {
+    return explicitRef;
+  }
+  const job = await factory.getBatch(
+    model,
+    batchId,
+    context.signal !== undefined ? { signal: context.signal } : {},
+  );
+  // Never consult provider-supplied result URLs; adapters use fixed routes.
+  const candidate: ProviderBatchResultRef =
+    job.outputFileId !== undefined
+      ? { kind: "file", id: job.outputFileId }
+      : { kind: "batch", id: batchId };
+  return preflightProviderBatchResultRef(candidate, { path: "resultRef" });
+}
+
+async function fetchProviderBatchDownloadResults(
+  context: ProviderCliContext,
+  factory: ProviderFactory,
+  model: string,
+  batchId: string,
+  explicitRef: ProviderBatchResultRef | undefined,
+): Promise<{
+  readonly resultRef: ProviderBatchResultRef;
+  readonly results: ProviderBatchResults;
+}> {
+  try {
+    const resultRef = await resolveProviderBatchDownloadResultRef(
+      context,
+      factory,
+      model,
+      batchId,
+      explicitRef,
+    );
+    const results = await factory.downloadBatchResults(
+      model,
+      resultRef,
+      context.signal !== undefined ? { signal: context.signal } : {},
+    );
+    return { resultRef, results };
+  } catch (error) {
+    if (context.signal?.aborted === true) {
+      throw new ProviderCliError(
+        "cancelled",
+        "Provider batch download was cancelled.",
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+}
+
+function throwIfProviderBatchDownloadAborted(
+  context: ProviderCliContext,
+): void {
+  if (context.signal?.aborted === true) {
+    throw new ProviderCliError(
+      "cancelled",
+      "Provider batch download was cancelled.",
+    );
+  }
+}
+
+function throwProviderBatchDownloadWriteError(error: unknown): never {
+  if (error instanceof ProviderCliDownloadWriteError) {
+    throw new ProviderCliError(error.code, error.message, { cause: error });
+  }
+  throw new ProviderCliError(
+    "download_write_failed",
+    `Failed to write batch download files: ${errorMessage(error)}`,
+    { cause: error },
+  );
+}
+
+async function preflightProviderBatchDownloadDestination(
+  context: ProviderCliContext,
+  destination: string,
+): Promise<void> {
+  try {
+    await context.files.preflightDownloadDestination(destination);
+  } catch (error) {
+    throwProviderBatchDownloadWriteError(error);
+  }
+}
+
+async function writeProviderBatchDownloadFiles(
+  context: ProviderCliContext,
+  destination: string,
+  files: readonly ProviderCliExclusiveDownloadFile[],
+): Promise<void> {
+  try {
+    await context.files.writeExclusiveDownloadFiles(destination, files);
+  } catch (error) {
+    throwProviderBatchDownloadWriteError(error);
+  }
+}
+
+/**
+ * `provider batch download <batchId> --model <profile> --destination <dir>`:
+ * resolves the result reference, downloads normalized results through the
+ * shared pipeline, and writes fixed-name files with exclusive no-overwrite
+ * destination semantics.
+ */
+export function providerBatchDownloadCommand(
+  context: ProviderCliContext,
+  batchId: string,
+  options: ProviderBatchDownloadOptions,
+): Promise<ProviderCliExitCode> {
+  return runProviderCliCommand(
+    context,
+    async (): Promise<ProviderCliCommandResult<ProviderBatchDownloadData>> => {
+      const model = requireModelProfileName(options.model);
+      const id = preflightProviderBatchId(batchId, {
+        path: "batchId",
+        label: "batch id",
+      });
+      const explicitRef = parseProviderBatchDownloadResultOptions(options);
+      const destination = resolveProviderBatchDownloadDestination(
+        context.cwd,
+        options.destination,
+      );
+      const { config, warnings } = await loadProviderCliConfig(context);
+      const factory = createBatchFactory(context, config);
+      const adapterId = factory.resolveProfile(model).adapter.id;
+      await preflightProviderBatchDownloadDestination(context, destination);
+      throwIfProviderBatchDownloadAborted(context);
+
+      const { resultRef, results } = await fetchProviderBatchDownloadResults(
+        context,
+        factory,
+        model,
+        id,
+        explicitRef,
+      );
+      const serialized = serializeProviderBatchResults(results.results);
+      const manifest = buildProviderBatchDownloadManifest(
+        model,
+        adapterId,
+        resultRef,
+        serialized,
+      );
+      const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
+      const files: ProviderCliExclusiveDownloadFile[] = [
+        {
+          name: PROVIDER_BATCH_DOWNLOAD_RESULTS_FILENAME,
+          content: serialized.content,
+        },
+        {
+          name: PROVIDER_BATCH_DOWNLOAD_MANIFEST_FILENAME,
+          content: Buffer.from(manifestText, "utf8"),
+        },
+      ];
+      throwIfProviderBatchDownloadAborted(context);
+      await writeProviderBatchDownloadFiles(context, destination, files);
+
+      const manifestPath = path.join(
+        destination,
+        PROVIDER_BATCH_DOWNLOAD_MANIFEST_FILENAME,
+      );
+      const resultsPath = path.join(
+        destination,
+        PROVIDER_BATCH_DOWNLOAD_RESULTS_FILENAME,
+      );
+      const data: ProviderBatchDownloadData = {
+        destination,
+        manifestPath,
+        resultsPath,
+        manifest,
+      };
+      const knownSecrets = context.knownSecrets();
+      return {
+        data,
+        text: renderProviderBatchDownloadText(data, { knownSecrets }),
+        warnings,
+      };
     },
   );
 }

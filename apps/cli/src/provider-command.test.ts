@@ -197,6 +197,7 @@ describe("registerProviderCommands", () => {
       "status",
       "list",
       "cancel",
+      "download",
     ]);
     expect(
       batch?.commands
@@ -218,6 +219,11 @@ describe("registerProviderCommands", () => {
         .find((command) => command.name() === "cancel")
         ?.options.map((option) => option.long),
     ).toEqual(["--model"]);
+    expect(
+      batch?.commands
+        .find((command) => command.name() === "download")
+        ?.options.map((option) => option.long),
+    ).toEqual(["--model", "--destination", "--result-kind", "--result-id"]);
   });
 
   it("wires provider auth set and status through Commander with injected ports", async () => {

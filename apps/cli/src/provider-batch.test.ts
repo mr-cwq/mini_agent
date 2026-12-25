@@ -432,6 +432,12 @@ function fakeFiles(options: {
     async atomicReplaceTextFile() {
       throw new Error("unexpected file write");
     },
+    async preflightDownloadDestination() {
+      throw new Error("unexpected download destination preflight");
+    },
+    async writeExclusiveDownloadFiles() {
+      throw new Error("unexpected download write");
+    },
   };
 }
 
