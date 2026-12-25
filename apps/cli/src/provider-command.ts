@@ -418,7 +418,8 @@ export function registerProviderCommands(
         );
       },
     );
-  attachExitOverride(batchCancel, createContext);  const embed = provider
+  attachExitOverride(batchCancel, createContext);
+  const embed = provider
     .command("embed")
     .description(
       "Generate embeddings for one or more inputs through an explicit model profile",

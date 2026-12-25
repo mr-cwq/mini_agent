@@ -26,8 +26,8 @@ import {
 import { providerEmbedCommand } from "./provider-embed.js";
 import {
   createProcessProviderCliInput,
-  type ProviderCliInput,
   ProviderBoundedInputError,
+  type ProviderCliInput,
 } from "./provider-input.js";
 
 let root: string;
