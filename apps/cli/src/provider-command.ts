@@ -132,13 +132,6 @@ async function executeProviderCommand(
   process.exitCode = await handler(context);
 }
 
-function collectCapability(
-  value: string,
-  previous: string[] | undefined,
-): string[] {
-  return [...(previous ?? []), value];
-}
-
 function collectRepeatable(
   value: string,
   previous: string[] | undefined,
@@ -259,7 +252,7 @@ export function registerProviderCommands(
     .option(
       "--capability <path>",
       "required capability leaf path (repeatable)",
-      collectCapability,
+      collectRepeatable,
     )
     .option("--live", "run explicit live adapter probe checks")
     .action(

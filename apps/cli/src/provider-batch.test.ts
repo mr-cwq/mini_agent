@@ -356,6 +356,7 @@ interface CaptureOptions {
   readonly files?: ProviderCliFilePort;
   readonly fetch?: typeof fetch;
   readonly credentials?: ProviderCredentialService;
+  readonly signal?: AbortSignal;
 }
 
 function captureProgram(options: CaptureOptions = {}) {
@@ -382,6 +383,7 @@ function captureProgram(options: CaptureOptions = {}) {
         ...(options.input !== undefined ? { input: options.input } : {}),
         ...(options.files !== undefined ? { files: options.files } : {}),
         ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
         io: {
           stdout: (text) => {
             stdout += text;
@@ -595,6 +597,40 @@ describe("provider batch CLI submit", () => {
     expect(captured.stdout()).not.toContain(SECRET);
     expect(captured.stdout()).not.toContain(PROMPT_BODY);
     expect(captured.stderr()).toBe("");
+  });
+
+  it("forwards the provider CLI cancellation signal to batch operations", async () => {
+    await writeBatchProject();
+    const sawSignal: AbortSignal[] = [];
+    const { adapter } = createBatchAdapter({
+      submitBatch: async (_context, request) => {
+        if (request.signal !== undefined) {
+          sawSignal.push(request.signal);
+        }
+        return sampleJob();
+      },
+    });
+    const controller = new AbortController();
+    const inputPath = await writeInputFile("batch.json", validInputText());
+    const captured = captureProgram({
+      adapter,
+      signal: controller.signal,
+    });
+
+    await parseCli(captured.program, [
+      "provider",
+      "batch",
+      "submit",
+      "--model",
+      "batch",
+      "--input",
+      inputPath,
+      "--output-format",
+      "json",
+    ]);
+
+    expect(process.exitCode).toBe(0);
+    expect(sawSignal).toEqual([controller.signal]);
   });
 
   it("reads strict JSON from stdin and passes the 16 MiB bound", async () => {

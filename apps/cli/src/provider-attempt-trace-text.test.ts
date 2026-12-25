@@ -135,7 +135,7 @@ describe("provider attempt trace text rendering", () => {
     );
   });
 
-  it("shows the TUI system line only on fallback or failure", () => {
+  it("shows the TUI system line only on fallback, filtered routing, or failure", () => {
     const retryOnly = trace({
       attemptCount: 2,
       attempts: [
@@ -145,6 +145,18 @@ describe("provider attempt trace text rendering", () => {
     });
     expect(shouldRenderProviderAttemptTraceSystem(retryOnly)).toBe(false);
     expect(formatProviderAttemptTraceSystemLine(retryOnly)).toBeUndefined();
+
+    const filteredSuccess = trace({
+      callId: "call_filtered_success",
+      outcome: "success",
+      filtered: [{ profile: "vision", reason: "capability" }],
+      filteredCount: 1,
+      attempts: [attempt()],
+    });
+    expect(shouldRenderProviderAttemptTraceSystem(filteredSuccess)).toBe(true);
+    expect(formatProviderAttemptTraceSystemLine(filteredSuccess)).toContain(
+      "provider: success",
+    );
 
     const fallbackSuccess = trace({
       callId: "call_fallback",

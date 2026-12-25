@@ -711,7 +711,7 @@ export const mediaContentPartSchema = z.union([
   audioPartSchema,
 ]);
 
-function hasNonPrintableCharacters(value: string): boolean {
+export function hasNonPrintableCharacters(value: string): boolean {
   for (const character of value) {
     const codePoint = character.codePointAt(0) ?? 0;
     if (

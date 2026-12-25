@@ -79,6 +79,8 @@ export function shouldRenderProviderAttemptTraceSystem(
 ): boolean {
   return (
     trace.outcome !== "success" ||
+    trace.filtered.length > 0 ||
+    (trace.filteredCount ?? 0) > 0 ||
     trace.attempts.some((attempt) => attempt.decision === "fallback")
   );
 }

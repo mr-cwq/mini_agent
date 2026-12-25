@@ -318,6 +318,24 @@ describe("provider attempt trace normalization", () => {
     );
   });
 
+  it("preserves the total filtered count when trimming without an explicit count", () => {
+    const filtered = Array.from({ length: 40 }, (_, index) => ({
+      profile: `filtered_${index + 1}`,
+      reason: "budget",
+    }));
+
+    const normalized = normalizeProviderAttemptTrace(
+      trace({ attempts: [], filtered }),
+    );
+
+    expect(normalized.filtered).toHaveLength(
+      MAX_PROVIDER_ATTEMPT_TRACE_FILTERED_ENTRIES,
+    );
+    expect(normalized.filteredCount).toBe(40);
+    expect(normalized.truncated).toBe(true);
+    expect(() => validateProviderAttemptTrace(normalized)).not.toThrow();
+  });
+
   it("merges per-currency cost groups and validates totals", () => {
     const normalized = normalizeProviderAttemptTrace(
       trace({

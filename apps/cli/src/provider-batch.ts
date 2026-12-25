@@ -267,10 +267,10 @@ export function providerBatchSubmitCommand(
       const raw = await readBatchInputText(context, options.input);
       const request = parseProviderBatchInput(raw);
       const { config, warnings } = await loadProviderCliConfig(context);
-      const job = await createBatchFactory(context, config).submitBatch(
-        model,
-        request,
-      );
+      const job = await createBatchFactory(context, config).submitBatch(model, {
+        ...request,
+        ...(context.signal !== undefined ? { signal: context.signal } : {}),
+      });
       return jobResult(context, job, warnings);
     },
   );
@@ -291,7 +291,11 @@ export function providerBatchStatusCommand(
         label: "batch id",
       });
       const { config, warnings } = await loadProviderCliConfig(context);
-      const job = await createBatchFactory(context, config).getBatch(model, id);
+      const job = await createBatchFactory(context, config).getBatch(
+        model,
+        id,
+        context.signal !== undefined ? { signal: context.signal } : {},
+      );
       return jobResult(context, job, warnings);
     },
   );
@@ -322,7 +326,10 @@ export function providerBatchListCommand(
       const { config, warnings } = await loadProviderCliConfig(context);
       const response = await createBatchFactory(context, config).listBatches(
         model,
-        request,
+        {
+          ...request,
+          ...(context.signal !== undefined ? { signal: context.signal } : {}),
+        },
       );
       const knownSecrets = context.knownSecrets();
       const data = sanitizeBatchListResponse(response, knownSecrets);
@@ -353,6 +360,7 @@ export function providerBatchCancelCommand(
       const job = await createBatchFactory(context, config).cancelBatch(
         model,
         id,
+        context.signal !== undefined ? { signal: context.signal } : {},
       );
       return jobResult(context, job, warnings);
     },

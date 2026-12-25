@@ -1,7 +1,6 @@
 import { z } from "zod";
 import {
   PROVIDER_ERROR_CATEGORIES,
-  type ProviderErrorCategory,
   type RedactionOptions,
   sanitizeProviderErrorText,
   sanitizeProviderRequestId,
@@ -17,8 +16,11 @@ import {
   PROVIDER_ATTEMPT_TRACE_HEAD_ATTEMPTS,
   PROVIDER_ATTEMPT_TRACE_TAIL_ATTEMPTS,
 } from "./limits.js";
-import { formatZodIssues, usageSchema } from "./provider-schemas.js";
-import type { Usage } from "./types.js";
+import {
+  formatZodIssues,
+  hasNonPrintableCharacters,
+  usageSchema,
+} from "./provider-schemas.js";
 import { type UsageCost, validateUsageCost } from "./usage.js";
 
 export const PROVIDER_ATTEMPT_TRACE_OPERATIONS = ["stream"] as const;
@@ -68,67 +70,8 @@ export const PROVIDER_ATTEMPT_TRACE_FILTER_REASONS = [
 export type ProviderAttemptTraceFilterReason =
   (typeof PROVIDER_ATTEMPT_TRACE_FILTER_REASONS)[number];
 
-/** One bounded transport-attempt entry within a logical-call trace. */
-export interface ProviderAttemptTraceAttempt {
-  /** Candidate model profile that was attempted. */
-  profile: string;
-  connection: string;
-  adapter: string;
-  model: string;
-  /** 1-based transport attempt number within the candidate attempt. */
-  attempt: number;
-  outcome: ProviderAttemptTraceAttemptOutcome;
-  category?: ProviderErrorCategory;
-  status?: number;
-  retryable?: boolean;
-  decision: ProviderAttemptTraceDecision;
-  /** Wait before the next attempt when the decision is `retry`. */
-  waitMs?: number;
-  /** Sanitized, bounded upstream request id when reported. */
-  requestId?: string;
-  latencyMs: number;
-  usage?: Usage;
-  cost?: UsageCost;
-}
-
-/** One candidate excluded before any provider request was attempted. */
-export interface ProviderAttemptTraceFilteredEntry {
-  profile: string;
-  reason: ProviderAttemptTraceFilterReason;
-  missingCapabilities?: string[];
-}
-
-/**
- * Provider-neutral attempt trace for one logical model call. It is a
- * sanitized audit fact: no prompts, response bodies, headers, or raw error
- * messages are representable in this shape.
- */
-export interface ProviderAttemptTrace {
-  callId: string;
-  /** Optional model role that selected the candidate chain. */
-  role?: string;
-  operation: ProviderAttemptTraceOperation;
-  outcome: ProviderAttemptTraceOutcome;
-  durationMs: number;
-  /** Aggregate usage across every attempt in the logical call. */
-  usage: Usage;
-  /** Aggregate cost groups, at most one entry per currency. */
-  costs: UsageCost[];
-  attempts: ProviderAttemptTraceAttempt[];
-  filtered: ProviderAttemptTraceFilteredEntry[];
-  /** Total attempts before bounded trimming, including dropped attempts. */
-  attemptCount: number;
-  /** Total filtered candidates before bounded trimming. */
-  filteredCount?: number;
-  /** True when attempts, filtered entries, costs, or fields were trimmed. */
-  truncated: boolean;
-}
-
 export interface NormalizeProviderAttemptTraceOptions
   extends RedactionOptions {}
-
-export type ProviderAttemptTraceValidationResult =
-  { ok: true; trace: ProviderAttemptTrace } | { ok: false; issues: string[] };
 
 const nonNegativeSafeIntSchema = z
   .number()
@@ -142,22 +85,6 @@ const positiveSafeIntSchema = z
   .max(Number.MAX_SAFE_INTEGER);
 const nonNegativeFiniteSchema = z.number().finite().min(0);
 const statusSchema = z.number().int().min(0).max(999);
-
-function hasNonPrintableCharacters(value: string): boolean {
-  for (const character of value) {
-    const codePoint = character.codePointAt(0) ?? 0;
-    if (
-      codePoint <= 0x1f ||
-      (codePoint >= 0x7f && codePoint <= 0x9f) ||
-      (codePoint >= 0xd800 && codePoint <= 0xdfff) ||
-      codePoint === 0x2028 ||
-      codePoint === 0x2029
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
 
 function boundedTraceStringSchema(max: number, label: string) {
   return z
@@ -205,55 +132,63 @@ const usageCostSchema = z
   });
 
 /** Canonical schema for one normalized attempt entry. */
-export const providerAttemptTraceAttemptSchema: z.ZodType<ProviderAttemptTraceAttempt> =
-  z.strictObject({
-    profile: boundedTraceStringSchema(
-      MAX_PROVIDER_ATTEMPT_TRACE_STRING_LENGTH,
-      "profile",
-    ),
-    connection: boundedTraceStringSchema(
-      MAX_PROVIDER_ATTEMPT_TRACE_STRING_LENGTH,
-      "connection",
-    ),
-    adapter: boundedTraceStringSchema(
-      MAX_PROVIDER_ATTEMPT_TRACE_STRING_LENGTH,
-      "adapter",
-    ),
-    model: boundedTraceStringSchema(
-      MAX_PROVIDER_ATTEMPT_TRACE_STRING_LENGTH,
-      "model",
-    ),
-    attempt: positiveSafeIntSchema,
-    outcome: z.enum(PROVIDER_ATTEMPT_TRACE_ATTEMPT_OUTCOMES),
-    category: z.enum(PROVIDER_ERROR_CATEGORIES).optional(),
-    status: statusSchema.optional(),
-    retryable: z.boolean().optional(),
-    decision: z.enum(PROVIDER_ATTEMPT_TRACE_DECISIONS),
-    waitMs: nonNegativeFiniteSchema.optional(),
-    requestId: requestIdSchema.optional(),
-    latencyMs: nonNegativeFiniteSchema,
-    usage: usageSchema.optional(),
-    cost: usageCostSchema.optional(),
-  });
+export const providerAttemptTraceAttemptSchema = z.strictObject({
+  profile: boundedTraceStringSchema(
+    MAX_PROVIDER_ATTEMPT_TRACE_STRING_LENGTH,
+    "profile",
+  ),
+  connection: boundedTraceStringSchema(
+    MAX_PROVIDER_ATTEMPT_TRACE_STRING_LENGTH,
+    "connection",
+  ),
+  adapter: boundedTraceStringSchema(
+    MAX_PROVIDER_ATTEMPT_TRACE_STRING_LENGTH,
+    "adapter",
+  ),
+  model: boundedTraceStringSchema(
+    MAX_PROVIDER_ATTEMPT_TRACE_STRING_LENGTH,
+    "model",
+  ),
+  attempt: positiveSafeIntSchema,
+  outcome: z.enum(PROVIDER_ATTEMPT_TRACE_ATTEMPT_OUTCOMES),
+  category: z.enum(PROVIDER_ERROR_CATEGORIES).optional(),
+  status: statusSchema.optional(),
+  retryable: z.boolean().optional(),
+  decision: z.enum(PROVIDER_ATTEMPT_TRACE_DECISIONS),
+  waitMs: nonNegativeFiniteSchema.optional(),
+  requestId: requestIdSchema.optional(),
+  latencyMs: nonNegativeFiniteSchema,
+  usage: usageSchema.optional(),
+  cost: usageCostSchema.optional(),
+});
+
+/** One bounded transport-attempt entry within a logical-call trace. */
+export type ProviderAttemptTraceAttempt = z.infer<
+  typeof providerAttemptTraceAttemptSchema
+>;
 
 /** Canonical schema for one pre-attempt candidate filter entry. */
-export const providerAttemptTraceFilteredEntrySchema: z.ZodType<ProviderAttemptTraceFilteredEntry> =
-  z.strictObject({
-    profile: boundedTraceStringSchema(
-      MAX_PROVIDER_ATTEMPT_TRACE_STRING_LENGTH,
-      "profile",
-    ),
-    reason: z.enum(PROVIDER_ATTEMPT_TRACE_FILTER_REASONS),
-    missingCapabilities: z
-      .array(
-        boundedTraceStringSchema(
-          MAX_PROVIDER_ATTEMPT_TRACE_STRING_LENGTH,
-          "missingCapabilities",
-        ),
-      )
-      .max(MAX_PROVIDER_ATTEMPT_TRACE_MISSING_CAPABILITIES)
-      .optional(),
-  });
+export const providerAttemptTraceFilteredEntrySchema = z.strictObject({
+  profile: boundedTraceStringSchema(
+    MAX_PROVIDER_ATTEMPT_TRACE_STRING_LENGTH,
+    "profile",
+  ),
+  reason: z.enum(PROVIDER_ATTEMPT_TRACE_FILTER_REASONS),
+  missingCapabilities: z
+    .array(
+      boundedTraceStringSchema(
+        MAX_PROVIDER_ATTEMPT_TRACE_STRING_LENGTH,
+        "missingCapabilities",
+      ),
+    )
+    .max(MAX_PROVIDER_ATTEMPT_TRACE_MISSING_CAPABILITIES)
+    .optional(),
+});
+
+/** One candidate excluded before any provider request was attempted. */
+export type ProviderAttemptTraceFilteredEntry = z.infer<
+  typeof providerAttemptTraceFilteredEntrySchema
+>;
 
 const providerAttemptTraceCanonicalShape = z
   .strictObject({
@@ -330,9 +265,20 @@ const providerAttemptTraceCanonicalShape = z
     }
   });
 
+/**
+ * Provider-neutral attempt trace for one logical model call. It is a
+ * sanitized audit fact: no prompts, response bodies, headers, or raw error
+ * messages are representable in this shape.
+ */
+export type ProviderAttemptTrace = z.infer<
+  typeof providerAttemptTraceCanonicalShape
+>;
+
+export type ProviderAttemptTraceValidationResult =
+  { ok: true; trace: ProviderAttemptTrace } | { ok: false; issues: string[] };
+
 /** Canonical schema for one normalized logical-call attempt trace. */
-export const providerAttemptTraceSchema: z.ZodType<ProviderAttemptTrace> =
-  providerAttemptTraceCanonicalShape;
+export const providerAttemptTraceSchema = providerAttemptTraceCanonicalShape;
 
 /** Serialized UTF-8 byte length of one trace, or Infinity when unserializable. */
 export function providerAttemptTraceByteLength(trace: unknown): number {
@@ -482,10 +428,14 @@ export function normalizeProviderAttemptTrace(
     ];
     truncated = true;
   }
+  const totalFiltered = Math.max(
+    input.filteredCount ?? normalizedFiltered.length,
+    normalizedFiltered.length,
+  );
   const filteredCount =
-    input.filteredCount === undefined
-      ? undefined
-      : Math.max(input.filteredCount, normalizedFiltered.length);
+    input.filteredCount !== undefined || filtered.length < totalFiltered
+      ? totalFiltered
+      : undefined;
   if (filteredCount !== undefined && filteredCount > filtered.length) {
     truncated = true;
   }

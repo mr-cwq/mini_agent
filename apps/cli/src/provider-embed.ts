@@ -257,6 +257,7 @@ export function providerEmbedCommand(
         executionRuntime: context.execution,
         credentialResolver: context.credentials,
         fetchImpl: context.fetch,
+        env: context.env,
       });
       let response: ProviderEmbeddingResponse;
       try {
