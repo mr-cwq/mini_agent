@@ -1,11 +1,19 @@
+import { randomUUID } from "node:crypto";
 import {
+  addUsage,
   type CapabilityDescriptor,
   ConfigError,
   createEmptyCapabilityDescriptor,
   deriveProviderRequestRequirements,
+  emptyUsage,
   estimateProviderRequestInputTokens,
   type LLMProvider,
   missingCapabilities,
+  normalizeProviderAttemptTrace,
+  type ProviderAttemptTrace,
+  type ProviderAttemptTraceAttempt,
+  type ProviderAttemptTraceFilteredEntry,
+  type ProviderAttemptTraceOutcome,
   type ProviderEvent,
   type ProviderRequest,
   preflightProviderRequest,
@@ -20,6 +28,7 @@ import {
 } from "../config/schema.js";
 import type { ProviderCredentialResolver } from "../credentials/types.js";
 import { callerAbortError } from "../execution/errors.js";
+import type { ProviderAttemptObservation } from "../execution/index.js";
 import type { ProviderExecutionRuntime } from "../execution/runtime.js";
 import { ProviderFactory } from "../provider-factory.js";
 import {
@@ -44,6 +53,12 @@ declare const gatewayRunOptionsBrand: unique symbol;
  * changing the role/profile provider surface.
  */
 export interface GatewayRunOptions {
+  /**
+   * Receives one normalized trace per logical model call: success, filtered-
+   * only failure, exhausted failure, and local abort. Sink exceptions are
+   * isolated and never affect the call outcome.
+   */
+  readonly onTrace?: (trace: ProviderAttemptTrace) => void;
   readonly [gatewayRunOptionsBrand]?: never;
 }
 
@@ -110,6 +125,8 @@ interface PreparedGatewayCall {
   readonly sourceRequest: ProviderRequest;
   readonly roleName: string | undefined;
   readonly targetLabel: string;
+  readonly callId: string;
+  readonly startedAt: number;
   readonly candidates: readonly ResolvedProviderProfile[];
   readonly firstRequest: ProviderRequest;
   readonly filtered: readonly GatewayFilteredCandidate[];
@@ -117,6 +134,12 @@ interface PreparedGatewayCall {
   readonly policy: RoleFallbackPolicy;
   readonly pinState: RolePinState | undefined;
   readonly pinSnapshot: PinSnapshot | undefined;
+}
+
+interface GatewayTraceCallIdentity {
+  readonly callId: string;
+  readonly roleName: string | undefined;
+  readonly startedAt: number;
 }
 
 /**
@@ -301,8 +324,12 @@ class RoleGatewayProvider
   }
 
   protected prepareCall(request: ProviderRequest): PreparedGatewayCall {
+    const identity = gatewayCallIdentity(this.run, this.roleName);
     preflightProviderRequest(request);
-    throwIfAborted(request.signal);
+    if (request.signal?.aborted) {
+      emitGatewayTrace(this.run, identity, "aborted", [], []);
+      throw callerAbortError(request.signal);
+    }
     const requirements = deriveProviderRequestRequirements(request);
     const evaluation = evaluateGatewayCandidates(this.profiles, {
       roleRequiredCapabilities: this.role.require ?? [],
@@ -315,7 +342,9 @@ class RoleGatewayProvider
       runtime: this.run.gateway.factory.executionRuntime,
     });
     if (evaluation.eligible.length === 0) {
-      throw createNoEligibleCandidatesError(
+      throwNoEligibleCandidates(
+        this.run,
+        identity,
         `role "${this.roleName}"`,
         evaluation.filtered,
       );
@@ -339,7 +368,9 @@ class RoleGatewayProvider
       policy === "always" || (policy === "before-pin" && !pinnedEligible);
     const first = ordered[0];
     if (first === undefined) {
-      throw createNoEligibleCandidatesError(
+      throwNoEligibleCandidates(
+        this.run,
+        identity,
         `role "${this.roleName}"`,
         evaluation.filtered,
       );
@@ -348,6 +379,8 @@ class RoleGatewayProvider
       sourceRequest: request,
       roleName: this.roleName,
       targetLabel: `role "${this.roleName}"`,
+      callId: identity.callId,
+      startedAt: identity.startedAt,
       candidates: ordered,
       firstRequest: buildGatewayCandidateRequest(request, first),
       filtered: evaluation.filtered,
@@ -373,8 +406,12 @@ class ProfileGatewayProvider
   }
 
   protected prepareCall(request: ProviderRequest): PreparedGatewayCall {
+    const identity = gatewayCallIdentity(this.run, undefined);
     preflightProviderRequest(request);
-    throwIfAborted(request.signal);
+    if (request.signal?.aborted) {
+      emitGatewayTrace(this.run, identity, "aborted", [], []);
+      throw callerAbortError(request.signal);
+    }
     const requirements = deriveProviderRequestRequirements(request);
     const evaluation = evaluateGatewayCandidate(this.profile, {
       roleRequiredCapabilities: [],
@@ -387,14 +424,19 @@ class ProfileGatewayProvider
       runtime: this.run.gateway.factory.executionRuntime,
     });
     if (!evaluation.eligible) {
-      throw createNoEligibleCandidatesError(`profile "${this.profileName}"`, [
-        evaluation.filtered,
-      ]);
+      throwNoEligibleCandidates(
+        this.run,
+        identity,
+        `profile "${this.profileName}"`,
+        [evaluation.filtered],
+      );
     }
     return {
       sourceRequest: request,
       roleName: undefined,
       targetLabel: `profile "${this.profileName}"`,
+      callId: identity.callId,
+      startedAt: identity.startedAt,
       candidates: [this.profile],
       firstRequest: buildGatewayCandidateRequest(request, this.profile),
       filtered: [],
@@ -411,27 +453,58 @@ async function* executeGatewayCall(
   plan: PreparedGatewayCall,
 ): AsyncGenerator<ProviderEvent> {
   const signal = plan.sourceRequest.signal;
-  throwIfAborted(signal);
+  const traceEnabled = run.options.onTrace !== undefined;
+  const identity: GatewayTraceCallIdentity = {
+    callId: plan.callId,
+    roleName: plan.roleName,
+    startedAt: plan.startedAt,
+  };
+  const filtered = plan.filtered.map(traceFilteredEntry);
+  const attempts: ProviderAttemptTraceAttempt[] = [];
   const failures: GatewayAttemptFailure[] = [];
+
+  if (signal?.aborted) {
+    emitGatewayTrace(run, identity, "aborted", attempts, filtered);
+    throw callerAbortError(signal);
+  }
 
   for (let index = 0; index < plan.candidates.length; index += 1) {
     const candidate = plan.candidates[index];
     if (candidate === undefined) {
       continue;
     }
-    throwIfAborted(signal);
+    if (signal?.aborted) {
+      emitGatewayTrace(run, identity, "aborted", attempts, filtered);
+      throw callerAbortError(signal);
+    }
     const request =
       index === 0
         ? plan.firstRequest
         : buildGatewayCandidateRequest(plan.sourceRequest, candidate);
     const pending: ProviderEvent[] = [];
     let semanticSeen = false;
+    const observations: ProviderAttemptObservation[] = [];
+    const candidateAttemptStart = attempts.length;
+    const appendCandidateAttempts = (): void => {
+      for (const observation of observations.splice(0)) {
+        attempts.push(
+          traceAttemptFromObservation(candidate.profileName, observation),
+        );
+      }
+    };
 
     try {
       const provider = await run.gateway.factory.createProvider(
         candidate.profileName,
       );
-      for await (const event of provider.stream(request)) {
+      const events = traceEnabled
+        ? provider.streamObserved(request, {
+            onAttempt(observation) {
+              observations.push(observation);
+            },
+          })
+        : provider.stream(request);
+      for await (const event of events) {
         if (isSemanticProviderEvent(event)) {
           if (!semanticSeen) {
             semanticSeen = true;
@@ -447,19 +520,25 @@ async function* executeGatewayCall(
           pending.push(event);
         }
       }
+      appendCandidateAttempts();
       applyPin(plan, candidate);
       for (const buffered of pending.splice(0)) {
         yield buffered;
       }
+      emitGatewayTrace(run, identity, "success", attempts, filtered);
       return;
     } catch (error) {
+      appendCandidateAttempts();
       if (signal?.aborted) {
+        emitGatewayTrace(run, identity, "aborted", attempts, filtered);
         throw callerAbortError(signal);
       }
       if (isAbortError(error)) {
+        emitGatewayTrace(run, identity, "aborted", attempts, filtered);
         throw error;
       }
       if (semanticSeen) {
+        emitGatewayTrace(run, identity, "error", attempts, filtered);
         throw error;
       }
       const classification = classifyGatewayCandidateError(error);
@@ -469,12 +548,172 @@ async function* executeGatewayCall(
         !plan.allowFallback ||
         index === plan.candidates.length - 1
       ) {
-        throw createExhaustedCandidatesError(plan.targetLabel, failures);
+        const exhausted = createExhaustedCandidatesError(
+          plan.targetLabel,
+          failures,
+        );
+        emitGatewayTrace(run, identity, "error", attempts, filtered);
+        throw exhausted;
       }
+      markFallbackDecision(attempts, candidateAttemptStart);
     }
   }
 
-  throw createExhaustedCandidatesError(plan.targetLabel, failures);
+  const exhausted = createExhaustedCandidatesError(plan.targetLabel, failures);
+  emitGatewayTrace(run, identity, "error", attempts, filtered);
+  throw exhausted;
+}
+
+function gatewayCallIdentity(
+  run: GatewayRun,
+  roleName: string | undefined,
+): GatewayTraceCallIdentity {
+  return {
+    callId: `call_${randomUUID()}`,
+    roleName,
+    startedAt: run.gateway.factory.executionRuntime.ports.now(),
+  };
+}
+
+function throwNoEligibleCandidates(
+  run: GatewayRun,
+  identity: GatewayTraceCallIdentity,
+  targetLabel: string,
+  filtered: readonly GatewayFilteredCandidate[],
+): never {
+  const error = createNoEligibleCandidatesError(targetLabel, filtered);
+  emitGatewayTrace(
+    run,
+    identity,
+    "error",
+    [],
+    filtered.map(traceFilteredEntry),
+  );
+  throw error;
+}
+
+function emitGatewayTrace(
+  run: GatewayRun,
+  identity: GatewayTraceCallIdentity,
+  outcome: ProviderAttemptTraceOutcome,
+  attempts: readonly ProviderAttemptTraceAttempt[],
+  filtered: readonly ProviderAttemptTraceFilteredEntry[],
+): void {
+  const onTrace = run.options.onTrace;
+  if (onTrace === undefined) {
+    return;
+  }
+  try {
+    const durationMs = Math.max(
+      0,
+      run.gateway.factory.executionRuntime.ports.now() - identity.startedAt,
+    );
+    // #270 attaches cost accounting per attempt and aggregate `costs` here
+    // before normalization; this layer leaves both empty/omitted.
+    const input = {
+      callId: identity.callId,
+      ...(identity.roleName !== undefined ? { role: identity.roleName } : {}),
+      operation: "stream" as const,
+      outcome,
+      durationMs,
+      usage: aggregateAttemptUsage(attempts),
+      costs: [],
+      attempts: attempts.map((attempt) => ({ ...attempt })),
+      filtered: filtered.map(cloneFilteredEntry),
+      attemptCount: attempts.length,
+      ...(filtered.length > 0 ? { filteredCount: filtered.length } : {}),
+    };
+    const trace = normalizeProviderAttemptTrace(input);
+    const result = onTrace(trace) as unknown;
+    if (
+      result !== undefined &&
+      typeof (result as { then?: unknown }).then === "function"
+    ) {
+      void Promise.resolve(result).catch(() => undefined);
+    }
+  } catch {
+    // Trace delivery is diagnostic only and must never affect the call.
+  }
+}
+
+function aggregateAttemptUsage(
+  attempts: readonly ProviderAttemptTraceAttempt[],
+): ReturnType<typeof emptyUsage> {
+  let usage = emptyUsage();
+  for (const attempt of attempts) {
+    if (attempt.usage !== undefined) {
+      usage = addUsage(usage, attempt.usage);
+    }
+  }
+  return usage;
+}
+
+function traceAttemptFromObservation(
+  profile: string,
+  observation: ProviderAttemptObservation,
+): ProviderAttemptTraceAttempt {
+  const attempt: ProviderAttemptTraceAttempt = {
+    profile,
+    connection: observation.connection,
+    adapter: observation.adapter,
+    model: observation.model,
+    attempt: observation.attempt,
+    outcome: observation.outcome,
+    decision: observation.decision,
+    latencyMs: observation.latencyMs,
+  };
+  if (observation.category !== undefined) {
+    attempt.category = observation.category;
+  }
+  if (observation.status !== undefined) {
+    attempt.status = observation.status;
+  }
+  if (observation.retryable !== undefined) {
+    attempt.retryable = observation.retryable;
+  }
+  if (observation.waitMs !== undefined) {
+    attempt.waitMs = observation.waitMs;
+  }
+  if (observation.requestId !== undefined) {
+    attempt.requestId = observation.requestId;
+  }
+  if (observation.usage !== undefined) {
+    attempt.usage = { ...observation.usage };
+  }
+  return attempt;
+}
+
+function traceFilteredEntry(
+  entry: GatewayFilteredCandidate,
+): ProviderAttemptTraceFilteredEntry {
+  return {
+    profile: entry.profile,
+    reason: entry.reason,
+    ...(entry.missingCapabilities !== undefined
+      ? { missingCapabilities: [...entry.missingCapabilities] }
+      : {}),
+  };
+}
+
+function cloneFilteredEntry(
+  entry: ProviderAttemptTraceFilteredEntry,
+): ProviderAttemptTraceFilteredEntry {
+  return traceFilteredEntry(entry);
+}
+
+function markFallbackDecision(
+  attempts: ProviderAttemptTraceAttempt[],
+  candidateAttemptStart: number,
+): void {
+  if (attempts.length <= candidateAttemptStart) {
+    return;
+  }
+  const lastIndex = attempts.length - 1;
+  const last = attempts[lastIndex];
+  if (last === undefined) {
+    return;
+  }
+  attempts[lastIndex] = { ...last, decision: "fallback" };
 }
 
 function applyPin(
@@ -532,12 +771,6 @@ function isSemanticProviderEvent(event: ProviderEvent): boolean {
     default: {
       return false;
     }
-  }
-}
-
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) {
-    throw callerAbortError(signal);
   }
 }
 

@@ -25,6 +25,7 @@ import {
   type NodeExecutor,
   type PermissionMode,
   type PermissionPolicy,
+  type ProviderAttemptTrace,
   type ProviderIdentity,
   type RunExecutionContext,
   runAgent,
@@ -252,6 +253,13 @@ export interface RunSession {
   run(prompt: string, view: RunView): Promise<AgentRunResult>;
   /** Records an out-of-run compaction, such as the `/compact` command. */
   recordCompaction(record: CompactionRecord): Promise<void>;
+  /**
+   * Returns the trace sink for one top-level Run scope: appends additive
+   * provider attempt trace records best-effort and forwards the event.
+   */
+  createTraceSink(
+    onEvent?: (event: AgentEvent) => void,
+  ): (trace: ProviderAttemptTrace) => void;
   /** Awaits every pending best-effort session write started by this session. */
   flush(): Promise<void>;
 }
@@ -263,6 +271,8 @@ export function createRunSession(runtime: Runtime): RunSession {
 export interface RunScopeOptions {
   permissions?: PermissionPolicy;
   approver?: Approver;
+  /** Receives one normalized trace per gateway model call in this scope. */
+  onTrace?: (trace: ProviderAttemptTrace) => void;
 }
 
 /** The deterministic baseline identity for session and run persistence/resume. */
@@ -489,7 +499,9 @@ function createGatewayRuntimeRunScope(
   gateway: ModelGateway,
   options: RunScopeOptions,
 ): RuntimeRunScope {
-  const gatewayRun = gateway.createRun();
+  const gatewayRun = gateway.createRun(
+    options.onTrace !== undefined ? { onTrace: options.onTrace } : {},
+  );
   const selection = resolveRuntimeGatewaySelection(runtime, gateway);
   const registry = gateway.factory.registry;
   const orchestratorProvider =
@@ -664,6 +676,7 @@ class CliRunSession implements RunSession {
     const runId = randomUUID();
     const scope = createRuntimeRunScope(this.runtime, {
       ...(view.approver ? { approver: view.approver } : {}),
+      onTrace: this.createTraceSink(view.onEvent),
     });
 
     this.recordBestEffort(() =>
@@ -742,6 +755,16 @@ class CliRunSession implements RunSession {
     const write = store.recordCompaction(record);
     this.track(write);
     await write;
+  }
+
+  createTraceSink(
+    onEvent?: (event: AgentEvent) => void,
+  ): (trace: ProviderAttemptTrace) => void {
+    const store = this.runtime.sessionStore;
+    return (trace) => {
+      this.recordBestEffort(() => store?.recordProviderAttemptTrace(trace));
+      onEvent?.({ type: "provider_attempt_trace", trace });
+    };
   }
 
   /**

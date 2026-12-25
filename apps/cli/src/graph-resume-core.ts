@@ -248,9 +248,19 @@ export async function resumeSessionGraph(
     options.onGraphReconstruction?.(reconstructed);
 
     // One fresh gateway/trace/budget scope per graph resume attempt. Every
-    // node execution in this attempt shares its role providers.
+    // node execution in this attempt shares its role providers and trace sink.
+    const emit = options.emit;
+    const traceWrites: Promise<void>[] = [];
     const scope = createRuntimeRunScope(runtime, {
       ...(options.approver ? { approver: options.approver } : {}),
+      onTrace: (trace) => {
+        traceWrites.push(
+          Promise.resolve()
+            .then(() => store.recordProviderAttemptTrace(trace))
+            .catch(() => undefined),
+        );
+        emit?.({ type: "provider_attempt_trace", trace });
+      },
     });
     const nodeExecution = createGraphNodeExecution(runtime, {
       ...(options.approver ? { approver: options.approver } : {}),
@@ -265,7 +275,6 @@ export async function resumeSessionGraph(
         : undefined;
     const taskCallId = plan.taskCallId ?? "graph_resume";
     const approvalWrites: Promise<void>[] = [];
-    const emit = options.emit;
     const applyRuntime: GraphApplyRuntime | undefined =
       apply !== undefined
         ? {
@@ -312,7 +321,7 @@ export async function resumeSessionGraph(
     } catch (error) {
       throw mapResumeFailure(error, planId);
     } finally {
-      await Promise.allSettled(approvalWrites);
+      await Promise.allSettled([...approvalWrites, ...traceWrites]);
     }
 
     return {

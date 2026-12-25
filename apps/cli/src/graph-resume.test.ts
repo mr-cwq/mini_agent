@@ -740,6 +740,131 @@ describe("graph resume", () => {
     expect(await fileExists(lockPath)).toBe(false);
   });
 
+  it("records and emits provider attempt traces for resumed gateway graph nodes", async () => {
+    await mkdir(path.join(workspace, ".mini-agent"), { recursive: true });
+    await writeFile(
+      path.join(workspace, ".mini-agent", "config.json"),
+      JSON.stringify({
+        providers: {
+          primary: {
+            adapter: RUNTIME_TEST_ADAPTER_ID,
+            baseURL: "https://example.com/v1",
+            apiKeyEnv: RUNTIME_TEST_CREDENTIAL_ENV,
+          },
+          backup: {
+            adapter: RUNTIME_TEST_ADAPTER_ID,
+            baseURL: "https://example.com/v2",
+            apiKeyEnv: RUNTIME_TEST_CREDENTIAL_ENV,
+          },
+        },
+        models: {
+          main: { connection: "primary", model: "main-model" },
+          subagentA: { connection: "primary", model: "subagentA-model" },
+          subagentB: { connection: "backup", model: "subagentB-model" },
+        },
+        roles: {
+          orchestrator: { candidates: ["main"] },
+          subagent: { candidates: ["subagentA", "subagentB"] },
+        },
+        permissions: "ask",
+      }),
+      "utf8",
+    );
+    const sessionPath = await writeSession(
+      "session-gateway-trace",
+      new GraphRecords()
+        .planStarted(PAIR)
+        .nodeStarted("scan", 1)
+        .nodeFinished("scan", 1, "completed", {
+          usage: USAGE,
+          startedAt: OLD_START,
+          finishedAt: OLD_FINISH,
+          durationMs: 1_234,
+          envelope: { status: "completed", summary: "scan done" },
+        })
+        .nodeStarted("report", 1, "reviewer").records,
+      { model: "main-model", profile: "main" },
+    );
+    const harness = createRuntimeScriptedHarness({
+      behaviors: {
+        "subagentA-model": scriptedError(
+          new ProviderError("subagent a down", {
+            category: "server",
+            retryable: false,
+            status: 500,
+          }),
+        ),
+        "subagentB-model": (request) =>
+          new FakeProvider([submitTurn("reported", USAGE)]).stream(request),
+      },
+    });
+    let stdout = "";
+    let stderr = "";
+
+    const result = await graphResumeCommand(PLAN_ID, {
+      cwd: workspace,
+      session: "session-gateway-trace",
+      outputFormat: "stream-json",
+      stdout: (text) => {
+        stdout += text;
+      },
+      stderr: (text) => {
+        stderr += text;
+      },
+      loadRuntime: async (runtimeOptions) =>
+        loadCliRuntime({
+          ...runtimeOptions,
+          registry: harness.registry,
+          credentialService: harness.credentialService,
+        }),
+    });
+
+    expect(stderr).toBe("");
+    expect(result.status).toBe("completed");
+    expect(harness.calls.map((call) => call.model)).toEqual([
+      "subagentA-model",
+      "subagentB-model",
+    ]);
+    const lines = stdout
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const traceLines = lines.filter(
+      (line) => line.type === "provider_attempt_trace",
+    );
+    expect(traceLines).toHaveLength(1);
+    const trace = traceLines[0]?.trace as {
+      role?: string;
+      outcome: string;
+      attemptCount: number;
+      attempts: Array<{ profile: string; decision: string; outcome: string }>;
+    };
+    expect(trace).toMatchObject({
+      role: "subagent",
+      outcome: "success",
+      attemptCount: 2,
+    });
+    expect(trace.attempts).toEqual([
+      expect.objectContaining({
+        profile: "subagentA",
+        decision: "fallback",
+        outcome: "error",
+      }),
+      expect.objectContaining({
+        profile: "subagentB",
+        decision: "completed",
+        outcome: "success",
+      }),
+    ]);
+
+    const records = await readJsonl(sessionPath);
+    const traceRecords = records.filter(
+      (record) => record.type === "provider_attempt_trace",
+    );
+    expect(traceRecords).toHaveLength(1);
+    expect(traceRecords[0]?.trace).toEqual(trace);
+  });
+
   it("runs resumed nodes through the subagent role of one gateway scope with candidate defaults", async () => {
     await mkdir(path.join(workspace, ".mini-agent"), { recursive: true });
     await writeFile(
