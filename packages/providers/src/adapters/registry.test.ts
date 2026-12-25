@@ -246,6 +246,71 @@ describe("provider adapter registry", () => {
     expect(registry.ids()).toEqual(["acme.custom-adapter2", "custom.fake"]);
   });
 
+  it("validates capability descriptors and malformed definitions at registration", () => {
+    const registry = createProviderRegistry();
+    const adapter = createFakeAdapter();
+    const invalidCapabilities = {
+      ...fakeCapabilities,
+      streaming: "yes",
+    };
+    const invalidAdapter = {
+      ...adapter,
+      defaultCapabilities: invalidCapabilities,
+    } as unknown as ProviderAdapterDefinition<FakeFields>;
+
+    for (const error of capture(() => registry.register(invalidAdapter))) {
+      expect(error).toBeInstanceOf(ConfigError);
+      expect(error).toBeInstanceOf(ProviderRegistryError);
+      expect((error as ProviderRegistryError).code).toBe(
+        "invalid_adapter_capabilities",
+      );
+      expect((error as ProviderRegistryError).adapterId).toBe("custom.fake");
+      expect((error as ProviderRegistryError).message).toMatch(/streaming/);
+    }
+    expect(registry.has("custom.fake")).toBe(false);
+
+    for (const malformed of [
+      null,
+      undefined,
+      42,
+      [],
+      { ...adapter, validateFields: undefined },
+      { ...adapter, resolveAuth: "nope" },
+      { ...adapter, createProvider: undefined },
+      { ...adapter, defaultCapabilities: undefined },
+      { ...adapter, defaultCredentialEnv: 42 },
+      { ...adapter, reservedHeaders: "x-fake-version" },
+      { ...adapter, reservedHeaders: ["x-fake-version", ""] },
+      { ...adapter, listModels: "nope" },
+      { ...adapter, countTokens: 7 },
+    ]) {
+      const errors = capture(() =>
+        registry.register(
+          malformed as unknown as ProviderAdapterDefinition<object>,
+        ),
+      );
+      expect(errors, String(malformed)).toHaveLength(1);
+      const error = errors[0];
+      expect(error, String(malformed)).toBeInstanceOf(ProviderRegistryError);
+      expect((error as ProviderRegistryError).code, String(malformed)).toBe(
+        "invalid_adapter_definition",
+      );
+    }
+    for (const malformedId of [{}, { id: 42 }, { ...adapter, id: "" }]) {
+      const errors = capture(() =>
+        registry.register(
+          malformedId as unknown as ProviderAdapterDefinition<object>,
+        ),
+      );
+      expect(errors, String(malformedId)).toHaveLength(1);
+      expect(
+        (errors[0] as ProviderRegistryError).code,
+        String(malformedId),
+      ).toBe("invalid_adapter_id");
+    }
+    expect(registry.ids()).toEqual([]);
+  });
+
   it("reports unknown adapters with registered ids and keeps registries independent", () => {
     const first = createProviderRegistry();
     const second = createProviderRegistry();

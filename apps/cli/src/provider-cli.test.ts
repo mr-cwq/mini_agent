@@ -1,11 +1,19 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { ConfigError, ProviderError } from "@mini-agent/core";
 import {
+  ConfigError,
+  createEmptyCapabilityDescriptor,
+  ProviderError,
+} from "@mini-agent/core";
+import {
+  createProviderRegistry,
+  defineProviderAdapter,
+  FakeProvider,
   normalizeProviderConfig,
   type ProviderConnectionConfig,
   ProviderExecutionRuntime,
+  resolveProviderAuthStrategy,
 } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { defaultGlobalConfigPath } from "./config.js";
@@ -117,6 +125,40 @@ describe("provider CLI context", () => {
       "injected-secret",
     );
     expect(context.knownSecrets()).toEqual(["injected-secret"]);
+  });
+
+  it("uses an explicitly injected adapter registry", () => {
+    const capabilities = createEmptyCapabilityDescriptor();
+    const registry = createProviderRegistry();
+    registry.register(
+      defineProviderAdapter({
+        id: "custom.cli",
+        defaultCapabilities: capabilities,
+        validateFields: () => ({ ok: true, value: {} }),
+        resolveAuth: () => {
+          const bearer = resolveProviderAuthStrategy("bearer");
+          if (bearer === undefined) {
+            throw new Error("Bearer auth strategy is unavailable.");
+          }
+          return { ok: true, value: bearer };
+        },
+        createProvider: () =>
+          new FakeProvider([], {
+            name: "custom.cli",
+            capabilities,
+          }),
+      }),
+    );
+
+    const context = createProviderCliContext({
+      cwd: root,
+      env: {},
+      registry,
+    });
+
+    expect(context.registry).toBe(registry);
+    expect(context.registry.has("custom.cli")).toBe(true);
+    expect(context.registry.has("openai-compatible")).toBe(false);
   });
 
   it("parses only text and json output formats", () => {

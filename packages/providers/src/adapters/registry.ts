@@ -1,4 +1,4 @@
-import { ConfigError } from "@mini-agent/core";
+import { ConfigError, validateCapabilityDescriptor } from "@mini-agent/core";
 import { anthropicAdapterDefinition } from "./anthropic.js";
 import { googleGeminiAdapterDefinition } from "./google-gemini.js";
 import { openAICompatibleAdapterDefinition } from "./openai-compatible.js";
@@ -18,10 +18,27 @@ export type BuiltInProviderAdapterId =
 
 const ADAPTER_ID_PATTERN = /^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*$/;
 const BUILT_IN_ID_SET = new Set<string>(BUILT_IN_PROVIDER_ADAPTER_IDS);
+const OPTIONAL_ADAPTER_METHODS = [
+  "resolveCapabilities",
+  "validateEndpoint",
+  "getModelMetadata",
+  "listModels",
+  "probe",
+  "preflightEmbeddingRequest",
+  "embed",
+  "submitBatch",
+  "getBatch",
+  "listBatches",
+  "cancelBatch",
+  "downloadBatchResults",
+  "preflightTokenCountRequest",
+  "countTokens",
+] as const;
 
 export type ProviderRegistryErrorCode =
   | "invalid_adapter_id"
   | "invalid_adapter_definition"
+  | "invalid_adapter_capabilities"
   | "duplicate_adapter"
   | "reserved_adapter_id"
   | "unknown_adapter";
@@ -47,8 +64,9 @@ type StoredAdapter = ProviderAdapterDefinition<object>;
 
 export interface ProviderAdapterRegistry {
   /**
-   * Registers a custom adapter definition. Duplicate ids, built-in ids, and
-   * malformed adapter ids throw {@link ProviderRegistryError}.
+   * Registers a custom adapter definition. Malformed ids or definitions,
+   * invalid capability descriptors, duplicate ids, and built-in ids throw
+   * {@link ProviderRegistryError}.
    */
   register<TFields extends object>(
     adapter: ProviderAdapterDefinition<TFields>,
@@ -139,8 +157,20 @@ class ProviderAdapterRegistryImpl implements ProviderAdapterRegistry {
     );
   }
 
-  private assertDefinition(adapter: StoredAdapter): void {
-    const id = adapter.id;
+  private assertDefinition(adapter: unknown): void {
+    if (
+      typeof adapter !== "object" ||
+      adapter === null ||
+      Array.isArray(adapter)
+    ) {
+      throw new ProviderRegistryError(
+        "invalid_adapter_definition",
+        "",
+        "Provider adapter definition must be a non-null object implementing the adapter SPI.",
+      );
+    }
+    const candidate = adapter as Record<string, unknown>;
+    const id = candidate.id;
     if (typeof id !== "string" || !ADAPTER_ID_PATTERN.test(id)) {
       throw new ProviderRegistryError(
         "invalid_adapter_id",
@@ -149,17 +179,68 @@ class ProviderAdapterRegistryImpl implements ProviderAdapterRegistry {
       );
     }
     if (
-      typeof adapter.validateFields !== "function" ||
-      typeof adapter.resolveAuth !== "function" ||
-      typeof adapter.createProvider !== "function" ||
-      typeof adapter.defaultCapabilities !== "object" ||
-      adapter.defaultCapabilities === null ||
-      Array.isArray(adapter.defaultCapabilities)
+      typeof candidate.validateFields !== "function" ||
+      typeof candidate.resolveAuth !== "function" ||
+      typeof candidate.createProvider !== "function" ||
+      typeof candidate.defaultCapabilities !== "object" ||
+      candidate.defaultCapabilities === null ||
+      Array.isArray(candidate.defaultCapabilities)
     ) {
       throw new ProviderRegistryError(
         "invalid_adapter_definition",
         id,
         `Provider adapter "${id}" is missing required SPI members.`,
+      );
+    }
+    if (
+      candidate.defaultCredentialEnv !== undefined &&
+      (typeof candidate.defaultCredentialEnv !== "string" ||
+        candidate.defaultCredentialEnv === "")
+    ) {
+      throw new ProviderRegistryError(
+        "invalid_adapter_definition",
+        id,
+        `Provider adapter "${id}" has an invalid "defaultCredentialEnv" member; expected a non-empty string.`,
+      );
+    }
+    if (
+      candidate.reservedHeaders !== undefined &&
+      (!Array.isArray(candidate.reservedHeaders) ||
+        candidate.reservedHeaders.some(
+          (header) => typeof header !== "string" || header === "",
+        ))
+    ) {
+      throw new ProviderRegistryError(
+        "invalid_adapter_definition",
+        id,
+        `Provider adapter "${id}" has invalid "reservedHeaders"; expected an array of non-empty header names.`,
+      );
+    }
+    for (const method of OPTIONAL_ADAPTER_METHODS) {
+      if (
+        candidate[method] !== undefined &&
+        typeof candidate[method] !== "function"
+      ) {
+        throw new ProviderRegistryError(
+          "invalid_adapter_definition",
+          id,
+          `Provider adapter "${id}" has a non-function "${method}" SPI member.`,
+        );
+      }
+    }
+    const capabilities = validateCapabilityDescriptor(
+      candidate.defaultCapabilities,
+    );
+    if (!capabilities.ok) {
+      throw new ProviderRegistryError(
+        "invalid_adapter_capabilities",
+        id,
+        `Provider adapter "${id}" has an invalid default capability descriptor: ${capabilities.issues
+          .map(
+            (issue) =>
+              `${issue.path === "" ? "(capabilities)" : issue.path}: ${issue.message}`,
+          )
+          .join("; ")}.`,
       );
     }
   }

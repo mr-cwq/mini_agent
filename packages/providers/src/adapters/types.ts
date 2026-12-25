@@ -274,3 +274,15 @@ export interface ProviderAdapterDefinition<
     request: ProviderTokenCountRequest,
   ): ProviderTokenCountResult | Promise<ProviderTokenCountResult>;
 }
+
+/**
+ * Defines a custom provider adapter while preserving
+ * {@link ProviderAdapterDefinition} as the single adapter shape. The helper is
+ * an identity function that infers the adapter's validated connection fields.
+ * Definitions are still validated when registered in a registry.
+ */
+export function defineProviderAdapter<TFields extends object>(
+  definition: ProviderAdapterDefinition<TFields>,
+): ProviderAdapterDefinition<TFields> {
+  return definition;
+}

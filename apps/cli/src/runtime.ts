@@ -66,6 +66,11 @@ export interface RuntimeOptions {
   force?: boolean;
   /** Injectable credential service for runtime provider creation (tests). */
   credentialService?: ProviderCredentialService;
+  /**
+   * Explicit adapter registry for programmatic construction. Defaults to the
+   * built-in registry when omitted; configuration never loads adapter code.
+   */
+  registry?: ProviderAdapterRegistry;
 }
 
 export interface Runtime {
@@ -451,7 +456,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
   await ensurePrivateDirectory(path.join(cwd, ".mini-agent"));
   await pruneToolOutput(cwd).catch(() => undefined);
 
-  const registry = createDefaultProviderRegistry();
+  const registry = options.registry ?? createDefaultProviderRegistry();
   const { config, warnings: configWarnings } = await loadConfig({
     cwd,
     env: process.env,

@@ -52,6 +52,7 @@ export {
   validateProviderHeaders,
 } from "./security.js";
 export {
+  defineProviderAdapter,
   isProviderBackedTokenCountContext,
   MAX_PROVIDER_DISCOVERED_MODEL_DISPLAY_NAME_LENGTH,
   MAX_PROVIDER_DISCOVERED_MODEL_ID_LENGTH,
