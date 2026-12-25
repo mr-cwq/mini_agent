@@ -21,6 +21,7 @@ function createGoogleGeminiCapabilities(): CapabilityDescriptor {
   capabilities.promptCaching.auto = true;
   capabilities.citations = true;
   capabilities.embeddings = true;
+  capabilities.batch = true;
   capabilities.tokenCounting.provider = true;
   capabilities.usageDetails.cacheRead = true;
   capabilities.usageDetails.reasoningTokens = true;

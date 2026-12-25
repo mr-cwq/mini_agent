@@ -371,7 +371,7 @@ describe("google-gemini routes and configuration", () => {
       citations: true,
       promptCaching: { auto: true, explicitBreakpoints: false },
       embeddings: true,
-      batch: false,
+      batch: true,
       modelListing: true,
       tokenCounting: { provider: true, estimated: false },
       usageDetails: {
