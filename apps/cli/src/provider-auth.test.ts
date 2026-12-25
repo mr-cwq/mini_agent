@@ -93,6 +93,9 @@ function captureAuth(options: CaptureOptions = {}) {
         }
         return options.inputValue ?? "";
       },
+      async readText() {
+        return "";
+      },
     },
     io: {
       stdout: (text) => {

@@ -3,9 +3,27 @@ import { chmod, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 
+export type ProviderCliBoundedReadErrorCode = "too_large" | "invalid_utf8";
+
+/** Typed local failure from a bounded UTF-8 read; messages never include bytes. */
+export class ProviderCliBoundedReadError extends Error {
+  readonly code: ProviderCliBoundedReadErrorCode;
+
+  constructor(code: ProviderCliBoundedReadErrorCode, message: string) {
+    super(message);
+    this.name = "ProviderCliBoundedReadError";
+    this.code = code;
+  }
+}
+
 /** File operations injected into provider CLI commands. */
 export interface ProviderCliFilePort {
   readTextFile(filePath: string): Promise<string>;
+  /**
+   * Reads a UTF-8 text file while never buffering more than `maxBytes + 1`
+   * bytes, rejecting oversized files and invalid UTF-8 before returning.
+   */
+  readTextFileBounded(filePath: string, maxBytes: number): Promise<string>;
   /**
    * Atomically replaces an existing file with UTF-8 text using a temporary
    * file in the same directory, preserving the existing permission bits.
@@ -46,6 +64,60 @@ async function writeTempFile(
   }
 }
 
+const BOUNDED_READ_CHUNK_BYTES = 64 * 1024;
+
+function decodeBoundedUtf8(bytes: Buffer): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new ProviderCliBoundedReadError(
+      "invalid_utf8",
+      "Input is not valid UTF-8.",
+    );
+  }
+}
+
+/**
+ * Reads a UTF-8 file with an explicit byte cap. The reader never asks for more
+ * than `maxBytes + 1` bytes total, so oversized inputs fail before unbounded
+ * buffering.
+ */
+async function readTextFileBounded(
+  filePath: string,
+  maxBytes: number,
+): Promise<string> {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+    throw new RangeError(
+      "Bounded read limit must be a non-negative safe integer.",
+    );
+  }
+  const handle = await open(filePath, "r");
+  try {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    while (true) {
+      const remaining = maxBytes + 1 - totalBytes;
+      const readSize = Math.min(BOUNDED_READ_CHUNK_BYTES, remaining);
+      const buffer = Buffer.allocUnsafe(readSize);
+      const { bytesRead } = await handle.read(buffer, 0, readSize, null);
+      if (bytesRead === 0) {
+        break;
+      }
+      totalBytes += bytesRead;
+      if (totalBytes > maxBytes) {
+        throw new ProviderCliBoundedReadError(
+          "too_large",
+          `Input exceeds the ${maxBytes}-byte limit.`,
+        );
+      }
+      chunks.push(buffer.subarray(0, bytesRead));
+    }
+    return decodeBoundedUtf8(Buffer.concat(chunks));
+  } finally {
+    await handle.close();
+  }
+}
+
 async function syncDirectory(directory: string): Promise<void> {
   if (process.platform === "win32") {
     return;
@@ -73,6 +145,9 @@ export function createNodeProviderCliFilePort(
   return {
     readTextFile(filePath: string): Promise<string> {
       return readFile(filePath, "utf8");
+    },
+    readTextFileBounded(filePath: string, maxBytes: number): Promise<string> {
+      return readTextFileBounded(filePath, maxBytes);
     },
     async atomicReplaceTextFile(
       filePath: string,

@@ -3,6 +3,7 @@ import {
   ConfigError,
   errorMessage,
   ProviderError,
+  ProviderRequestError,
   redactSecrets,
 } from "@mini-agent/core";
 import {
@@ -72,6 +73,8 @@ export interface ProviderCliContext {
   readonly execution: ProviderExecutionRuntime;
   readonly files: ProviderCliFilePort;
   readonly outputFormat: ProviderCliOutputFormat;
+  /** Optional caller cancellation linked into provider operation attempts. */
+  readonly signal?: AbortSignal;
 }
 
 export interface ProviderCliContextOverrides {
@@ -86,6 +89,7 @@ export interface ProviderCliContextOverrides {
   execution?: ProviderExecutionRuntime;
   files?: ProviderCliFilePort;
   outputFormat?: string;
+  signal?: AbortSignal;
 }
 
 export interface ProviderCliErrorOptions {
@@ -242,6 +246,7 @@ export function createProviderCliContext(
     execution: overrides.execution ?? new ProviderExecutionRuntime(),
     files: overrides.files ?? nodeProviderCliFilePort,
     outputFormat: parseProviderCliOutputFormat(overrides.outputFormat),
+    ...(overrides.signal !== undefined ? { signal: overrides.signal } : {}),
   };
 }
 
@@ -255,6 +260,14 @@ function redactedMessage(
   return redacted === "" ? "Unexpected internal error." : redacted;
 }
 
+function isAbortFailure(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) {
+    return false;
+  }
+  const record = error as { name?: unknown; code?: unknown };
+  return record.name === "AbortError" || record.code === "ABORT_ERR";
+}
+
 /** Maps any thrown failure to a redacted, exit-coded provider CLI failure. */
 export function classifyProviderCliError(
   error: unknown,
@@ -266,6 +279,23 @@ export function classifyProviderCliError(
       code: error.code,
       message: redactedMessage(error.message, knownSecrets),
       exitCode: error.exitCode,
+    };
+  }
+  if (error instanceof ProviderRequestError) {
+    const unsupported = error.issues.some(
+      (issue) => issue.code === "unsupported_capability",
+    );
+    return {
+      code: unsupported ? "unsupported_capability" : "invalid_request",
+      message: redactedMessage(error.message, knownSecrets),
+      exitCode: PROVIDER_CLI_EXIT_CODES.local,
+    };
+  }
+  if (isAbortFailure(error)) {
+    return {
+      code: "cancelled",
+      message: redactedMessage(errorMessage(error), knownSecrets),
+      exitCode: PROVIDER_CLI_EXIT_CODES.local,
     };
   }
   if (error instanceof ConfigError) {

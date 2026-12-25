@@ -21,6 +21,7 @@ import {
   providerListCommand,
   providerModelsCommand,
 } from "./provider-diagnostics.js";
+import { providerEmbedCommand } from "./provider-embed.js";
 import { providerMigrateCommand } from "./provider-migrate.js";
 
 export type ProviderCliContextFactory = (
@@ -126,6 +127,13 @@ async function executeProviderCommand(
 }
 
 function collectCapability(
+  value: string,
+  previous: string[] | undefined,
+): string[] {
+  return [...(previous ?? []), value];
+}
+
+function collectRepeatable(
   value: string,
   previous: string[] | undefined,
 ): string[] {
@@ -290,4 +298,56 @@ export function registerProviderCommands(
       },
     );
   attachExitOverride(models, createContext);
+
+  const embed = provider
+    .command("embed")
+    .description(
+      "Generate embeddings for one or more inputs through an explicit model profile",
+    )
+    .requiredOption("--model <profile>", "explicit model profile name")
+    .option(
+      "--input <text>",
+      "embedding input text (repeatable)",
+      collectRepeatable,
+    )
+    .option(
+      "--input-file <path>",
+      "read one embedding input from a file or - for stdin",
+      collectRepeatable,
+    )
+    .option("--dimensions <n>", "requested embedding vector dimensions")
+    .option("--user <text>", "end-user identifier")
+    .action(
+      async (
+        commandOptions: {
+          model?: string;
+          input?: string[];
+          inputFile?: string[];
+          dimensions?: string;
+          user?: string;
+        },
+        command: Command,
+      ): Promise<void> => {
+        await executeProviderCommand(createContext, command, (context) =>
+          providerEmbedCommand(context, {
+            ...(commandOptions.model !== undefined
+              ? { model: commandOptions.model }
+              : {}),
+            ...(commandOptions.input !== undefined
+              ? { input: commandOptions.input }
+              : {}),
+            ...(commandOptions.inputFile !== undefined
+              ? { inputFile: commandOptions.inputFile }
+              : {}),
+            ...(commandOptions.dimensions !== undefined
+              ? { dimensions: commandOptions.dimensions }
+              : {}),
+            ...(commandOptions.user !== undefined
+              ? { user: commandOptions.user }
+              : {}),
+          }),
+        );
+      },
+    );
+  attachExitOverride(embed, createContext);
 }

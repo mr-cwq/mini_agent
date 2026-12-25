@@ -5,6 +5,7 @@ import {
   ConfigError,
   createEmptyCapabilityDescriptor,
   ProviderError,
+  ProviderRequestError,
 } from "@mini-agent/core";
 import {
   createProviderRegistry,
@@ -82,6 +83,7 @@ describe("provider CLI context", () => {
     const execution = new ProviderExecutionRuntime();
     const files = {
       readTextFile: async () => "stub",
+      readTextFileBounded: async () => "bounded-stub",
       atomicReplaceTextFile: async () => undefined,
     };
     const output = { stdout: () => undefined, stderr: () => undefined };
@@ -121,6 +123,9 @@ describe("provider CLI context", () => {
     expect(context.files).toBe(files);
     expect(context.io).toBe(output);
     expect(await context.files.readTextFile("ignored")).toBe("stub");
+    expect(await context.files.readTextFileBounded("ignored", 10)).toBe(
+      "bounded-stub",
+    );
     expect(await context.credentials.resolve("main", connectionConfig())).toBe(
       "injected-secret",
     );
@@ -234,6 +239,42 @@ describe("provider CLI error classification", () => {
     expect(classifyProviderCliError(new Error("boom"))).toMatchObject({
       code: "internal_error",
       exitCode: PROVIDER_CLI_EXIT_CODES.internal,
+    });
+  });
+
+  it("maps provider request preflight failures to local validation errors", () => {
+    expect(
+      classifyProviderCliError(
+        new ProviderRequestError([
+          {
+            path: "input",
+            message: "Embedding input must not be empty.",
+            code: "invalid_request",
+          },
+        ]),
+      ),
+    ).toMatchObject({
+      code: "invalid_request",
+      exitCode: PROVIDER_CLI_EXIT_CODES.local,
+    });
+    expect(
+      classifyProviderCliError(
+        new ProviderRequestError([
+          {
+            path: "embeddings",
+            message: 'Embedding request requires capability "embeddings".',
+            code: "unsupported_capability",
+          },
+        ]),
+      ),
+    ).toMatchObject({
+      code: "unsupported_capability",
+      exitCode: PROVIDER_CLI_EXIT_CODES.local,
+    });
+    const abortError = new DOMException("aborted", "AbortError");
+    expect(classifyProviderCliError(abortError)).toMatchObject({
+      code: "cancelled",
+      exitCode: PROVIDER_CLI_EXIT_CODES.local,
     });
   });
 

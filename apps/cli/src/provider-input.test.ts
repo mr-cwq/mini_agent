@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   createProcessProviderCliInput,
   ProviderCredentialInputError,
+  ProviderTextInputError,
 } from "./provider-input.js";
 
 class FakeTtyStream extends EventEmitter {
@@ -164,5 +165,64 @@ describe("process provider CLI input", () => {
     const error = await pending.catch((caught: unknown) => caught);
     expect(error).toMatchObject({ code: "closed" });
     expect((error as Error).message).not.toContain("part");
+  });
+
+  it("reads bounded UTF-8 text from piped stdin and enforces the byte limit", async () => {
+    const stream = pipeInput();
+    const input = createProcessProviderCliInput({
+      stdin: stream as unknown as NodeJS.ReadStream,
+      writePrompt: () => undefined,
+    });
+    const pending = input.readText(6);
+    stream.write(Buffer.from("秘密", "utf8").subarray(0, 2));
+    stream.write(Buffer.from("秘密", "utf8").subarray(2));
+    stream.end();
+    await expect(pending).resolves.toBe("秘密");
+
+    const oversized = pipeInput();
+    const bounded = createProcessProviderCliInput({
+      stdin: oversized as unknown as NodeJS.ReadStream,
+      writePrompt: () => undefined,
+    });
+    const failed = bounded.readText(3);
+    oversized.write("abcd");
+    const error = await failed.catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderTextInputError);
+    expect(error).toMatchObject({ code: "too_large" });
+  });
+
+  it("reports invalid UTF-8 and closed stdin text input", async () => {
+    const invalid = pipeInput();
+    const invalidInput = createProcessProviderCliInput({
+      stdin: invalid as unknown as NodeJS.ReadStream,
+      writePrompt: () => undefined,
+    });
+    const invalidPending = invalidInput.readText(8);
+    invalid.end(Buffer.from([0xff, 0xfe, 0xfd]));
+    const invalidError = await invalidPending.catch(
+      (caught: unknown) => caught,
+    );
+    expect(invalidError).toBeInstanceOf(ProviderTextInputError);
+    expect(invalidError).toMatchObject({ code: "invalid_utf8" });
+
+    const closed = pipeInput();
+    const closedInput = createProcessProviderCliInput({
+      stdin: closed as unknown as NodeJS.ReadStream,
+      writePrompt: () => undefined,
+    });
+    const closedPending = closedInput.readText(8);
+    closed.destroy(new Error("broken pipe"));
+    await expect(closedPending).rejects.toMatchObject({ code: "closed" });
+  });
+
+  it("resolves empty piped text at EOF for core preflight to reject", async () => {
+    const stream = pipeInput();
+    const input = createProcessProviderCliInput({
+      stdin: stream as unknown as NodeJS.ReadStream,
+      writePrompt: () => undefined,
+    });
+    const pending = input.readText(8);
+    stream.end();
+    await expect(pending).resolves.toBe("");
   });
 });
