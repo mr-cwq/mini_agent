@@ -121,9 +121,7 @@ export async function resumeSessionGraph(
       );
       if (options.force) {
         for (const warning of loaded.warnings) {
-          if (warning.includes("despite mismatch")) {
-            warn(warning);
-          }
+          warn(warning);
         }
       }
     } catch (error) {

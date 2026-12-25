@@ -585,6 +585,28 @@ describe("ModelGateway attempt traces", () => {
     expect(sink.traces[0]?.callId).not.toBe(sink.traces[1]?.callId);
   });
 
+  it("emits one aborted trace when a consumer stops iterating early", async () => {
+    const sink = traceSink();
+    const harness = createGatewayHarness({
+      providers: { primary: {} },
+      models: { main: { connection: "primary", model: "model-main" } },
+      roles: { main: { candidates: ["main"] } },
+      behaviors: { "model-main": textStream("ok") },
+    });
+    const provider = harness.gateway
+      .createRun({ onTrace: sink.onTrace })
+      .role("main");
+
+    for await (const event of provider.stream(gatewayRequest())) {
+      if (event.type === "text_delta") {
+        break;
+      }
+    }
+
+    expect(sink.traces).toHaveLength(1);
+    expect(sink.traces[0]?.outcome).toBe("aborted");
+  });
+
   it("records per-attempt cost and grouped costs from pricing without fabricating them", async () => {
     const sink = traceSink();
     const failedUsage: Usage = {

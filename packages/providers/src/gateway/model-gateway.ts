@@ -147,11 +147,6 @@ interface PreparedGatewayCall {
    * estimator could not analyze the preflighted request.
    */
   readonly inputTokens: number;
-  /**
-   * Live filter list: prepare-time exclusions plus runtime budget exclusions
-   * discovered while reserving candidates. Trace assembly can read this.
-   */
-  readonly filtered: readonly GatewayFilteredCandidate[];
   /** Per-call attempt, candidate, and cost accounting for trace assembly. */
   readonly accounting: GatewayCallAccounting;
   readonly allowFallback: boolean;
@@ -419,7 +414,6 @@ class RoleGatewayProvider
       candidates: ordered,
       firstRequest: buildGatewayCandidateRequest(request, first),
       inputTokens: budgetInputTokens,
-      filtered: accounting.filtered,
       accounting,
       allowFallback,
       policy,
@@ -485,7 +479,6 @@ class ProfileGatewayProvider
       candidates: [this.profile],
       firstRequest: buildGatewayCandidateRequest(request, this.profile),
       inputTokens: budgetInputTokens,
-      filtered: accounting.filtered,
       accounting,
       allowFallback: false,
       policy: "off",
@@ -510,202 +503,183 @@ async function* executeGatewayCall(
   const accounting = plan.accounting;
   const fallbackAttemptIndexes = new Set<number>();
   let allowFallback = plan.allowFallback;
-
-  if (signal?.aborted) {
+  let traceOutcome: ProviderAttemptTraceOutcome | undefined;
+  const emitTraceOnce = (outcome: ProviderAttemptTraceOutcome): void => {
+    if (traceOutcome !== undefined) {
+      return;
+    }
+    traceOutcome = outcome;
     emitGatewayCallTrace(
       run,
       identity,
-      "aborted",
+      outcome,
       accounting,
       fallbackAttemptIndexes,
     );
-    throw callerAbortError(signal);
-  }
+  };
 
-  for (let index = 0; index < plan.candidates.length; index += 1) {
-    const candidate = plan.candidates[index];
-    if (candidate === undefined) {
-      continue;
-    }
+  try {
     if (signal?.aborted) {
-      emitGatewayCallTrace(
-        run,
-        identity,
-        "aborted",
-        accounting,
-        fallbackAttemptIndexes,
-      );
+      emitTraceOnce("aborted");
       throw callerAbortError(signal);
     }
 
-    // Reserve atomically before any credential resolution or provider I/O. A
-    // concurrent call that loses the race treats the candidate as filtered.
-    const projection = projectGatewayCandidateBudget(
-      candidate,
-      plan.inputTokens,
-      gatewayOutputReserve(plan.sourceRequest, candidate),
-    );
-    const reserveResult = ledger.reserve(candidate.profileName, projection);
-    if (!reserveResult.ok) {
-      accounting.recordFiltered({
-        profile: candidate.profileName,
-        reason: "budget",
-      });
-      if (
-        plan.policy === "before-pin" &&
-        plan.pinSnapshot?.profile === candidate.profileName
-      ) {
-        // The pinned candidate is pre-call filtered, so before-pin fallback
-        // applies to the remaining candidates just as it would have at prepare.
-        allowFallback = true;
+    for (let index = 0; index < plan.candidates.length; index += 1) {
+      const candidate = plan.candidates[index];
+      if (candidate === undefined) {
+        continue;
       }
-      continue;
-    }
-    const reservation = reserveResult.reservation;
-
-    const request =
-      index === 0
-        ? plan.firstRequest
-        : buildGatewayCandidateRequest(plan.sourceRequest, candidate);
-    const pending: ProviderEvent[] = [];
-    const candidateAttempts: GatewayAttemptAccounting[] = [];
-    let semanticSeen = false;
-    let settled = false;
-    const settle = (outcome: GatewayCandidateOutcome): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      const usage = sumAttemptUsage(candidateAttempts);
-      const costs = candidateAttempts.flatMap((attempt) =>
-        attempt.cost === undefined ? [] : [attempt.cost],
-      );
-      ledger.settle(reservation, {
-        ...(usage !== undefined ? { usage } : {}),
-        ...(costs.length > 0 ? { costs } : {}),
-      });
-      accounting.recordCandidate({
-        profile: candidate.profileName,
-        outcome,
-        attempts: candidateAttempts,
-      });
-    };
-
-    try {
-      const provider = await run.gateway.factory.createProvider(
-        candidate.profileName,
-      );
-      const events = provider.streamObserved(request, {
-        onAttempt(observation) {
-          candidateAttempts.push(
-            accounting.recordAttempt(candidate, observation),
-          );
-        },
-      });
-      for await (const event of events) {
-        if (isSemanticProviderEvent(event)) {
-          if (!semanticSeen) {
-            semanticSeen = true;
-            applyPin(plan, candidate);
-          }
-          for (const buffered of pending.splice(0)) {
-            yield buffered;
-          }
-          yield event;
-        } else if (semanticSeen) {
-          yield event;
-        } else {
-          pending.push(event);
-        }
-      }
-      // Settle before publishing completion or advancing to another candidate.
-      settle("success");
-      applyPin(plan, candidate);
-      for (const buffered of pending.splice(0)) {
-        yield buffered;
-      }
-      emitGatewayCallTrace(
-        run,
-        identity,
-        "success",
-        accounting,
-        fallbackAttemptIndexes,
-      );
-      return;
-    } catch (error) {
-      const aborted = signal?.aborted === true || isAbortError(error);
-      settle(aborted ? "aborted" : "error");
       if (signal?.aborted) {
-        emitGatewayCallTrace(
-          run,
-          identity,
-          "aborted",
-          accounting,
-          fallbackAttemptIndexes,
-        );
+        emitTraceOnce("aborted");
         throw callerAbortError(signal);
       }
-      if (isAbortError(error)) {
-        emitGatewayCallTrace(
-          run,
-          identity,
-          "aborted",
-          accounting,
-          fallbackAttemptIndexes,
-        );
-        throw error;
+
+      // Reserve atomically before any credential resolution or provider I/O. A
+      // concurrent call that loses the race treats the candidate as filtered.
+      const projection = projectGatewayCandidateBudget(
+        candidate,
+        plan.inputTokens,
+        gatewayOutputReserve(plan.sourceRequest, candidate),
+      );
+      const reserveResult = ledger.reserve(candidate.profileName, projection);
+      if (!reserveResult.ok) {
+        accounting.recordFiltered({
+          profile: candidate.profileName,
+          reason: "budget",
+        });
+        if (
+          plan.policy === "before-pin" &&
+          plan.pinSnapshot?.profile === candidate.profileName
+        ) {
+          // The pinned candidate is pre-call filtered, so before-pin fallback
+          // applies to the remaining candidates just as it would have at prepare.
+          allowFallback = true;
+        }
+        continue;
       }
-      if (semanticSeen) {
-        emitGatewayCallTrace(
-          run,
-          identity,
-          "error",
-          accounting,
-          fallbackAttemptIndexes,
+      const reservation = reserveResult.reservation;
+
+      const pending: ProviderEvent[] = [];
+      const candidateAttempts: GatewayAttemptAccounting[] = [];
+      let semanticSeen = false;
+      let settled = false;
+      const settle = (outcome: GatewayCandidateOutcome): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        const usage = sumAttemptUsage(candidateAttempts);
+        const costs = candidateAttempts.flatMap((attempt) =>
+          attempt.cost === undefined ? [] : [attempt.cost],
         );
-        throw error;
-      }
-      const classification = classifyGatewayCandidateError(error);
-      failures.push({ candidate, classification });
-      if (
-        !classification.fallbackEligible ||
-        !allowFallback ||
-        index === plan.candidates.length - 1
-      ) {
-        const exhausted = createExhaustedCandidatesError(
-          plan.targetLabel,
-          failures,
+        ledger.settle(reservation, {
+          ...(usage !== undefined ? { usage } : {}),
+          ...(costs.length > 0 ? { costs } : {}),
+        });
+        accounting.recordCandidate({
+          profile: candidate.profileName,
+          outcome,
+          attempts: candidateAttempts,
+        });
+      };
+
+      try {
+        const request =
+          index === 0
+            ? plan.firstRequest
+            : buildGatewayCandidateRequest(plan.sourceRequest, candidate);
+        const provider = await run.gateway.factory.createProvider(
+          candidate.profileName,
         );
-        emitGatewayCallTrace(
-          run,
-          identity,
-          "error",
-          accounting,
-          fallbackAttemptIndexes,
-        );
-        throw exhausted;
+        const events = provider.streamObserved(request, {
+          onAttempt(observation) {
+            candidateAttempts.push(
+              accounting.recordAttempt(candidate, observation),
+            );
+          },
+        });
+        for await (const event of events) {
+          if (isSemanticProviderEvent(event)) {
+            if (!semanticSeen) {
+              semanticSeen = true;
+              applyPin(plan, candidate);
+            }
+            for (const buffered of pending.splice(0)) {
+              yield buffered;
+            }
+            yield event;
+          } else if (semanticSeen) {
+            yield event;
+          } else {
+            pending.push(event);
+          }
+        }
+        // Settle before publishing completion or advancing to another candidate.
+        settle("success");
+        applyPin(plan, candidate);
+        for (const buffered of pending.splice(0)) {
+          yield buffered;
+        }
+        emitTraceOnce("success");
+        return;
+      } catch (error) {
+        const aborted = signal?.aborted === true || isAbortError(error);
+        settle(aborted ? "aborted" : "error");
+        if (signal?.aborted) {
+          emitTraceOnce("aborted");
+          throw callerAbortError(signal);
+        }
+        if (isAbortError(error)) {
+          emitTraceOnce("aborted");
+          throw error;
+        }
+        if (semanticSeen) {
+          emitTraceOnce("error");
+          throw error;
+        }
+        const classification = classifyGatewayCandidateError(error);
+        failures.push({ candidate, classification });
+        if (
+          !classification.fallbackEligible ||
+          !allowFallback ||
+          index === plan.candidates.length - 1
+        ) {
+          const exhausted = createExhaustedCandidatesError(
+            plan.targetLabel,
+            failures,
+          );
+          emitTraceOnce("error");
+          throw exhausted;
+        }
+        const lastAttemptIndex = accounting.attempts.length - 1;
+        if (lastAttemptIndex >= 0) {
+          fallbackAttemptIndexes.add(lastAttemptIndex);
+        }
+      } finally {
+        settle("aborted");
       }
-      const lastAttemptIndex = accounting.attempts.length - 1;
-      if (lastAttemptIndex >= 0) {
-        fallbackAttemptIndexes.add(lastAttemptIndex);
-      }
-    } finally {
-      settle("aborted");
+    }
+
+    const error =
+      failures.length > 0
+        ? createExhaustedCandidatesError(plan.targetLabel, failures)
+        : createNoEligibleCandidatesError(
+            plan.targetLabel,
+            accounting.filtered,
+          );
+    emitTraceOnce("error");
+    throw error;
+  } catch (error) {
+    if (traceOutcome === undefined) {
+      emitTraceOnce("error");
+    }
+    throw error;
+  } finally {
+    // A consumer that stops iterating early still receives one trace.
+    if (traceOutcome === undefined) {
+      emitTraceOnce("aborted");
     }
   }
-
-  const error =
-    failures.length > 0
-      ? createExhaustedCandidatesError(plan.targetLabel, failures)
-      : createNoEligibleCandidatesError(plan.targetLabel, accounting.filtered);
-  emitGatewayCallTrace(
-    run,
-    identity,
-    "error",
-    accounting,
-    fallbackAttemptIndexes,
-  );
-  throw error;
 }
 
 function gatewayCallIdentity(

@@ -863,6 +863,63 @@ describe("graph resume", () => {
     );
     expect(traceRecords).toHaveLength(1);
     expect(traceRecords[0]?.trace).toEqual(trace);
+
+    const textSessionPath = await writeSession(
+      "session-gateway-trace-text",
+      new GraphRecords()
+        .planStarted(PAIR)
+        .nodeStarted("scan", 1)
+        .nodeFinished("scan", 1, "completed", {
+          usage: USAGE,
+          startedAt: OLD_START,
+          finishedAt: OLD_FINISH,
+          durationMs: 1_234,
+          envelope: { status: "completed", summary: "scan done" },
+        })
+        .nodeStarted("report", 1, "reviewer").records,
+      { model: "main-model", profile: "main" },
+    );
+    const textHarness = createRuntimeScriptedHarness({
+      behaviors: {
+        "subagentA-model": scriptedError(
+          new ProviderError("subagent a down", {
+            category: "server",
+            retryable: false,
+            status: 500,
+          }),
+        ),
+        "subagentB-model": (request) =>
+          new FakeProvider([submitTurn("reported", USAGE)]).stream(request),
+      },
+    });
+    let textStdout = "";
+    let textStderr = "";
+    await graphResumeCommand(PLAN_ID, {
+      cwd: workspace,
+      session: "session-gateway-trace-text",
+      outputFormat: "text",
+      stdout: (text) => {
+        textStdout += text;
+      },
+      stderr: (text) => {
+        textStderr += text;
+      },
+      loadRuntime: async (runtimeOptions) =>
+        loadCliRuntime({
+          ...runtimeOptions,
+          registry: textHarness.registry,
+          credentialService: textHarness.credentialService,
+        }),
+    });
+    expect(textStdout).toContain(`Plan ${PLAN_ID}: completed`);
+    expect(textStderr).toContain("[provider] call_");
+    expect(textStderr).toContain("outcome=success attempts=2");
+    expect(textStderr).toContain("model=subagentB-model");
+    expect(
+      (await readJsonl(textSessionPath)).filter(
+        (record) => record.type === "provider_attempt_trace",
+      ),
+    ).toHaveLength(1);
   });
 
   it("runs resumed nodes through the subagent role of one gateway scope with candidate defaults", async () => {
@@ -1089,24 +1146,20 @@ describe("graph resume", () => {
           new FakeProvider([submitTurn("reported", USAGE)]).stream(request),
       },
     });
-    const runtime = await loadCliRuntime({
+    const store = (
+      await SessionStore.load(sessionsDir, "session-verify-identity")
+    ).store;
+    await configureGatewayWorkspace(["backup", "primary"]);
+    const changedRuntime = await loadCliRuntime({
       cwd: workspace,
       persistSession: false,
       registry: harness.registry,
       credentialService: harness.credentialService,
     });
-    const store = (
-      await SessionStore.load(sessionsDir, "session-verify-identity")
-    ).store;
-    const changed = runtime.config.roles.orchestrator;
-    if (changed === undefined) {
-      throw new Error("expected configured orchestrator role");
-    }
-    changed.candidates = ["backup", "primary"];
 
     await expect(
       resumeSessionGraph({
-        runtime,
+        runtime: changedRuntime,
         store,
         planId: PLAN_ID,
         verifySession: true,
@@ -1120,7 +1173,7 @@ describe("graph resume", () => {
 
     const warnings: string[] = [];
     const resumed = await resumeSessionGraph({
-      runtime,
+      runtime: changedRuntime,
       store,
       planId: PLAN_ID,
       verifySession: true,

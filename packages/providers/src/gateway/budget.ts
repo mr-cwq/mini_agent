@@ -180,6 +180,20 @@ export function mergeGatewayCostGroups(
   return groups;
 }
 
+/** Effective token total: reported total, or input+output when total is zero. */
+function effectiveUsageTotalTokens(usage: Usage): number {
+  return usage.totalTokens > 0
+    ? usage.totalTokens
+    : usage.inputTokens + usage.outputTokens;
+}
+
+function normalizeUsageTotal(usage: Usage): Usage {
+  const totalTokens = effectiveUsageTotalTokens(usage);
+  return totalTokens === usage.totalTokens
+    ? { ...usage }
+    : { ...usage, totalTokens };
+}
+
 /** Sums reported usage across attempts; undefined when none reported usage. */
 export function sumAttemptUsage(
   attempts: readonly { readonly usage?: Usage }[],
@@ -189,10 +203,8 @@ export function sumAttemptUsage(
     if (attempt.usage === undefined) {
       continue;
     }
-    total =
-      total === undefined
-        ? { ...attempt.usage }
-        : addUsage(total, attempt.usage);
+    const normalized = normalizeUsageTotal(attempt.usage);
+    total = total === undefined ? normalized : addUsage(total, normalized);
   }
   return total;
 }
@@ -379,7 +391,7 @@ export class RunBudgetLedger {
       return undefined;
     }
     const usage = settlement.usage;
-    const tokens = usage?.totalTokens ?? 0;
+    const tokens = usage === undefined ? 0 : effectiveUsageTotalTokens(usage);
     assertTokenCount(tokens, "settled usage.totalTokens");
     const costs = settlement.costs ?? [];
     for (const cost of costs) {

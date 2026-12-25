@@ -130,6 +130,21 @@ describe("RunBudgetLedger reservation and settlement", () => {
     expect(ledger.settledCandidateCount).toBe(1);
   });
 
+  it("charges component tokens when reported usage has a zero total", () => {
+    const ledger = new RunBudgetLedger({ maxTokens: 50 });
+    const reserved = ledger.reserve("main", { tokens: 20 });
+    expect(reserved.ok).toBe(true);
+    if (!reserved.ok) {
+      return;
+    }
+    const result = ledger.settle(reserved.reservation, {
+      usage: { inputTokens: 10, outputTokens: 5, totalTokens: 0 },
+    });
+    expect(result?.tokens).toBe(15);
+    expect(ledger.consumedTokens).toBe(15);
+    expect(ledger.reservedTokens).toBe(0);
+  });
+
   it("releases the reservation and charges zero when no usage was reported", () => {
     const ledger = new RunBudgetLedger({ maxTokens: 50 });
     const reserved = ledger.reserve("main", { tokens: 50 });
@@ -410,6 +425,12 @@ describe("gateway cost accounting helpers", () => {
     expect(
       sumAttemptUsage([{}, { usage: usage(3) }, {}, { usage: usage(4) }]),
     ).toEqual({ inputTokens: 5, outputTokens: 2, totalTokens: 7 });
+    expect(
+      sumAttemptUsage([
+        { usage: { inputTokens: 10, outputTokens: 5, totalTokens: 0 } },
+        { usage: usage(4) },
+      ]),
+    ).toEqual({ inputTokens: 13, outputTokens: 6, totalTokens: 19 });
     expect(sumAttemptUsage([{}, {}])).toBeUndefined();
   });
 
