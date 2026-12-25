@@ -3,6 +3,8 @@ import {
   type AgentRunResult,
   buildGraphReport,
   type GraphResult,
+  normalizeProviderAttemptTrace,
+  type ProviderAttemptTrace,
 } from "@mini-agent/core";
 import { describe, expect, it } from "vitest";
 import { createRenderer, type RendererIO } from "./render.js";
@@ -95,6 +97,33 @@ function runResult(): AgentRunResult {
     reason: "completed",
     usage: USAGE,
   };
+}
+
+function attemptTrace(
+  overrides: Record<string, unknown> = {},
+): ProviderAttemptTrace {
+  return normalizeProviderAttemptTrace({
+    callId: "call_trace_1",
+    operation: "stream",
+    outcome: "success",
+    durationMs: 25,
+    usage: USAGE,
+    costs: [],
+    attempts: [
+      {
+        profile: "main",
+        connection: "openai",
+        adapter: "openai-compatible",
+        model: "gpt-test",
+        attempt: 1,
+        outcome: "success",
+        decision: "completed",
+        latencyMs: 25,
+      },
+    ],
+    filtered: [],
+    ...overrides,
+  });
 }
 
 describe("createRenderer", () => {
@@ -295,6 +324,203 @@ describe("createRenderer", () => {
     expect(JSON.parse(json.stdout())).toMatchObject({ text: "answer" });
     expect(json.stdout()).not.toContain("citations");
     expect(json.stdout()).not.toContain("Source");
+  });
+
+  it("stream-json emits the full normalized provider attempt trace for every call", () => {
+    const output = captureIO();
+    const renderer = createRenderer("stream-json", output.io);
+    const first = attemptTrace();
+    const second = attemptTrace({
+      callId: "call_trace_2",
+      outcome: "error",
+      attempts: [
+        {
+          profile: "main",
+          connection: "openai",
+          adapter: "openai-compatible",
+          model: "gpt-test",
+          attempt: 1,
+          outcome: "error",
+          category: "rate_limit",
+          status: 429,
+          retryable: true,
+          decision: "fallback",
+          requestId: "req_2",
+          latencyMs: 40,
+        },
+        {
+          profile: "backup",
+          connection: "anthropic",
+          adapter: "anthropic",
+          model: "claude-test",
+          attempt: 1,
+          outcome: "error",
+          category: "server",
+          status: 503,
+          retryable: false,
+          decision: "fail",
+          latencyMs: 30,
+        },
+      ],
+      filtered: [
+        {
+          profile: "vision",
+          reason: "capability",
+          missingCapabilities: ["input.image"],
+        },
+      ],
+    });
+    const withHiddenFields = {
+      ...second,
+      prompt: "STREAM_PROMPT_SECRET",
+      responseBody: "STREAM_BODY_SECRET",
+      headers: { authorization: "STREAM_HEADER_SECRET" },
+    } as unknown as ProviderAttemptTrace;
+
+    renderer.event({ type: "provider_attempt_trace", trace: first });
+    renderer.event({ type: "provider_attempt_trace", trace: withHiddenFields });
+    renderer.event({ type: "text_delta", text: "answer" });
+    renderer.finish(runResult());
+
+    const lines = output
+      .stdout()
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toEqual({ type: "provider_attempt_trace", trace: first });
+    expect(lines[1]).toEqual({ type: "provider_attempt_trace", trace: second });
+    expect(lines[2]).toEqual({ type: "text_delta", text: "answer" });
+    expect(output.stderr()).toBe("");
+    const serialized = output.stdout();
+    expect(serialized).not.toContain("STREAM_PROMPT_SECRET");
+    expect(serialized).not.toContain("STREAM_BODY_SECRET");
+    expect(serialized).not.toContain("STREAM_HEADER_SECRET");
+  });
+
+  it("text prints a compact attempt-trace diagnostic only for anomalous calls", () => {
+    const output = captureIO();
+    const renderer = createRenderer("text", output.io);
+    const multiAttempt = attemptTrace({
+      callId: "call_multi",
+      attemptCount: 2,
+      attempts: [
+        {
+          profile: "main",
+          connection: "openai",
+          adapter: "openai-compatible",
+          model: "gpt-test",
+          attempt: 1,
+          outcome: "error",
+          category: "timeout",
+          retryable: true,
+          decision: "retry",
+          waitMs: 50,
+          latencyMs: 20,
+        },
+        {
+          profile: "main",
+          connection: "openai",
+          adapter: "openai-compatible",
+          model: "gpt-test",
+          attempt: 2,
+          outcome: "success",
+          decision: "completed",
+          requestId: "req_retry_ok",
+          latencyMs: 15,
+        },
+      ],
+    });
+    const failed = attemptTrace({
+      callId: "call_failed",
+      outcome: "error",
+      attempts: [
+        {
+          profile: "main",
+          connection: "openai",
+          adapter: "openai-compatible",
+          model: "gpt-test",
+          attempt: 1,
+          outcome: "error",
+          category: "authentication",
+          status: 401,
+          retryable: false,
+          decision: "fail",
+          latencyMs: 12,
+        },
+      ],
+    });
+    const filteredOnly = attemptTrace({
+      callId: "call_filtered",
+      outcome: "error",
+      attempts: [],
+      attemptCount: 0,
+      filtered: [
+        {
+          profile: "vision",
+          reason: "capability",
+          missingCapabilities: ["input.image"],
+        },
+        { profile: "cheap", reason: "budget" },
+      ],
+      filteredCount: 2,
+    });
+
+    renderer.event({ type: "provider_attempt_trace", trace: attemptTrace() });
+    renderer.event({ type: "provider_attempt_trace", trace: multiAttempt });
+    renderer.event({ type: "provider_attempt_trace", trace: failed });
+    renderer.event({ type: "provider_attempt_trace", trace: filteredOnly });
+    renderer.event({ type: "text_delta", text: "answer" });
+    renderer.event({ type: "done", reason: "completed" });
+
+    const stderr = output.stderr();
+    expect(stderr).not.toContain("call_trace_1");
+    expect(stderr).toContain(
+      "[provider] call_multi outcome=success attempts=2",
+    );
+    expect(stderr).toContain("decision=completed");
+    expect(stderr).toContain("requestId=req_retry_ok");
+    expect(stderr).toContain("[provider] call_failed outcome=error attempts=1");
+    expect(stderr).toContain("category=authentication");
+    expect(stderr).toContain("status=401");
+    expect(stderr).toContain(
+      "[provider] call_filtered outcome=error attempts=0",
+    );
+    expect(stderr).toContain("filtered=2");
+    expect(stderr).toContain("reasons=capability,budget");
+    expect(output.stdout()).toBe("answer\n");
+  });
+
+  it("keeps json output answer-only for attempt trace events", () => {
+    const output = captureIO();
+    const renderer = createRenderer("json", output.io);
+    const trace = attemptTrace({
+      callId: "call_json_trace",
+      outcome: "error",
+      attempts: [
+        {
+          profile: "main",
+          connection: "openai",
+          adapter: "openai-compatible",
+          model: "gpt-test",
+          attempt: 1,
+          outcome: "error",
+          category: "network",
+          retryable: true,
+          decision: "fail",
+          latencyMs: 15,
+        },
+      ],
+    });
+
+    renderer.event({ type: "provider_attempt_trace", trace });
+    renderer.event({ type: "text_delta", text: "answer" });
+    renderer.finish(runResult());
+
+    expect(JSON.parse(output.stdout())).toMatchObject({ text: "answer" });
+    expect(output.stdout()).not.toContain("call_json_trace");
+    expect(output.stdout()).not.toContain("provider_attempt_trace");
+    expect(output.stderr()).toBe("");
   });
 
   it("EV-06 prints compact graph lines and the report summary on stderr in text mode", () => {

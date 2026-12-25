@@ -1426,6 +1426,112 @@ describe("ResilientProvider observations", () => {
     expect(Array.from(observation.model).length).toBeLessThanOrEqual(256);
   });
 
+  it("records reported request ids on successful and failed attempt observations", async () => {
+    const { observations, observer } = recordingObserver();
+    const successProvider = new AttemptAwareScriptedProvider([
+      async function* (context: ProviderAttemptContext) {
+        context.reportResponseStart();
+        context.reportRequestId?.("req_success");
+        yield textEvent("ok");
+        yield doneEvent();
+      },
+    ]);
+    const successWrapped = createResilientProvider(successProvider, {
+      observer,
+    });
+
+    const success = await collect(successWrapped.stream(request()));
+    expect(success.error).toBeUndefined();
+    expect(observations).toHaveLength(1);
+    expect(observations[0]).toMatchObject({
+      outcome: "success",
+      decision: "completed",
+      requestId: "req_success",
+    });
+
+    const failedProvider = new AttemptAwareScriptedProvider([
+      async function* (context: ProviderAttemptContext) {
+        context.reportResponseStart();
+        context.reportRequestId?.("req_failed");
+        yield* EMPTY_EVENTS;
+        throw new ProviderError("server failed", {
+          category: "server",
+          status: 503,
+          retryable: false,
+        });
+      },
+    ]);
+    const failedWrapped = createResilientProvider(failedProvider, {
+      observer,
+      policy: { retry: { maxAttempts: 1 } },
+    });
+
+    const failed = await collect(failedWrapped.stream(request()));
+    expect(failed.error).toMatchObject({ category: "server", status: 503 });
+    expect(observations).toHaveLength(2);
+    expect(observations[1]).toMatchObject({
+      outcome: "error",
+      category: "server",
+      status: 503,
+      decision: "fail",
+      requestId: "req_failed",
+    });
+  });
+
+  it("sanitizes and bounds request ids reported by custom adapters", async () => {
+    const { observations, observer } = recordingObserver();
+    const secret = "sk-live-observation-request-id-secret-123456";
+    const malicious = `\u001b[31mBearer ${secret} ${"x".repeat(400)}`;
+    const provider = new AttemptAwareScriptedProvider([
+      async function* (context: ProviderAttemptContext) {
+        context.reportResponseStart();
+        context.reportRequestId?.(malicious);
+        yield textEvent("ok");
+        yield doneEvent();
+      },
+    ]);
+    const wrapped = createResilientProvider(provider, { observer });
+
+    const result = await collect(wrapped.stream(request()));
+
+    expect(result.error).toBeUndefined();
+    const observation = observations[0] as ProviderAttemptObservation;
+    expect(observation.requestId).toBeDefined();
+    expect(observation.requestId).toContain("Bearer [REDACTED]");
+    expect(observation.requestId).not.toContain(secret);
+    expect(observation.requestId).not.toContain("\u001b");
+    expect(Array.from(observation.requestId ?? "").length).toBeLessThanOrEqual(
+      128,
+    );
+  });
+
+  it("keeps a ProviderError request id on failed attempt observations", async () => {
+    const { observations, observer } = recordingObserver();
+    const provider = new AttemptAwareScriptedProvider([
+      async function* () {
+        yield* EMPTY_EVENTS;
+        throw new ProviderError("failed", {
+          category: "network",
+          retryable: false,
+          requestId: "req_from_error",
+        });
+      },
+    ]);
+    const wrapped = createResilientProvider(provider, {
+      observer,
+      policy: { retry: { maxAttempts: 1 } },
+    });
+
+    const result = await collect(wrapped.stream(request()));
+
+    expect(result.error).toMatchObject({ category: "network" });
+    expect(observations[0]).toMatchObject({
+      outcome: "error",
+      decision: "fail",
+      requestId: "req_from_error",
+    });
+  });
+
   it("includes usage observed before a failed attempt", async () => {
     const { observations, observer } = recordingObserver();
     const provider = new ScriptedProvider([

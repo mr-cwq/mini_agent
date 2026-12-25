@@ -9,6 +9,7 @@ import {
   redactSecrets,
   sanitizeProviderErrorText,
   sanitizeProviderErrorUrl,
+  sanitizeProviderRequestId,
 } from "./errors.js";
 import {
   MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH,
@@ -416,5 +417,33 @@ describe("sanitizeProviderErrorUrl", () => {
     );
     expect(sanitizeProviderErrorUrl("")).toBe("");
     expect(sanitizeProviderErrorUrl(" \r\n ")).toBe("");
+  });
+});
+
+describe("sanitizeProviderRequestId", () => {
+  it("sanitizes, bounds, and rejects non-string or blank identifiers", () => {
+    const secret = "sk-live-request-id-secret-123456";
+    expect(sanitizeProviderRequestId(`Bearer ${secret}`)).toBe(
+      "Bearer [REDACTED]",
+    );
+    expect(
+      sanitizeProviderRequestId(`req_${secret}`, { knownSecrets: [secret] }),
+    ).toBe("req_[REDACTED]");
+    expect(sanitizeProviderRequestId(" \u0000 \r\n ")).toBeUndefined();
+    expect(sanitizeProviderRequestId(undefined)).toBeUndefined();
+    expect(sanitizeProviderRequestId(123)).toBeUndefined();
+
+    const bounded = sanitizeProviderRequestId("r".repeat(400));
+    expect(bounded).toBeDefined();
+    expect(bounded?.length).toBe(MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH);
+    expect(bounded?.endsWith("…")).toBe(true);
+
+    const emoji = sanitizeProviderRequestId("😀".repeat(100));
+    expect(emoji?.length).toBeLessThanOrEqual(
+      MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH,
+    );
+    expect(emoji?.endsWith("…")).toBe(true);
+    expect(emoji).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(emoji).not.toMatch(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
   });
 });

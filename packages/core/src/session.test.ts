@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { normalizeProviderAttemptTrace } from "./attempt-trace.js";
 import type { GraphRecord } from "./delegation/records.js";
 import {
   MAX_CITATIONS_PER_MESSAGE,
@@ -263,6 +264,168 @@ describe("SessionStore", () => {
       "message",
     ]);
     expect(records[1]).toEqual(record);
+  });
+
+  it("records provider attempt traces as additive silently ignored audit records", async () => {
+    const store = await createStore();
+    const rawTrace = {
+      callId: "call_trace_1",
+      role: "orchestrator",
+      operation: "stream",
+      outcome: "error",
+      durationMs: 55,
+      usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 },
+      costs: [
+        {
+          currency: "USD",
+          inputMicros: 3,
+          outputMicros: 2,
+          cacheReadMicros: 0,
+          cacheWriteMicros: 0,
+          totalMicros: 5,
+        },
+      ],
+      attempts: [
+        {
+          profile: "main",
+          connection: "openai",
+          adapter: "openai-compatible",
+          model: "gpt-test",
+          attempt: 1,
+          outcome: "error",
+          category: "rate_limit",
+          status: 429,
+          retryable: true,
+          decision: "retry",
+          waitMs: 100,
+          requestId: "req_trace_1",
+          latencyMs: 55,
+          usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 },
+          cost: {
+            currency: "USD",
+            inputMicros: 3,
+            outputMicros: 2,
+            cacheReadMicros: 0,
+            cacheWriteMicros: 0,
+            totalMicros: 5,
+          },
+        },
+      ],
+      filtered: [{ profile: "backup", reason: "health" }],
+      prompt: "PROMPT_MUST_NOT_PERSIST",
+      responseBody: "BODY_MUST_NOT_PERSIST",
+      headers: { authorization: "HEADER_MUST_NOT_PERSIST" },
+    };
+
+    const writes = [
+      store.recordProviderAttemptTrace(rawTrace as never),
+      store.recordMessage(textMessage("user", "after trace")),
+    ];
+    await Promise.all(writes);
+
+    const records = await readRecords(store.path);
+    expect(records.map((record) => record.type)).toEqual([
+      "session_start",
+      "provider_attempt_trace",
+      "message",
+    ]);
+    expect(records[0]?.formatVersion).toBe(SESSION_FORMAT_VERSION);
+    expect(records[1]).toEqual({
+      type: "provider_attempt_trace",
+      trace: normalizeProviderAttemptTrace(rawTrace),
+    });
+    const serializedTrace = JSON.stringify(records[1]);
+    expect(serializedTrace).not.toContain("PROMPT_MUST_NOT_PERSIST");
+    expect(serializedTrace).not.toContain("BODY_MUST_NOT_PERSIST");
+    expect(serializedTrace).not.toContain("HEADER_MUST_NOT_PERSIST");
+
+    const loaded = await SessionStore.load(sessions, store.id);
+    expect(loaded.warnings).toEqual([]);
+    expect(loaded.messages).toEqual([textMessage("user", "after trace")]);
+    expect(loaded.usage).toEqual({
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    });
+    const [listed] = await listRecentSessions(sessions, 10);
+    expect(listed?.warnings).toBeUndefined();
+    expect(listed?.formatVersion).toBe(SESSION_FORMAT_VERSION);
+  });
+
+  it("ignores provider attempt traces in legacy format-1 sessions without warnings", async () => {
+    await mkdir(sessions, { recursive: true });
+    const filePath = path.join(sessions, "legacy-trace.jsonl");
+    const lines = [
+      {
+        type: "session_start",
+        id: "legacy-trace",
+        createdAt: "2026-12-10T00:00:00.000Z",
+        model: "legacy-model",
+        profile: "main",
+        workspaceRoot: workspace,
+      },
+      { type: "message", message: textMessage("user", "old prompt") },
+      {
+        type: "provider_attempt_trace",
+        trace: {
+          callId: "call_legacy",
+          operation: "stream",
+          outcome: "success",
+          durationMs: 10,
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          costs: [],
+          attempts: [],
+          filtered: [],
+        },
+      },
+      {
+        type: "provider_attempt_trace",
+        trace: { malformed: true, prompt: "IGNORED_PROMPT" },
+      },
+      {
+        type: "usage",
+        usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 },
+      },
+      { type: "message", message: textMessage("assistant", "old answer") },
+    ];
+    await writeFile(
+      filePath,
+      `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`,
+      "utf8",
+    );
+
+    const loaded = await SessionStore.load(sessions, filePath, {
+      workspaceRoot: workspace,
+    });
+
+    expect(loaded.warnings).toEqual([]);
+    expect(loaded.messages).toEqual([
+      textMessage("user", "old prompt"),
+      textMessage("assistant", "old answer"),
+    ]);
+    expect(loaded.usage).toEqual({
+      inputTokens: 4,
+      outputTokens: 2,
+      totalTokens: 6,
+    });
+    const [listed] = await listRecentSessions(sessions, 10);
+    expect(listed).toMatchObject({
+      id: "legacy-trace",
+      formatVersion: 1,
+      messageCount: 2,
+      runCount: 0,
+    });
+    expect(listed?.warnings).toBeUndefined();
+  });
+
+  it("rejects invalid provider attempt traces before writing", async () => {
+    const store = await createStore();
+
+    await expect(
+      store.recordProviderAttemptTrace({ callId: "bad" } as never),
+    ).rejects.toThrow(/Invalid provider attempt trace/);
+    const records = await readRecords(store.path);
+    expect(records.map((record) => record.type)).toEqual(["session_start"]);
   });
 
   it("records a compaction event for later reconstruction", async () => {

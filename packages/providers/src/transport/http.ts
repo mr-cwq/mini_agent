@@ -183,20 +183,23 @@ export class ProviderHttpTransport {
       throw createFetchError(error, sanitizedUrl, fetchMetadata);
     }
 
-    // Headers have arrived: report before any status or body handling, even if
-    // the signal raced with fetch resolution.
+    // Headers have arrived: report response start and the sanitized request id
+    // before any status or body handling, even if the signal raced with fetch.
     context.reportResponseStart();
+    const rawRequestId = extractRequestId(response.headers);
+    const requestId =
+      rawRequestId === undefined
+        ? undefined
+        : sanitizeAndBoundRequestId(rawRequestId, this.knownSecrets);
+    if (requestId !== undefined) {
+      context.reportRequestId?.(requestId);
+    }
     if (signal.aborted) {
       await cancelResponseBody(response.body);
       throw abortReason(signal);
     }
 
     const status = response.status;
-    const rawRequestId = extractRequestId(response.headers);
-    const requestId =
-      rawRequestId === undefined
-        ? undefined
-        : sanitizeAndBoundRequestId(rawRequestId, this.knownSecrets);
     const responseMetadata = this.metadataFor(context, { model, requestId });
 
     if (status >= REDIRECT_LOWER_BOUND && status < REDIRECT_UPPER_BOUND) {

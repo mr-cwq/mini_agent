@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import { appendFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { ApprovalResolution } from "./approval.js";
+import {
+  normalizeProviderAttemptTrace,
+  type ProviderAttemptTrace,
+} from "./attempt-trace.js";
 import type { CheckpointOutcome } from "./checkpoint.js";
 import type { CompactionSummary } from "./compaction.js";
 import type { GraphRecord } from "./delegation/records.js";
@@ -336,6 +340,19 @@ export class SessionStore {
 
   recordUsage(usage: Usage): Promise<void> {
     return this.append({ type: "usage", usage });
+  }
+
+  /**
+   * Appends one additive, non-resumable provider attempt trace audit record.
+   * The trace is normalized and bounded before persistence; readers ignore the
+   * record for messages, usage, compaction, and resume validation.
+   */
+  async recordProviderAttemptTrace(trace: ProviderAttemptTrace): Promise<void> {
+    const normalized = normalizeProviderAttemptTrace(trace);
+    await this.append({
+      type: "provider_attempt_trace",
+      trace: normalized,
+    });
   }
 
   recordTodoUpdate(todos: TodoItem[]): Promise<void> {

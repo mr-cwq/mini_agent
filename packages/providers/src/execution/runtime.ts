@@ -91,6 +91,8 @@ export interface ProviderAttemptObservation {
   decision: ProviderAttemptDecision;
   /** Wait before the next attempt when `decision` is `retry`. */
   waitMs?: number;
+  /** Sanitized, bounded upstream request id for this attempt, when reported. */
+  requestId?: string;
   latencyMs: number;
   timeoutKind?: ProviderTimeoutKind;
   /** Last usage event observed before the attempt ended, when any. */

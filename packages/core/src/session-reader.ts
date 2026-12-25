@@ -272,8 +272,10 @@ export async function readSessionFile(
       case "session_end":
       case "todo":
       case "checkpoint":
-      case "approval": {
-        // Known records that carry no resumable context.
+      case "approval":
+      case "provider_attempt_trace": {
+        // Known records that carry no resumable context. Attempt traces are
+        // additive audit facts and stay silently ignored.
         break;
       }
       default: {
