@@ -19,6 +19,13 @@ import type {
   ProviderHttpTransport,
 } from "../transport/index.js";
 import {
+  accumulateGoogleGeminiCitationMetadata,
+  createGoogleGeminiCitationState,
+  finalizeGoogleGeminiCitations,
+  type GoogleGeminiCitationState,
+  recordGoogleGeminiCitationResponsePart,
+} from "./citations.js";
+import {
   GOOGLE_GEMINI_ADAPTER_ID,
   GOOGLE_GEMINI_DEFAULT_API_VERSION,
   MAX_GOOGLE_GEMINI_OUTPUT_TEXT_BYTES,
@@ -85,6 +92,7 @@ interface StreamBudget {
   readonly tools: StreamToolState;
   readonly partState: StreamPartState;
   readonly metadata: StreamMetadataState;
+  readonly citations: GoogleGeminiCitationState;
 }
 
 function appendStreamMetadataEntry(
@@ -195,7 +203,12 @@ function prepareCandidateEvents(
 
   const hasContent =
     Object.hasOwn(candidate, "content") && candidate.content !== undefined;
-  if (!hasContent && candidateFinish === undefined) {
+  const hasCitationMetadata =
+    (Object.hasOwn(candidate, "groundingMetadata") &&
+      candidate.groundingMetadata !== undefined) ||
+    (Object.hasOwn(candidate, "citationMetadata") &&
+      candidate.citationMetadata !== undefined);
+  if (!hasContent && candidateFinish === undefined && !hasCitationMetadata) {
     throw fail(
       "Google Gemini stream contained a malformed candidate without content or finishReason.",
     );
@@ -264,6 +277,9 @@ function prepareCandidateEvents(
           );
         }
         const call = parseGoogleGeminiFunctionCallPart(rawPart, fail);
+        recordGoogleGeminiCitationResponsePart(budget.citations, {
+          kind: "functionCall",
+        });
         const callIndex = budget.tools.nextIndex;
         budget.tools.nextIndex += 1;
         let id: string;
@@ -338,6 +354,9 @@ function prepareCandidateEvents(
       const text = rawPart.text;
       const bytes = utf8ByteLength(text);
       if (rawPart.thought === true) {
+        recordGoogleGeminiCitationResponsePart(budget.citations, {
+          kind: "thought",
+        });
         if (budget.reasoningBytes + bytes > MAX_GOOGLE_GEMINI_REASONING_BYTES) {
           throw fail(
             `Google Gemini stream exceeded the maximum accumulated reasoning content of ${MAX_GOOGLE_GEMINI_REASONING_BYTES} bytes.`,
@@ -386,6 +405,10 @@ function prepareCandidateEvents(
         continue;
       }
 
+      recordGoogleGeminiCitationResponsePart(budget.citations, {
+        kind: "text",
+        text,
+      });
       if (openReasoning) {
         events.push({ type: "reasoning_end" });
         openReasoning = false;
@@ -491,6 +514,7 @@ export async function* streamGoogleGeminiContent(
         apiVersion: options.apiVersion ?? GOOGLE_GEMINI_DEFAULT_API_VERSION,
       },
     },
+    citations: createGoogleGeminiCitationState(),
   };
 
   for await (const sseEvent of transport.streamSse(response, context)) {
@@ -568,6 +592,13 @@ export async function* streamGoogleGeminiContent(
       if (!isJsonRecord(candidate)) {
         throw fail("Google Gemini stream contained a malformed candidate.");
       }
+      accumulateGoogleGeminiCitationMetadata(budget.citations, candidate);
+      if (
+        candidate.groundingMetadata === undefined &&
+        candidate.citationMetadata === undefined
+      ) {
+        accumulateGoogleGeminiCitationMetadata(budget.citations, parsed);
+      }
       const prepared = prepareCandidateEvents(
         candidate,
         budget,
@@ -636,6 +667,10 @@ export async function* streamGoogleGeminiContent(
   if (reasoningOpen) {
     reasoningOpen = false;
     yield { type: "reasoning_end" };
+  }
+  const citations = finalizeGoogleGeminiCitations(budget.citations);
+  if (citations.length > 0) {
+    yield { type: "citations", citations };
   }
   if (usageSnapshot !== undefined) {
     yield {

@@ -17,6 +17,9 @@ export interface GoogleGeminiRoutes {
   models(query?: GoogleGeminiModelsQuery): string;
   generateContent(model: string): string;
   streamGenerateContent(model: string): string;
+  embedContent(model: string): string;
+  batchEmbedContents(model: string): string;
+  countTokens(model: string): string;
 }
 
 /**
@@ -62,6 +65,15 @@ export function createGoogleGeminiRoutes(
     },
     streamGenerateContent(model) {
       return `${modelPath(model)}:streamGenerateContent?alt=sse`;
+    },
+    embedContent(model) {
+      return `${modelPath(model)}:embedContent`;
+    },
+    batchEmbedContents(model) {
+      return `${modelPath(model)}:batchEmbedContents`;
+    },
+    countTokens(model) {
+      return `${modelPath(model)}:countTokens`;
     },
   };
 }

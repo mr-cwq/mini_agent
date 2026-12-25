@@ -196,6 +196,9 @@ export class ProviderFactory {
       capabilities: resolved.capabilities,
     });
     const adapterDef = resolved.adapter;
+    adapterDef.preflightEmbeddingRequest?.(request, {
+      capabilities: resolved.capabilities,
+    });
     const embed = adapterDef.embed;
     if (embed === undefined) {
       throw unsupportedCapabilityError(
@@ -403,6 +406,9 @@ export class ProviderFactory {
       { adapter: adapterDef.id, capabilities: resolved.capabilities },
     );
     if (resolved.capabilities.tokenCounting.provider) {
+      adapterDef.preflightTokenCountRequest?.(request, {
+        capabilities: resolved.capabilities,
+      });
       return this.executeAdapterOperation(
         resolved,
         "count_tokens",

@@ -1,3 +1,4 @@
+import { ProviderError } from "@mini-agent/core";
 import { GOOGLE_GEMINI_CAPABILITIES } from "../google-gemini/capabilities.js";
 import {
   GOOGLE_GEMINI_ADAPTER_ID,
@@ -7,6 +8,10 @@ import {
   GOOGLE_GEMINI_RESERVED_HEADERS,
   MAX_GOOGLE_GEMINI_PAGE_TOKEN_LENGTH,
 } from "../google-gemini/constants.js";
+import {
+  embedGoogleGemini,
+  preflightGoogleGeminiEmbeddingRequest,
+} from "../google-gemini/embeddings.js";
 import {
   type GoogleGeminiFields,
   resolveGoogleGeminiConfig,
@@ -20,6 +25,10 @@ import {
   GOOGLE_GEMINI_AUTH_STRATEGIES,
 } from "../google-gemini/operation-client.js";
 import { GoogleGeminiProvider } from "../google-gemini/provider.js";
+import {
+  countGoogleGeminiTokens,
+  preflightGoogleGeminiTokenCountRequest,
+} from "../google-gemini/token-count.js";
 import {
   createProtocolError,
   type ProviderTransportErrorMetadata,
@@ -39,6 +48,7 @@ import type {
   ProviderAdapterDiagnosticContext,
   ProviderDiscoveredModelCandidate,
 } from "./types.js";
+import { isProviderBackedTokenCountContext } from "./types.js";
 import { validationOk } from "./validation.js";
 
 export { GOOGLE_GEMINI_ADAPTER_ID, GOOGLE_GEMINI_DEFAULT_CREDENTIAL_ENV };
@@ -304,6 +314,33 @@ export const googleGeminiAdapterDefinition: ProviderAdapterDefinition<GoogleGemi
     },
     async listModels(context) {
       return fetchModels(context);
+    },
+    preflightEmbeddingRequest(request, options) {
+      preflightGoogleGeminiEmbeddingRequest(request, options);
+    },
+    async embed(context, request) {
+      return embedGoogleGemini(context, request);
+    },
+    preflightTokenCountRequest(request, options) {
+      preflightGoogleGeminiTokenCountRequest(request, {
+        capabilities: options.capabilities,
+        adapterName: GOOGLE_GEMINI_ADAPTER_ID,
+      });
+    },
+    async countTokens(context, request) {
+      if (!isProviderBackedTokenCountContext(context)) {
+        throw new ProviderError(
+          `Adapter "${GOOGLE_GEMINI_ADAPTER_ID}" requires provider-backed token counting; estimated token counting is not supported.`,
+          {
+            category: "unsupported_capability",
+            retryable: false,
+            provider: GOOGLE_GEMINI_ADAPTER_ID,
+            connection: context.connectionName,
+            model: context.model,
+          },
+        );
+      }
+      return countGoogleGeminiTokens(context, request);
     },
     async probe(context) {
       const models = await fetchModels(context);

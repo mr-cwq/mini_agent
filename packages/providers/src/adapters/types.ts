@@ -224,6 +224,11 @@ export interface ProviderAdapterDefinition<
   probe?(
     context: ProviderAdapterDiagnosticContext<TFields>,
   ): Promise<ProviderProbeReport>;
+  /** Optional adapter embedding preflight before credential resolution. */
+  preflightEmbeddingRequest?(
+    request: ProviderEmbeddingRequest,
+    options: { readonly capabilities?: CapabilityDescriptor },
+  ): void;
   /** Optional embeddings operation. */
   embed?(
     context: ProviderAdapterOperationContext<TFields>,
@@ -254,6 +259,11 @@ export interface ProviderAdapterDefinition<
     context: ProviderAdapterOperationContext<TFields>,
     resultRef: ProviderBatchResultRef,
   ): Promise<ProviderBatchResults>;
+  /** Optional adapter token-count preflight before credential resolution. */
+  preflightTokenCountRequest?(
+    request: ProviderTokenCountRequest,
+    options: { readonly capabilities?: CapabilityDescriptor },
+  ): void;
   /**
    * Optional token-counting operation. Estimated-only profiles receive an
    * offline context without credentials; provider-backed profiles execute
