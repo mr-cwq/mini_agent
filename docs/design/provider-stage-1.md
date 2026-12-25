@@ -235,3 +235,22 @@ apps/cli/src/
   encrypted reasoning replay stays adapter/model-bound in provider metadata and
   never sends summary text as input. Details:
   [provider-stage-6.md](./provider-stage-6.md).
+- Stage 7 additive contracts (`#242`, `#243`): batch list requests accept
+  optional bounded opaque `cursor` and responses optional `nextCursor`
+  (`isValidProviderBatchListCursor`; conflict with `after` fails preflight;
+  `ProviderFactory.listBatches` passes validated options through unchanged).
+  The shared HTTP transport accepts an optional `errorHint` parser over the
+  bounded HTTP status/error text and may return a sanitized provider-neutral
+  `category` plus bounded `retryAfterMs`; malformed or throwing hints fail safe
+  to header/status fallbacks, and redaction/no-hook behavior is unchanged.
+  No new content/event/metadata types were added in Stage 7; Gemini thought
+  signatures and tool-call ids use existing exact adapter/model/apiVersion-bound
+  provider metadata, batch completions carry no opaque metadata replay, and
+  session/format/metadata caps stay unchanged. Gemini adapter details:
+  [provider-stage-7.md](./provider-stage-7.md).
+- Stage 7 adapter addition (`#242`–`#254`): `GOOGLE_GEMINI_API_PROFILES` is a
+  closed internal API-version profile registry (`v1beta`); provider operation
+  preflight hooks for embeddings/token counting run before credential
+  resolution, and `ProviderFactory` reuses the shared execution/polling pipeline
+  for Gemini operations. Details:
+  [provider-stage-7.md](./provider-stage-7.md).

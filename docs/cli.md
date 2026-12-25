@@ -15,7 +15,7 @@
 - `mini-agent provider migrate [--scope project|global] [--write] [--output-format text|json]`
 - `mini-agent provider auth set|delete|status <connection> [--output-format text|json]`
 
-`--live` 显式运行实况手动探测；离线命令不联网。`openai-compatible`、`anthropic` 与 `openai-responses` 连接共用同一组命令与退出码；`provider list` 离线展示能力，实况 `provider check --live` / `provider models --live` 仅执行配置/凭据检查与模型 listing 探测（不发送聊天/工具/批处理请求），凭据缺失时跳过且零网络请求。详见 [provider-stage-4.md](./design/provider-stage-4.md)、[provider-stage-5.md](./design/provider-stage-5.md)、[provider-stage-6.md](./design/provider-stage-6.md) 与 [provider-conformance.md](./design/provider-conformance.md)。
+`--live` 显式运行实况手动探测；离线命令不联网。`openai-compatible`、`anthropic`、`openai-responses` 与 `google-gemini` 连接共用同一组命令与退出码；`provider list` 离线展示能力，实况 `provider check --live` / `provider models --live` 仅执行配置/凭据检查与模型 listing 探测（不发送聊天/工具/批处理请求），凭据缺失时跳过且零网络请求。详见 [provider-stage-4.md](./design/provider-stage-4.md)、[provider-stage-5.md](./design/provider-stage-5.md)、[provider-stage-6.md](./design/provider-stage-6.md)、[provider-stage-7.md](./design/provider-stage-7.md) 与 [provider-conformance.md](./design/provider-conformance.md)。
 
 无 `-p/--print` 时启动交互 TUI；要求 stdin 和 stdout 均为 TTY，否则退出码 2 并提示使用 `-p`。使用 `-p` 时无头运行、流式输出，Run 到达终态后退出。
 

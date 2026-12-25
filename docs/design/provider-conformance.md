@@ -9,7 +9,9 @@
   implementation details and live-manual probes:
   [provider-stage-5.md](./provider-stage-5.md). Stage 6 OpenAI Responses
   implementation details and live-manual probes:
-  [provider-stage-6.md](./provider-stage-6.md).
+  [provider-stage-6.md](./provider-stage-6.md). Stage 7 Google Gemini
+  implementation details and live-manual probes:
+  [provider-stage-7.md](./provider-stage-7.md).
 
 ## Test layers
 
@@ -35,14 +37,14 @@ provider-specific endpoint/variant.
 | ------------------------------- | ----------------------------------------------------- | ---------------------- | --------------------------- | --------------------------------- |
 | Streaming text/tools            | ✓ (DeepSeek: no parallel calls)                       | ✓                      | ✓                           | ✓                                 |
 | Structured output (JSON Schema) | ✓ standard/OpenRouter; DeepSeek `json_object` only    | ✓                      | ✓                           | ✓                                 |
-| Reasoning + opaque round-trip   | P (request hint standard; blocks DeepSeek/OpenRouter) | ✓ thinking+signature   | ✓ reasoning items           | ✓ thought signature               |
+| Reasoning + opaque round-trip   | P (request hint standard; blocks DeepSeek/OpenRouter) | ✓ thinking+signature   | ✓ reasoning items           | ✓ thought signatures/summaries    |
 | Image / document / audio        | ✓ standard/OpenRouter; ✓/—/— DeepSeek                 | ✓ / ✓ / —              | ✓ / ✓ / ✓                   | ✓ / ✓ / ✓                         |
-| Citations                       | ✓ standard/OpenRouter; — DeepSeek                     | ✓                      | ✓                           | ✓                                 |
-| Prompt caching                  | ✓ auto + explicit standard/OpenRouter; auto DeepSeek  | ✓ explicit breakpoints | ✓ auto                      | ✓ context cache                   |
+| Citations                       | ✓ standard/OpenRouter; — DeepSeek                     | ✓                      | ✓                           | ✓ grounding + legacy fallback     |
+| Prompt caching                  | ✓ auto + explicit standard/OpenRouter; auto DeepSeek  | ✓ explicit breakpoints | ✓ auto                      | ✓ cachedContent; explicit —       |
 | Embeddings                      | ✓ standard `/embeddings`; Azure deployment route      | —                      | ✓ `/embeddings`             | ✓ embedContent/batchEmbedContents |
-| Batch                           | ✓ standard/Azure                                      | ✓                      | ✓ `/batches`                | ✓                                 |
+| Batch                           | ✓ standard/Azure                                      | ✓                      | ✓ `/batches`                | ✓ inline + file results           |
 | Model listing                   | ✓ `/models` (Azure `/openai/models`)                  | ✓                      | ✓ `/models`                 | ✓ models                          |
-| Token counting                  | E (estimated, offline)                                | ✓ count_tokens         | P `/responses/input_tokens` | ✓ countTokens                     |
+| Token counting                  | E (estimated, offline)                                | ✓ count_tokens         | P `/responses/input_tokens` | P countTokens; estimated —        |
 | Usage detail                    | ✓ cache/reasoning when reported                       | ✓ cache tokens         | ✓ reasoning/cache           | ✓ cache/thought                   |
 | Health/live probe               | ✓ model-listing probe                                 | ✓                      | ✓                           | ✓                                 |
 
@@ -68,6 +70,10 @@ suites plus adapter-specific protocol edge cases.
   model-listing scope, redaction, credential-missing skip, and offline CI
   guarantees are in
   [provider-stage-6.md](./provider-stage-6.md#8-live-manual-probes).
+- Stage 7 Google Gemini live-manual probe commands/config, explicit `--live`
+  model-listing scope, redaction, credential-missing skip, and offline CI
+  guarantees are in
+  [provider-stage-7.md](./provider-stage-7.md#8-live-manual-probes).
 - Use minimal bounded prompts/requests, redacted output, honest pass/fail and
   usage; no auto-retry of failed evaluations; no secrets in repo/release notes.
 - Each stage gate records evidence in the gate issue and updates the relevant

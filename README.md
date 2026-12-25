@@ -4,8 +4,8 @@ A production-minded, from-scratch multi-agent coding agent.
 
 > **Status: v0.3.0 in development (Provider Gateway).** The latest release is
 > 0.2.0 (Delegation Engine). Provider-neutral contracts, transport/resilience,
-> configuration/credentials, and the OpenAI-compatible, Anthropic Messages, and
-> OpenAI Responses adapters are implemented; Google Gemini, gateway
+> configuration/credentials, and the OpenAI-compatible, Anthropic Messages,
+> OpenAI Responses, and Google Gemini adapters are implemented; gateway
 > routing/fallback, hardening, and the 0.3.0 release remain in progress. See
 > [docs/releases/0.2.0.md](docs/releases/0.2.0.md) for the last release and
 > [docs/design/provider-gateway.md](docs/design/provider-gateway.md) for the
@@ -83,12 +83,12 @@ The provider gateway owns connections, credentials, shared transport/resilience
 (timeouts, retries before semantic output, rate permits, circuit breaker),
 capability negotiation, model discovery, and provider operations.
 
-| Adapter             | Protocol                                                                                                                                                          | State       |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| `openai-compatible` | Chat Completions: `standard`, Azure, `deepseek`, and `openrouter` dialects                                                                                        | Implemented |
-| `anthropic`         | Messages: tools, thinking/signatures, structured output, multimodal, citations, explicit caching, token counting, models, batches                                 | Implemented |
-| `openai-responses`  | Responses: streaming items, function tools, reasoning replay, structured output, multimodal, citations, auto caching, embeddings, token counting, models, batches | Implemented |
-| `google-gemini`     | generateContent / streamGenerateContent                                                                                                                           | Planned     |
+| Adapter             | Protocol                                                                                                                                                                        | State       |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `openai-compatible` | Chat Completions: `standard`, Azure, `deepseek`, and `openrouter` dialects                                                                                                      | Implemented |
+| `anthropic`         | Messages: tools, thinking/signatures, structured output, multimodal, citations, explicit caching, token counting, models, batches                                               | Implemented |
+| `openai-responses`  | Responses: streaming items, function tools, reasoning replay, structured output, multimodal, citations, auto caching, embeddings, token counting, models, batches               | Implemented |
+| `google-gemini`     | Gemini Developer API: generateContent/stream, tools/history, thought signatures, structured output, multimodal, caching, citations, embeddings, token counting, models, batches | Implemented |
 
 Capability checks fail before network I/O when an adapter or model profile does
 not support a request. See
@@ -176,7 +176,11 @@ the behavior is verified there.
   (`adapter: "openai-responses"`; see
   [docs/design/provider-stage-6.md](docs/design/provider-stage-6.md)) with
   automatic prompt caching only (explicit cache breakpoints are unsupported);
-  Google Gemini is not implemented.
+  the Google Gemini adapter is implemented (`adapter: "google-gemini"`; see
+  [docs/design/provider-stage-7.md](docs/design/provider-stage-7.md)) with
+  `cachedContent` references, automatic caching only (explicit cache
+  breakpoints unsupported), inline/file media only (URL/artifact media and
+  `n > 1` unsupported), and `parallelToolCalls:false` rejected.
 - Delegation apply has no automatic conflict resolution, and rollback is an
   explicit terminal-graph audit action; Graph GC is explicit dry-run/apply
   (`graph gc`), never automatic, preserves preserved worktrees unless

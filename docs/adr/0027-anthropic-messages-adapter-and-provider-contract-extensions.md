@@ -85,5 +85,6 @@ pipeline or leaking vendor location policy into core.
   therefore are not replayable from batch results.
 - Further adapters (Responses, Gemini) were future stages at Stage 5; OpenAI
   Responses was completed in Stage 6 ([ADR-0028](0028-openai-responses-adapter-and-stateless-reasoning-replay.md)),
-  and Gemini remains a future stage. Both must satisfy the same capability,
-  transport, redaction, and conformance gates.
+  and Gemini was completed in Stage 7
+  ([ADR-0029](0029-google-gemini-adapter-and-api-version-profiles.md)). Both
+  satisfy the same capability, transport, redaction, and conformance gates.
