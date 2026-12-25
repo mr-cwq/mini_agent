@@ -14,18 +14,19 @@ import {
   createProtocolError,
   type ProviderTransportErrorMetadata,
 } from "../transport/errors.js";
+import { throwIfAborted } from "../transport/streams.js";
 import { GOOGLE_GEMINI_CAPABILITIES } from "./capabilities.js";
 import { GOOGLE_GEMINI_ADAPTER_ID } from "./constants.js";
-import {
-  type GoogleGeminiFields,
-  resolveGoogleGeminiConfig,
-} from "./fields.js";
+import type { GoogleGeminiFields } from "./fields.js";
 import { isJsonRecord, isNonNegativeSafeInteger } from "./json.js";
 import {
   normalizeGoogleGeminiModelId,
   validateGoogleGeminiModelId,
 } from "./models.js";
-import { createGoogleGeminiHttpClient } from "./operation-client.js";
+import {
+  createGoogleGeminiHttpClient,
+  createGoogleGeminiTransportMetadata,
+} from "./operation-client.js";
 
 export const GOOGLE_GEMINI_MAX_EMBED_BATCH_SIZE = 100;
 
@@ -63,19 +64,6 @@ export function preflightGoogleGeminiEmbeddingRequest(
     throw new ProviderRequestError(issues);
   }
   return request as ProviderEmbeddingRequest;
-}
-
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (!signal?.aborted) {
-    return;
-  }
-  if (signal.reason !== undefined) {
-    throw signal.reason;
-  }
-  throw new DOMException(
-    "Google Gemini embedding request aborted.",
-    "AbortError",
-  );
 }
 
 function assertGoogleGeminiEmbeddingNotCancelled(
@@ -117,14 +105,11 @@ function parseUsageMetadata(
       "Google Gemini embedding response contained an invalid promptTokenCount.",
     );
   }
-  let totalTokens = promptTokens;
-  if (raw.totalTokenCount !== undefined) {
-    if (!isNonNegativeSafeInteger(raw.totalTokenCount)) {
-      throw fail(
-        "Google Gemini embedding response contained an invalid totalTokenCount.",
-      );
-    }
-    totalTokens = raw.totalTokenCount;
+  const totalTokens = raw.totalTokenCount;
+  if (!isNonNegativeSafeInteger(totalTokens)) {
+    throw fail(
+      "Google Gemini embedding response contained an invalid totalTokenCount.",
+    );
   }
   return { promptTokens, totalTokens };
 }
@@ -182,14 +167,15 @@ function usageForChunks(
   chunks: readonly ParsedGoogleGeminiEmbeddingChunk[],
   metadata: ProviderTransportErrorMetadata,
 ): Usage | undefined {
+  if (chunks.some((chunk) => chunk.usage === undefined)) {
+    return undefined;
+  }
   let promptTokens = 0;
   let totalTokens = 0;
-  let found = false;
   for (const chunk of chunks) {
     if (chunk.usage === undefined) {
       continue;
     }
-    found = true;
     const nextPrompt = promptTokens + chunk.usage.promptTokens;
     const nextTotal = totalTokens + chunk.usage.totalTokens;
     if (!Number.isSafeInteger(nextPrompt) || !Number.isSafeInteger(nextTotal)) {
@@ -200,9 +186,6 @@ function usageForChunks(
     }
     promptTokens = nextPrompt;
     totalTokens = nextTotal;
-  }
-  if (!found) {
-    return undefined;
   }
   return {
     inputTokens: promptTokens,
@@ -287,14 +270,13 @@ function createEmbeddingMetadata(
   context: ProviderAdapterOperationContext<GoogleGeminiFields>,
   requestId?: string,
 ): ProviderTransportErrorMetadata {
-  return {
-    provider: GOOGLE_GEMINI_ADAPTER_ID,
-    connection: client.connectionName,
-    model: context.model,
+  return createGoogleGeminiTransportMetadata({
+    connectionName: client.connectionName,
     attempt: context.attempt.attempt,
-    ...(requestId !== undefined ? { requestId } : {}),
     knownSecrets: client.knownSecrets,
-  };
+    model: context.model,
+    ...(requestId !== undefined ? { requestId } : {}),
+  });
 }
 
 /**
@@ -318,7 +300,6 @@ export async function embedGoogleGemini(
   if (normalizedModel === undefined) {
     throw new ProviderRequestError(validateGoogleGeminiModelId(context.model));
   }
-  const config = resolveGoogleGeminiConfig(context.fields);
   const client = createGoogleGeminiHttpClient(
     {
       connectionName: context.connectionName,
@@ -326,7 +307,9 @@ export async function embedGoogleGemini(
       headers: context.headers,
       auth: context.auth,
       credential: context.credential,
-      apiVersion: config.apiVersion,
+      ...(context.fields.apiVersion !== undefined
+        ? { apiVersion: context.fields.apiVersion }
+        : {}),
       provider: GOOGLE_GEMINI_ADAPTER_ID,
       ...(context.fetchImpl !== undefined
         ? { fetchImpl: context.fetchImpl }

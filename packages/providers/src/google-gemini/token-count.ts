@@ -16,10 +16,7 @@ import {
   GOOGLE_GEMINI_ADAPTER_ID,
   GOOGLE_GEMINI_DEFAULT_API_VERSION,
 } from "./constants.js";
-import {
-  type GoogleGeminiFields,
-  resolveGoogleGeminiConfig,
-} from "./fields.js";
+import type { GoogleGeminiFields } from "./fields.js";
 import { isJsonRecord, isNonNegativeSafeInteger } from "./json.js";
 import {
   mapGoogleGeminiMessages,
@@ -198,7 +195,6 @@ export async function countGoogleGeminiTokens(
   if (normalizedModel === undefined) {
     throw new ProviderRequestError(validateGoogleGeminiModelId(request.model));
   }
-  const config = resolveGoogleGeminiConfig(context.fields);
   const client = createGoogleGeminiHttpClient(
     {
       connectionName: context.connectionName,
@@ -206,7 +202,9 @@ export async function countGoogleGeminiTokens(
       headers: context.headers,
       auth: context.auth,
       credential: context.credential,
-      apiVersion: config.apiVersion,
+      ...(context.fields.apiVersion !== undefined
+        ? { apiVersion: context.fields.apiVersion }
+        : {}),
       provider: GOOGLE_GEMINI_ADAPTER_ID,
       ...(context.fetchImpl !== undefined
         ? { fetchImpl: context.fetchImpl }

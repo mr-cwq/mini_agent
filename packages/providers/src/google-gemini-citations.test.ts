@@ -134,16 +134,36 @@ describe("google-gemini grounding and citation normalization", () => {
                       ],
                       groundingSupports: [
                         {
-                          segment: { partIndex: 1, startIndex: 0, endIndex: 6 },
+                          segment: {
+                            partIndex: 0,
+                            startIndex: 7,
+                            endIndex: 13,
+                          },
                           groundingChunkIndices: [1, 2],
                         },
                         {
-                          segment: { partIndex: 2, startIndex: 0, endIndex: 4 },
+                          segment: {
+                            partIndex: 0,
+                            startIndex: 13,
+                            endIndex: 17,
+                          },
                           groundingChunkIndices: [2],
                         },
                         {
-                          segment: { partIndex: 2, startIndex: 1, endIndex: 4 },
+                          segment: {
+                            partIndex: 0,
+                            startIndex: 14,
+                            endIndex: 17,
+                          },
                           groundingChunkIndices: [1],
+                        },
+                        {
+                          segment: {
+                            partIndex: 0,
+                            startIndex: 0,
+                            endIndex: 99,
+                          },
+                          groundingChunkIndices: [2],
                         },
                       ],
                     },
@@ -207,6 +227,7 @@ describe("google-gemini grounding and citation normalization", () => {
             endIndex: 9,
           },
           { url: "https://b.example" },
+          { url: "https://c.example", title: "C" },
         ],
       },
       { type: "done", finishReason: "stop", rawFinishReason: "STOP" },
@@ -282,38 +303,51 @@ describe("google-gemini grounding and citation normalization", () => {
         {
           sse: {
             events: [
-              candidateChunk("café 世界", {
-                groundingMetadata: {
-                  groundingChunks: [{ web: { uri: "", title: "invalid" } }],
-                  groundingSupports: [
-                    {
-                      segment: { partIndex: 0, startIndex: 0, endIndex: 1 },
-                      groundingChunkIndices: [0],
+              candidateChunk("café "),
+              sseChunk({
+                candidates: [
+                  {
+                    content: {
+                      role: "model",
+                      parts: [{ text: "世界" }],
                     },
-                  ],
-                },
-                citationMetadata: {
-                  citationSources: [
-                    {
-                      uri: "https://legacy.example",
-                      title: "Legacy",
-                      startIndex: 0,
-                      endIndex: 5,
+                    groundingMetadata: {
+                      groundingChunks: [{ web: { uri: "", title: "invalid" } }],
+                      groundingSupports: [
+                        {
+                          segment: {
+                            partIndex: 0,
+                            startIndex: 0,
+                            endIndex: 1,
+                          },
+                          groundingChunkIndices: [0],
+                        },
+                      ],
                     },
-                    { uri: "", title: "bad" },
-                    {
-                      uri: "https://legacy.example",
-                      title: "Legacy",
-                      startIndex: 0,
-                      endIndex: 5,
+                    citationMetadata: {
+                      citationSources: [
+                        {
+                          uri: "https://legacy.example",
+                          title: "Legacy",
+                          startIndex: 0,
+                          endIndex: 5,
+                        },
+                        { uri: "", title: "bad" },
+                        {
+                          uri: "https://legacy.example",
+                          title: "Legacy",
+                          startIndex: 0,
+                          endIndex: 5,
+                        },
+                        {
+                          uri: "https://second.example",
+                          startIndex: 5,
+                          endIndex: 12,
+                        },
+                      ],
                     },
-                    {
-                      uri: "https://second.example",
-                      startIndex: 5,
-                      endIndex: 12,
-                    },
-                  ],
-                },
+                  },
+                ],
               }),
               sseChunk({
                 candidates: [{ finishReason: "STOP" }],
@@ -335,7 +369,8 @@ describe("google-gemini grounding and citation normalization", () => {
     const result = await collect(provider);
     expect(result.error).toBeUndefined();
     expect(result.events).toEqual([
-      { type: "text_delta", text: "café 世界" },
+      { type: "text_delta", text: "café " },
+      { type: "text_delta", text: "世界" },
       {
         type: "citations",
         citations: [
@@ -376,7 +411,11 @@ describe("google-gemini grounding and citation normalization", () => {
                   {
                     content: {
                       role: "model",
-                      parts: [{ text: "one" }, { text: "two" }],
+                      parts: [
+                        { text: "one" },
+                        { text: "two", thought: true },
+                        { text: "three" },
+                      ],
                     },
                     citationMetadata: {
                       citationSources: [
@@ -447,6 +486,70 @@ describe("google-gemini grounding and citation normalization", () => {
     ).toEqual({
       type: "citations",
       citations: [{ url: "https://primary.example" }],
+    });
+  });
+
+  it("handles repeated accumulated groundingChunks arrays without shifting indices", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          sse: {
+            events: [
+              candidateChunk("A", {
+                groundingMetadata: {
+                  groundingChunks: [
+                    { web: { uri: "https://a.example", title: "A" } },
+                  ],
+                  groundingSupports: [
+                    {
+                      segment: { partIndex: 0, startIndex: 0, endIndex: 1 },
+                      groundingChunkIndices: [0],
+                    },
+                  ],
+                },
+              }),
+              candidateChunk("B", {
+                groundingMetadata: {
+                  groundingChunks: [
+                    { web: { uri: "https://a.example", title: "A" } },
+                    { web: { uri: "https://b.example", title: "B" } },
+                  ],
+                  groundingSupports: [
+                    {
+                      segment: { partIndex: 0, startIndex: 1, endIndex: 2 },
+                      groundingChunkIndices: [1],
+                    },
+                  ],
+                },
+              }),
+              finishChunk("STOP"),
+            ],
+          },
+        },
+      ],
+    });
+    const provider = new GoogleGeminiProvider({
+      baseURL: server.url,
+      apiKey: "test-api-key",
+    });
+    const result = await collect(provider);
+    expect(result.error).toBeUndefined();
+    expect(result.events.find((event) => event.type === "citations")).toEqual({
+      type: "citations",
+      citations: [
+        {
+          url: "https://a.example",
+          title: "A",
+          startIndex: 0,
+          endIndex: 1,
+        },
+        {
+          url: "https://b.example",
+          title: "B",
+          startIndex: 1,
+          endIndex: 2,
+        },
+      ],
     });
   });
 

@@ -1,5 +1,6 @@
 export {
   accumulateGoogleGeminiCitationMetadata,
+  appendGoogleGeminiCitationTextPart,
   buildGoogleGeminiRequestBody,
   buildGoogleGeminiTokenCountRequestBody,
   canonicalGoogleGeminiMediaType,

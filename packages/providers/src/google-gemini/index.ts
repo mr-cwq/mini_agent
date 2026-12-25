@@ -15,6 +15,7 @@ export {
 export { GOOGLE_GEMINI_CAPABILITIES } from "./capabilities.js";
 export {
   accumulateGoogleGeminiCitationMetadata,
+  appendGoogleGeminiCitationTextPart,
   convertGoogleGeminiByteOffsetToCodePointIndex,
   createGoogleGeminiCitationState,
   finalizeGoogleGeminiCitations,

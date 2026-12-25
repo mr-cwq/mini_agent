@@ -1,5 +1,6 @@
 import { inspect } from "node:util";
 import {
+  ConfigError,
   type ProviderEmbeddingRequest,
   ProviderError,
   ProviderRequestError,
@@ -501,8 +502,82 @@ describe("google-gemini embeddings operations", () => {
         code: "unsupported_capability",
       }),
     );
+    const emptyCredential = await captureError(() =>
+      embedHook()(providerOperationContext({ credential: "", fetchImpl }), {
+        input: "x",
+      }),
+    );
+    expect(emptyCredential).toBeInstanceOf(ConfigError);
+    const reservedHeader = await captureError(() =>
+      embedHook()(
+        providerOperationContext({
+          headers: { "x-goog-api-key": "smuggled" },
+          fetchImpl,
+        }),
+        { input: "x" },
+      ),
+    );
+    expect(reservedHeader).toBeInstanceOf(ConfigError);
     expect(fetchCalls).toBe(0);
     expect(resolutions).toBe(0);
+  });
+
+  it("omits batch usage when any chunk omits usage metadata", async () => {
+    const input = Array.from({ length: 101 }, (_, index) => `u${index}`);
+    const server = await startServer({
+      responses: [
+        {
+          status: 200,
+          json: {
+            embeddings: Array.from({ length: 100 }, () => ({ values: [1] })),
+            usageMetadata: { promptTokenCount: 10, totalTokenCount: 10 },
+          },
+        },
+        {
+          status: 200,
+          json: {
+            embeddings: [{ values: [1] }],
+          },
+        },
+      ],
+    });
+    const { factory } = createFactory(server, {
+      connectionExtra: { limits: { rateLimit: null } },
+    });
+    const result = await factory.embed("embed", { input });
+    expect(result.embeddings).toHaveLength(101);
+    expect(result.usage).toBeUndefined();
+    expect(server.requests).toHaveLength(2);
+  });
+
+  it("times out embedding attempts through the shared operation pipeline", async () => {
+    const server = await startServer({
+      responses: [
+        {
+          delayMs: 200,
+          json: { embedding: { values: [1] } },
+        },
+      ],
+    });
+    const { factory } = createFactory(server, {
+      connectionExtra: {
+        limits: { rateLimit: null },
+        retry: { maxAttempts: 1, baseDelayMs: 0 },
+        timeouts: { headersTimeoutMs: 25 },
+      },
+    });
+    const caught = await captureError(() =>
+      factory.embed("embed", { input: "late" }),
+    );
+    expect(caught).toBeInstanceOf(ProviderError);
+    expect(caught).toMatchObject({
+      category: "timeout",
+      retryable: true,
+      provider: "google-gemini",
+      connection: "primary",
+      model: "gemini-embedding",
+    });
+    expect(server.requests).toHaveLength(1);
   });
 
   it("retries retryable embedding failures through the shared operation engine", async () => {
@@ -669,6 +744,14 @@ describe("google-gemini embeddings operations", () => {
         payload: {
           embedding: { values: [0.1] },
           usageMetadata: { totalTokenCount: 1 },
+        },
+      },
+      {
+        name: "missing total token count",
+        request: { input: "one" },
+        payload: {
+          embedding: { values: [0.1] },
+          usageMetadata: { promptTokenCount: 1 },
         },
       },
       {
@@ -1181,13 +1264,17 @@ describe("google-gemini provider token counting", () => {
 
   it("retries, times out, cancels, and sanitizes token-count failures through the shared pipeline", async () => {
     const credential = "COUNT_CREDENTIAL_SECRET";
+    const headerSecret = "COUNT_HEADER_SECRET";
     const marker = "COUNT_BODY_SECRET";
     const server = await startServer({
       responses: [
         {
           status: 503,
-          headers: { "x-request-id": "req_count_retry" },
-          body: `${marker} ${credential}`,
+          headers: {
+            "x-request-id": "req_count_retry",
+            "x-trace-secret": headerSecret,
+          },
+          body: `${marker} ${credential} ${headerSecret}`,
         },
         {
           status: 200,
@@ -1195,8 +1282,11 @@ describe("google-gemini provider token counting", () => {
         },
         {
           status: 401,
-          headers: { "x-request-id": "req_count_auth" },
-          body: `${marker} ${credential}`,
+          headers: {
+            "x-request-id": "req_count_auth",
+            "x-trace-secret": headerSecret,
+          },
+          body: `${marker} ${credential} ${headerSecret}`,
         },
         {
           delayMs: 200,
@@ -1206,6 +1296,7 @@ describe("google-gemini provider token counting", () => {
     });
     const retryFactory = createFactory(server, {
       connectionExtra: {
+        headers: { "X-Trace": "yes", "x-trace-secret": headerSecret },
         limits: { rateLimit: null },
         retry: { maxAttempts: 2, baseDelayMs: 0 },
       },
@@ -1244,7 +1335,7 @@ describe("google-gemini provider token counting", () => {
       model: "gemini-test",
       requestId: "req_count_auth",
     });
-    for (const leaked of [marker, credential]) {
+    for (const leaked of [marker, credential, headerSecret]) {
       expect((authCaught as Error).message).not.toContain(leaked);
       expect(inspect(authCaught)).not.toContain(leaked);
     }

@@ -20,6 +20,7 @@ import type {
 } from "../transport/index.js";
 import {
   accumulateGoogleGeminiCitationMetadata,
+  appendGoogleGeminiCitationTextPart,
   createGoogleGeminiCitationState,
   finalizeGoogleGeminiCitations,
   type GoogleGeminiCitationState,
@@ -277,9 +278,6 @@ function prepareCandidateEvents(
           );
         }
         const call = parseGoogleGeminiFunctionCallPart(rawPart, fail);
-        recordGoogleGeminiCitationResponsePart(budget.citations, {
-          kind: "functionCall",
-        });
         const callIndex = budget.tools.nextIndex;
         budget.tools.nextIndex += 1;
         let id: string;
@@ -314,6 +312,9 @@ function prepareCandidateEvents(
         budget.partState.nextIndex += 1;
         budget.partState.activeKind = undefined;
         budget.partState.activeIndex = undefined;
+        recordGoogleGeminiCitationResponsePart(budget.citations, {
+          kind: "functionCall",
+        });
         if (signature !== undefined) {
           recordGoogleGeminiThoughtSignature(
             budget,
@@ -354,9 +355,6 @@ function prepareCandidateEvents(
       const text = rawPart.text;
       const bytes = utf8ByteLength(text);
       if (rawPart.thought === true) {
-        recordGoogleGeminiCitationResponsePart(budget.citations, {
-          kind: "thought",
-        });
         if (budget.reasoningBytes + bytes > MAX_GOOGLE_GEMINI_REASONING_BYTES) {
           throw fail(
             `Google Gemini stream exceeded the maximum accumulated reasoning content of ${MAX_GOOGLE_GEMINI_REASONING_BYTES} bytes.`,
@@ -387,6 +385,9 @@ function prepareCandidateEvents(
           budget.partState.activeKind = "thought";
           budget.partState.activeIndex = budget.partState.nextIndex;
           budget.partState.nextIndex += 1;
+          recordGoogleGeminiCitationResponsePart(budget.citations, {
+            kind: "thought",
+          });
         }
         if (
           signature !== undefined &&
@@ -405,10 +406,6 @@ function prepareCandidateEvents(
         continue;
       }
 
-      recordGoogleGeminiCitationResponsePart(budget.citations, {
-        kind: "text",
-        text,
-      });
       if (openReasoning) {
         events.push({ type: "reasoning_end" });
         openReasoning = false;
@@ -444,10 +441,23 @@ function prepareCandidateEvents(
         }
         continue;
       }
-      if (budget.partState.activeKind !== "text") {
+      if (
+        budget.partState.activeKind === "text" &&
+        budget.partState.activeIndex !== undefined
+      ) {
+        appendGoogleGeminiCitationTextPart(
+          budget.citations,
+          budget.partState.activeIndex,
+          text,
+        );
+      } else {
         budget.partState.activeKind = "text";
         budget.partState.activeIndex = budget.partState.nextIndex;
         budget.partState.nextIndex += 1;
+        recordGoogleGeminiCitationResponsePart(budget.citations, {
+          kind: "text",
+          text,
+        });
       }
       if (
         signature !== undefined &&

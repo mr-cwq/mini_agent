@@ -2323,7 +2323,7 @@ describe("google-gemini provider live diagnostics", () => {
 
     const code = await providerCheckCommand(captured.context, {
       target: "main",
-      capabilities: ["embeddings"],
+      capabilities: ["batch"],
       live: true,
     });
 
@@ -2333,7 +2333,7 @@ describe("google-gemini provider live diagnostics", () => {
     expect(envelope.data.targets[0].checks).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          id: "capability:embeddings",
+          id: "capability:batch",
           status: "fail",
         }),
         expect.objectContaining({

@@ -9,13 +9,13 @@ import {
   type JsonRecord,
 } from "./json.js";
 
-export type GoogleGeminiCitationResponsePartKind =
-  "text" | "thought" | "functionCall" | "other";
+export type GoogleGeminiCitationResponsePart =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "thought" }
+  | { readonly kind: "functionCall" };
 
-export interface GoogleGeminiCitationResponsePart {
-  readonly kind: GoogleGeminiCitationResponsePartKind;
-  readonly text?: string;
-}
+export type GoogleGeminiCitationResponsePartKind =
+  GoogleGeminiCitationResponsePart["kind"];
 
 interface GoogleGeminiGroundingChunk {
   readonly url: string;
@@ -61,6 +61,30 @@ export function recordGoogleGeminiCitationResponsePart(
   part: GoogleGeminiCitationResponsePart,
 ): void {
   state.responseParts.push(part);
+}
+
+export function appendGoogleGeminiCitationTextPart(
+  state: GoogleGeminiCitationState,
+  partIndex: number,
+  text: string,
+): void {
+  const part = state.responseParts[partIndex];
+  if (part?.kind !== "text") {
+    throw new Error(
+      "Google Gemini citation text cannot append to a non-text response part.",
+    );
+  }
+  state.responseParts[partIndex] = { kind: "text", text: part.text + text };
+}
+
+function groundingChunksEqual(
+  left: GoogleGeminiGroundingChunk | undefined,
+  right: GoogleGeminiGroundingChunk | undefined,
+): boolean {
+  if (left === undefined || right === undefined) {
+    return left === right;
+  }
+  return left.url === right.url && left.title === right.title;
 }
 
 function parseGroundingChunk(
@@ -153,8 +177,26 @@ function accumulateGroundingMetadata(
     return;
   }
   if (Array.isArray(metadata.groundingChunks)) {
-    for (const rawChunk of metadata.groundingChunks) {
-      state.groundingChunks.push(parseGroundingChunk(rawChunk));
+    const incoming = metadata.groundingChunks.map(parseGroundingChunk);
+    const current = state.groundingChunks;
+    if (current.length === 0) {
+      current.push(...incoming);
+    } else if (
+      incoming.length >= current.length &&
+      current.every((chunk, index) =>
+        groundingChunksEqual(chunk, incoming[index]),
+      )
+    ) {
+      current.push(...incoming.slice(current.length));
+    } else if (
+      incoming.length < current.length &&
+      incoming.every((chunk, index) =>
+        groundingChunksEqual(chunk, current[index]),
+      )
+    ) {
+      // A provider repeated an already accumulated groundingChunks prefix.
+    } else {
+      current.push(...incoming);
     }
   }
   if (Array.isArray(metadata.groundingSupports)) {
@@ -406,10 +448,11 @@ export function finalizeGoogleGeminiCitations(
 
   if (citations.length === 0) {
     const textParts = state.responseParts.filter(
-      (part) => part.kind === "text" && typeof part.text === "string",
+      (part): part is { readonly kind: "text"; readonly text: string } =>
+        part.kind === "text",
     );
     const singleTextPart =
-      textParts.length === 1 ? (textParts[0]?.text as string) : undefined;
+      textParts.length === 1 ? textParts[0]?.text : undefined;
     for (const source of state.legacySources) {
       if (citations.length >= MAX_CITATIONS_PER_MESSAGE) {
         break;
