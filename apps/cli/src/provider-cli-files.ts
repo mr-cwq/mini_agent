@@ -246,36 +246,49 @@ function normalizeDownloadDestination(destination: string): string {
   return path.resolve(destination);
 }
 
-async function verifyRealParentDirectory(destination: string): Promise<void> {
-  const parent = path.dirname(destination);
-  let info: Stats;
-  try {
-    info = await lstat(parent);
-  } catch (error) {
-    if (errorCodeOf(error) === "ENOENT") {
+function ancestorDirectories(targetPath: string): readonly string[] {
+  const root = path.parse(targetPath).root;
+  const ancestors: string[] = [];
+  let current = targetPath;
+  while (current !== root && current !== path.dirname(current)) {
+    ancestors.push(current);
+    current = path.dirname(current);
+  }
+  ancestors.push(root);
+  return ancestors.reverse();
+}
+
+async function verifyRealDirectoryChain(targetPath: string): Promise<void> {
+  for (const directory of ancestorDirectories(targetPath)) {
+    let info: Stats;
+    try {
+      info = await lstat(directory);
+    } catch (error) {
+      if (errorCodeOf(error) === "ENOENT") {
+        throw new ProviderCliDownloadWriteError(
+          "destination_invalid",
+          `Download destination directory "${directory}" does not exist.`,
+          { cause: error },
+        );
+      }
       throw new ProviderCliDownloadWriteError(
         "destination_invalid",
-        `Download destination parent directory "${parent}" does not exist.`,
+        `Download destination directory "${directory}" could not be inspected: ${describeFsError(error)}`,
         { cause: error },
       );
     }
-    throw new ProviderCliDownloadWriteError(
-      "destination_invalid",
-      `Download destination parent directory "${parent}" could not be inspected: ${describeFsError(error)}`,
-      { cause: error },
-    );
-  }
-  if (info.isSymbolicLink()) {
-    throw new ProviderCliDownloadWriteError(
-      "destination_invalid",
-      `Download destination parent directory "${parent}" must be a real directory, not a symbolic link.`,
-    );
-  }
-  if (!info.isDirectory()) {
-    throw new ProviderCliDownloadWriteError(
-      "destination_invalid",
-      `Download destination parent path "${parent}" is not a directory.`,
-    );
+    if (info.isSymbolicLink()) {
+      throw new ProviderCliDownloadWriteError(
+        "destination_invalid",
+        `Download destination path contains a symbolic link component "${directory}".`,
+      );
+    }
+    if (!info.isDirectory()) {
+      throw new ProviderCliDownloadWriteError(
+        "destination_invalid",
+        `Download destination path component "${directory}" is not a directory.`,
+      );
+    }
   }
 }
 
@@ -287,7 +300,7 @@ async function inspectDownloadDestination(
     info = await lstat(destination);
   } catch (error) {
     if (errorCodeOf(error) === "ENOENT") {
-      await verifyRealParentDirectory(destination);
+      await verifyRealDirectoryChain(path.dirname(destination));
       return "missing";
     }
     throw new ProviderCliDownloadWriteError(
@@ -308,6 +321,7 @@ async function inspectDownloadDestination(
       `Download destination "${destination}" must be a directory.`,
     );
   }
+  await verifyRealDirectoryChain(path.dirname(destination));
   let entries: string[];
   try {
     entries = await readdir(destination);

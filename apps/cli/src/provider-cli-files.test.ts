@@ -1,3 +1,4 @@
+import { constants } from "node:fs";
 import {
   chmod,
   lstat,
@@ -225,6 +226,8 @@ describe("node provider CLI exclusive download destination", () => {
       await symlink(outside, destinationLink, "dir");
       const parentLink = path.join(root, "parent-link");
       await symlink(outside, parentLink, "dir");
+      const nestedReal = path.join(outside, "real");
+      await mkdir(nestedReal);
 
       await expect(
         port.preflightDownloadDestination(destinationLink),
@@ -232,9 +235,69 @@ describe("node provider CLI exclusive download destination", () => {
         code: "destination_invalid",
       });
       await expect(
+        port.preflightDownloadDestination(
+          path.join(parentLink, "real", "child"),
+        ),
+      ).rejects.toMatchObject({
+        code: "destination_invalid",
+      });
+      await expect(
         port.writeExclusiveDownloadFiles(path.join(parentLink, "child"), files),
       ).rejects.toMatchObject({ code: "destination_invalid" });
-      expect(await readdir(outside)).toEqual([]);
+      expect(await readdir(outside)).toEqual(["real"]);
+      expect(await readdir(nestedReal)).toEqual([]);
+    },
+  );
+
+  // Windows needs privileges to create symlinks; see the support matrix in
+  // CONTRIBUTING.md Supported platforms.
+  it.skipIf(process.platform === "win32")(
+    "rejects a raced symlink target with exclusive no-follow creation",
+    async () => {
+      const outside = path.join(root, "outside-target.txt");
+      await writeFile(outside, "untouched", "utf8");
+      const destination = path.join(root, "raced-symlink-target");
+      const noFollow = (constants as { readonly O_NOFOLLOW?: number })
+        .O_NOFOLLOW;
+      expect(noFollow).toBeDefined();
+      const port = createNodeProviderCliFilePort({
+        openExclusiveFile: async (filePath, mode) => {
+          if (path.basename(filePath) === "manifest.json") {
+            await symlink(outside, filePath, "file");
+            const handle = await open(
+              filePath,
+              constants.O_WRONLY |
+                constants.O_CREAT |
+                constants.O_EXCL |
+                (noFollow ?? 0),
+              mode,
+            );
+            return {
+              async write(content) {
+                await handle.writeFile(content);
+              },
+              async close() {
+                await handle.close();
+              },
+            };
+          }
+          const handle = await open(filePath, "wx", mode);
+          return {
+            async write(content) {
+              await handle.writeFile(content);
+            },
+            async close() {
+              await handle.close();
+            },
+          };
+        },
+      });
+
+      await expect(
+        port.writeExclusiveDownloadFiles(destination, files),
+      ).rejects.toMatchObject({ code: "target_exists" });
+      expect(await readFile(outside, "utf8")).toBe("untouched");
+      expect(await readdir(destination)).toEqual(["manifest.json"]);
     },
   );
 

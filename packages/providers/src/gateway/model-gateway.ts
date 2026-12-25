@@ -19,6 +19,7 @@ import {
   resolveRoleFallbackPolicy,
 } from "../config/schema.js";
 import type { ProviderCredentialResolver } from "../credentials/types.js";
+import { callerAbortError } from "../execution/errors.js";
 import type { ProviderExecutionRuntime } from "../execution/runtime.js";
 import { ProviderFactory } from "../provider-factory.js";
 import {
@@ -453,7 +454,7 @@ async function* executeGatewayCall(
       return;
     } catch (error) {
       if (signal?.aborted) {
-        throw localAbortError(signal);
+        throw callerAbortError(signal);
       }
       if (isAbortError(error)) {
         throw error;
@@ -536,16 +537,8 @@ function isSemanticProviderEvent(event: ProviderEvent): boolean {
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) {
-    throw localAbortError(signal);
+    throw callerAbortError(signal);
   }
-}
-
-function localAbortError(signal: AbortSignal): Error {
-  const reason: unknown = signal.reason;
-  if (reason instanceof Error) {
-    return reason;
-  }
-  return new DOMException("The operation was aborted.", "AbortError");
 }
 
 function isAbortError(error: unknown): boolean {
