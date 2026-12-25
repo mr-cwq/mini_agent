@@ -86,6 +86,8 @@ describe("provider CLI context", () => {
       readTextFile: async () => "stub",
       readBoundedTextFile: async () => "stub-bounded",
       atomicReplaceTextFile: async () => undefined,
+      preflightDownloadDestination: async () => undefined,
+      writeExclusiveDownloadFiles: async () => undefined,
     };
     const output = { stdout: () => undefined, stderr: () => undefined };
     const context = createProviderCliContext({
