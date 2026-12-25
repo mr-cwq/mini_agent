@@ -25,12 +25,11 @@ import {
   WorktreeApplyService,
 } from "@mini-agent/core";
 import {
-  connectionNameForRuntime,
   createGraphNodeExecution,
   createResumeIsolation,
   createRuntimeRunScope,
-  providerIdentityForRuntime,
   type Runtime,
+  resolveRuntimeBaselineIdentity,
 } from "./runtime.js";
 
 export type GraphResumeFailureCode =
@@ -81,6 +80,8 @@ export interface ResumeSessionGraphOptions {
   onGraphReconstruction?: (reconstructed: ReconstructedGraph) => void;
   /** Re-check the active session header against the runtime before resuming. */
   verifySession?: boolean;
+  /** Warn and continue on a session identity mismatch when verifying. */
+  force?: boolean;
 }
 
 export interface ResumeSessionGraphResult {
@@ -105,17 +106,26 @@ export async function resumeSessionGraph(
 
   if (options.verifySession === true) {
     try {
-      await SessionStore.load(runtime.sessionDirectory, store.path, {
-        cwd: runtime.cwd,
-        workspaceRoot: runtime.cwd,
-        model: runtime.profile.model,
-        profile: runtime.profileName,
-        provider: providerIdentityForRuntime(
-          runtime.provider,
-          connectionNameForRuntime(runtime),
-          runtime.profile.model,
-        ),
-      });
+      const baseline = resolveRuntimeBaselineIdentity(runtime);
+      const loaded = await SessionStore.load(
+        runtime.sessionDirectory,
+        store.path,
+        {
+          cwd: runtime.cwd,
+          workspaceRoot: runtime.cwd,
+          model: baseline.model,
+          profile: baseline.profileName,
+          provider: baseline.identity,
+          ...(options.force ? { force: true } : {}),
+        },
+      );
+      if (options.force) {
+        for (const warning of loaded.warnings) {
+          if (warning.includes("despite mismatch")) {
+            warn(warning);
+          }
+        }
+      }
     } catch (error) {
       if (error instanceof SessionMismatchError) {
         throw new GraphResumeCommandError(

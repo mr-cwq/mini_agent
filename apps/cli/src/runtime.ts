@@ -46,6 +46,7 @@ import {
   type ResolvedProviderProfile,
   resolveCompactionProfile,
   resolveModelProfile,
+  resolveProviderProfile,
   resolveProviderRole,
   resolveRoleMinimumContextWindow,
   resolveSubagentProfile,
@@ -209,6 +210,22 @@ export function providerIdentityForRuntime(
 }
 
 /**
+ * Computes the deterministic configuration-time provider identity from a
+ * resolved profile. It never consults request filters, budget, or breaker
+ * health.
+ */
+export function providerIdentityForResolvedProfile(
+  resolved: ResolvedProviderProfile,
+): ProviderIdentity {
+  return createProviderIdentity({
+    connection: resolved.connectionName,
+    adapter: resolved.adapter.id,
+    model: resolved.profile.model,
+    capabilities: resolved.capabilities,
+  });
+}
+
+/**
  * The view inputs for one run. Recording is not a view concern: the Run
  * interface owns every session write.
  */
@@ -248,11 +265,16 @@ export interface RunScopeOptions {
   approver?: Approver;
 }
 
-/** The deterministic baseline identity for one top-level Run. */
-export interface RuntimeRunBaseline {
+/** The deterministic baseline identity for session and run persistence/resume. */
+export interface RuntimeBaselineIdentity {
   readonly profileName: string;
   readonly model: string;
   readonly connectionName: string;
+  readonly identity: ProviderIdentity;
+}
+
+/** The deterministic baseline identity for one top-level Run. */
+export interface RuntimeRunBaseline extends RuntimeBaselineIdentity {
   readonly provider: LLMProvider;
 }
 
@@ -273,10 +295,99 @@ export interface RuntimeRunScope {
   readonly baseline: RuntimeRunBaseline;
 }
 
-interface RuntimeGatewaySelection {
+interface RuntimeBaselineSelection {
   readonly kind: "role" | "profile";
   readonly orchestrator: ResolvedProviderProfile;
+}
+
+interface RuntimeGatewaySelection extends RuntimeBaselineSelection {
   readonly compactionContextWindow: number;
+}
+
+/**
+ * Resolves the orchestrator baseline from configuration deterministically:
+ * explicit profile when selected, otherwise the orchestrator role using only
+ * `role.require` and configured candidate order, otherwise the fallback profile.
+ */
+function resolveRuntimeBaselineSelection(
+  config: ProviderConfig,
+  registry: ProviderAdapterRegistry,
+  explicitModelProfile: string | undefined,
+  fallbackProfileName?: string,
+): RuntimeBaselineSelection {
+  if (explicitModelProfile !== undefined) {
+    return {
+      kind: "profile",
+      orchestrator: resolveProviderProfile(
+        config,
+        explicitModelProfile,
+        registry,
+      ),
+    };
+  }
+  if (config.roles.orchestrator !== undefined) {
+    return {
+      kind: "role",
+      orchestrator: resolveProviderRole(config, registry, "orchestrator"),
+    };
+  }
+  return {
+    kind: "profile",
+    orchestrator:
+      fallbackProfileName !== undefined
+        ? resolveProviderProfile(config, fallbackProfileName, registry)
+        : resolveModelProfile(config, registry),
+  };
+}
+
+function gatewayBaselineIdentity(
+  selection: RuntimeBaselineSelection,
+): RuntimeBaselineIdentity {
+  const { orchestrator } = selection;
+  return {
+    profileName: orchestrator.profileName,
+    model: orchestrator.profile.model,
+    connectionName: orchestrator.connectionName,
+    identity: providerIdentityForResolvedProfile(orchestrator),
+  };
+}
+
+function legacyBaselineIdentity(runtime: Runtime): RuntimeBaselineIdentity {
+  const connectionName = connectionNameForRuntime(runtime);
+  const model = runtime.profile.model;
+  return {
+    profileName: runtime.profileName,
+    model,
+    connectionName,
+    identity: providerIdentityForRuntime(
+      runtime.provider,
+      connectionName,
+      model,
+    ),
+  };
+}
+
+/**
+ * Recomputes the deterministic baseline identity for resume validation.
+ * Gateway-backed runtimes resolve from current configuration (roles, candidates,
+ * capabilities, adapter); legacy programmatic runtimes keep their pre-resolved
+ * fields. Health, budget, and request-derived filters never participate.
+ */
+export function resolveRuntimeBaselineIdentity(
+  runtime: Runtime,
+): RuntimeBaselineIdentity {
+  if (runtime.modelGateway !== undefined) {
+    const { config, registry } = runtime.modelGateway.factory;
+    return gatewayBaselineIdentity(
+      resolveRuntimeBaselineSelection(
+        config,
+        registry,
+        runtime.explicitModelProfile,
+        runtime.profileName,
+      ),
+    );
+  }
+  return legacyBaselineIdentity(runtime);
 }
 
 function resolveCompactionContextWindow(
@@ -331,43 +442,19 @@ function resolveRuntimeGatewaySelection(
   gateway: ModelGateway,
 ): RuntimeGatewaySelection {
   const { config, registry } = gateway.factory;
-  if (runtime.explicitModelProfile !== undefined) {
-    const orchestrator = gateway.factory.resolveProfile(
-      runtime.explicitModelProfile,
-    );
-    return {
-      kind: "profile",
-      orchestrator,
-      compactionContextWindow: resolveCompactionContextWindow(
-        config,
-        registry,
-        runtime.explicitModelProfile,
-        orchestrator,
-      ),
-    };
-  }
-  if (config.roles.orchestrator !== undefined) {
-    const orchestrator = resolveProviderRole(config, registry, "orchestrator");
-    return {
-      kind: "role",
-      orchestrator,
-      compactionContextWindow: resolveCompactionContextWindow(
-        config,
-        registry,
-        undefined,
-        orchestrator,
-      ),
-    };
-  }
-  const orchestrator = gateway.factory.resolveProfile(runtime.profileName);
+  const selection = resolveRuntimeBaselineSelection(
+    config,
+    registry,
+    runtime.explicitModelProfile,
+    runtime.profileName,
+  );
   return {
-    kind: "profile",
-    orchestrator,
+    ...selection,
     compactionContextWindow: resolveCompactionContextWindow(
       config,
       registry,
-      undefined,
-      orchestrator,
+      runtime.explicitModelProfile,
+      selection.orchestrator,
     ),
   };
 }
@@ -376,6 +463,7 @@ function createLegacyRuntimeRunScope(
   runtime: Runtime,
   options: RunScopeOptions,
 ): RuntimeRunScope {
+  const baseline = legacyBaselineIdentity(runtime);
   const execution: RunExecutionContext = {
     provider: runtime.provider,
     model: runtime.profile.model,
@@ -392,12 +480,7 @@ function createLegacyRuntimeRunScope(
   return {
     execution,
     ...(runtime.compaction ? { compaction: runtime.compaction } : {}),
-    baseline: {
-      profileName: runtime.profileName,
-      model: runtime.profile.model,
-      connectionName: connectionNameForRuntime(runtime),
-      provider: runtime.provider,
-    },
+    baseline: { ...baseline, provider: runtime.provider },
   };
 }
 
@@ -461,9 +544,7 @@ function createGatewayRuntimeRunScope(
     execution,
     compaction,
     baseline: {
-      profileName: selection.orchestrator.profileName,
-      model: selection.orchestrator.profile.model,
-      connectionName: selection.orchestrator.connectionName,
+      ...gatewayBaselineIdentity(selection),
       provider: orchestratorProvider,
     },
   };
@@ -592,11 +673,7 @@ class CliRunSession implements RunSession {
         model: scope.baseline.model,
         profile: scope.baseline.profileName,
         permissionMode: this.runtime.config.permissions,
-        provider: providerIdentityForRuntime(
-          scope.baseline.provider,
-          scope.baseline.connectionName,
-          scope.baseline.model,
-        ),
+        provider: scope.baseline.identity,
       }),
     );
 
@@ -724,11 +801,11 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     },
   });
 
-  const orchestrator = resolveModelProfile(
+  const orchestrator = resolveRuntimeBaselineSelection(
     config,
     registry,
     options.modelProfile,
-  );
+  ).orchestrator;
 
   const executionRuntime = new ProviderExecutionRuntime();
   const credentialService =
@@ -744,11 +821,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
   const provider = await providerFactory.createProvider(
     orchestrator.profileName,
   );
-  const providerIdentity = providerIdentityForRuntime(
-    provider,
-    orchestrator.connectionName,
-    orchestrator.profile.model,
-  );
+  const providerIdentity = providerIdentityForResolvedProfile(orchestrator);
 
   const compactProfile = resolveCompactionProfile(
     config,

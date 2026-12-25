@@ -36,13 +36,12 @@ import {
 } from "./graph-resume-core.js";
 import { renderGraphShowText } from "./graph-show-text.js";
 import {
-  connectionNameForRuntime,
   createRunSession,
   createRuntimeProviderFactory,
   createRuntimeRunScope,
-  providerIdentityForRuntime,
   type RunSession,
   type Runtime,
+  resolveRuntimeBaselineIdentity,
 } from "./runtime.js";
 import {
   formatModelProfiles,
@@ -437,19 +436,16 @@ class CliInteractiveSession implements InteractiveSession {
     }
 
     try {
+      const baseline = resolveRuntimeBaselineIdentity(this.runtime);
       const loaded = await SessionStore.load(
         this.runtime.sessionDirectory,
         reference,
         {
           cwd: this.runtime.cwd,
           workspaceRoot: this.runtime.cwd,
-          model: this.profileState.model,
-          profile: this.profileNameState,
-          provider: providerIdentityForRuntime(
-            this.runtime.provider,
-            connectionNameForRuntime(this.runtime),
-            this.profileState.model,
-          ),
+          model: baseline.model,
+          profile: baseline.profileName,
+          provider: baseline.identity,
         },
       );
       const nextSystem = loaded.compactionSummary

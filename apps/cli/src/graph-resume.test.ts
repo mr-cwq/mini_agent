@@ -18,6 +18,7 @@ import {
   captureBaseline,
   countGraphStatuses,
   createPermissionPolicy,
+  createProviderIdentity,
   DEFAULT_APPLY_MAX_PATCH_BYTES,
   DEFAULT_APPLY_MAX_PATCH_FILES,
   emptyUsage,
@@ -32,6 +33,7 @@ import {
   type PermissionMode,
   type PlanStartedNode,
   ProviderError,
+  type ProviderIdentity,
   type RecordedNodeStatus,
   reconstructGraph,
   SessionStore,
@@ -47,6 +49,7 @@ import {
   createRuntimeScriptedHarness,
   RUNTIME_TEST_ADAPTER_ID,
   RUNTIME_TEST_CREDENTIAL_ENV,
+  runtimeTestCapabilities,
   scriptedError,
 } from "./gateway-test-support.js";
 import {
@@ -54,6 +57,7 @@ import {
   type GraphResumeOutputFormat,
   graphResumeCommand,
 } from "./graph-command.js";
+import { resumeSessionGraph } from "./graph-resume-core.js";
 import {
   loadRuntime as loadCliRuntime,
   type Runtime,
@@ -357,6 +361,7 @@ async function writeSession(
     model?: string;
     profile?: string;
     workspaceRoot?: string;
+    provider?: ProviderIdentity;
   } = {},
 ): Promise<string> {
   const filePath = path.join(sessionsDir, `${sessionId}.jsonl`);
@@ -369,6 +374,9 @@ async function writeSession(
       profile: header.profile ?? "main",
       permissionMode: "ask",
       workspaceRoot: header.workspaceRoot ?? workspace,
+      ...(header.provider === undefined
+        ? {}
+        : { formatVersion: 2, provider: header.provider }),
     }),
     ...records.map((record) => JSON.stringify(record)),
   ];
@@ -469,6 +477,45 @@ async function configureWorkspace(model: string): Promise<void> {
     }),
     "utf8",
   );
+}
+
+async function configureGatewayWorkspace(
+  candidates: readonly string[],
+): Promise<void> {
+  await mkdir(path.join(workspace, ".mini-agent"), { recursive: true });
+  await writeFile(
+    path.join(workspace, ".mini-agent", "config.json"),
+    JSON.stringify({
+      providers: {
+        primary: {
+          adapter: RUNTIME_TEST_ADAPTER_ID,
+          baseURL: "https://example.com/v1",
+          apiKeyEnv: RUNTIME_TEST_CREDENTIAL_ENV,
+        },
+        backup: {
+          adapter: RUNTIME_TEST_ADAPTER_ID,
+          baseURL: "https://example.com/v2",
+          apiKeyEnv: RUNTIME_TEST_CREDENTIAL_ENV,
+        },
+      },
+      models: {
+        primary: { connection: "primary", model: "primary-model" },
+        backup: { connection: "backup", model: "backup-model" },
+      },
+      roles: { orchestrator: { candidates: [...candidates] } },
+      permissions: "ask",
+    }),
+    "utf8",
+  );
+}
+
+function gatewayPrimaryIdentity(): ProviderIdentity {
+  return createProviderIdentity({
+    connection: "primary",
+    adapter: RUNTIME_TEST_ADAPTER_ID,
+    model: "primary-model",
+    capabilities: runtimeTestCapabilities(),
+  });
 }
 
 async function withTestKey<T>(action: () => Promise<T>): Promise<T> {
@@ -804,6 +851,164 @@ describe("graph resume", () => {
       temperature: 0.8,
       maxOutputTokens: 222,
     });
+  });
+
+  it("validates role-baseline identity on graph resume and continues with --force", async () => {
+    await configureGatewayWorkspace(["backup", "primary"]);
+    const filePath = await writeSession(
+      "session-gateway-identity",
+      new GraphRecords()
+        .planStarted(PAIR)
+        .nodeStarted("scan", 1)
+        .nodeFinished("scan", 1, "completed", {
+          usage: USAGE,
+          startedAt: OLD_START,
+          finishedAt: OLD_FINISH,
+          durationMs: 1_234,
+          envelope: { status: "completed", summary: "scan done" },
+        })
+        .nodeStarted("report", 1, "reviewer").records,
+      {
+        model: "primary-model",
+        profile: "primary",
+        provider: gatewayPrimaryIdentity(),
+      },
+    );
+    const harness = createRuntimeScriptedHarness({
+      behaviors: {
+        "backup-model": (request) =>
+          new FakeProvider([submitTurn("reported", USAGE)]).stream(request),
+      },
+    });
+    const loadRuntime = async (runtimeOptions: RuntimeOptions) =>
+      loadCliRuntime({
+        ...runtimeOptions,
+        registry: harness.registry,
+        credentialService: harness.credentialService,
+      });
+    let rejectedOut = "";
+    let rejectedErr = "";
+
+    await expect(
+      graphResumeCommand(PLAN_ID, {
+        cwd: workspace,
+        session: "session-gateway-identity",
+        outputFormat: "json",
+        stdout: (text) => {
+          rejectedOut += text;
+        },
+        stderr: (text) => {
+          rejectedErr += text;
+        },
+        loadRuntime,
+      }),
+    ).rejects.toMatchObject({
+      name: "GraphResumeCommandError",
+      code: "session_mismatch",
+      planId: PLAN_ID,
+    });
+    expect(rejectedOut).toBe("");
+    expect(rejectedErr).toBe("");
+    expect(harness.calls).toEqual([]);
+    expect(await fileExists(lockPath)).toBe(false);
+
+    let stdout = "";
+    let stderr = "";
+    const result = await graphResumeCommand(PLAN_ID, {
+      cwd: workspace,
+      session: "session-gateway-identity",
+      outputFormat: "json",
+      force: true,
+      stdout: (text) => {
+        stdout += text;
+      },
+      stderr: (text) => {
+        stderr += text;
+      },
+      loadRuntime,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(JSON.parse(stdout)).toEqual(result);
+    expect(stderr).toMatch(/despite mismatch/i);
+    expect(stderr).toContain("profile primary does not match backup");
+    expect(harness.calls.map((call) => call.model)).toEqual(["backup-model"]);
+    const lines = await readJsonl(filePath);
+    expect(lines.map((line) => line.type)).toContain("graph_resumed");
+  });
+
+  it("verifies the current configuration baseline in resumeSessionGraph and honors force", async () => {
+    await configureGatewayWorkspace(["primary", "backup"]);
+    await writeSession(
+      "session-verify-identity",
+      new GraphRecords()
+        .planStarted(PAIR)
+        .nodeStarted("scan", 1)
+        .nodeFinished("scan", 1, "completed", {
+          usage: USAGE,
+          startedAt: OLD_START,
+          finishedAt: OLD_FINISH,
+          durationMs: 1_234,
+          envelope: { status: "completed", summary: "scan done" },
+        })
+        .nodeStarted("report", 1, "reviewer").records,
+      {
+        model: "primary-model",
+        profile: "primary",
+        provider: gatewayPrimaryIdentity(),
+      },
+    );
+    const harness = createRuntimeScriptedHarness({
+      behaviors: {
+        "backup-model": (request) =>
+          new FakeProvider([submitTurn("reported", USAGE)]).stream(request),
+      },
+    });
+    const runtime = await loadCliRuntime({
+      cwd: workspace,
+      persistSession: false,
+      registry: harness.registry,
+      credentialService: harness.credentialService,
+    });
+    const store = (
+      await SessionStore.load(sessionsDir, "session-verify-identity")
+    ).store;
+    const changed = runtime.config.roles.orchestrator;
+    if (changed === undefined) {
+      throw new Error("expected configured orchestrator role");
+    }
+    changed.candidates = ["backup", "primary"];
+
+    await expect(
+      resumeSessionGraph({
+        runtime,
+        store,
+        planId: PLAN_ID,
+        verifySession: true,
+      }),
+    ).rejects.toMatchObject({
+      name: "GraphResumeCommandError",
+      code: "session_mismatch",
+      planId: PLAN_ID,
+    });
+    expect(harness.calls).toEqual([]);
+
+    const warnings: string[] = [];
+    const resumed = await resumeSessionGraph({
+      runtime,
+      store,
+      planId: PLAN_ID,
+      verifySession: true,
+      force: true,
+      onWarning: (warning) => warnings.push(warning),
+    });
+
+    expect(resumed.result.status).toBe("completed");
+    expect(warnings.join("\n")).toMatch(/despite mismatch/i);
+    expect(warnings.join("\n")).toContain(
+      "profile primary does not match backup",
+    );
+    expect(harness.calls.map((call) => call.model)).toEqual(["backup-model"]);
   });
 
   it("EV-05 emits graph events and graph_result for graph resume stream-json", async () => {

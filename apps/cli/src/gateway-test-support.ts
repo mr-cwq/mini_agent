@@ -45,9 +45,14 @@ export interface RuntimeScriptedHarness {
 export interface RuntimeScriptedHarnessOptions {
   readonly behaviors?: Readonly<Record<string, RuntimeScriptedBehavior>>;
   readonly defaultBehavior?: RuntimeScriptedBehavior;
+  /** Adapter id registered by the harness; defaults to the runtime test adapter. */
+  readonly adapterId?: string;
+  /** Adapter default capabilities; defaults to {@link runtimeTestCapabilities}. */
+  readonly capabilities?: CapabilityDescriptor;
 }
 
-function runtimeTestCapabilities(): CapabilityDescriptor {
+/** Default effective capabilities exposed by the runtime test adapter. */
+export function runtimeTestCapabilities(): CapabilityDescriptor {
   const capabilities = createEmptyCapabilityDescriptor();
   capabilities.streaming = true;
   capabilities.tools = true;
@@ -67,6 +72,7 @@ async function* failingIterable(error: unknown): AsyncGenerator<ProviderEvent> {
 }
 
 interface ScriptedProviderOptions {
+  readonly adapterId: string;
   readonly connectionName: string;
   readonly capabilities: CapabilityDescriptor;
   readonly behaviors: Readonly<Record<string, RuntimeScriptedBehavior>>;
@@ -76,12 +82,13 @@ interface ScriptedProviderOptions {
 }
 
 class ScriptedProvider implements LLMProvider {
-  readonly name = RUNTIME_TEST_ADAPTER_ID;
+  readonly name: string;
   readonly capabilities: CapabilityDescriptor;
   private readonly options: ScriptedProviderOptions;
 
   constructor(options: ScriptedProviderOptions) {
     this.options = options;
+    this.name = options.adapterId;
     this.capabilities = options.capabilities;
   }
 
@@ -123,7 +130,8 @@ export function createRuntimeScriptedHarness(
   const registry = createDefaultProviderRegistry();
   const calls: RuntimeScriptedCall[] = [];
   const callCounts = new Map<string, number>();
-  const defaultCapabilities = runtimeTestCapabilities();
+  const adapterId = options.adapterId ?? RUNTIME_TEST_ADAPTER_ID;
+  const defaultCapabilities = options.capabilities ?? runtimeTestCapabilities();
   const behaviors = options.behaviors ?? {};
   const bearer = resolveProviderAuthStrategy("bearer");
   if (bearer === undefined) {
@@ -131,7 +139,7 @@ export function createRuntimeScriptedHarness(
   }
   registry.register(
     defineProviderAdapter<Record<string, never>>({
-      id: RUNTIME_TEST_ADAPTER_ID,
+      id: adapterId,
       defaultCredentialEnv: RUNTIME_TEST_CREDENTIAL_ENV,
       defaultCapabilities,
       validateFields(raw, context) {
@@ -148,6 +156,7 @@ export function createRuntimeScriptedHarness(
       },
       createProvider(input) {
         return new ScriptedProvider({
+          adapterId,
           connectionName: input.connectionName,
           capabilities: input.capabilities ?? defaultCapabilities,
           behaviors,
