@@ -31,6 +31,7 @@ import {
   type NodeStatus,
   type PermissionMode,
   type PlanStartedNode,
+  ProviderError,
   type RecordedNodeStatus,
   reconstructGraph,
   SessionStore,
@@ -43,11 +44,21 @@ import { FakeProvider, type ModelProfile } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeConfig } from "./config.js";
 import {
+  createRuntimeScriptedHarness,
+  RUNTIME_TEST_ADAPTER_ID,
+  RUNTIME_TEST_CREDENTIAL_ENV,
+  scriptedError,
+} from "./gateway-test-support.js";
+import {
   type GraphCommandIO,
   type GraphResumeOutputFormat,
   graphResumeCommand,
 } from "./graph-command.js";
-import type { Runtime, RuntimeOptions } from "./runtime.js";
+import {
+  loadRuntime as loadCliRuntime,
+  type Runtime,
+  type RuntimeOptions,
+} from "./runtime.js";
 import { makeRuntimeConfig } from "./test-support.js";
 
 const PLAN_ID = "plan_0123456789ABCDEFGHJKMNPQRS";
@@ -680,6 +691,119 @@ describe("graph resume", () => {
     ]);
     expect(lines.every((line) => allowed.has(String(line.type)))).toBe(true);
     expect(await fileExists(lockPath)).toBe(false);
+  });
+
+  it("runs resumed nodes through the subagent role of one gateway scope with candidate defaults", async () => {
+    await mkdir(path.join(workspace, ".mini-agent"), { recursive: true });
+    await writeFile(
+      path.join(workspace, ".mini-agent", "config.json"),
+      JSON.stringify({
+        providers: {
+          primary: {
+            adapter: RUNTIME_TEST_ADAPTER_ID,
+            baseURL: "https://example.com/v1",
+            apiKeyEnv: RUNTIME_TEST_CREDENTIAL_ENV,
+          },
+          backup: {
+            adapter: RUNTIME_TEST_ADAPTER_ID,
+            baseURL: "https://example.com/v2",
+            apiKeyEnv: RUNTIME_TEST_CREDENTIAL_ENV,
+          },
+        },
+        models: {
+          main: { connection: "primary", model: "main-model" },
+          subagentA: {
+            connection: "primary",
+            model: "subagentA-model",
+            contextWindow: 32_000,
+            temperature: 0.2,
+            maxOutputTokens: 111,
+          },
+          subagentB: {
+            connection: "backup",
+            model: "subagentB-model",
+            contextWindow: 16_000,
+            temperature: 0.8,
+            maxOutputTokens: 222,
+          },
+        },
+        roles: {
+          orchestrator: { candidates: ["main"] },
+          subagent: { candidates: ["subagentA", "subagentB"] },
+        },
+        permissions: "ask",
+      }),
+      "utf8",
+    );
+    await writeSession(
+      "session-gateway",
+      new GraphRecords()
+        .planStarted(PAIR)
+        .nodeStarted("scan", 1)
+        .nodeFinished("scan", 1, "completed", {
+          usage: USAGE,
+          startedAt: OLD_START,
+          finishedAt: OLD_FINISH,
+          durationMs: 1_234,
+          envelope: { status: "completed", summary: "scan done" },
+        })
+        .nodeStarted("report", 1, "reviewer").records,
+      { model: "main-model", profile: "main" },
+    );
+    const harness = createRuntimeScriptedHarness({
+      behaviors: {
+        "subagentA-model": scriptedError(
+          new ProviderError("subagent a down", {
+            category: "server",
+            retryable: false,
+            status: 500,
+          }),
+        ),
+        "subagentB-model": (request) =>
+          new FakeProvider([submitTurn("reported", USAGE)]).stream(request),
+      },
+    });
+    let stdout = "";
+    let stderr = "";
+
+    const result = await graphResumeCommand(PLAN_ID, {
+      cwd: workspace,
+      session: "session-gateway",
+      outputFormat: "json",
+      stdout: (text) => {
+        stdout += text;
+      },
+      stderr: (text) => {
+        stderr += text;
+      },
+      loadRuntime: async (runtimeOptions) =>
+        loadCliRuntime({
+          ...runtimeOptions,
+          registry: harness.registry,
+          credentialService: harness.credentialService,
+        }),
+    });
+
+    expect(stderr).toBe("");
+    expect(result.status).toBe("completed");
+    expect(JSON.parse(stdout)).toEqual(result);
+    expect(result.nodes.find((node) => node.id === "report")?.status).toBe(
+      "completed",
+    );
+    expect(harness.calls.map((call) => call.model)).toEqual([
+      "subagentA-model",
+      "subagentB-model",
+    ]);
+    expect(harness.calls[0]?.request).toMatchObject({
+      model: "subagentA-model",
+      temperature: 0.2,
+      maxOutputTokens: 111,
+    });
+    expect(harness.calls[1]?.request).toMatchObject({
+      model: "subagentB-model",
+      temperature: 0.8,
+      maxOutputTokens: 222,
+    });
   });
 
   it("EV-05 emits graph events and graph_result for graph resume stream-json", async () => {

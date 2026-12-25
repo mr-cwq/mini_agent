@@ -28,6 +28,7 @@ import {
   connectionNameForRuntime,
   createGraphNodeExecution,
   createResumeIsolation,
+  createRuntimeRunScope,
   providerIdentityForRuntime,
   type Runtime,
 } from "./runtime.js";
@@ -236,8 +237,14 @@ export async function resumeSessionGraph(
 
     options.onGraphReconstruction?.(reconstructed);
 
+    // One fresh gateway/trace/budget scope per graph resume attempt. Every
+    // node execution in this attempt shares its role providers.
+    const scope = createRuntimeRunScope(runtime, {
+      ...(options.approver ? { approver: options.approver } : {}),
+    });
     const nodeExecution = createGraphNodeExecution(runtime, {
       ...(options.approver ? { approver: options.approver } : {}),
+      scope,
     });
     const apply =
       plan.applyMode === "pending"

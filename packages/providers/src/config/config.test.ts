@@ -21,6 +21,7 @@ import { normalizeProviderConfig } from "./normalize.js";
 import {
   resolveCompactionProfile,
   resolveModelProfile,
+  resolveRoleMinimumContextWindow,
   resolveSubagentProfile,
 } from "./resolve.js";
 import {
@@ -989,6 +990,90 @@ describe("resolveModelProfile and capabilities", () => {
     expect(
       resolveModelProfile(config, metadataRegistry, "overridden").contextWindow,
     ).toBe(8_192);
+  });
+
+  it("returns the minimum effective context window among static candidates satisfying require", () => {
+    const config = normalizeProviderConfig(
+      {
+        providers: {
+          primary: {
+            adapter: "openai-compatible",
+            baseURL: "https://example.com/v1",
+            apiKeyEnv: "KEY",
+          },
+        },
+        models: {
+          narrow: {
+            connection: "primary",
+            model: "narrow-model",
+            contextWindow: 8_192,
+          },
+          ineligible: {
+            connection: "primary",
+            model: "ineligible-model",
+            contextWindow: 1_024,
+            capabilityOverrides: { tools: false },
+          },
+          wide: {
+            connection: "primary",
+            model: "wide-model",
+            contextWindow: 16_384,
+          },
+        },
+        roles: {
+          orchestrator: {
+            candidates: ["narrow", "ineligible", "wide"],
+            require: ["tools"],
+          },
+        },
+      },
+      { registry, env: {} },
+    ).config;
+
+    expect(
+      resolveRoleMinimumContextWindow(config, registry, "orchestrator"),
+    ).toBe(8_192);
+  });
+
+  it("uses model metadata context windows and fails closed when no candidate satisfies require", () => {
+    const metadataRegistry = registryWithMetadata();
+    const config = normalizeProviderConfig(
+      {
+        providers: {
+          main: {
+            adapter: "metadata.test",
+            baseURL: "https://example.com/v1",
+            apiKeyEnv: "META_KEY",
+          },
+        },
+        models: {
+          special: { connection: "main", model: "special" },
+          wide: {
+            connection: "main",
+            model: "other",
+            contextWindow: 12_000,
+            capabilityOverrides: { tools: true },
+          },
+        },
+        roles: {
+          orchestrator: {
+            candidates: ["special", "wide"],
+            require: ["streaming"],
+          },
+          blocked: { candidates: ["special"], require: ["tools"] },
+        },
+      },
+      { registry: metadataRegistry, env: {} },
+    ).config;
+
+    // `special` carries no explicit window and uses its model metadata (4_096);
+    // the smallest eligible candidate wins.
+    expect(
+      resolveRoleMinimumContextWindow(config, metadataRegistry, "orchestrator"),
+    ).toBe(4_096);
+    expect(() =>
+      resolveRoleMinimumContextWindow(config, metadataRegistry, "blocked"),
+    ).toThrow(/blocked/);
   });
 
   it("resolves compact and subagent roles with fallback to selected orchestrator", () => {

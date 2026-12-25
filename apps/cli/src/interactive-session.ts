@@ -6,6 +6,7 @@ import {
   acquireRunLock,
   addUsage,
   buildSystemPrompt,
+  type Compaction,
   composeCompactedSystem,
   createPermissionPolicy,
   emptyUsage,
@@ -38,6 +39,7 @@ import {
   connectionNameForRuntime,
   createRunSession,
   createRuntimeProviderFactory,
+  createRuntimeRunScope,
   providerIdentityForRuntime,
   type RunSession,
   type Runtime,
@@ -488,7 +490,19 @@ class CliInteractiveSession implements InteractiveSession {
    * changing the context.
    */
   private async compact(): Promise<CommandResult> {
-    const compaction = this.runtime.compaction;
+    // A standalone `/compact` is its own top-level Run scope. Legacy runtimes
+    // receive their prebuilt compaction; gateway runtimes get a fresh scope
+    // with compact-role providers.
+    let compaction: Compaction | undefined;
+    try {
+      compaction = createRuntimeRunScope(this.runtime).compaction;
+    } catch (error) {
+      return {
+        handled: true,
+        ignored: false,
+        messages: [`compact failed: ${errorMessage(error)}`],
+      };
+    }
     const messages = this.contextState.messages;
     if (!compaction || keepBoundary(messages, compaction.keepMessages) <= 0) {
       return {
@@ -719,6 +733,11 @@ class CliInteractiveSession implements InteractiveSession {
       this.runtime.profile = resolved.profile;
       this.runtime.connectionName = resolved.connectionName;
       this.runtime.provider = provider;
+      if (this.runtime.modelGateway !== undefined) {
+        // Explicit profile selection: subsequent top-level Runs use a
+        // no-fallback, no-pin profile provider with this profile's window.
+        this.runtime.explicitModelProfile = resolved.profileName;
+      }
       if (nextCompaction) {
         this.runtime.compaction = nextCompaction;
       }
