@@ -5,6 +5,22 @@ export {
   supportedGoogleGeminiApiVersions,
 } from "./api-profiles.js";
 export {
+  buildGoogleGeminiBatchRequestBody,
+  cancelGoogleGeminiBatch,
+  downloadGoogleGeminiBatchResults,
+  type GoogleGeminiBatchBuildContext,
+  type GoogleGeminiBatchRequestBody,
+  type GoogleGeminiBatchRequestMetadata,
+  type GoogleGeminiInlineBatchRequest,
+  type GoogleGeminiInlineBatchRequests,
+  getGoogleGeminiBatch,
+  listGoogleGeminiBatches,
+  parseGoogleGeminiBatchJob,
+  parseGoogleGeminiBatchResultEntries,
+  parseGoogleGeminiBatchResults,
+  submitGoogleGeminiBatch,
+} from "./batch.js";
+export {
   GOOGLE_GEMINI_CACHED_CONTENT_PATTERN,
   isValidGoogleGeminiCachedContentName,
   MAX_GOOGLE_GEMINI_CACHED_CONTENT_ID_LENGTH,
@@ -142,6 +158,7 @@ export {
 } from "./request.js";
 export {
   createGoogleGeminiRoutes,
+  type GoogleGeminiBatchesQuery,
   type GoogleGeminiModelsQuery,
   type GoogleGeminiRoutes,
 } from "./routes.js";

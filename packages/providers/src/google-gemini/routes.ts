@@ -12,6 +12,11 @@ export interface GoogleGeminiModelsQuery {
   readonly pageToken?: string;
 }
 
+export interface GoogleGeminiBatchesQuery {
+  readonly pageSize?: number;
+  readonly pageToken?: string;
+}
+
 export interface GoogleGeminiRoutes {
   readonly apiVersion: GoogleGeminiApiVersion;
   models(query?: GoogleGeminiModelsQuery): string;
@@ -20,6 +25,11 @@ export interface GoogleGeminiRoutes {
   embedContent(model: string): string;
   batchEmbedContents(model: string): string;
   countTokens(model: string): string;
+  batchGenerateContent(model: string): string;
+  batches(query?: GoogleGeminiBatchesQuery): string;
+  batch(batchId: string): string;
+  cancelBatch(batchId: string): string;
+  fileDownload(fileId: string): string;
 }
 
 /**
@@ -74,6 +84,31 @@ export function createGoogleGeminiRoutes(
     },
     countTokens(model) {
       return `${modelPath(model)}:countTokens`;
+    },
+    batchGenerateContent(model) {
+      return `${modelPath(model)}:batchGenerateContent`;
+    },
+    batches(query = {}) {
+      const params = new URLSearchParams();
+      if (query.pageSize !== undefined) {
+        params.set("pageSize", String(query.pageSize));
+      }
+      if (query.pageToken !== undefined) {
+        params.set("pageToken", query.pageToken);
+      }
+      const queryString = params.toString();
+      return queryString === ""
+        ? `${versionRoot}/batches`
+        : `${versionRoot}/batches?${queryString}`;
+    },
+    batch(batchId) {
+      return `${versionRoot}/batches/${encodeURIComponent(batchId)}`;
+    },
+    cancelBatch(batchId) {
+      return `${versionRoot}/batches/${encodeURIComponent(batchId)}:cancel`;
+    },
+    fileDownload(fileId) {
+      return `${versionRoot}/files/${encodeURIComponent(fileId)}:download?alt=media`;
     },
   };
 }

@@ -1,4 +1,11 @@
 import { ProviderError } from "@mini-agent/core";
+import {
+  cancelGoogleGeminiBatch,
+  downloadGoogleGeminiBatchResults,
+  getGoogleGeminiBatch,
+  listGoogleGeminiBatches,
+  submitGoogleGeminiBatch,
+} from "../google-gemini/batch.js";
 import { GOOGLE_GEMINI_CAPABILITIES } from "../google-gemini/capabilities.js";
 import {
   GOOGLE_GEMINI_ADAPTER_ID,
@@ -320,6 +327,21 @@ export const googleGeminiAdapterDefinition: ProviderAdapterDefinition<GoogleGemi
     },
     async embed(context, request) {
       return embedGoogleGemini(context, request);
+    },
+    async submitBatch(context, request) {
+      return submitGoogleGeminiBatch(context, request);
+    },
+    async getBatch(context, batchId) {
+      return getGoogleGeminiBatch(context, batchId);
+    },
+    async listBatches(context, request) {
+      return listGoogleGeminiBatches(context, request);
+    },
+    async cancelBatch(context, batchId) {
+      return cancelGoogleGeminiBatch(context, batchId);
+    },
+    async downloadBatchResults(context, resultRef) {
+      return downloadGoogleGeminiBatchResults(context, resultRef);
     },
     preflightTokenCountRequest(request, options) {
       preflightGoogleGeminiTokenCountRequest(request, {
