@@ -84,6 +84,44 @@ async function readRecords(
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
+function openAiTextResponse(text: string): Response {
+  const chunk = JSON.stringify({
+    choices: [{ delta: { content: text }, finish_reason: "stop" }],
+  });
+  return new Response(`data: ${chunk}\n\ndata: [DONE]\n\n`, {
+    status: 200,
+    headers: { "content-type": "text/event-stream" },
+  });
+}
+
+/** Stubs fetch for OpenAI-compatible requests and records parsed JSON bodies. */
+function stubOpenAiFetch(
+  responder: (body: Record<string, unknown>, call: number) => Response,
+): Array<Record<string, unknown>> {
+  const bodies: Array<Record<string, unknown>> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_input: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<
+        string,
+        unknown
+      >;
+      bodies.push(body);
+      return responder(body, bodies.length);
+    }),
+  );
+  return bodies;
+}
+
+function openAiChatMessages(
+  body: Record<string, unknown> | undefined,
+): Array<{ role: string; content: string }> {
+  const messages = body?.messages;
+  return Array.isArray(messages)
+    ? (messages as Array<{ role: string; content: string }>)
+    : [];
+}
+
 async function createRuntime(
   provider: LLMProvider,
   sessionStore?: SessionStore,
@@ -943,7 +981,7 @@ describe("loadRuntime provider execution pipeline", () => {
           baseURL: "https://example.com/v1",
           model: "main-model",
           apiKeyEnv: "TEST_KEY",
-          contextWindow: 1000,
+          contextWindow: 10_000,
         },
         worker: {
           baseURL: "https://example.com/v2",
@@ -962,29 +1000,20 @@ describe("loadRuntime provider execution pipeline", () => {
       pending: [],
       errors: [],
     };
-    const summaryBody = `data: ${JSON.stringify({
-      choices: [
-        {
-          delta: { content: JSON.stringify(summary) },
-          finish_reason: "stop",
-        },
-      ],
-    })}\n\ndata: [DONE]\n\n`;
-    let fetchCalls = 0;
-    const fetchStub = vi.fn(async () => {
-      fetchCalls += 1;
-      if (fetchCalls === 1) {
-        return new Response("rate limited", {
-          status: 429,
-          headers: { "retry-after": "0" },
-        });
+    let workerCalls = 0;
+    const requests = stubOpenAiFetch((body) => {
+      if (body.model === "worker-model") {
+        workerCalls += 1;
+        if (workerCalls === 1) {
+          return new Response("rate limited", {
+            status: 429,
+            headers: { "retry-after": "0" },
+          });
+        }
+        return openAiTextResponse(JSON.stringify(summary));
       }
-      return new Response(summaryBody, {
-        status: 200,
-        headers: { "content-type": "text/event-stream" },
-      });
+      return openAiTextResponse("done");
     });
-    vi.stubGlobal("fetch", fetchStub);
 
     try {
       await withTestKey(async () => {
@@ -992,7 +1021,6 @@ describe("loadRuntime provider execution pipeline", () => {
           cwd: workspace,
           persistSession: false,
         });
-        runtime.provider = new FakeProvider([{ text: "done" }]);
         const events: AgentEvent[] = [];
         const initialMessages: Message[] = [
           ...Array.from({ length: 4 }, (_, index) => ({
@@ -1017,7 +1045,14 @@ describe("loadRuntime provider execution pipeline", () => {
 
         expect(result.reason).toBe("completed");
         expect(events.some((event) => event.type === "compaction")).toBe(true);
-        expect(fetchCalls).toBe(2);
+        // The compact role went through the gateway's shared pipeline: one
+        // rate-limited attempt retried before the summary; orchestrator calls
+        // use the main candidate model.
+        expect(workerCalls).toBe(2);
+        expect(
+          requests.filter((body) => body.model === "worker-model"),
+        ).toHaveLength(2);
+        expect(requests.some((body) => body.model === "main-model")).toBe(true);
       });
     } finally {
       vi.unstubAllGlobals();
@@ -1138,10 +1173,7 @@ describe("loadRuntime canonical provider config", () => {
         tools: false,
         inputModalities: { text: true },
       });
-      expect(createRunExecutionContext(runtime).generation).toEqual({
-        topP: 0.5,
-        stop: ["END"],
-      });
+      expect(createRunExecutionContext(runtime).generation).toBeUndefined();
 
       const subagent = runtime.subagentProvider as ResilientProvider;
       expect(subagent).toBeInstanceOf(ResilientProvider);
@@ -1377,40 +1409,44 @@ describe("loadRuntime with resume", () => {
 
   it("writes formatVersion 2 and provider identity for new sessions and runs", async () => {
     await configureWorkspace(profile.model);
-
-    await withTestKey(async () => {
-      const runtime = await loadRuntime({
-        cwd: workspace,
-        persistSession: true,
-      });
-      const store = runtime.sessionStore;
-      expect(store).toBeDefined();
-      if (store === undefined) {
-        throw new Error("expected persisted session");
-      }
-
-      const provider = new FakeProvider([{ text: "ok" }]);
-      runtime.provider = provider;
-      await runOnce(runtime, "hello");
-
-      const records = await readRecords(store.path);
-      expect(records[0]).toMatchObject({
-        type: "session_start",
-        formatVersion: 2,
-        provider: createProviderIdentity({
-          connection: "main",
-          adapter: "openai-compatible",
-          model: profile.model,
-          capabilities: OPENAI_COMPATIBLE_CAPABILITIES,
-        }),
-      });
-      const runStart = records.find((record) => record.type === "run_start");
-      expect(runStart).toMatchObject({
-        profile: "main",
-        model: profile.model,
-        provider: providerIdentityForRuntime(provider, "main", profile.model),
-      });
+    const expectedIdentity = createProviderIdentity({
+      connection: "main",
+      adapter: "openai-compatible",
+      model: profile.model,
+      capabilities: OPENAI_COMPATIBLE_CAPABILITIES,
     });
+    stubOpenAiFetch(() => openAiTextResponse("ok"));
+
+    try {
+      await withTestKey(async () => {
+        const runtime = await loadRuntime({
+          cwd: workspace,
+          persistSession: true,
+        });
+        const store = runtime.sessionStore;
+        expect(store).toBeDefined();
+        if (store === undefined) {
+          throw new Error("expected persisted session");
+        }
+
+        await runOnce(runtime, "hello");
+
+        const records = await readRecords(store.path);
+        expect(records[0]).toMatchObject({
+          type: "session_start",
+          formatVersion: 2,
+          provider: expectedIdentity,
+        });
+        const runStart = records.find((record) => record.type === "run_start");
+        expect(runStart).toMatchObject({
+          profile: "main",
+          model: profile.model,
+          provider: expectedIdentity,
+        });
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("requires force when the persisted provider identity differs", async () => {
@@ -1506,43 +1542,46 @@ describe("loadRuntime with resume", () => {
     const store = await createStore();
     await store.recordMessage(textMessage("user", "first prompt"));
     await store.recordMessage(textMessage("assistant", "first answer"));
+    const requests = stubOpenAiFetch(() => openAiTextResponse("second answer"));
 
-    await withTestKey(async () => {
-      const runtime = await loadRuntime({
-        cwd: workspace,
-        persistSession: true,
-        resume: store.id,
+    try {
+      await withTestKey(async () => {
+        const runtime = await loadRuntime({
+          cwd: workspace,
+          persistSession: true,
+          resume: store.id,
+        });
+
+        expect(runtime.sessionStore?.id).toBe(store.id);
+        expect(runtime.initialMessages).toEqual([
+          textMessage("user", "first prompt"),
+          textMessage("assistant", "first answer"),
+        ]);
+
+        const result = await runOnce(runtime, "second prompt", {
+          initialMessages: runtime.initialMessages,
+        });
+
+        expect(result.reason).toBe("completed");
+        expect(openAiChatMessages(requests[0])).toEqual([
+          { role: "system", content: expect.stringContaining("mini-agent") },
+          { role: "user", content: "first prompt" },
+          { role: "assistant", content: "first answer" },
+          { role: "user", content: "second prompt" },
+        ]);
+
+        const records = await readRecords(store.path);
+        expect(
+          records.filter((record) => record.type === "session_start"),
+        ).toHaveLength(1);
+        expect(records.at(-1)).toMatchObject({
+          type: "run_end",
+          reason: "completed",
+        });
       });
-
-      expect(runtime.sessionStore?.id).toBe(store.id);
-      expect(runtime.initialMessages).toEqual([
-        textMessage("user", "first prompt"),
-        textMessage("assistant", "first answer"),
-      ]);
-
-      const provider = new FakeProvider([{ text: "second answer" }]);
-      runtime.provider = provider;
-
-      const result = await runOnce(runtime, "second prompt", {
-        initialMessages: runtime.initialMessages,
-      });
-
-      expect(result.reason).toBe("completed");
-      expect(provider.requests[0]?.messages).toEqual([
-        textMessage("user", "first prompt"),
-        textMessage("assistant", "first answer"),
-        textMessage("user", "second prompt"),
-      ]);
-
-      const records = await readRecords(store.path);
-      expect(
-        records.filter((record) => record.type === "session_start"),
-      ).toHaveLength(1);
-      expect(records.at(-1)).toMatchObject({
-        type: "run_end",
-        reason: "completed",
-      });
-    });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("refuses a model mismatch unless forced", async () => {
@@ -1593,6 +1632,7 @@ describe("loadRuntime with resume", () => {
     await store.recordMessage(textMessage("user", "after prompt"));
 
     const compactSpy = vi.spyOn(Compaction.prototype, "compact");
+    const requests = stubOpenAiFetch(() => openAiTextResponse("next answer"));
 
     try {
       await withTestKey(async () => {
@@ -1611,23 +1651,25 @@ describe("loadRuntime with resume", () => {
         expect(runtime.initialSystem).toContain("finish the feature");
         expect(runtime.initialSystem ?? "").toContain(runtime.system);
 
-        const provider = new FakeProvider([{ text: "next answer" }]);
-        runtime.provider = provider;
-
         await runOnce(runtime, "next prompt", {
           initialMessages: runtime.initialMessages,
         });
 
-        expect(provider.requests[0]?.system).toContain("## Compaction summary");
-        expect(provider.requests[0]?.messages).toEqual([
-          ...kept,
-          textMessage("user", "after prompt"),
-          textMessage("user", "next prompt"),
+        expect(openAiChatMessages(requests[0])).toEqual([
+          {
+            role: "system",
+            content: expect.stringContaining("## Compaction summary"),
+          },
+          { role: "user", content: "kept prompt" },
+          { role: "assistant", content: "kept answer" },
+          { role: "user", content: "after prompt" },
+          { role: "user", content: "next prompt" },
         ]);
-        expect(provider.requests).toHaveLength(1);
+        expect(requests).toHaveLength(1);
       });
     } finally {
       compactSpy.mockRestore();
+      vi.unstubAllGlobals();
     }
   });
 });

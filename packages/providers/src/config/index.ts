@@ -12,6 +12,7 @@ export {
   resolveModelProfile,
   resolveProviderProfile,
   resolveProviderRole,
+  resolveRoleMinimumContextWindow,
   resolveSubagentProfile,
 } from "./resolve.js";
 export {

@@ -106,6 +106,56 @@ export function resolveProviderProfile(
   };
 }
 
+/**
+ * Returns the smallest effective context window among the role's static
+ * candidates that satisfy `role.require`. This is the compaction window for a
+ * role-backed Run: every candidate the gateway may select must fit. Throws the
+ * same ConfigError as {@link resolveProviderRole} when no candidate satisfies
+ * the role.
+ */
+export function resolveRoleMinimumContextWindow(
+  config: ProviderConfig,
+  registry: ProviderAdapterRegistry,
+  roleName: string,
+): number {
+  const role = config.roles[roleName];
+  if (role === undefined) {
+    throw new ConfigError(
+      `Unknown model role "${roleName}". Configured roles: ${
+        Object.keys(config.roles).sort().join(", ") || "(none)"
+      }.`,
+    );
+  }
+  const required = role.require ?? [];
+  let minimum: number | undefined;
+  for (const candidate of role.candidates) {
+    let resolved: ResolvedProviderProfile;
+    try {
+      resolved = resolveProviderProfile(config, candidate, registry);
+    } catch (error) {
+      if (error instanceof ConfigError) {
+        continue;
+      }
+      throw error;
+    }
+    if (missingCapabilities(resolved.capabilities, required).length > 0) {
+      continue;
+    }
+    minimum =
+      minimum === undefined
+        ? resolved.contextWindow
+        : Math.min(minimum, resolved.contextWindow);
+  }
+  if (minimum === undefined) {
+    // Reuse the canonical role resolution error for the no-eligible case.
+    resolveProviderRole(config, registry, roleName);
+    throw new ConfigError(
+      `Model role "${roleName}" has no static candidate satisfying require [${required.join(", ") || "none"}].`,
+    );
+  }
+  return minimum;
+}
+
 /** Resolves a role using runtime candidate ordering and capability requirements. */
 export function resolveProviderRole(
   config: ProviderConfig,
