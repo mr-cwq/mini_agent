@@ -78,6 +78,26 @@ export class ResilientProvider implements LLMProvider {
   }
 
   async *stream(request: ProviderRequest): AsyncGenerator<ProviderEvent> {
+    yield* this.streamWithObserver(request, undefined);
+  }
+
+  /**
+   * Streams like {@link stream} while delivering attempt observations for this
+   * call to an optional per-call observer. The runtime observer still receives
+   * every attempt; the per-call hook lets callers correlate attempts, usage,
+   * and request ids without cross-talk between concurrent calls.
+   */
+  async *streamObserved(
+    request: ProviderRequest,
+    observer: ProviderExecutionObserver,
+  ): AsyncGenerator<ProviderEvent> {
+    yield* this.streamWithObserver(request, observer);
+  }
+
+  private async *streamWithObserver(
+    request: ProviderRequest,
+    observer: ProviderExecutionObserver | undefined,
+  ): AsyncGenerator<ProviderEvent> {
     yield* runProviderAttempts({
       adapter: this.name,
       connection: this.connection,
@@ -87,6 +107,7 @@ export class ResilientProvider implements LLMProvider {
       ...(request.signal !== undefined ? { signal: request.signal } : {}),
       operationKind: "stream",
       surface: "stream",
+      ...(observer !== undefined ? { observer } : {}),
       executeAttempt: (context) => this.executeAttempt(request, context),
     });
   }
