@@ -5,6 +5,7 @@ import {
   type ProviderErrorCategory,
 } from "@mini-agent/core";
 import { describe, expect, it } from "vitest";
+import type { ProviderAttemptContext } from "../attempt.js";
 import {
   type ProviderHttpRequest,
   ProviderHttpTransport,
@@ -136,6 +137,130 @@ describe("ProviderHttpTransport.send", () => {
     expect(response.url).toBe("https://api.example.com/v1/chat");
     expect(response.requestId).toBe("req_ok");
     expect(response.model).toBe("request-model");
+  });
+
+  it("reports sanitized request ids to the attempt context after headers arrive", async () => {
+    const secret = "sk-live-request-id-report-secret-123456";
+    const longId = `req_${secret}_${"x".repeat(400)}`;
+    const successEvents: string[] = [];
+    const successStub = createFetchStub(
+      () =>
+        new Response("{}", {
+          status: 200,
+          headers: { "x-request-id": longId },
+        }),
+    );
+    const successTransport = new ProviderHttpTransport({
+      fetchImpl: successStub.fetchImpl,
+      knownSecrets: [secret],
+    });
+    const successContext = createTestContext({
+      attempt: 2,
+      onResponseStart: () => successEvents.push("responseStart"),
+      onRequestId: (value) => successEvents.push(`requestId:${value}`),
+    });
+
+    const successResponse = await successTransport.send(
+      { url: "https://api.example.com/v1/chat" },
+      successContext.context,
+    );
+
+    expect(successContext.counts.responseStarts).toBe(1);
+    expect(successContext.counts.requestIds).toHaveLength(1);
+    const reported = successContext.counts.requestIds[0] ?? "";
+    expect(reported).toBe(successResponse.requestId);
+    expect(reported).toContain("req_[REDACTED]_");
+    expect(reported).not.toContain(secret);
+    expect(reported.length).toBeLessThanOrEqual(
+      MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH,
+    );
+    expect(successEvents[0]).toBe("responseStart");
+    expect(successEvents[1]).toBe(`requestId:${reported}`);
+
+    const errorStub = createFetchStub(
+      () =>
+        new Response("rate limited", {
+          status: 429,
+          headers: { "openai-request-id": longId },
+        }),
+    );
+    const errorTransport = new ProviderHttpTransport({
+      fetchImpl: errorStub.fetchImpl,
+      knownSecrets: [secret],
+    });
+    const errorContext = createTestContext({ attempt: 3 });
+
+    const error = await captureError(() =>
+      errorTransport.send(
+        { url: "https://api.example.com/v1/chat" },
+        errorContext.context,
+      ),
+    );
+
+    expect(errorContext.counts.requestIds).toHaveLength(1);
+    const errorReported = errorContext.counts.requestIds[0] ?? "";
+    expect(errorReported).toBe(reported);
+    expect(error).toMatchObject({
+      category: "rate_limit",
+      requestId: errorReported,
+      attempt: 3,
+    });
+    expect((error as ProviderError).message).not.toContain(secret);
+  });
+
+  it("does not report request ids when response headers lack one", async () => {
+    const stub = createFetchStub(() => new Response("{}", { status: 200 }));
+    const transport = new ProviderHttpTransport({ fetchImpl: stub.fetchImpl });
+    const context = createTestContext();
+
+    const response = await transport.send(
+      { url: "https://api.example.com/v1/chat" },
+      context.context,
+    );
+
+    expect(response.requestId).toBeUndefined();
+    expect(context.counts.requestIds).toEqual([]);
+    expect(context.counts.responseStarts).toBe(1);
+  });
+
+  it("works with custom adapter contexts that omit reportRequestId", async () => {
+    const stub = createFetchStub(
+      () =>
+        new Response("{}", {
+          status: 200,
+          headers: { "x-request-id": "req_minimal_context" },
+        }),
+    );
+    const transport = new ProviderHttpTransport({ fetchImpl: stub.fetchImpl });
+    const controller = new AbortController();
+    const minimalContext: ProviderAttemptContext = {
+      attempt: 1,
+      signal: controller.signal,
+      reportResponseStart() {},
+      reportActivity() {},
+    };
+
+    const response = await transport.send(
+      { url: "https://api.example.com/v1/chat" },
+      minimalContext,
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.requestId).toBe("req_minimal_context");
+
+    const errorStub = createFetchStub(
+      () => new Response("error", { status: 500 }),
+    );
+    const errorTransport = new ProviderHttpTransport({
+      fetchImpl: errorStub.fetchImpl,
+    });
+    const error = await captureError(() =>
+      errorTransport.send(
+        { url: "https://api.example.com/v1/chat" },
+        minimalContext,
+      ),
+    );
+    expect(error).toMatchObject({ category: "server", status: 500 });
   });
 
   it("defaults fetchImpl to global fetch and redirect to manual", async () => {

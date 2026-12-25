@@ -1,9 +1,15 @@
-import type { ApprovalRequest, TodoItem, Usage } from "@mini-agent/core";
+import {
+  type ApprovalRequest,
+  normalizeProviderAttemptTrace,
+  type TodoItem,
+  type Usage,
+} from "@mini-agent/core";
 import { render } from "ink-testing-library";
 import { describe, expect, it } from "vitest";
 import {
   ApprovalDialog,
   approvalDecisionForKey,
+  providerAttemptTraceEventLine,
   StatusBar,
   subagentEventLine,
   TodoPanel,
@@ -278,5 +284,126 @@ describe("subagent progress", () => {
 
     expect(frame).toContain("subagent explore");
     expect(frame).toContain("read_file");
+  });
+});
+
+describe("provider attempt traces", () => {
+  const usage: Usage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
+  const baseAttempt = {
+    profile: "main",
+    connection: "openai",
+    adapter: "openai-compatible",
+    model: "gpt-test",
+    attempt: 1,
+    outcome: "success" as const,
+    decision: "completed" as const,
+    latencyMs: 20,
+  };
+  const baseTrace = {
+    callId: "call_1",
+    operation: "stream" as const,
+    outcome: "success" as const,
+    durationMs: 25,
+    usage,
+    costs: [],
+    attempts: [baseAttempt],
+    filtered: [],
+  };
+
+  it("stays quiet for normal and retry-only successes", () => {
+    expect(
+      providerAttemptTraceEventLine({
+        type: "provider_attempt_trace",
+        trace: normalizeProviderAttemptTrace(baseTrace),
+      }),
+    ).toBeUndefined();
+
+    const retryOnly = normalizeProviderAttemptTrace({
+      ...baseTrace,
+      attemptCount: 2,
+      attempts: [
+        {
+          ...baseAttempt,
+          outcome: "error",
+          category: "timeout",
+          retryable: true,
+          decision: "retry",
+        },
+        { ...baseAttempt, attempt: 2 },
+      ],
+    });
+    expect(
+      providerAttemptTraceEventLine({
+        type: "provider_attempt_trace",
+        trace: retryOnly,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("renders a compact system line for fallback and failure traces", () => {
+    const fallback = normalizeProviderAttemptTrace({
+      ...baseTrace,
+      attemptCount: 2,
+      attempts: [
+        {
+          ...baseAttempt,
+          outcome: "error",
+          category: "overloaded",
+          decision: "fallback",
+        },
+        {
+          ...baseAttempt,
+          profile: "backup",
+          connection: "anthropic",
+          adapter: "anthropic",
+          model: "claude-test",
+          requestId: "req_backup",
+        },
+      ],
+    });
+    const fallbackLine = providerAttemptTraceEventLine({
+      type: "provider_attempt_trace",
+      trace: fallback,
+    });
+    expect(fallbackLine).toBeDefined();
+    expect(fallbackLine).toContain("provider: success");
+    expect(fallbackLine).toContain("fallbacks=1");
+    expect(fallbackLine).toContain("backup/claude-test");
+
+    const frame = render(
+      <Transcript
+        entries={[
+          {
+            id: 1,
+            kind: "system",
+            text: fallbackLine ?? "",
+          },
+        ]}
+      />,
+    ).lastFrame();
+    expect(frame).toContain("provider: success");
+    expect(frame).toContain("backup/claude-test");
+
+    const failed = normalizeProviderAttemptTrace({
+      ...baseTrace,
+      outcome: "error",
+      attempts: [
+        {
+          ...baseAttempt,
+          outcome: "error",
+          category: "authentication",
+          status: 401,
+          retryable: false,
+          decision: "fail_fast",
+        },
+      ],
+    });
+    const failedLine = providerAttemptTraceEventLine({
+      type: "provider_attempt_trace",
+      trace: failed,
+    });
+    expect(failedLine).toContain("provider: error");
+    expect(failedLine).toContain("category=authentication");
+    expect(failedLine).toContain("status=401");
   });
 });

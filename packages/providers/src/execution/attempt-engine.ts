@@ -3,6 +3,7 @@ import {
   type ProviderErrorCategory,
   type ProviderEvent,
   ProviderRequestError,
+  sanitizeProviderRequestId,
   type Usage,
 } from "@mini-agent/core";
 import type { ProviderAttemptContext } from "../attempt.js";
@@ -308,6 +309,7 @@ interface AttemptState {
   emitted: boolean;
   timeoutKind?: ProviderTimeoutKind;
   usage?: Usage;
+  requestId?: string;
   readonly operationKind?: ProviderAttemptOperation;
   readonly stats?: ProviderAttemptStreamStats;
 }
@@ -352,6 +354,12 @@ function emitProviderErrorObservation<TEvent extends ProviderEvent>(
   decision: ProviderAttemptDecision,
   waitMs?: number,
 ): void {
+  if (state.requestId === undefined && error.requestId !== undefined) {
+    const requestId = sanitizeProviderRequestId(error.requestId);
+    if (requestId !== undefined) {
+      state.requestId = requestId;
+    }
+  }
   emitObservation(run, state, {
     outcome: "error",
     category: error.category,
@@ -381,6 +389,9 @@ function emitOptionalObservationFields(
   }
   if (state.timeoutKind !== undefined && fields.decision !== "aborted") {
     observation.timeoutKind = state.timeoutKind;
+  }
+  if (state.requestId !== undefined) {
+    observation.requestId = state.requestId;
   }
   if (state.usage !== undefined) {
     observation.usage = { ...state.usage };
@@ -481,6 +492,15 @@ async function* runAttempt<TEvent extends ProviderEvent>(
     reportActivity: () => {
       if (attemptActive && state.timeoutKind === undefined) {
         resetIdleTimer();
+      }
+    },
+    reportRequestId: (value) => {
+      if (!attemptActive || typeof value !== "string") {
+        return;
+      }
+      const requestId = sanitizeProviderRequestId(value);
+      if (requestId !== undefined) {
+        state.requestId = requestId;
       }
     },
   };

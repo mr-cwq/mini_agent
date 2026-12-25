@@ -23,6 +23,11 @@ import {
   resolveModelProfile,
   resolveSubagentProfile,
 } from "./resolve.js";
+import {
+  DEFAULT_ROLE_FALLBACK,
+  MAX_ROLE_CANDIDATES,
+  resolveRoleFallbackPolicy,
+} from "./schema.js";
 
 function errorMessage(run: () => unknown): string {
   try {
@@ -223,6 +228,85 @@ describe("normalizeProviderConfig canonical", () => {
       candidates: ["main"],
       require: ["streaming", "tools"],
     });
+  });
+
+  it("accepts fallback policies, defaults before-pin semantically, and keeps omitted fallback absent", () => {
+    expect(DEFAULT_ROLE_FALLBACK).toBe("before-pin");
+    expect(MAX_ROLE_CANDIDATES).toBe(16);
+    expect(resolveRoleFallbackPolicy({})).toBe("before-pin");
+    expect(resolveRoleFallbackPolicy({ fallback: "off" })).toBe("off");
+    expect(resolveRoleFallbackPolicy({ fallback: "always" })).toBe("always");
+    const registry = createDefaultProviderRegistry();
+    const result = normalizeProviderConfig(
+      {
+        providers: {
+          main: {
+            adapter: "openai-compatible",
+            baseURL: "https://example.com/v1",
+          },
+        },
+        models: { main: { connection: "main", model: "m" } },
+        roles: {
+          omitted: { candidates: ["main"] },
+          off: { candidates: ["main"], fallback: "off" },
+          beforePin: { candidates: ["main"], fallback: "before-pin" },
+          always: { candidates: ["main"], fallback: "always" },
+        },
+      },
+      { registry, env: {} },
+    );
+
+    expect(result.config.roles.omitted).toEqual({ candidates: ["main"] });
+    expect(result.config.roles.omitted).not.toHaveProperty("fallback");
+    expect(result.config.roles.off?.fallback).toBe("off");
+    expect(result.config.roles.beforePin?.fallback).toBe("before-pin");
+    expect(result.config.roles.always?.fallback).toBe("always");
+  });
+
+  it("accepts sixteen candidates and rejects more than the configured maximum", () => {
+    const registry = createDefaultProviderRegistry();
+    const candidates = Array.from(
+      { length: MAX_ROLE_CANDIDATES },
+      (_, index) => `m${index}`,
+    );
+    const allCandidates = [...candidates, "m16"];
+    const models = Object.fromEntries(
+      allCandidates.map((name) => [name, { connection: "main", model: name }]),
+    );
+    const base = {
+      providers: {
+        main: {
+          adapter: "openai-compatible",
+          baseURL: "https://example.com/v1",
+        },
+      },
+    };
+
+    expect(
+      normalizeProviderConfig(
+        {
+          ...base,
+          models,
+          roles: { orchestrator: { candidates } },
+        },
+        { registry, env: {} },
+      ).config.roles.orchestrator?.candidates,
+    ).toHaveLength(MAX_ROLE_CANDIDATES);
+
+    const tooManyMessage = errorMessage(() =>
+      normalizeProviderConfig(
+        {
+          ...base,
+          models,
+          roles: {
+            orchestrator: { candidates: allCandidates },
+          },
+        },
+        { registry, env: {} },
+      ),
+    );
+    expect(tooManyMessage).toContain("roles.orchestrator.candidates");
+    expect(tooManyMessage).toContain(String(MAX_ROLE_CANDIDATES));
   });
 
   it("uses adapter defaults for credential env and auth", () => {
@@ -500,6 +584,30 @@ describe("normalizeProviderConfig validation errors", () => {
       },
       "roles.orchestrator.candidates.0",
     );
+    expectPath(
+      {
+        providers,
+        models: { main: { connection: "main", model: "m" } },
+        roles: {
+          orchestrator: { candidates: ["main"], fallback: "sometimes" },
+        },
+      },
+      "roles.orchestrator.fallback",
+    );
+    expectPath(
+      {
+        providers,
+        models: { main: { connection: "main", model: "m" } },
+        roles: {
+          orchestrator: {
+            candidates: ["main"],
+            fallback: "off",
+            extra: true,
+          },
+        },
+      },
+      "roles.orchestrator.extra",
+    );
   });
 });
 
@@ -717,6 +825,75 @@ describe("resolveModelProfile and capabilities", () => {
     expect(resolved.profile.model).toBe("rich-model");
     expect(resolved.capabilities.tools).toBe(true);
     expect(resolved.contextWindow).toBe(128_000);
+  });
+
+  it("keeps baseline role resolution deterministic on require and order for every fallback policy", () => {
+    for (const fallback of ["off", "before-pin", "always"] as const) {
+      const config = normalizeProviderConfig(
+        {
+          providers: {
+            main: {
+              adapter: "openai-compatible",
+              baseURL: "https://example.com/v1",
+              apiKeyEnv: "KEY",
+            },
+            rich: {
+              adapter: "openai-compatible",
+              baseURL: "https://example.com/v2",
+              apiKeyEnv: "KEY",
+            },
+          },
+          models: {
+            main: {
+              connection: "main",
+              model: "main-model",
+              capabilityOverrides: { tools: false },
+            },
+            rich: { connection: "rich", model: "rich-model" },
+          },
+          roles: {
+            orchestrator: {
+              candidates: ["main", "rich"],
+              require: ["tools"],
+              fallback,
+            },
+          },
+        },
+        { registry, env: {} },
+      ).config;
+
+      expect(resolveModelProfile(config, registry).profileName).toBe("rich");
+    }
+
+    const ordered = normalizeProviderConfig(
+      {
+        providers: {
+          rich: {
+            adapter: "openai-compatible",
+            baseURL: "https://example.com/v2",
+            apiKeyEnv: "KEY",
+          },
+          main: {
+            adapter: "openai-compatible",
+            baseURL: "https://example.com/v1",
+            apiKeyEnv: "KEY",
+          },
+        },
+        models: {
+          main: { connection: "main", model: "main-model" },
+          rich: { connection: "rich", model: "rich-model" },
+        },
+        roles: {
+          orchestrator: {
+            candidates: ["rich", "main"],
+            require: ["streaming"],
+            fallback: "always",
+          },
+        },
+      },
+      { registry, env: {} },
+    ).config;
+    expect(resolveModelProfile(ordered, registry).profileName).toBe("rich");
   });
 
   it("applies profile overrides as narrow-only and explicit profile bypasses role require", () => {

@@ -17,13 +17,16 @@ import {
   SessionStore,
 } from "@mini-agent/core";
 import {
+  createDefaultProviderRegistry,
   DEFAULT_PROVIDER_EXECUTION_POLICY,
+  defineProviderAdapter,
   FakeProvider,
   type ModelProfile,
   OPENAI_COMPATIBLE_CAPABILITIES,
   ProviderExecutionRuntime,
   ProviderFactory,
   ResilientProvider,
+  resolveProviderAuthStrategy,
 } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeConfig } from "./config.js";
@@ -1228,6 +1231,93 @@ describe("loadRuntime canonical provider config", () => {
           path: "models.main",
         }),
       );
+    });
+  });
+  it("uses an explicitly injected adapter registry and keeps built-ins otherwise", async () => {
+    await configureWorkspaceConfig({
+      providers: {
+        custom: {
+          adapter: "acme.runtime",
+          baseURL: "https://custom.example/v1",
+          apiKeyEnv: "TEST_KEY",
+        },
+        builtin: {
+          adapter: "openai-compatible",
+          baseURL: "https://builtin.example/v1",
+          apiKeyEnv: "TEST_KEY",
+        },
+      },
+      models: {
+        main: { connection: "custom", model: "custom-model" },
+      },
+      roles: { orchestrator: "main", compact: "main", subagent: "main" },
+      permissions: "ask",
+    });
+
+    const capabilities = createEmptyCapabilityDescriptor();
+    capabilities.streaming = true;
+    const adapter = defineProviderAdapter<Record<string, never>>({
+      id: "acme.runtime",
+      defaultCredentialEnv: "TEST_KEY",
+      defaultCapabilities: capabilities,
+      validateFields(raw, context) {
+        const issues = Object.keys(raw).map((key) => ({
+          path: `${context.path}.${key}`,
+          message: `Unknown field "${key}".`,
+        }));
+        return issues.length > 0
+          ? { ok: false, issues }
+          : { ok: true, value: {} };
+      },
+      resolveAuth() {
+        const bearer = resolveProviderAuthStrategy("bearer");
+        if (bearer === undefined) {
+          throw new Error("Bearer auth strategy is unavailable.");
+        }
+        return { ok: true, value: bearer };
+      },
+      createProvider(input) {
+        return new FakeProvider([{ text: "custom runtime" }], {
+          name: "acme.runtime",
+          capabilities: input.capabilities ?? capabilities,
+        });
+      },
+    });
+    const registry = createDefaultProviderRegistry();
+    registry.register(adapter);
+
+    await withTestKey(async () => {
+      const customRuntime = await loadRuntime({
+        cwd: workspace,
+        persistSession: false,
+        registry,
+      });
+      expect(customRuntime.registry).toBe(registry);
+      expect(customRuntime.providerFactory?.registry).toBe(registry);
+      expect(customRuntime.provider.name).toBe("acme.runtime");
+      expect(customRuntime.connectionName).toBe("custom");
+
+      await configureWorkspaceConfig({
+        providers: {
+          builtin: {
+            adapter: "openai-compatible",
+            baseURL: "https://builtin.example/v1",
+            apiKeyEnv: "TEST_KEY",
+          },
+        },
+        models: {
+          main: { connection: "builtin", model: "builtin-model" },
+        },
+        roles: { orchestrator: "main", compact: "main", subagent: "main" },
+        permissions: "ask",
+      });
+      const defaultRuntime = await loadRuntime({
+        cwd: workspace,
+        persistSession: false,
+      });
+      expect(defaultRuntime.registry).not.toBe(registry);
+      expect(defaultRuntime.registry?.has("openai-compatible")).toBe(true);
+      expect(defaultRuntime.provider.name).toBe("openai-compatible");
     });
   });
 });

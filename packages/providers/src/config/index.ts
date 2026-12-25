@@ -15,10 +15,12 @@ export {
   resolveSubagentProfile,
 } from "./resolve.js";
 export {
+  DEFAULT_ROLE_FALLBACK,
   isProviderCapabilityRequirementPath,
   MAX_PROVIDER_ENV_VAR_LENGTH,
   MAX_PROVIDER_MODEL_ID_LENGTH,
   MAX_PROVIDER_NAME_LENGTH,
+  MAX_ROLE_CANDIDATES,
   type ModelProfile,
   type ModelRole,
   type NormalizedProviderConfigResult,
@@ -32,4 +34,7 @@ export {
   type ProviderConfigWarningCode,
   type ProviderConnectionConfig,
   type ProviderPricing,
+  ROLE_FALLBACK_POLICIES,
+  type RoleFallbackPolicy,
+  resolveRoleFallbackPolicy,
 } from "./schema.js";

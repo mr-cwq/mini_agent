@@ -13,6 +13,7 @@ import {
   type PermissionPolicy,
 } from "./permissions.js";
 import type { LLMProvider, ProviderRequest } from "./provider.js";
+import { projectMessagesForProvider } from "./provider-schemas.js";
 import type { Tool } from "./tool.js";
 import type { Citation, Message } from "./types.js";
 
@@ -502,6 +503,90 @@ describe("runAgent", () => {
         parts: [{ type: "text", text: "portable" }],
       },
       { role: "user", parts: [{ type: "text", text: "next" }] },
+      { role: "user", parts: [{ type: "text", text: "go" }] },
+    ]);
+  });
+
+  it("delegates request preparation to a provider hook with unprojected messages", async () => {
+    const candidateMetadata = {
+      adapter: "candidate-adapter",
+      model: "candidate-model",
+      data: { marker: "candidate" },
+    };
+    const foreignMetadata = {
+      adapter: "other-adapter",
+      model: "other-model",
+      data: { marker: "foreign" },
+    };
+    const preparedInputs: ProviderRequest[] = [];
+    const streamedRequests: ProviderRequest[] = [];
+    const provider: LLMProvider = {
+      name: "gateway",
+      prepareRequest(request) {
+        preparedInputs.push(request);
+        return {
+          ...request,
+          model: "candidate-model",
+          messages: projectMessagesForProvider(request.messages, {
+            adapter: "candidate-adapter",
+            model: "candidate-model",
+          }),
+        };
+      },
+      async *stream(request) {
+        streamedRequests.push(request);
+        yield { type: "text_delta", text: "ok" };
+        yield { type: "done", finishReason: "stop" };
+      },
+    };
+    const initialMessages: Message[] = [
+      {
+        role: "assistant",
+        providerMetadata: [candidateMetadata, foreignMetadata],
+        parts: [
+          {
+            type: "reasoning",
+            text: "candidate thinking",
+            providerMetadata: [candidateMetadata, foreignMetadata],
+          },
+          {
+            type: "text",
+            text: "portable",
+            providerMetadata: [candidateMetadata, foreignMetadata],
+          },
+        ],
+      },
+    ];
+
+    await runAgent("go", makeOptions(provider, [], { initialMessages }));
+
+    expect(preparedInputs).toHaveLength(1);
+    expect(preparedInputs[0]?.model).toBe("test-model");
+    // The hook receives the logical messages before target projection so
+    // candidate-bound reasoning and metadata can survive projection.
+    expect(preparedInputs[0]?.messages).toEqual([
+      ...initialMessages,
+      { role: "user", parts: [{ type: "text", text: "go" }] },
+    ]);
+    expect(streamedRequests).toHaveLength(1);
+    expect(streamedRequests[0]?.model).toBe("candidate-model");
+    expect(streamedRequests[0]?.messages).toEqual([
+      {
+        role: "assistant",
+        providerMetadata: [candidateMetadata],
+        parts: [
+          {
+            type: "reasoning",
+            text: "candidate thinking",
+            providerMetadata: [candidateMetadata],
+          },
+          {
+            type: "text",
+            text: "portable",
+            providerMetadata: [candidateMetadata],
+          },
+        ],
+      },
       { role: "user", parts: [{ type: "text", text: "go" }] },
     ]);
   });

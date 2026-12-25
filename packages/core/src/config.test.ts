@@ -109,4 +109,118 @@ describe("normalizeAppConfig", () => {
       expect(() => normalizeAppConfig({}, { env })).toThrow(ConfigError);
     }
   });
+
+  it("accepts valid budget limits and preserves configs without budget", () => {
+    const configs = [
+      [{ budget: { maxTokens: 1_000 } }, { maxTokens: 1_000 }],
+      [
+        { budget: { maxCostMicros: 0, currency: "USD" } },
+        { maxCostMicros: 0, currency: "USD" },
+      ],
+      [
+        { budget: { maxTokens: 1_000, currency: "EUR" } },
+        { maxTokens: 1_000, currency: "EUR" },
+      ],
+      [
+        { budget: { maxTokens: 1_000, maxCostMicros: 2_000, currency: "USD" } },
+        { maxTokens: 1_000, maxCostMicros: 2_000, currency: "USD" },
+      ],
+    ] as const;
+
+    for (const [raw, expected] of configs) {
+      const config = normalizeAppConfig(raw as Record<string, unknown>);
+      expect(config.budget).toEqual(expected);
+    }
+    expect(normalizeAppConfig({})).not.toHaveProperty("budget");
+  });
+
+  it("applies budget environment aliases after raw values", () => {
+    const config = normalizeAppConfig(
+      {
+        budget: {
+          maxTokens: 1_000,
+          maxCostMicros: 2_000,
+          currency: "EUR",
+        },
+      },
+      {
+        env: {
+          MINI_AGENT_BUDGET_MAX_TOKENS: "5000",
+          MINI_AGENT_BUDGET_MAX_COST_MICROS: "7000",
+          MINI_AGENT_BUDGET_CURRENCY: "USD",
+        },
+      },
+    );
+
+    expect(config.budget).toEqual({
+      maxTokens: 5_000,
+      maxCostMicros: 7_000,
+      currency: "USD",
+    });
+
+    expect(
+      normalizeAppConfig(
+        { budget: { maxCostMicros: 100, currency: "USD" } },
+        { env: { MINI_AGENT_BUDGET_MAX_TOKENS: "10" } },
+      ).budget,
+    ).toEqual({ maxTokens: 10, maxCostMicros: 100, currency: "USD" });
+  });
+
+  it("rejects invalid budget values, combinations, and unknown keys with paths", () => {
+    for (const [raw, fragment] of [
+      [{ budget: "invalid" }, "budget"],
+      [{ budget: {} }, "budget"],
+      [{ budget: { maxTokens: 0 } }, "budget.maxTokens"],
+      [{ budget: { maxTokens: 1.5 } }, "budget.maxTokens"],
+      [
+        { budget: { maxTokens: Number.MAX_SAFE_INTEGER + 1 } },
+        "budget.maxTokens",
+      ],
+      [
+        { budget: { maxCostMicros: -1, currency: "USD" } },
+        "budget.maxCostMicros",
+      ],
+      [
+        { budget: { maxCostMicros: 1.5, currency: "USD" } },
+        "budget.maxCostMicros",
+      ],
+      [{ budget: { maxCostMicros: 100 } }, "budget.currency"],
+      [{ budget: { currency: "USD" } }, "budget"],
+      [{ budget: { maxTokens: 10, currency: "" } }, "budget.currency"],
+      [{ budget: { maxTokens: 10, currency: "   " } }, "budget.currency"],
+      [{ budget: { maxTokens: 10, extra: true } }, "budget.extra"],
+      [{ budget: { maxTokens: 10, maxCostMicros: 100 } }, "budget.currency"],
+    ] as const) {
+      expect(
+        () => normalizeAppConfig(raw as Record<string, unknown>),
+        JSON.stringify(raw),
+      ).toThrow(ConfigError);
+      try {
+        normalizeAppConfig(raw as Record<string, unknown>);
+      } catch (error) {
+        expect((error as Error).message).toContain(fragment);
+      }
+    }
+  });
+
+  it("rejects invalid budget environment values", () => {
+    for (const env of [
+      { MINI_AGENT_BUDGET_MAX_TOKENS: "0" },
+      { MINI_AGENT_BUDGET_MAX_TOKENS: "1.5" },
+      { MINI_AGENT_BUDGET_MAX_TOKENS: "abc" },
+      { MINI_AGENT_BUDGET_MAX_COST_MICROS: "-1" },
+      { MINI_AGENT_BUDGET_MAX_COST_MICROS: "1.5" },
+      { MINI_AGENT_BUDGET_MAX_COST_MICROS: "100" },
+      { MINI_AGENT_BUDGET_CURRENCY: "USD" },
+      { MINI_AGENT_BUDGET_MAX_TOKENS: "100", MINI_AGENT_BUDGET_CURRENCY: "  " },
+    ]) {
+      expect(() => normalizeAppConfig({}, { env })).toThrow(ConfigError);
+    }
+    expect(() =>
+      normalizeAppConfig(
+        { budget: "invalid" },
+        { env: { MINI_AGENT_BUDGET_MAX_TOKENS: "100" } },
+      ),
+    ).toThrow(/budget/);
+  });
 });

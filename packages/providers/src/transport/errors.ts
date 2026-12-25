@@ -1,9 +1,8 @@
 import {
-  MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH,
   ProviderError,
   type ProviderErrorCategory,
   type ProviderErrorOptions,
-  sanitizeProviderErrorText,
+  sanitizeProviderRequestId,
 } from "@mini-agent/core";
 import { RETRYABLE_PROVIDER_ERROR_CATEGORIES } from "../execution/errors.js";
 
@@ -222,17 +221,5 @@ export function sanitizeAndBoundRequestId(
   requestId: string,
   knownSecrets: readonly string[],
 ): string | undefined {
-  const sanitized = sanitizeProviderErrorText(requestId, { knownSecrets });
-  if (sanitized === "") {
-    return undefined;
-  }
-  if (sanitized.length <= MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH) {
-    return sanitized;
-  }
-  let end = MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH - 1;
-  const previous = sanitized.charCodeAt(end - 1);
-  if (previous >= 0xd800 && previous <= 0xdbff) {
-    end -= 1;
-  }
-  return `${sanitized.slice(0, end)}…`;
+  return sanitizeProviderRequestId(requestId, { knownSecrets });
 }

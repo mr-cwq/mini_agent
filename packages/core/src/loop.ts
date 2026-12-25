@@ -19,7 +19,7 @@ import type {
   RunExecutionContext,
 } from "./execution-context.js";
 import { MAX_CITATIONS_PER_MESSAGE } from "./limits.js";
-import type { ProviderRequest } from "./provider.js";
+import { prepareProviderRequest } from "./provider.js";
 import {
   normalizeCitations,
   projectMessagesForProvider,
@@ -321,12 +321,16 @@ async function streamOnce(
     return entry;
   };
 
-  const request: ProviderRequest = {
+  const provider = options.execution.provider;
+  const request = await prepareProviderRequest(provider, {
     model: options.execution.model,
-    messages: projectMessagesForProvider(messages, {
-      adapter: options.execution.provider.name,
-      model: options.execution.model,
-    }),
+    messages:
+      provider.prepareRequest === undefined
+        ? projectMessagesForProvider(messages, {
+            adapter: provider.name,
+            model: options.execution.model,
+          })
+        : [...messages],
     tools: toolDefinitions,
     system,
     temperature: options.execution.temperature,
@@ -335,7 +339,7 @@ async function streamOnce(
       ? { generation: options.execution.generation }
       : {}),
     signal: options.signal,
-  };
+  });
 
   let usage = emptyUsage();
   const citations: Citation[] = [];

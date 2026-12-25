@@ -11,7 +11,8 @@ import type {
  * timeout. Adapters using the shared transport call `reportResponseStart()`
  * once response headers arrive and `reportActivity()` for every network read
  * (including SSE comments) so headers, stream-idle, and total timers stay
- * precise.
+ * precise. `reportRequestId()` is optional so custom adapters built against
+ * earlier contracts continue to compile and run unchanged.
  */
 export interface ProviderAttemptContext {
   /** 1-based transport attempt number within the provider attempt. */
@@ -22,6 +23,11 @@ export interface ProviderAttemptContext {
   reportResponseStart(): void;
   /** Resets stream-idle timing after provider stream activity. */
   reportActivity(): void;
+  /**
+   * Reports the sanitized, bounded upstream request id once response headers
+   * arrive. Attempt observations carry it for both success and failure.
+   */
+  reportRequestId?(value: string): void;
 }
 
 /**

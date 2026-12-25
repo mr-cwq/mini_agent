@@ -6,6 +6,12 @@ import {
   providerAuthStatusCommand,
 } from "./provider-auth.js";
 import {
+  providerBatchCancelCommand,
+  providerBatchListCommand,
+  providerBatchStatusCommand,
+  providerBatchSubmitCommand,
+} from "./provider-batch.js";
+import {
   createProviderCliContext,
   defaultProviderCliIO,
   type ProviderCliContext,
@@ -21,6 +27,7 @@ import {
   providerListCommand,
   providerModelsCommand,
 } from "./provider-diagnostics.js";
+import { providerEmbedCommand } from "./provider-embed.js";
 import { providerMigrateCommand } from "./provider-migrate.js";
 
 export type ProviderCliContextFactory = (
@@ -125,7 +132,7 @@ async function executeProviderCommand(
   process.exitCode = await handler(context);
 }
 
-function collectCapability(
+function collectRepeatable(
   value: string,
   previous: string[] | undefined,
 ): string[] {
@@ -245,7 +252,7 @@ export function registerProviderCommands(
     .option(
       "--capability <path>",
       "required capability leaf path (repeatable)",
-      collectCapability,
+      collectRepeatable,
     )
     .option("--live", "run explicit live adapter probe checks")
     .action(
@@ -290,4 +297,170 @@ export function registerProviderCommands(
       },
     );
   attachExitOverride(models, createContext);
+
+  const batch = provider
+    .command("batch")
+    .description("Submit, inspect, list, and cancel provider batch jobs");
+  attachExitOverride(batch, createContext);
+
+  const batchSubmit = batch
+    .command("submit")
+    .description(
+      "Submit a batch job from a strict JSON items file or stdin without waiting",
+    )
+    .requiredOption(
+      "--model <profile>",
+      "model profile to use (no role fallback)",
+    )
+    .requiredOption("--input <path>", "batch JSON input path, or - for stdin")
+    .action(
+      async (
+        commandOptions: { model: string; input: string },
+        command: Command,
+      ): Promise<void> => {
+        await executeProviderCommand(createContext, command, (context) =>
+          providerBatchSubmitCommand(context, {
+            model: commandOptions.model,
+            input: commandOptions.input,
+          }),
+        );
+      },
+    );
+  attachExitOverride(batchSubmit, createContext);
+
+  const batchStatus = batch
+    .command("status <batchId>")
+    .description("Fetch one normalized batch job")
+    .requiredOption(
+      "--model <profile>",
+      "model profile to use (no role fallback)",
+    )
+    .action(
+      async (
+        batchId: string,
+        commandOptions: { model: string },
+        command: Command,
+      ): Promise<void> => {
+        await executeProviderCommand(createContext, command, (context) =>
+          providerBatchStatusCommand(context, batchId, {
+            model: commandOptions.model,
+          }),
+        );
+      },
+    );
+  attachExitOverride(batchStatus, createContext);
+
+  const batchList = batch
+    .command("list")
+    .description("List batch jobs for the profile connection with paging")
+    .requiredOption(
+      "--model <profile>",
+      "model profile to use (no role fallback)",
+    )
+    .option("--limit <limit>", "page size from 1 to 100")
+    .option("--cursor <token>", "opaque cursor from a previous list response")
+    .option(
+      "--after <id>",
+      "list jobs after this batch id (mutually exclusive with --cursor)",
+    )
+    .action(
+      async (
+        commandOptions: {
+          model: string;
+          limit?: string;
+          cursor?: string;
+          after?: string;
+        },
+        command: Command,
+      ): Promise<void> => {
+        await executeProviderCommand(createContext, command, (context) =>
+          providerBatchListCommand(context, {
+            model: commandOptions.model,
+            ...(commandOptions.limit !== undefined
+              ? { limit: commandOptions.limit }
+              : {}),
+            ...(commandOptions.cursor !== undefined
+              ? { cursor: commandOptions.cursor }
+              : {}),
+            ...(commandOptions.after !== undefined
+              ? { after: commandOptions.after }
+              : {}),
+          }),
+        );
+      },
+    );
+  attachExitOverride(batchList, createContext);
+
+  const batchCancel = batch
+    .command("cancel <batchId>")
+    .description("Cancel one batch job")
+    .requiredOption(
+      "--model <profile>",
+      "model profile to use (no role fallback)",
+    )
+    .action(
+      async (
+        batchId: string,
+        commandOptions: { model: string },
+        command: Command,
+      ): Promise<void> => {
+        await executeProviderCommand(createContext, command, (context) =>
+          providerBatchCancelCommand(context, batchId, {
+            model: commandOptions.model,
+          }),
+        );
+      },
+    );
+  attachExitOverride(batchCancel, createContext);
+  const embed = provider
+    .command("embed")
+    .description(
+      "Generate embeddings for one or more inputs through an explicit model profile",
+    )
+    .requiredOption("--model <profile>", "explicit model profile name")
+    .option(
+      "--input <text>",
+      "embedding input text (repeatable)",
+      collectRepeatable,
+    )
+    .option(
+      "--input-file <path>",
+      "read one embedding input from a file or - for stdin",
+      collectRepeatable,
+    )
+    .option("--dimensions <n>", "requested embedding vector dimensions")
+    .option("--user <text>", "end-user identifier")
+    .action(
+      async (
+        commandOptions: {
+          model?: string;
+          input?: string[];
+          inputFile?: string[];
+          dimensions?: string;
+          user?: string;
+        },
+        command: Command,
+      ): Promise<void> => {
+        await executeProviderCommand(createContext, command, (context) =>
+          providerEmbedCommand(context, {
+            ...(commandOptions.model !== undefined
+              ? { model: commandOptions.model }
+              : {}),
+            ...(commandOptions.input !== undefined
+              ? { input: commandOptions.input }
+              : {}),
+            ...(commandOptions.inputFile !== undefined
+              ? { inputFile: commandOptions.inputFile }
+              : {}),
+            ...(commandOptions.dimensions !== undefined
+              ? { dimensions: commandOptions.dimensions }
+              : {}),
+            ...(commandOptions.user !== undefined
+              ? { user: commandOptions.user }
+              : {}),
+          }),
+        );
+      },
+    );
+  attachExitOverride(embed, createContext);
 }

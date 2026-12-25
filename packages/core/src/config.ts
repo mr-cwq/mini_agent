@@ -89,6 +89,72 @@ export const delegationConfigSchema = z
 
 export type DelegationConfig = z.infer<typeof delegationConfigSchema>;
 
+const MAX_BUDGET_CURRENCY_LENGTH = 16;
+
+const positiveSafeIntegerSchema = z
+  .number()
+  .int()
+  .positive()
+  .max(Number.MAX_SAFE_INTEGER);
+const nonNegativeSafeIntegerSchema = z
+  .number()
+  .int()
+  .nonnegative()
+  .max(Number.MAX_SAFE_INTEGER);
+
+function hasControlCharacters(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const budgetCurrencySchema = z
+  .string()
+  .min(1)
+  .max(MAX_BUDGET_CURRENCY_LENGTH)
+  .refine(
+    (value) => !hasControlCharacters(value) && value.trim() !== "",
+    "Currency must be a non-blank string without control characters.",
+  );
+
+/**
+ * Optional run-level budget. At least one limit is required; a cost limit also
+ * requires a matching currency. Configs that omit `budget` are unchanged.
+ */
+export const budgetConfigSchema = z
+  .strictObject({
+    maxTokens: positiveSafeIntegerSchema.optional(),
+    maxCostMicros: nonNegativeSafeIntegerSchema.optional(),
+    currency: budgetCurrencySchema.optional(),
+  })
+  .superRefine((budget, ctx) => {
+    if (budget.maxTokens === undefined && budget.maxCostMicros === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: [],
+        message: "Budget must set at least one of maxTokens or maxCostMicros.",
+      });
+    }
+    if (budget.maxCostMicros !== undefined && budget.currency === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["currency"],
+        message: "Budget currency is required when maxCostMicros is set.",
+      });
+    }
+  });
+
+export type BudgetConfig = z.infer<typeof budgetConfigSchema>;
+
 /** Application-level configuration keys owned by core. */
 export const APP_CONFIG_KEYS = [
   "maxSteps",
@@ -96,6 +162,7 @@ export const APP_CONFIG_KEYS = [
   "compaction",
   "subagents",
   "delegation",
+  "budget",
 ] as const;
 
 export type AppConfigKey = (typeof APP_CONFIG_KEYS)[number];
@@ -106,6 +173,7 @@ export const configSchema = z.strictObject({
   compaction: compactionConfigSchema,
   subagents: subagentConfigSchema,
   delegation: delegationConfigSchema,
+  budget: budgetConfigSchema.optional(),
 });
 
 export type MiniAgentConfig = z.infer<typeof configSchema>;
@@ -223,6 +291,34 @@ function applyAppEnvironment(
         env.MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_FILES,
       ),
     };
+  }
+
+  const budgetEnv: Record<string, unknown> = {};
+  if (env.MINI_AGENT_BUDGET_MAX_TOKENS) {
+    budgetEnv.maxTokens = Number(env.MINI_AGENT_BUDGET_MAX_TOKENS);
+  }
+  if (env.MINI_AGENT_BUDGET_MAX_COST_MICROS) {
+    budgetEnv.maxCostMicros = Number(env.MINI_AGENT_BUDGET_MAX_COST_MICROS);
+  }
+  if (env.MINI_AGENT_BUDGET_CURRENCY) {
+    budgetEnv.currency = env.MINI_AGENT_BUDGET_CURRENCY;
+  }
+  if (Object.keys(budgetEnv).length > 0) {
+    const currentBudget = merged.budget;
+    if (currentBudget === undefined) {
+      merged.budget = { ...budgetEnv };
+    } else if (
+      typeof currentBudget === "object" &&
+      currentBudget !== null &&
+      !Array.isArray(currentBudget)
+    ) {
+      merged.budget = {
+        ...(currentBudget as Record<string, unknown>),
+        ...budgetEnv,
+      };
+    }
+    // Invalid non-object raw budget values are left in place so validation
+    // fails closed instead of silently discarding them.
   }
 
   return merged;

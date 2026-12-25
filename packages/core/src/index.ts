@@ -1,5 +1,6 @@
 export * from "./approval.js";
 export * from "./approval-rules.js";
+export * from "./attempt-trace.js";
 export * from "./checkpoint.js";
 export * from "./compaction.js";
 export * from "./config.js";
@@ -15,6 +16,7 @@ export * from "./permissions.js";
 export * from "./private-dir.js";
 export * from "./prompts.js";
 export * from "./provider.js";
+export * from "./provider-analysis.js";
 export * from "./provider-operations.js";
 export * from "./provider-schemas.js";
 export * from "./run-lock.js";

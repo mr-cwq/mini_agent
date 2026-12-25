@@ -6,6 +6,7 @@ export interface TestAttemptContext {
   readonly counts: {
     responseStarts: number;
     activity: number;
+    requestIds: string[];
   };
 }
 
@@ -14,6 +15,7 @@ export interface CreateTestContextOptions {
   signal?: AbortSignal;
   onResponseStart?: () => void;
   onActivity?: () => void;
+  onRequestId?: (value: string) => void;
 }
 
 /** Minimal attempt context that counts reporting callbacks. */
@@ -21,7 +23,7 @@ export function createTestContext(
   options: CreateTestContextOptions = {},
 ): TestAttemptContext {
   const controller = new AbortController();
-  const counts = { responseStarts: 0, activity: 0 };
+  const counts = { responseStarts: 0, activity: 0, requestIds: [] as string[] };
   const context: ProviderAttemptContext = {
     attempt: options.attempt ?? 1,
     signal: options.signal ?? controller.signal,
@@ -32,6 +34,10 @@ export function createTestContext(
     reportActivity: () => {
       counts.activity += 1;
       options.onActivity?.();
+    },
+    reportRequestId: (value) => {
+      counts.requestIds.push(value);
+      options.onRequestId?.(value);
     },
   };
   return { context, controller, counts };

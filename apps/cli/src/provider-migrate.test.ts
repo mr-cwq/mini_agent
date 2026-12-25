@@ -209,6 +209,7 @@ describe("provider migrate command", () => {
     const delegate = createNodeProviderCliFilePort();
     const files = {
       readTextFile: delegate.readTextFile,
+      readBoundedTextFile: delegate.readBoundedTextFile,
       atomicReplaceTextFile: async (filePath: string, content: string) => {
         writes += 1;
         await delegate.atomicReplaceTextFile(filePath, content);
@@ -359,17 +360,41 @@ describe("provider migrate command", () => {
     expect(stderr).toContain("legacy_profile_normalized");
   });
 
+  it("preserves budget alongside canonicalized provider sections", async () => {
+    const document = {
+      budget: { maxTokens: 1_000, maxCostMicros: 500, currency: "USD" },
+      ...LEGACY_DOCUMENT,
+    };
+    await writeConfigFile(projectConfigPath, document);
+    const captured = makeContext("text");
+
+    const code = await providerMigrateCommand(captured.context, {});
+
+    expect(code).toBe(0);
+    expect(JSON.parse(captured.stdout())).toEqual({
+      maxSteps: CANONICAL_DOCUMENT.maxSteps,
+      permissions: CANONICAL_DOCUMENT.permissions,
+      budget: document.budget,
+      providers: CANONICAL_DOCUMENT.providers,
+      models: CANONICAL_DOCUMENT.models,
+      roles: CANONICAL_DOCUMENT.roles,
+    });
+    expect(captured.stderr()).toContain("legacy_profile_normalized");
+  });
+
   it("preserves app keys on files without provider sections and treats them as already canonical", async () => {
     const document = {
       maxSteps: 12,
       permissions: "auto",
       compaction: { threshold: 0.5, keepMessages: 4 },
+      budget: { maxTokens: 1_000, currency: "USD" },
     };
     await writeConfigFile(projectConfigPath, document);
     let writes = 0;
     const delegate = createNodeProviderCliFilePort();
     const files = {
       readTextFile: delegate.readTextFile,
+      readBoundedTextFile: delegate.readBoundedTextFile,
       atomicReplaceTextFile: async (filePath: string, content: string) => {
         writes += 1;
         await delegate.atomicReplaceTextFile(filePath, content);
@@ -532,6 +557,7 @@ describe("provider migrate failures", () => {
           error.code = "EACCES";
           throw error;
         },
+        readBoundedTextFile: async () => "",
         atomicReplaceTextFile: async () => undefined,
       },
     });

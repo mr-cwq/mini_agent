@@ -315,6 +315,26 @@ export function sanitizeProviderErrorText(
 }
 
 /**
+ * Sanitizes an upstream request identifier for diagnostics and attempt
+ * traces: strips secrets and control characters, and bounds it to 128
+ * characters without splitting surrogate pairs. Returns undefined when no
+ * printable text remains.
+ */
+export function sanitizeProviderRequestId(
+  value: unknown,
+  options: RedactionOptions = {},
+): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const sanitized = sanitizeProviderErrorText(value, options);
+  if (sanitized === "") {
+    return undefined;
+  }
+  return truncateBounded(sanitized, MAX_PROVIDER_ERROR_REQUEST_ID_LENGTH);
+}
+
+/**
  * Sanitizes an upstream URL for diagnostics: removes userinfo, query, and
  * fragment while preserving scheme, host, port, and path. Malformed URLs are
  * handled without throwing and still lose their query and userinfo.

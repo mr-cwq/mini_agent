@@ -93,6 +93,9 @@ function captureAuth(options: CaptureOptions = {}) {
         }
         return options.inputValue ?? "";
       },
+      async readStdin() {
+        throw new Error("unexpected stdin read");
+      },
     },
     io: {
       stdout: (text) => {

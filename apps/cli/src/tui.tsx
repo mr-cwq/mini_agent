@@ -38,6 +38,7 @@ import {
   type InteractiveSession,
   type SessionSnapshot,
 } from "./interactive-session.js";
+import { formatProviderAttemptTraceSystemLine } from "./provider-attempt-trace-text.js";
 import type { Runtime } from "./runtime.js";
 
 export interface TranscriptEntry {
@@ -543,6 +544,13 @@ export function App({ runtime, createProvider }: AppProps): React.ReactElement {
         append("subagent", subagentEventLine(event));
         break;
       }
+      case "provider_attempt_trace": {
+        const line = providerAttemptTraceEventLine(event);
+        if (line !== undefined) {
+          append("system", line);
+        }
+        break;
+      }
       case "error": {
         append("system", `error: ${errorMessage(event.error)}`);
         break;
@@ -841,6 +849,13 @@ export function subagentEventLine(
   event: Extract<AgentEvent, { type: "subagent_event" }>,
 ): string {
   return `subagent ${event.subagentType} · ${event.message}`;
+}
+
+/** Compact system line for a provider attempt trace, or undefined when quiet. */
+export function providerAttemptTraceEventLine(
+  event: Extract<AgentEvent, { type: "provider_attempt_trace" }>,
+): string | undefined {
+  return formatProviderAttemptTraceSystemLine(event.trace);
 }
 
 export function ApprovalDialog({

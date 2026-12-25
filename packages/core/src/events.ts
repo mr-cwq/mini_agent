@@ -1,4 +1,5 @@
 import type { ApprovalRequest, ApprovalResolution } from "./approval.js";
+import type { ProviderAttemptTrace } from "./attempt-trace.js";
 import type { CheckpointOutcome } from "./checkpoint.js";
 import type { CompactionSummary } from "./compaction.js";
 import type {
@@ -153,6 +154,7 @@ export type AgentEvent =
       isError: boolean;
     }
   | { type: "usage"; usage: Usage }
+  | { type: "provider_attempt_trace"; trace: ProviderAttemptTrace }
   | { type: "todo_updated"; todos: TodoItem[] }
   | { type: "checkpoint_created"; outcome: CheckpointOutcome }
   | { type: "approval_requested"; request: ApprovalRequest }

@@ -1,11 +1,20 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { ConfigError, ProviderError } from "@mini-agent/core";
 import {
+  ConfigError,
+  createEmptyCapabilityDescriptor,
+  ProviderError,
+  ProviderRequestError,
+} from "@mini-agent/core";
+import {
+  createProviderRegistry,
+  defineProviderAdapter,
+  FakeProvider,
   normalizeProviderConfig,
   type ProviderConnectionConfig,
   ProviderExecutionRuntime,
+  resolveProviderAuthStrategy,
 } from "@mini-agent/providers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { defaultGlobalConfigPath } from "./config.js";
@@ -67,6 +76,7 @@ describe("provider CLI context", () => {
     const filePath = path.join(root, "context.txt");
     await writeFile(filePath, "hello", "utf8");
     expect(await context.files.readTextFile(filePath)).toBe("hello");
+    expect(await context.files.readBoundedTextFile(filePath, 5)).toBe("hello");
   });
 
   it("honors injected fetch, execution, file, credential, and IO ports", async () => {
@@ -74,6 +84,7 @@ describe("provider CLI context", () => {
     const execution = new ProviderExecutionRuntime();
     const files = {
       readTextFile: async () => "stub",
+      readBoundedTextFile: async () => "stub-bounded",
       atomicReplaceTextFile: async () => undefined,
     };
     const output = { stdout: () => undefined, stderr: () => undefined };
@@ -113,10 +124,47 @@ describe("provider CLI context", () => {
     expect(context.files).toBe(files);
     expect(context.io).toBe(output);
     expect(await context.files.readTextFile("ignored")).toBe("stub");
+    expect(await context.files.readBoundedTextFile("ignored", 12)).toBe(
+      "stub-bounded",
+    );
     expect(await context.credentials.resolve("main", connectionConfig())).toBe(
       "injected-secret",
     );
     expect(context.knownSecrets()).toEqual(["injected-secret"]);
+  });
+
+  it("uses an explicitly injected adapter registry", () => {
+    const capabilities = createEmptyCapabilityDescriptor();
+    const registry = createProviderRegistry();
+    registry.register(
+      defineProviderAdapter({
+        id: "custom.cli",
+        defaultCapabilities: capabilities,
+        validateFields: () => ({ ok: true, value: {} }),
+        resolveAuth: () => {
+          const bearer = resolveProviderAuthStrategy("bearer");
+          if (bearer === undefined) {
+            throw new Error("Bearer auth strategy is unavailable.");
+          }
+          return { ok: true, value: bearer };
+        },
+        createProvider: () =>
+          new FakeProvider([], {
+            name: "custom.cli",
+            capabilities,
+          }),
+      }),
+    );
+
+    const context = createProviderCliContext({
+      cwd: root,
+      env: {},
+      registry,
+    });
+
+    expect(context.registry).toBe(registry);
+    expect(context.registry.has("custom.cli")).toBe(true);
+    expect(context.registry.has("openai-compatible")).toBe(false);
   });
 
   it("parses only text and json output formats", () => {
@@ -175,6 +223,30 @@ describe("provider CLI error classification", () => {
     });
     expect(
       classifyProviderCliError(
+        new ProviderRequestError([
+          { path: "batchId", message: "bad id", code: "invalid_request" },
+        ]),
+      ),
+    ).toMatchObject({
+      code: "invalid_request",
+      exitCode: PROVIDER_CLI_EXIT_CODES.local,
+    });
+    expect(
+      classifyProviderCliError(
+        new ProviderRequestError([
+          {
+            path: "batch",
+            message: "batch disabled",
+            code: "unsupported_capability",
+          },
+        ]),
+      ),
+    ).toMatchObject({
+      code: "unsupported_capability",
+      exitCode: PROVIDER_CLI_EXIT_CODES.local,
+    });
+    expect(
+      classifyProviderCliError(
         new ProviderError("network down", { category: "network" }),
       ),
     ).toMatchObject({
@@ -195,6 +267,42 @@ describe("provider CLI error classification", () => {
     });
   });
 
+  it("maps provider request preflight failures to local validation errors", () => {
+    expect(
+      classifyProviderCliError(
+        new ProviderRequestError([
+          {
+            path: "input",
+            message: "Embedding input must not be empty.",
+            code: "invalid_request",
+          },
+        ]),
+      ),
+    ).toMatchObject({
+      code: "invalid_request",
+      exitCode: PROVIDER_CLI_EXIT_CODES.local,
+    });
+    expect(
+      classifyProviderCliError(
+        new ProviderRequestError([
+          {
+            path: "embeddings",
+            message: 'Embedding request requires capability "embeddings".',
+            code: "unsupported_capability",
+          },
+        ]),
+      ),
+    ).toMatchObject({
+      code: "unsupported_capability",
+      exitCode: PROVIDER_CLI_EXIT_CODES.local,
+    });
+    const abortError = new DOMException("aborted", "AbortError");
+    expect(classifyProviderCliError(abortError)).toMatchObject({
+      code: "cancelled",
+      exitCode: PROVIDER_CLI_EXIT_CODES.local,
+    });
+  });
+
   it("redacts secret patterns from classified messages", () => {
     const secret = "sk-live-1234567890abcdef";
     const failure = classifyProviderCliError(
@@ -202,6 +310,14 @@ describe("provider CLI error classification", () => {
     );
     expect(failure.message).not.toContain(secret);
     expect(failure.message).toContain("[REDACTED]");
+    const preflightFailure = classifyProviderCliError(
+      new ProviderRequestError([
+        { path: "items.0", message: `bad ${secret}`, code: "invalid_request" },
+      ]),
+    );
+    expect(preflightFailure.code).toBe("invalid_request");
+    expect(preflightFailure.message).not.toContain(secret);
+    expect(preflightFailure.message).toContain("[REDACTED]");
   });
 });
 

@@ -2,7 +2,11 @@ import { z } from "zod";
 import { CompactionError, errorMessage } from "./errors.js";
 import { describeMediaPart } from "./media-artifacts.js";
 import { loadPrompt } from "./prompts.js";
-import type { LLMProvider, ProviderRequest } from "./provider.js";
+import {
+  type LLMProvider,
+  type ProviderRequest,
+  prepareProviderRequest,
+} from "./provider.js";
 import type { GenerationOptions } from "./provider-schemas.js";
 import {
   isMediaContentPart,
@@ -273,16 +277,22 @@ export class Compaction {
     }
 
     const covered = input.messages.slice(0, boundary);
-    // Kept messages retain reasoning/metadata only when bound to the compact
-    // provider's adapter and model; unbound or foreign state is stripped.
-    const keptMessages = projectMessagesForProvider(
-      input.messages.slice(boundary),
-      {
-        adapter: this.options.provider.name,
-        model: this.options.model,
-      },
-      { requireBoundReasoning: true },
-    );
+    const keptSource = input.messages.slice(boundary);
+    // Providers without a request-preparation hook retain reasoning/metadata
+    // only when bound to the compact provider's adapter and model; unbound or
+    // foreign state is stripped. Hook providers own projection for their
+    // selected adapter/model, so kept messages are left for that hook.
+    const keptMessages =
+      this.options.provider.prepareRequest === undefined
+        ? projectMessagesForProvider(
+            keptSource,
+            {
+              adapter: this.options.provider.name,
+              model: this.options.model,
+            },
+            { requireBoundReasoning: true },
+          )
+        : keptSource;
     const summarized = await this.summarize(
       covered,
       input.system,
@@ -317,7 +327,7 @@ export class Compaction {
       transcript,
     ].join("\n");
 
-    const request: ProviderRequest = {
+    const baseRequest: ProviderRequest = {
       model: this.options.model,
       system,
       messages: [
@@ -336,9 +346,14 @@ export class Compaction {
       ...(signal ? { signal } : {}),
     };
 
+    let request = baseRequest;
     let text = "";
     let providerUsage: Usage | undefined;
     try {
+      request = await prepareProviderRequest(
+        this.options.provider,
+        baseRequest,
+      );
       for await (const event of this.options.provider.stream(request)) {
         if (event.type === "text_delta") {
           text += event.text;

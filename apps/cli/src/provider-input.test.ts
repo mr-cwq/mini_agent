@@ -4,6 +4,7 @@ import { MAX_PROVIDER_CREDENTIAL_BYTES } from "@mini-agent/providers";
 import { describe, expect, it } from "vitest";
 import {
   createProcessProviderCliInput,
+  ProviderBoundedInputError,
   ProviderCredentialInputError,
 } from "./provider-input.js";
 
@@ -63,6 +64,73 @@ describe("process provider CLI input", () => {
     const error = await failed.catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(ProviderCredentialInputError);
     expect((error as ProviderCredentialInputError).code).toBe("too_long");
+  });
+
+  it("reads bounded UTF-8 stdin for batch-style text input", async () => {
+    const stream = pipeInput();
+    const input = createProcessProviderCliInput({
+      stdin: stream as unknown as NodeJS.ReadStream,
+      writePrompt: () => undefined,
+    });
+    const pending = input.readStdin(32);
+    const bytes = Buffer.from("秘密", "utf8");
+    stream.write(bytes.subarray(0, 2));
+    stream.write(bytes.subarray(2));
+    stream.end();
+    await expect(pending).resolves.toBe("秘密");
+
+    const exactlyBounded = pipeInput();
+    const boundedInput = createProcessProviderCliInput({
+      stdin: exactlyBounded as unknown as NodeJS.ReadStream,
+      writePrompt: () => undefined,
+    });
+    const exact = boundedInput.readStdin(5);
+    exactlyBounded.end("hello");
+    await expect(exact).resolves.toBe("hello");
+
+    const empty = pipeInput();
+    const emptyInput = createProcessProviderCliInput({
+      stdin: empty as unknown as NodeJS.ReadStream,
+      writePrompt: () => undefined,
+    });
+    const emptyPending = emptyInput.readStdin(5);
+    empty.end();
+    await expect(emptyPending).resolves.toBe("");
+  });
+
+  it("fails closed on oversized, invalid UTF-8, or closed stdin", async () => {
+    const oversized = pipeInput();
+    const oversizedInput = createProcessProviderCliInput({
+      stdin: oversized as unknown as NodeJS.ReadStream,
+      writePrompt: () => undefined,
+    });
+    const tooLong = oversizedInput.readStdin(4);
+    oversized.write(Buffer.alloc(5, "x"));
+    const overflow = await tooLong.catch((error: unknown) => error);
+    expect(overflow).toBeInstanceOf(ProviderBoundedInputError);
+    expect(overflow).toMatchObject({ code: "too_long", maxBytes: 4 });
+
+    const invalid = pipeInput();
+    const invalidInput = createProcessProviderCliInput({
+      stdin: invalid as unknown as NodeJS.ReadStream,
+      writePrompt: () => undefined,
+    });
+    const invalidPending = invalidInput.readStdin(8);
+    invalid.end(Buffer.from([0xff, 0xfe]));
+    const encoding = await invalidPending.catch((error: unknown) => error);
+    expect(encoding).toBeInstanceOf(ProviderBoundedInputError);
+    expect(encoding).toMatchObject({ code: "invalid_utf8" });
+
+    const closed = pipeInput();
+    const closedInput = createProcessProviderCliInput({
+      stdin: closed as unknown as NodeJS.ReadStream,
+      writePrompt: () => undefined,
+    });
+    const closedPending = closedInput.readStdin(8);
+    closed.destroy(new Error("broken pipe"));
+    const failure = await closedPending.catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ProviderBoundedInputError);
+    expect(failure).toMatchObject({ code: "closed" });
   });
 
   it("reports closed piped input clearly", async () => {

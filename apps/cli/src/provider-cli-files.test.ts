@@ -10,7 +10,10 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createNodeProviderCliFilePort } from "./provider-cli-files.js";
+import {
+  createNodeProviderCliFilePort,
+  ProviderCliFileReadError,
+} from "./provider-cli-files.js";
 
 let root: string;
 
@@ -43,6 +46,31 @@ describe("node provider CLI file port", () => {
     if (process.platform !== "win32") {
       expect((await stat(filePath)).mode & 0o777).toBe(0o640);
     }
+  });
+
+  it("reads bounded UTF-8 text files before any unbounded read", async () => {
+    const filePath = path.join(root, "input.json");
+    const content = "héllo";
+    await writeFile(filePath, content, "utf8");
+    const bytes = Buffer.byteLength(content, "utf8");
+    const port = createNodeProviderCliFilePort();
+
+    await expect(port.readBoundedTextFile(filePath, bytes)).resolves.toBe(
+      content,
+    );
+    const tooLarge = await port
+      .readBoundedTextFile(filePath, bytes - 1)
+      .catch((error: unknown) => error);
+    expect(tooLarge).toBeInstanceOf(ProviderCliFileReadError);
+    expect(tooLarge).toMatchObject({ code: "too_large", maxBytes: bytes - 1 });
+
+    const invalidPath = path.join(root, "invalid.json");
+    await writeFile(invalidPath, Buffer.from([0xff, 0xfe, 0x00]));
+    const invalid = await port
+      .readBoundedTextFile(invalidPath, 10)
+      .catch((error: unknown) => error);
+    expect(invalid).toBeInstanceOf(ProviderCliFileReadError);
+    expect(invalid).toMatchObject({ code: "invalid_utf8" });
   });
 
   it("cleans up the temp file and leaves the original untouched when replacement fails", async () => {

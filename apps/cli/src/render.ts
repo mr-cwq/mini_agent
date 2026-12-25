@@ -3,8 +3,10 @@ import {
   type AgentRunResult,
   countInProgress,
   errorMessage,
+  normalizeProviderAttemptTrace,
 } from "@mini-agent/core";
 import { renderGraphEventStderrText } from "./graph-event-text.js";
+import { formatProviderAttemptTraceTextLine } from "./provider-attempt-trace-text.js";
 
 export const OUTPUT_FORMATS = ["text", "json", "stream-json"] as const;
 
@@ -126,6 +128,13 @@ export function createRenderer(
           io.stderr(`[approval] ${event.resolution.outcome}${scope}\n`);
           break;
         }
+        case "provider_attempt_trace": {
+          const line = formatProviderAttemptTraceTextLine(event.trace);
+          if (line !== undefined) {
+            io.stderr(`${line}\n`);
+          }
+          break;
+        }
         case "todo_updated": {
           const inProgress = countInProgress(event.todos);
           io.stderr(
@@ -189,6 +198,12 @@ function normalizeStreamEvent(event: AgentEvent): AgentEvent {
     return event.summary === undefined
       ? { type: "reasoning_end" }
       : { type: "reasoning_end", summary: event.summary };
+  }
+  if (event.type === "provider_attempt_trace") {
+    return {
+      type: "provider_attempt_trace",
+      trace: normalizeProviderAttemptTrace(event.trace),
+    };
   }
   return event;
 }
