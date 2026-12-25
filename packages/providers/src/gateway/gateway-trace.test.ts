@@ -13,6 +13,7 @@ import {
   GATEWAY_TEST_ADAPTER_ID,
   gatewayRequest,
   sequence,
+  streamThenError,
   textStream,
   throwError,
 } from "./test-harness.js";
@@ -582,6 +583,104 @@ describe("ModelGateway attempt traces", () => {
 
     expect(sink.traces).toHaveLength(2);
     expect(sink.traces[0]?.callId).not.toBe(sink.traces[1]?.callId);
+  });
+
+  it("records per-attempt cost and grouped costs from pricing without fabricating them", async () => {
+    const sink = traceSink();
+    const failedUsage: Usage = {
+      inputTokens: 100,
+      outputTokens: 50,
+      totalTokens: 150,
+    };
+    const successUsage: Usage = {
+      inputTokens: 10,
+      outputTokens: 5,
+      totalTokens: 15,
+    };
+    const harness = createGatewayHarness({
+      providers: { primary: {} },
+      models: {
+        a: {
+          connection: "primary",
+          model: "model-a",
+          pricing: {
+            inputPerMillion: 2,
+            outputPerMillion: 4,
+            currency: "USD",
+          },
+        },
+        b: {
+          connection: "primary",
+          model: "model-b",
+          pricing: {
+            inputPerMillion: 1,
+            outputPerMillion: 2,
+            currency: "EUR",
+          },
+        },
+      },
+      roles: { main: { candidates: ["a", "b"] } },
+      behaviors: {
+        "model-a": streamThenError(
+          [{ type: "usage", usage: failedUsage }],
+          new ProviderError("down", {
+            category: "server",
+            retryable: false,
+            status: 500,
+          }),
+        ),
+        "model-b": textStream("ok", { usage: successUsage }),
+      },
+    });
+
+    const result = await collectProviderStream(
+      harness.gateway.createRun({ onTrace: sink.onTrace }).role("main"),
+      gatewayRequest(),
+    );
+    expect(result.failed).toBe(false);
+    expect(sink.traces).toHaveLength(1);
+    const trace = sink.traces[0] as ProviderAttemptTrace;
+    expect(trace.usage).toEqual({
+      inputTokens: 110,
+      outputTokens: 55,
+      totalTokens: 165,
+    });
+    expect(trace.attempts[0]?.usage).toEqual(failedUsage);
+    expect(trace.attempts[0]?.cost).toEqual({
+      currency: "USD",
+      inputMicros: 200,
+      outputMicros: 200,
+      cacheReadMicros: 0,
+      cacheWriteMicros: 0,
+      totalMicros: 400,
+    });
+    expect(trace.attempts[1]?.usage).toEqual(successUsage);
+    expect(trace.attempts[1]?.cost).toEqual({
+      currency: "EUR",
+      inputMicros: 10,
+      outputMicros: 10,
+      cacheReadMicros: 0,
+      cacheWriteMicros: 0,
+      totalMicros: 20,
+    });
+    expect(trace.costs).toEqual([
+      {
+        currency: "USD",
+        inputMicros: 200,
+        outputMicros: 200,
+        cacheReadMicros: 0,
+        cacheWriteMicros: 0,
+        totalMicros: 400,
+      },
+      {
+        currency: "EUR",
+        inputMicros: 10,
+        outputMicros: 10,
+        cacheReadMicros: 0,
+        cacheWriteMicros: 0,
+        totalMicros: 20,
+      },
+    ]);
   });
 });
 

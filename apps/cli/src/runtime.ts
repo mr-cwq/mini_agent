@@ -290,9 +290,9 @@ export interface RuntimeRunBaseline extends RuntimeBaselineIdentity {
 
 /**
  * The provider scope for one top-level Run. Gateway-backed runtimes create a
- * fresh `GatewayRun` so per-role pins and (in later layers) budget/trace state
- * reset at every top-level Run; legacy programmatic runtimes reuse their
- * pre-resolved providers.
+ * fresh `GatewayRun` so per-role pins and run-scoped budget/trace state reset
+ * at every top-level Run; legacy programmatic runtimes reuse their pre-resolved
+ * providers.
  */
 export interface RuntimeRunScope {
   /** Run-scoped gateway state; absent for legacy programmatic runtimes. */
@@ -499,9 +499,15 @@ function createGatewayRuntimeRunScope(
   gateway: ModelGateway,
   options: RunScopeOptions,
 ): RuntimeRunScope {
-  const gatewayRun = gateway.createRun(
-    options.onTrace !== undefined ? { onTrace: options.onTrace } : {},
-  );
+  // Every top-level Run owns a fresh gateway scope, budget ledger, and trace
+  // sink; the validated config budget (including env aliases) applies to role,
+  // explicit profile, compaction, subagent, and graph-node streaming calls.
+  const gatewayRun = gateway.createRun({
+    ...(runtime.config.budget !== undefined
+      ? { budget: runtime.config.budget }
+      : {}),
+    ...(options.onTrace !== undefined ? { onTrace: options.onTrace } : {}),
+  });
   const selection = resolveRuntimeGatewaySelection(runtime, gateway);
   const registry = gateway.factory.registry;
   const orchestratorProvider =
