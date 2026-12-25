@@ -14,6 +14,17 @@ export {
 } from "./caching.js";
 export { GOOGLE_GEMINI_CAPABILITIES } from "./capabilities.js";
 export {
+  accumulateGoogleGeminiCitationMetadata,
+  appendGoogleGeminiCitationTextPart,
+  convertGoogleGeminiByteOffsetToCodePointIndex,
+  createGoogleGeminiCitationState,
+  finalizeGoogleGeminiCitations,
+  type GoogleGeminiCitationResponsePart,
+  type GoogleGeminiCitationResponsePartKind,
+  type GoogleGeminiCitationState,
+  recordGoogleGeminiCitationResponsePart,
+} from "./citations.js";
+export {
   GOOGLE_GEMINI_ADAPTER_ID,
   GOOGLE_GEMINI_DEFAULT_API_VERSION,
   GOOGLE_GEMINI_DEFAULT_BASE_URL,
@@ -30,6 +41,12 @@ export {
   MAX_GOOGLE_GEMINI_STOP_SEQUENCES,
   MAX_GOOGLE_GEMINI_STREAM_PARTS,
 } from "./constants.js";
+export {
+  embedGoogleGemini,
+  GOOGLE_GEMINI_MAX_EMBED_BATCH_SIZE,
+  type GoogleGeminiEmbeddingPreflightOptions,
+  preflightGoogleGeminiEmbeddingRequest,
+} from "./embeddings.js";
 export {
   createGoogleGeminiStreamError,
   type GoogleGeminiRpcErrorInfo,
@@ -171,6 +188,12 @@ export {
   validateGoogleGeminiThinking,
   validateGoogleGeminiThinkingConfigOption,
 } from "./thinking.js";
+export {
+  buildGoogleGeminiTokenCountRequestBody,
+  countGoogleGeminiTokens,
+  parseGoogleGeminiTokenCountResponse,
+  preflightGoogleGeminiTokenCountRequest,
+} from "./token-count.js";
 export {
   createGoogleGeminiToolCallIdMetadataEntry,
   GOOGLE_GEMINI_FUNCTION_NAME_PATTERN,

@@ -19,6 +19,14 @@ import type {
   ProviderHttpTransport,
 } from "../transport/index.js";
 import {
+  accumulateGoogleGeminiCitationMetadata,
+  appendGoogleGeminiCitationTextPart,
+  createGoogleGeminiCitationState,
+  finalizeGoogleGeminiCitations,
+  type GoogleGeminiCitationState,
+  recordGoogleGeminiCitationResponsePart,
+} from "./citations.js";
+import {
   GOOGLE_GEMINI_ADAPTER_ID,
   GOOGLE_GEMINI_DEFAULT_API_VERSION,
   MAX_GOOGLE_GEMINI_OUTPUT_TEXT_BYTES,
@@ -85,6 +93,7 @@ interface StreamBudget {
   readonly tools: StreamToolState;
   readonly partState: StreamPartState;
   readonly metadata: StreamMetadataState;
+  readonly citations: GoogleGeminiCitationState;
 }
 
 function appendStreamMetadataEntry(
@@ -195,7 +204,12 @@ function prepareCandidateEvents(
 
   const hasContent =
     Object.hasOwn(candidate, "content") && candidate.content !== undefined;
-  if (!hasContent && candidateFinish === undefined) {
+  const hasCitationMetadata =
+    (Object.hasOwn(candidate, "groundingMetadata") &&
+      candidate.groundingMetadata !== undefined) ||
+    (Object.hasOwn(candidate, "citationMetadata") &&
+      candidate.citationMetadata !== undefined);
+  if (!hasContent && candidateFinish === undefined && !hasCitationMetadata) {
     throw fail(
       "Google Gemini stream contained a malformed candidate without content or finishReason.",
     );
@@ -298,6 +312,9 @@ function prepareCandidateEvents(
         budget.partState.nextIndex += 1;
         budget.partState.activeKind = undefined;
         budget.partState.activeIndex = undefined;
+        recordGoogleGeminiCitationResponsePart(budget.citations, {
+          kind: "functionCall",
+        });
         if (signature !== undefined) {
           recordGoogleGeminiThoughtSignature(
             budget,
@@ -368,6 +385,9 @@ function prepareCandidateEvents(
           budget.partState.activeKind = "thought";
           budget.partState.activeIndex = budget.partState.nextIndex;
           budget.partState.nextIndex += 1;
+          recordGoogleGeminiCitationResponsePart(budget.citations, {
+            kind: "thought",
+          });
         }
         if (
           signature !== undefined &&
@@ -421,10 +441,23 @@ function prepareCandidateEvents(
         }
         continue;
       }
-      if (budget.partState.activeKind !== "text") {
+      if (
+        budget.partState.activeKind === "text" &&
+        budget.partState.activeIndex !== undefined
+      ) {
+        appendGoogleGeminiCitationTextPart(
+          budget.citations,
+          budget.partState.activeIndex,
+          text,
+        );
+      } else {
         budget.partState.activeKind = "text";
         budget.partState.activeIndex = budget.partState.nextIndex;
         budget.partState.nextIndex += 1;
+        recordGoogleGeminiCitationResponsePart(budget.citations, {
+          kind: "text",
+          text,
+        });
       }
       if (
         signature !== undefined &&
@@ -491,6 +524,7 @@ export async function* streamGoogleGeminiContent(
         apiVersion: options.apiVersion ?? GOOGLE_GEMINI_DEFAULT_API_VERSION,
       },
     },
+    citations: createGoogleGeminiCitationState(),
   };
 
   for await (const sseEvent of transport.streamSse(response, context)) {
@@ -568,6 +602,13 @@ export async function* streamGoogleGeminiContent(
       if (!isJsonRecord(candidate)) {
         throw fail("Google Gemini stream contained a malformed candidate.");
       }
+      accumulateGoogleGeminiCitationMetadata(budget.citations, candidate);
+      if (
+        candidate.groundingMetadata === undefined &&
+        candidate.citationMetadata === undefined
+      ) {
+        accumulateGoogleGeminiCitationMetadata(budget.citations, parsed);
+      }
       const prepared = prepareCandidateEvents(
         candidate,
         budget,
@@ -636,6 +677,10 @@ export async function* streamGoogleGeminiContent(
   if (reasoningOpen) {
     reasoningOpen = false;
     yield { type: "reasoning_end" };
+  }
+  const citations = finalizeGoogleGeminiCitations(budget.citations);
+  if (citations.length > 0) {
+    yield { type: "citations", citations };
   }
   if (usageSnapshot !== undefined) {
     yield {

@@ -19,6 +19,9 @@ function createGoogleGeminiCapabilities(): CapabilityDescriptor {
   capabilities.inputModalities.document = true;
   capabilities.inputModalities.audio = true;
   capabilities.promptCaching.auto = true;
+  capabilities.citations = true;
+  capabilities.embeddings = true;
+  capabilities.tokenCounting.provider = true;
   capabilities.usageDetails.cacheRead = true;
   capabilities.usageDetails.reasoningTokens = true;
   return capabilities;
