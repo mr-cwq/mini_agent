@@ -27,7 +27,7 @@ import { providerEmbedCommand } from "./provider-embed.js";
 import {
   createProcessProviderCliInput,
   type ProviderCliInput,
-  ProviderTextInputError,
+  ProviderBoundedInputError,
 } from "./provider-input.js";
 
 let root: string;
@@ -389,7 +389,7 @@ describe("provider embed", () => {
         async readSecret() {
           return "";
         },
-        async readText(maxBytes) {
+        async readStdin(maxBytes) {
           limits.push(maxBytes);
           return "from stdin\n";
         },
@@ -787,9 +787,9 @@ describe("provider embed", () => {
         async readSecret() {
           return "";
         },
-        async readText() {
-          throw new ProviderTextInputError(
-            "too_large",
+        async readStdin() {
+          throw new ProviderBoundedInputError(
+            "too_long",
             "Input exceeds the limit.",
           );
         },

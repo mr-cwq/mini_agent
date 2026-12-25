@@ -87,7 +87,7 @@ function captureProgram(
     input?: {
       isTTY: boolean;
       readSecret(prompt: string): Promise<string>;
-      readText(maxBytes: number): Promise<string>;
+      readStdin(maxBytes: number): Promise<string>;
     };
     fetch?: typeof fetch;
   } = {},
@@ -128,7 +128,7 @@ function captureProgram(
 }
 
 describe("registerProviderCommands", () => {
-  it("registers the provider command group with migrate, auth, diagnostics, operations, and shared output format", () => {
+  it("registers the provider command group with migrate, auth, diagnostics, embed, batch, and shared output format", () => {
     const program = new Command()
       .name("mini-agent")
       .option("--output-format <format>", "text | json", "text");
@@ -143,6 +143,7 @@ describe("registerProviderCommands", () => {
       "list",
       "check",
       "models",
+      "batch",
       "embed",
     ]);
     expect(provider?.options.map((option) => option.long)).toContain(
@@ -188,6 +189,35 @@ describe("registerProviderCommands", () => {
       "--dimensions",
       "--user",
     ]);
+    const batch = provider?.commands.find(
+      (command) => command.name() === "batch",
+    );
+    expect(batch?.commands.map((command) => command.name())).toEqual([
+      "submit",
+      "status",
+      "list",
+      "cancel",
+    ]);
+    expect(
+      batch?.commands
+        .find((command) => command.name() === "submit")
+        ?.options.map((option) => option.long),
+    ).toEqual(["--model", "--input"]);
+    expect(
+      batch?.commands
+        .find((command) => command.name() === "status")
+        ?.options.map((option) => option.long),
+    ).toEqual(["--model"]);
+    expect(
+      batch?.commands
+        .find((command) => command.name() === "list")
+        ?.options.map((option) => option.long),
+    ).toEqual(["--model", "--limit", "--cursor", "--after"]);
+    expect(
+      batch?.commands
+        .find((command) => command.name() === "cancel")
+        ?.options.map((option) => option.long),
+    ).toEqual(["--model"]);
   });
 
   it("wires provider auth set and status through Commander with injected ports", async () => {
@@ -207,8 +237,8 @@ describe("registerProviderCommands", () => {
           prompts.push(prompt);
           return "top-secret-key\n";
         },
-        async readText() {
-          return "";
+        async readStdin() {
+          throw new Error("unexpected stdin read");
         },
       },
     });

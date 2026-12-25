@@ -209,7 +209,7 @@ describe("provider migrate command", () => {
     const delegate = createNodeProviderCliFilePort();
     const files = {
       readTextFile: delegate.readTextFile,
-      readTextFileBounded: delegate.readTextFileBounded,
+      readBoundedTextFile: delegate.readBoundedTextFile,
       atomicReplaceTextFile: async (filePath: string, content: string) => {
         writes += 1;
         await delegate.atomicReplaceTextFile(filePath, content);
@@ -371,7 +371,7 @@ describe("provider migrate command", () => {
     const delegate = createNodeProviderCliFilePort();
     const files = {
       readTextFile: delegate.readTextFile,
-      readTextFileBounded: delegate.readTextFileBounded,
+      readBoundedTextFile: delegate.readBoundedTextFile,
       atomicReplaceTextFile: async (filePath: string, content: string) => {
         writes += 1;
         await delegate.atomicReplaceTextFile(filePath, content);
@@ -534,7 +534,7 @@ describe("provider migrate failures", () => {
           error.code = "EACCES";
           throw error;
         },
-        readTextFileBounded: async () => "",
+        readBoundedTextFile: async () => "",
         atomicReplaceTextFile: async () => undefined,
       },
     });

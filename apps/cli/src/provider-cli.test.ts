@@ -76,6 +76,7 @@ describe("provider CLI context", () => {
     const filePath = path.join(root, "context.txt");
     await writeFile(filePath, "hello", "utf8");
     expect(await context.files.readTextFile(filePath)).toBe("hello");
+    expect(await context.files.readBoundedTextFile(filePath, 5)).toBe("hello");
   });
 
   it("honors injected fetch, execution, file, credential, and IO ports", async () => {
@@ -83,7 +84,7 @@ describe("provider CLI context", () => {
     const execution = new ProviderExecutionRuntime();
     const files = {
       readTextFile: async () => "stub",
-      readTextFileBounded: async () => "bounded-stub",
+      readBoundedTextFile: async () => "stub-bounded",
       atomicReplaceTextFile: async () => undefined,
     };
     const output = { stdout: () => undefined, stderr: () => undefined };
@@ -123,8 +124,8 @@ describe("provider CLI context", () => {
     expect(context.files).toBe(files);
     expect(context.io).toBe(output);
     expect(await context.files.readTextFile("ignored")).toBe("stub");
-    expect(await context.files.readTextFileBounded("ignored", 10)).toBe(
-      "bounded-stub",
+    expect(await context.files.readBoundedTextFile("ignored", 12)).toBe(
+      "stub-bounded",
     );
     expect(await context.credentials.resolve("main", connectionConfig())).toBe(
       "injected-secret",
@@ -222,6 +223,30 @@ describe("provider CLI error classification", () => {
     });
     expect(
       classifyProviderCliError(
+        new ProviderRequestError([
+          { path: "batchId", message: "bad id", code: "invalid_request" },
+        ]),
+      ),
+    ).toMatchObject({
+      code: "invalid_request",
+      exitCode: PROVIDER_CLI_EXIT_CODES.local,
+    });
+    expect(
+      classifyProviderCliError(
+        new ProviderRequestError([
+          {
+            path: "batch",
+            message: "batch disabled",
+            code: "unsupported_capability",
+          },
+        ]),
+      ),
+    ).toMatchObject({
+      code: "unsupported_capability",
+      exitCode: PROVIDER_CLI_EXIT_CODES.local,
+    });
+    expect(
+      classifyProviderCliError(
         new ProviderError("network down", { category: "network" }),
       ),
     ).toMatchObject({
@@ -285,6 +310,14 @@ describe("provider CLI error classification", () => {
     );
     expect(failure.message).not.toContain(secret);
     expect(failure.message).toContain("[REDACTED]");
+    const preflightFailure = classifyProviderCliError(
+      new ProviderRequestError([
+        { path: "items.0", message: `bad ${secret}`, code: "invalid_request" },
+      ]),
+    );
+    expect(preflightFailure.code).toBe("invalid_request");
+    expect(preflightFailure.message).not.toContain(secret);
+    expect(preflightFailure.message).toContain("[REDACTED]");
   });
 });
 

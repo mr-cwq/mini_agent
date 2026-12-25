@@ -1,5 +1,6 @@
 import process from "node:process";
 import { StringDecoder } from "node:string_decoder";
+import { TextDecoder } from "node:util";
 import { MAX_PROVIDER_CREDENTIAL_BYTES } from "@mini-agent/providers";
 
 export type ProviderCredentialInputErrorCode =
@@ -16,17 +17,25 @@ export class ProviderCredentialInputError extends Error {
   }
 }
 
-export type ProviderTextInputErrorCode =
-  "too_large" | "invalid_utf8" | "closed";
+export type ProviderBoundedInputErrorCode =
+  "too_long" | "invalid_utf8" | "closed";
 
-/** Typed local failure from bounded non-secret stdin text reads. */
-export class ProviderTextInputError extends Error {
-  readonly code: ProviderTextInputErrorCode;
+/** Typed bounded stdin failure; messages never include entered bytes. */
+export class ProviderBoundedInputError extends Error {
+  readonly code: ProviderBoundedInputErrorCode;
+  readonly maxBytes?: number;
 
-  constructor(code: ProviderTextInputErrorCode, message: string) {
+  constructor(
+    code: ProviderBoundedInputErrorCode,
+    message: string,
+    maxBytes?: number,
+  ) {
     super(message);
-    this.name = "ProviderTextInputError";
+    this.name = "ProviderBoundedInputError";
     this.code = code;
+    if (maxBytes !== undefined) {
+      this.maxBytes = maxBytes;
+    }
   }
 }
 
@@ -39,10 +48,10 @@ export interface ProviderCliInput {
    */
   readSecret(prompt: string): Promise<string>;
   /**
-   * Reads UTF-8 text from stdin up to `maxBytes`, ending at EOF. Oversized and
-   * invalid UTF-8 input fail without returning partial content.
+   * Reads stdin as UTF-8 text while never buffering more than `maxBytes`.
+   * Oversized input fails with `too_long`; invalid UTF-8 fails closed.
    */
-  readText(maxBytes: number): Promise<string>;
+  readStdin(maxBytes: number): Promise<string>;
 }
 
 export interface CreateProcessProviderCliInputOptions {
@@ -50,6 +59,120 @@ export interface CreateProcessProviderCliInputOptions {
   /** Writes the TTY prompt (defaults to process.stderr). */
   writePrompt?: (text: string) => void;
   isTTY?: boolean;
+}
+
+function decodeUtf8Stdin(bytes: Buffer, maxBytes: number): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new ProviderBoundedInputError(
+      "invalid_utf8",
+      "Standard input must be valid UTF-8.",
+      maxBytes,
+    );
+  }
+}
+
+function readBoundedStdin(
+  stdin: NodeJS.ReadStream,
+  maxBytes: number,
+): Promise<string> {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+    return Promise.reject(
+      new RangeError("Bounded read limit must be a non-negative safe integer."),
+    );
+  }
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+    let ended = false;
+
+    const cleanup = (): void => {
+      stdin.removeListener("data", onData);
+      stdin.removeListener("end", onEnd);
+      stdin.removeListener("close", onClose);
+      stdin.removeListener("error", onError);
+    };
+    const fail = (error: ProviderBoundedInputError): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      stdin.pause();
+      reject(error);
+    };
+    const onData = (chunk: Buffer | string): void => {
+      if (settled) {
+        return;
+      }
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (totalBytes + buffer.length > maxBytes) {
+        fail(
+          new ProviderBoundedInputError(
+            "too_long",
+            `Standard input exceeds the ${maxBytes}-byte limit.`,
+            maxBytes,
+          ),
+        );
+        return;
+      }
+      chunks.push(buffer);
+      totalBytes += buffer.length;
+    };
+    const onEnd = (): void => {
+      if (settled) {
+        return;
+      }
+      ended = true;
+      try {
+        const text = decodeUtf8Stdin(Buffer.concat(chunks), maxBytes);
+        settled = true;
+        cleanup();
+        resolve(text);
+      } catch (error) {
+        if (error instanceof ProviderBoundedInputError) {
+          fail(error);
+          return;
+        }
+        fail(
+          new ProviderBoundedInputError(
+            "closed",
+            "Failed to read standard input.",
+            maxBytes,
+          ),
+        );
+      }
+    };
+    const onClose = (): void => {
+      if (settled || ended) {
+        return;
+      }
+      fail(
+        new ProviderBoundedInputError(
+          "closed",
+          "Standard input closed before end of input.",
+          maxBytes,
+        ),
+      );
+    };
+    const onError = (): void => {
+      fail(
+        new ProviderBoundedInputError(
+          "closed",
+          "Failed to read standard input.",
+          maxBytes,
+        ),
+      );
+    };
+
+    stdin.on("data", onData);
+    stdin.once("end", onEnd);
+    stdin.once("close", onClose);
+    stdin.once("error", onError);
+    stdin.resume();
+  });
 }
 
 function readPipedSecret(stdin: NodeJS.ReadStream): Promise<string> {
@@ -113,92 +236,6 @@ function readPipedSecret(stdin: NodeJS.ReadStream): Promise<string> {
           "Failed to read credential input.",
         ),
       );
-    };
-
-    stdin.on("data", onData);
-    stdin.once("end", onEnd);
-    stdin.once("close", onClose);
-    stdin.once("error", onError);
-    stdin.resume();
-  });
-}
-
-function readBoundedText(
-  stdin: NodeJS.ReadStream,
-  maxBytes: number,
-): Promise<string> {
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
-    return Promise.reject(
-      new RangeError("Bounded read limit must be a non-negative safe integer."),
-    );
-  }
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let totalBytes = 0;
-    let settled = false;
-
-    const cleanup = (): void => {
-      stdin.removeListener("data", onData);
-      stdin.removeListener("end", onEnd);
-      stdin.removeListener("close", onClose);
-      stdin.removeListener("error", onError);
-    };
-    const fail = (error: ProviderTextInputError): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      cleanup();
-      stdin.pause();
-      reject(error);
-    };
-    const onData = (chunk: Buffer | string): void => {
-      if (settled) {
-        return;
-      }
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      if (totalBytes + buffer.length > maxBytes) {
-        fail(
-          new ProviderTextInputError(
-            "too_large",
-            `Input exceeds the ${maxBytes}-byte limit.`,
-          ),
-        );
-        return;
-      }
-      chunks.push(buffer);
-      totalBytes += buffer.length;
-    };
-    const onEnd = (): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      cleanup();
-      try {
-        const text = new TextDecoder("utf-8", { fatal: true }).decode(
-          Buffer.concat(chunks),
-        );
-        resolve(text);
-      } catch {
-        reject(
-          new ProviderTextInputError(
-            "invalid_utf8",
-            "Input is not valid UTF-8.",
-          ),
-        );
-      }
-    };
-    const onClose = (): void => {
-      fail(
-        new ProviderTextInputError(
-          "closed",
-          "Input closed before it was fully read.",
-        ),
-      );
-    };
-    const onError = (): void => {
-      fail(new ProviderTextInputError("closed", "Failed to read text input."));
     };
 
     stdin.on("data", onData);
@@ -354,8 +391,8 @@ export function createProcessProviderCliInput(
         ? readHiddenTtySecret(stdin, writePrompt, prompt)
         : readPipedSecret(stdin);
     },
-    readText(maxBytes: number): Promise<string> {
-      return readBoundedText(stdin, maxBytes);
+    readStdin(maxBytes: number): Promise<string> {
+      return readBoundedStdin(stdin, maxBytes);
     },
   };
 }

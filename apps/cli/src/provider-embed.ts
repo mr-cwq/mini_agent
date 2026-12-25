@@ -13,9 +13,9 @@ import {
   type ProviderCliExitCode,
   runProviderCliCommand,
 } from "./provider-cli.js";
-import { ProviderCliBoundedReadError } from "./provider-cli-files.js";
+import { ProviderCliFileReadError } from "./provider-cli-files.js";
 import { loadProviderCliConfig } from "./provider-config.js";
-import { ProviderTextInputError } from "./provider-input.js";
+import { ProviderBoundedInputError } from "./provider-input.js";
 
 export interface ProviderEmbedCommandOptions {
   /** Explicit model profile name; roles are never resolved or used as fallback. */
@@ -76,12 +76,12 @@ async function readFileInput(
   filePath: string,
 ): Promise<string> {
   try {
-    return await context.files.readTextFileBounded(
+    return await context.files.readBoundedTextFile(
       filePath,
       MAX_PROVIDER_EMBEDDING_TOTAL_INPUT_BYTES,
     );
   } catch (error) {
-    if (error instanceof ProviderCliBoundedReadError) {
+    if (error instanceof ProviderCliFileReadError) {
       if (error.code === "too_large") {
         throw new ProviderCliError(
           "input_too_large",
@@ -105,12 +105,12 @@ async function readFileInput(
 
 async function readStdinInput(context: ProviderCliContext): Promise<string> {
   try {
-    return await context.input.readText(
+    return await context.input.readStdin(
       MAX_PROVIDER_EMBEDDING_TOTAL_INPUT_BYTES,
     );
   } catch (error) {
-    if (error instanceof ProviderTextInputError) {
-      if (error.code === "too_large") {
+    if (error instanceof ProviderBoundedInputError) {
+      if (error.code === "too_long") {
         throw new ProviderCliError(
           "input_too_large",
           `Embedding input from stdin exceeds the ${MAX_PROVIDER_EMBEDDING_TOTAL_INPUT_BYTES}-byte limit.`,
