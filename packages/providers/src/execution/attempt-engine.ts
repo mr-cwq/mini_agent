@@ -31,6 +31,7 @@ import type {
   ProviderAttemptStreamStats,
   ProviderCircuitLease,
   ProviderCircuitOutcome,
+  ProviderExecutionObserver,
   ProviderExecutionRuntime,
   ProviderPermit,
   ProviderTimeoutKind,
@@ -47,6 +48,11 @@ export interface ProviderAttemptRun<TEvent extends ProviderEvent> {
   signal?: AbortSignal;
   /** Operation kind recorded on attempt observations, when known. */
   operationKind?: ProviderAttemptOperation;
+  /**
+   * Optional per-call observation hook invoked alongside the runtime observer.
+   * Failures are isolated so diagnostics never affect the provider call.
+   */
+  observer?: ProviderExecutionObserver;
   /** Skip breaker reads/updates for explicitly out-of-band operations. */
   bypassCircuitBreaker?: boolean;
   /** Wording used in timeout errors; defaults to `"stream"`. */
@@ -345,6 +351,24 @@ function emitObservation<TEvent extends ProviderEvent>(
   }
   emitOptionalObservationFields(observation, state, fields);
   run.runtime.emitAttempt(observation);
+  invokeAttemptObserver(run.observer, observation);
+}
+
+function invokeAttemptObserver(
+  observer: ProviderExecutionObserver | undefined,
+  observation: ProviderAttemptObservation,
+): void {
+  if (observer?.onAttempt === undefined) {
+    return;
+  }
+  try {
+    const result = observer.onAttempt(observation);
+    if (result !== undefined && typeof result.then === "function") {
+      void Promise.resolve(result).catch(() => undefined);
+    }
+  } catch {
+    // Per-call observation is diagnostic only and never breaks provider calls.
+  }
 }
 
 function emitProviderErrorObservation<TEvent extends ProviderEvent>(

@@ -36,13 +36,12 @@ import {
 } from "./graph-resume-core.js";
 import { renderGraphShowText } from "./graph-show-text.js";
 import {
-  connectionNameForRuntime,
   createRunSession,
   createRuntimeProviderFactory,
   createRuntimeRunScope,
-  providerIdentityForRuntime,
   type RunSession,
   type Runtime,
+  resolveRuntimeBaselineIdentity,
 } from "./runtime.js";
 import {
   formatModelProfiles,
@@ -363,7 +362,7 @@ class CliInteractiveSession implements InteractiveSession {
           return await this.resume(command);
         }
         case "compact": {
-          return await this.compact();
+          return await this.compact(view);
         }
         case "graph": {
           return await this.graph(command, view);
@@ -437,19 +436,16 @@ class CliInteractiveSession implements InteractiveSession {
     }
 
     try {
+      const baseline = resolveRuntimeBaselineIdentity(this.runtime);
       const loaded = await SessionStore.load(
         this.runtime.sessionDirectory,
         reference,
         {
           cwd: this.runtime.cwd,
           workspaceRoot: this.runtime.cwd,
-          model: this.profileState.model,
-          profile: this.profileNameState,
-          provider: providerIdentityForRuntime(
-            this.runtime.provider,
-            connectionNameForRuntime(this.runtime),
-            this.profileState.model,
-          ),
+          model: baseline.model,
+          profile: baseline.profileName,
+          provider: baseline.identity,
         },
       );
       const nextSystem = loaded.compactionSummary
@@ -489,13 +485,14 @@ class CliInteractiveSession implements InteractiveSession {
    * with the summary and kept messages. Reports empty and failed cases without
    * changing the context.
    */
-  private async compact(): Promise<CommandResult> {
+  private async compact(view?: InteractiveRunView): Promise<CommandResult> {
     // A standalone `/compact` is its own top-level Run scope. Legacy runtimes
     // receive their prebuilt compaction; gateway runtimes get a fresh scope
-    // with compact-role providers.
+    // with compact-role providers and the active view's trace sink.
+    const onTrace = this.runSession.createTraceSink(view?.onEvent);
     let compaction: Compaction | undefined;
     try {
-      compaction = createRuntimeRunScope(this.runtime).compaction;
+      compaction = createRuntimeRunScope(this.runtime, { onTrace }).compaction;
     } catch (error) {
       return {
         handled: true,
@@ -553,6 +550,8 @@ class CliInteractiveSession implements InteractiveSession {
         ignored: false,
         messages: [`compact failed: ${errorMessage(error)}`],
       };
+    } finally {
+      await this.runSession.flush();
     }
   }
 

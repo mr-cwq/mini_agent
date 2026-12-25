@@ -12,6 +12,7 @@ import {
   type GraphResult,
   inspectRunLock,
   listSessionPaths,
+  normalizeProviderAttemptTrace,
   type PermissionMode,
   planIdsInRecords,
   type ReconstructedGraph,
@@ -46,6 +47,7 @@ import {
   renderGraphShowText,
 } from "./graph-show-text.js";
 import { parsePermissionMode } from "./options.js";
+import { formatProviderAttemptTraceTextLine } from "./provider-attempt-trace-text.js";
 import { loadRuntime, type Runtime, type RuntimeOptions } from "./runtime.js";
 
 export {
@@ -334,10 +336,24 @@ export async function graphResumeCommand(
   const emit =
     options.outputFormat === "stream-json"
       ? (event: AgentEvent): void => {
-          options.stdout(`${JSON.stringify(event)}\n`);
+          const payload =
+            event.type === "provider_attempt_trace"
+              ? {
+                  type: "provider_attempt_trace",
+                  trace: normalizeProviderAttemptTrace(event.trace),
+                }
+              : event;
+          options.stdout(`${JSON.stringify(payload)}\n`);
         }
       : options.outputFormat === "text"
         ? (event: AgentEvent): void => {
+            if (event.type === "provider_attempt_trace") {
+              const line = formatProviderAttemptTraceTextLine(event.trace);
+              if (line !== undefined) {
+                options.stderr?.(`${line}\n`);
+              }
+              return;
+            }
             const text = renderGraphEventStderrText(event);
             if (text !== "") {
               options.stderr?.(text);

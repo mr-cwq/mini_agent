@@ -25,12 +25,11 @@ import {
   WorktreeApplyService,
 } from "@mini-agent/core";
 import {
-  connectionNameForRuntime,
   createGraphNodeExecution,
   createResumeIsolation,
   createRuntimeRunScope,
-  providerIdentityForRuntime,
   type Runtime,
+  resolveRuntimeBaselineIdentity,
 } from "./runtime.js";
 
 export type GraphResumeFailureCode =
@@ -81,6 +80,8 @@ export interface ResumeSessionGraphOptions {
   onGraphReconstruction?: (reconstructed: ReconstructedGraph) => void;
   /** Re-check the active session header against the runtime before resuming. */
   verifySession?: boolean;
+  /** Warn and continue on a session identity mismatch when verifying. */
+  force?: boolean;
 }
 
 export interface ResumeSessionGraphResult {
@@ -105,17 +106,24 @@ export async function resumeSessionGraph(
 
   if (options.verifySession === true) {
     try {
-      await SessionStore.load(runtime.sessionDirectory, store.path, {
-        cwd: runtime.cwd,
-        workspaceRoot: runtime.cwd,
-        model: runtime.profile.model,
-        profile: runtime.profileName,
-        provider: providerIdentityForRuntime(
-          runtime.provider,
-          connectionNameForRuntime(runtime),
-          runtime.profile.model,
-        ),
-      });
+      const baseline = resolveRuntimeBaselineIdentity(runtime);
+      const loaded = await SessionStore.load(
+        runtime.sessionDirectory,
+        store.path,
+        {
+          cwd: runtime.cwd,
+          workspaceRoot: runtime.cwd,
+          model: baseline.model,
+          profile: baseline.profileName,
+          provider: baseline.identity,
+          ...(options.force ? { force: true } : {}),
+        },
+      );
+      if (options.force) {
+        for (const warning of loaded.warnings) {
+          warn(warning);
+        }
+      }
     } catch (error) {
       if (error instanceof SessionMismatchError) {
         throw new GraphResumeCommandError(
@@ -238,9 +246,19 @@ export async function resumeSessionGraph(
     options.onGraphReconstruction?.(reconstructed);
 
     // One fresh gateway/trace/budget scope per graph resume attempt. Every
-    // node execution in this attempt shares its role providers.
+    // node execution in this attempt shares its role providers and trace sink.
+    const emit = options.emit;
+    const traceWrites: Promise<void>[] = [];
     const scope = createRuntimeRunScope(runtime, {
       ...(options.approver ? { approver: options.approver } : {}),
+      onTrace: (trace) => {
+        traceWrites.push(
+          Promise.resolve()
+            .then(() => store.recordProviderAttemptTrace(trace))
+            .catch(() => undefined),
+        );
+        emit?.({ type: "provider_attempt_trace", trace });
+      },
     });
     const nodeExecution = createGraphNodeExecution(runtime, {
       ...(options.approver ? { approver: options.approver } : {}),
@@ -255,7 +273,6 @@ export async function resumeSessionGraph(
         : undefined;
     const taskCallId = plan.taskCallId ?? "graph_resume";
     const approvalWrites: Promise<void>[] = [];
-    const emit = options.emit;
     const applyRuntime: GraphApplyRuntime | undefined =
       apply !== undefined
         ? {
@@ -302,7 +319,7 @@ export async function resumeSessionGraph(
     } catch (error) {
       throw mapResumeFailure(error, planId);
     } finally {
-      await Promise.allSettled(approvalWrites);
+      await Promise.allSettled([...approvalWrites, ...traceWrites]);
     }
 
     return {

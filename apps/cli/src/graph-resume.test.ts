@@ -18,6 +18,7 @@ import {
   captureBaseline,
   countGraphStatuses,
   createPermissionPolicy,
+  createProviderIdentity,
   DEFAULT_APPLY_MAX_PATCH_BYTES,
   DEFAULT_APPLY_MAX_PATCH_FILES,
   emptyUsage,
@@ -32,6 +33,7 @@ import {
   type PermissionMode,
   type PlanStartedNode,
   ProviderError,
+  type ProviderIdentity,
   type RecordedNodeStatus,
   reconstructGraph,
   SessionStore,
@@ -47,6 +49,7 @@ import {
   createRuntimeScriptedHarness,
   RUNTIME_TEST_ADAPTER_ID,
   RUNTIME_TEST_CREDENTIAL_ENV,
+  runtimeTestCapabilities,
   scriptedError,
 } from "./gateway-test-support.js";
 import {
@@ -54,6 +57,7 @@ import {
   type GraphResumeOutputFormat,
   graphResumeCommand,
 } from "./graph-command.js";
+import { resumeSessionGraph } from "./graph-resume-core.js";
 import {
   loadRuntime as loadCliRuntime,
   type Runtime,
@@ -357,6 +361,7 @@ async function writeSession(
     model?: string;
     profile?: string;
     workspaceRoot?: string;
+    provider?: ProviderIdentity;
   } = {},
 ): Promise<string> {
   const filePath = path.join(sessionsDir, `${sessionId}.jsonl`);
@@ -369,6 +374,9 @@ async function writeSession(
       profile: header.profile ?? "main",
       permissionMode: "ask",
       workspaceRoot: header.workspaceRoot ?? workspace,
+      ...(header.provider === undefined
+        ? {}
+        : { formatVersion: 2, provider: header.provider }),
     }),
     ...records.map((record) => JSON.stringify(record)),
   ];
@@ -469,6 +477,45 @@ async function configureWorkspace(model: string): Promise<void> {
     }),
     "utf8",
   );
+}
+
+async function configureGatewayWorkspace(
+  candidates: readonly string[],
+): Promise<void> {
+  await mkdir(path.join(workspace, ".mini-agent"), { recursive: true });
+  await writeFile(
+    path.join(workspace, ".mini-agent", "config.json"),
+    JSON.stringify({
+      providers: {
+        primary: {
+          adapter: RUNTIME_TEST_ADAPTER_ID,
+          baseURL: "https://example.com/v1",
+          apiKeyEnv: RUNTIME_TEST_CREDENTIAL_ENV,
+        },
+        backup: {
+          adapter: RUNTIME_TEST_ADAPTER_ID,
+          baseURL: "https://example.com/v2",
+          apiKeyEnv: RUNTIME_TEST_CREDENTIAL_ENV,
+        },
+      },
+      models: {
+        primary: { connection: "primary", model: "primary-model" },
+        backup: { connection: "backup", model: "backup-model" },
+      },
+      roles: { orchestrator: { candidates: [...candidates] } },
+      permissions: "ask",
+    }),
+    "utf8",
+  );
+}
+
+function gatewayPrimaryIdentity(): ProviderIdentity {
+  return createProviderIdentity({
+    connection: "primary",
+    adapter: RUNTIME_TEST_ADAPTER_ID,
+    model: "primary-model",
+    capabilities: runtimeTestCapabilities(),
+  });
 }
 
 async function withTestKey<T>(action: () => Promise<T>): Promise<T> {
@@ -693,6 +740,188 @@ describe("graph resume", () => {
     expect(await fileExists(lockPath)).toBe(false);
   });
 
+  it("records and emits provider attempt traces for resumed gateway graph nodes", async () => {
+    await mkdir(path.join(workspace, ".mini-agent"), { recursive: true });
+    await writeFile(
+      path.join(workspace, ".mini-agent", "config.json"),
+      JSON.stringify({
+        providers: {
+          primary: {
+            adapter: RUNTIME_TEST_ADAPTER_ID,
+            baseURL: "https://example.com/v1",
+            apiKeyEnv: RUNTIME_TEST_CREDENTIAL_ENV,
+          },
+          backup: {
+            adapter: RUNTIME_TEST_ADAPTER_ID,
+            baseURL: "https://example.com/v2",
+            apiKeyEnv: RUNTIME_TEST_CREDENTIAL_ENV,
+          },
+        },
+        models: {
+          main: { connection: "primary", model: "main-model" },
+          subagentA: { connection: "primary", model: "subagentA-model" },
+          subagentB: { connection: "backup", model: "subagentB-model" },
+        },
+        roles: {
+          orchestrator: { candidates: ["main"] },
+          subagent: { candidates: ["subagentA", "subagentB"] },
+        },
+        permissions: "ask",
+      }),
+      "utf8",
+    );
+    const sessionPath = await writeSession(
+      "session-gateway-trace",
+      new GraphRecords()
+        .planStarted(PAIR)
+        .nodeStarted("scan", 1)
+        .nodeFinished("scan", 1, "completed", {
+          usage: USAGE,
+          startedAt: OLD_START,
+          finishedAt: OLD_FINISH,
+          durationMs: 1_234,
+          envelope: { status: "completed", summary: "scan done" },
+        })
+        .nodeStarted("report", 1, "reviewer").records,
+      { model: "main-model", profile: "main" },
+    );
+    const harness = createRuntimeScriptedHarness({
+      behaviors: {
+        "subagentA-model": scriptedError(
+          new ProviderError("subagent a down", {
+            category: "server",
+            retryable: false,
+            status: 500,
+          }),
+        ),
+        "subagentB-model": (request) =>
+          new FakeProvider([submitTurn("reported", USAGE)]).stream(request),
+      },
+    });
+    let stdout = "";
+    let stderr = "";
+
+    const result = await graphResumeCommand(PLAN_ID, {
+      cwd: workspace,
+      session: "session-gateway-trace",
+      outputFormat: "stream-json",
+      stdout: (text) => {
+        stdout += text;
+      },
+      stderr: (text) => {
+        stderr += text;
+      },
+      loadRuntime: async (runtimeOptions) =>
+        loadCliRuntime({
+          ...runtimeOptions,
+          registry: harness.registry,
+          credentialService: harness.credentialService,
+        }),
+    });
+
+    expect(stderr).toBe("");
+    expect(result.status).toBe("completed");
+    expect(harness.calls.map((call) => call.model)).toEqual([
+      "subagentA-model",
+      "subagentB-model",
+    ]);
+    const lines = stdout
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const traceLines = lines.filter(
+      (line) => line.type === "provider_attempt_trace",
+    );
+    expect(traceLines).toHaveLength(1);
+    const trace = traceLines[0]?.trace as {
+      role?: string;
+      outcome: string;
+      attemptCount: number;
+      attempts: Array<{ profile: string; decision: string; outcome: string }>;
+    };
+    expect(trace).toMatchObject({
+      role: "subagent",
+      outcome: "success",
+      attemptCount: 2,
+    });
+    expect(trace.attempts).toEqual([
+      expect.objectContaining({
+        profile: "subagentA",
+        decision: "fallback",
+        outcome: "error",
+      }),
+      expect.objectContaining({
+        profile: "subagentB",
+        decision: "completed",
+        outcome: "success",
+      }),
+    ]);
+
+    const records = await readJsonl(sessionPath);
+    const traceRecords = records.filter(
+      (record) => record.type === "provider_attempt_trace",
+    );
+    expect(traceRecords).toHaveLength(1);
+    expect(traceRecords[0]?.trace).toEqual(trace);
+
+    const textSessionPath = await writeSession(
+      "session-gateway-trace-text",
+      new GraphRecords()
+        .planStarted(PAIR)
+        .nodeStarted("scan", 1)
+        .nodeFinished("scan", 1, "completed", {
+          usage: USAGE,
+          startedAt: OLD_START,
+          finishedAt: OLD_FINISH,
+          durationMs: 1_234,
+          envelope: { status: "completed", summary: "scan done" },
+        })
+        .nodeStarted("report", 1, "reviewer").records,
+      { model: "main-model", profile: "main" },
+    );
+    const textHarness = createRuntimeScriptedHarness({
+      behaviors: {
+        "subagentA-model": scriptedError(
+          new ProviderError("subagent a down", {
+            category: "server",
+            retryable: false,
+            status: 500,
+          }),
+        ),
+        "subagentB-model": (request) =>
+          new FakeProvider([submitTurn("reported", USAGE)]).stream(request),
+      },
+    });
+    let textStdout = "";
+    let textStderr = "";
+    await graphResumeCommand(PLAN_ID, {
+      cwd: workspace,
+      session: "session-gateway-trace-text",
+      outputFormat: "text",
+      stdout: (text) => {
+        textStdout += text;
+      },
+      stderr: (text) => {
+        textStderr += text;
+      },
+      loadRuntime: async (runtimeOptions) =>
+        loadCliRuntime({
+          ...runtimeOptions,
+          registry: textHarness.registry,
+          credentialService: textHarness.credentialService,
+        }),
+    });
+    expect(textStdout).toContain(`Plan ${PLAN_ID}: completed`);
+    expect(textStderr).toContain("[provider] call_");
+    expect(textStderr).toContain("outcome=success attempts=2");
+    expect(textStderr).toContain("model=subagentB-model");
+    expect(
+      (await readJsonl(textSessionPath)).filter(
+        (record) => record.type === "provider_attempt_trace",
+      ),
+    ).toHaveLength(1);
+  });
+
   it("runs resumed nodes through the subagent role of one gateway scope with candidate defaults", async () => {
     await mkdir(path.join(workspace, ".mini-agent"), { recursive: true });
     await writeFile(
@@ -804,6 +1033,160 @@ describe("graph resume", () => {
       temperature: 0.8,
       maxOutputTokens: 222,
     });
+  });
+
+  it("validates role-baseline identity on graph resume and continues with --force", async () => {
+    await configureGatewayWorkspace(["backup", "primary"]);
+    const filePath = await writeSession(
+      "session-gateway-identity",
+      new GraphRecords()
+        .planStarted(PAIR)
+        .nodeStarted("scan", 1)
+        .nodeFinished("scan", 1, "completed", {
+          usage: USAGE,
+          startedAt: OLD_START,
+          finishedAt: OLD_FINISH,
+          durationMs: 1_234,
+          envelope: { status: "completed", summary: "scan done" },
+        })
+        .nodeStarted("report", 1, "reviewer").records,
+      {
+        model: "primary-model",
+        profile: "primary",
+        provider: gatewayPrimaryIdentity(),
+      },
+    );
+    const harness = createRuntimeScriptedHarness({
+      behaviors: {
+        "backup-model": (request) =>
+          new FakeProvider([submitTurn("reported", USAGE)]).stream(request),
+      },
+    });
+    const loadRuntime = async (runtimeOptions: RuntimeOptions) =>
+      loadCliRuntime({
+        ...runtimeOptions,
+        registry: harness.registry,
+        credentialService: harness.credentialService,
+      });
+    let rejectedOut = "";
+    let rejectedErr = "";
+
+    await expect(
+      graphResumeCommand(PLAN_ID, {
+        cwd: workspace,
+        session: "session-gateway-identity",
+        outputFormat: "json",
+        stdout: (text) => {
+          rejectedOut += text;
+        },
+        stderr: (text) => {
+          rejectedErr += text;
+        },
+        loadRuntime,
+      }),
+    ).rejects.toMatchObject({
+      name: "GraphResumeCommandError",
+      code: "session_mismatch",
+      planId: PLAN_ID,
+    });
+    expect(rejectedOut).toBe("");
+    expect(rejectedErr).toBe("");
+    expect(harness.calls).toEqual([]);
+    expect(await fileExists(lockPath)).toBe(false);
+
+    let stdout = "";
+    let stderr = "";
+    const result = await graphResumeCommand(PLAN_ID, {
+      cwd: workspace,
+      session: "session-gateway-identity",
+      outputFormat: "json",
+      force: true,
+      stdout: (text) => {
+        stdout += text;
+      },
+      stderr: (text) => {
+        stderr += text;
+      },
+      loadRuntime,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(JSON.parse(stdout)).toEqual(result);
+    expect(stderr).toMatch(/despite mismatch/i);
+    expect(stderr).toContain("profile primary does not match backup");
+    expect(harness.calls.map((call) => call.model)).toEqual(["backup-model"]);
+    const lines = await readJsonl(filePath);
+    expect(lines.map((line) => line.type)).toContain("graph_resumed");
+  });
+
+  it("verifies the current configuration baseline in resumeSessionGraph and honors force", async () => {
+    await configureGatewayWorkspace(["primary", "backup"]);
+    await writeSession(
+      "session-verify-identity",
+      new GraphRecords()
+        .planStarted(PAIR)
+        .nodeStarted("scan", 1)
+        .nodeFinished("scan", 1, "completed", {
+          usage: USAGE,
+          startedAt: OLD_START,
+          finishedAt: OLD_FINISH,
+          durationMs: 1_234,
+          envelope: { status: "completed", summary: "scan done" },
+        })
+        .nodeStarted("report", 1, "reviewer").records,
+      {
+        model: "primary-model",
+        profile: "primary",
+        provider: gatewayPrimaryIdentity(),
+      },
+    );
+    const harness = createRuntimeScriptedHarness({
+      behaviors: {
+        "backup-model": (request) =>
+          new FakeProvider([submitTurn("reported", USAGE)]).stream(request),
+      },
+    });
+    const store = (
+      await SessionStore.load(sessionsDir, "session-verify-identity")
+    ).store;
+    await configureGatewayWorkspace(["backup", "primary"]);
+    const changedRuntime = await loadCliRuntime({
+      cwd: workspace,
+      persistSession: false,
+      registry: harness.registry,
+      credentialService: harness.credentialService,
+    });
+
+    await expect(
+      resumeSessionGraph({
+        runtime: changedRuntime,
+        store,
+        planId: PLAN_ID,
+        verifySession: true,
+      }),
+    ).rejects.toMatchObject({
+      name: "GraphResumeCommandError",
+      code: "session_mismatch",
+      planId: PLAN_ID,
+    });
+    expect(harness.calls).toEqual([]);
+
+    const warnings: string[] = [];
+    const resumed = await resumeSessionGraph({
+      runtime: changedRuntime,
+      store,
+      planId: PLAN_ID,
+      verifySession: true,
+      force: true,
+      onWarning: (warning) => warnings.push(warning),
+    });
+
+    expect(resumed.result.status).toBe("completed");
+    expect(warnings.join("\n")).toMatch(/despite mismatch/i);
+    expect(warnings.join("\n")).toContain(
+      "profile primary does not match backup",
+    );
+    expect(harness.calls.map((call) => call.model)).toEqual(["backup-model"]);
   });
 
   it("EV-05 emits graph events and graph_result for graph resume stream-json", async () => {

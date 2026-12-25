@@ -25,6 +25,7 @@ import {
   type NodeExecutor,
   type PermissionMode,
   type PermissionPolicy,
+  type ProviderAttemptTrace,
   type ProviderIdentity,
   type RunExecutionContext,
   runAgent,
@@ -46,6 +47,7 @@ import {
   type ResolvedProviderProfile,
   resolveCompactionProfile,
   resolveModelProfile,
+  resolveProviderProfile,
   resolveProviderRole,
   resolveRoleMinimumContextWindow,
   resolveSubagentProfile,
@@ -209,6 +211,22 @@ export function providerIdentityForRuntime(
 }
 
 /**
+ * Computes the deterministic configuration-time provider identity from a
+ * resolved profile. It never consults request filters, budget, or breaker
+ * health.
+ */
+export function providerIdentityForResolvedProfile(
+  resolved: ResolvedProviderProfile,
+): ProviderIdentity {
+  return createProviderIdentity({
+    connection: resolved.connectionName,
+    adapter: resolved.adapter.id,
+    model: resolved.profile.model,
+    capabilities: resolved.capabilities,
+  });
+}
+
+/**
  * The view inputs for one run. Recording is not a view concern: the Run
  * interface owns every session write.
  */
@@ -235,6 +253,13 @@ export interface RunSession {
   run(prompt: string, view: RunView): Promise<AgentRunResult>;
   /** Records an out-of-run compaction, such as the `/compact` command. */
   recordCompaction(record: CompactionRecord): Promise<void>;
+  /**
+   * Returns the trace sink for one top-level Run scope: appends additive
+   * provider attempt trace records best-effort and forwards the event.
+   */
+  createTraceSink(
+    onEvent?: (event: AgentEvent) => void,
+  ): (trace: ProviderAttemptTrace) => void;
   /** Awaits every pending best-effort session write started by this session. */
   flush(): Promise<void>;
 }
@@ -246,21 +271,28 @@ export function createRunSession(runtime: Runtime): RunSession {
 export interface RunScopeOptions {
   permissions?: PermissionPolicy;
   approver?: Approver;
+  /** Receives one normalized trace per gateway model call in this scope. */
+  onTrace?: (trace: ProviderAttemptTrace) => void;
 }
 
-/** The deterministic baseline identity for one top-level Run. */
-export interface RuntimeRunBaseline {
+/** The deterministic baseline identity for session and run persistence/resume. */
+export interface RuntimeBaselineIdentity {
   readonly profileName: string;
   readonly model: string;
   readonly connectionName: string;
+  readonly identity: ProviderIdentity;
+}
+
+/** The deterministic baseline identity for one top-level Run. */
+export interface RuntimeRunBaseline extends RuntimeBaselineIdentity {
   readonly provider: LLMProvider;
 }
 
 /**
  * The provider scope for one top-level Run. Gateway-backed runtimes create a
- * fresh `GatewayRun` so per-role pins and (in later layers) budget/trace state
- * reset at every top-level Run; legacy programmatic runtimes reuse their
- * pre-resolved providers.
+ * fresh `GatewayRun` so per-role pins and run-scoped budget/trace state reset
+ * at every top-level Run; legacy programmatic runtimes reuse their pre-resolved
+ * providers.
  */
 export interface RuntimeRunScope {
   /** Run-scoped gateway state; absent for legacy programmatic runtimes. */
@@ -273,10 +305,99 @@ export interface RuntimeRunScope {
   readonly baseline: RuntimeRunBaseline;
 }
 
-interface RuntimeGatewaySelection {
+interface RuntimeBaselineSelection {
   readonly kind: "role" | "profile";
   readonly orchestrator: ResolvedProviderProfile;
+}
+
+interface RuntimeGatewaySelection extends RuntimeBaselineSelection {
   readonly compactionContextWindow: number;
+}
+
+/**
+ * Resolves the orchestrator baseline from configuration deterministically:
+ * explicit profile when selected, otherwise the orchestrator role using only
+ * `role.require` and configured candidate order, otherwise the fallback profile.
+ */
+function resolveRuntimeBaselineSelection(
+  config: ProviderConfig,
+  registry: ProviderAdapterRegistry,
+  explicitModelProfile: string | undefined,
+  fallbackProfileName?: string,
+): RuntimeBaselineSelection {
+  if (explicitModelProfile !== undefined) {
+    return {
+      kind: "profile",
+      orchestrator: resolveProviderProfile(
+        config,
+        explicitModelProfile,
+        registry,
+      ),
+    };
+  }
+  if (config.roles.orchestrator !== undefined) {
+    return {
+      kind: "role",
+      orchestrator: resolveProviderRole(config, registry, "orchestrator"),
+    };
+  }
+  return {
+    kind: "profile",
+    orchestrator:
+      fallbackProfileName !== undefined
+        ? resolveProviderProfile(config, fallbackProfileName, registry)
+        : resolveModelProfile(config, registry),
+  };
+}
+
+function gatewayBaselineIdentity(
+  selection: RuntimeBaselineSelection,
+): RuntimeBaselineIdentity {
+  const { orchestrator } = selection;
+  return {
+    profileName: orchestrator.profileName,
+    model: orchestrator.profile.model,
+    connectionName: orchestrator.connectionName,
+    identity: providerIdentityForResolvedProfile(orchestrator),
+  };
+}
+
+function legacyBaselineIdentity(runtime: Runtime): RuntimeBaselineIdentity {
+  const connectionName = connectionNameForRuntime(runtime);
+  const model = runtime.profile.model;
+  return {
+    profileName: runtime.profileName,
+    model,
+    connectionName,
+    identity: providerIdentityForRuntime(
+      runtime.provider,
+      connectionName,
+      model,
+    ),
+  };
+}
+
+/**
+ * Recomputes the deterministic baseline identity for resume validation.
+ * Gateway-backed runtimes resolve from current configuration (roles, candidates,
+ * capabilities, adapter); legacy programmatic runtimes keep their pre-resolved
+ * fields. Health, budget, and request-derived filters never participate.
+ */
+export function resolveRuntimeBaselineIdentity(
+  runtime: Runtime,
+): RuntimeBaselineIdentity {
+  if (runtime.modelGateway !== undefined) {
+    const { config, registry } = runtime.modelGateway.factory;
+    return gatewayBaselineIdentity(
+      resolveRuntimeBaselineSelection(
+        config,
+        registry,
+        runtime.explicitModelProfile,
+        runtime.profileName,
+      ),
+    );
+  }
+  return legacyBaselineIdentity(runtime);
 }
 
 function resolveCompactionContextWindow(
@@ -331,43 +452,19 @@ function resolveRuntimeGatewaySelection(
   gateway: ModelGateway,
 ): RuntimeGatewaySelection {
   const { config, registry } = gateway.factory;
-  if (runtime.explicitModelProfile !== undefined) {
-    const orchestrator = gateway.factory.resolveProfile(
-      runtime.explicitModelProfile,
-    );
-    return {
-      kind: "profile",
-      orchestrator,
-      compactionContextWindow: resolveCompactionContextWindow(
-        config,
-        registry,
-        runtime.explicitModelProfile,
-        orchestrator,
-      ),
-    };
-  }
-  if (config.roles.orchestrator !== undefined) {
-    const orchestrator = resolveProviderRole(config, registry, "orchestrator");
-    return {
-      kind: "role",
-      orchestrator,
-      compactionContextWindow: resolveCompactionContextWindow(
-        config,
-        registry,
-        undefined,
-        orchestrator,
-      ),
-    };
-  }
-  const orchestrator = gateway.factory.resolveProfile(runtime.profileName);
+  const selection = resolveRuntimeBaselineSelection(
+    config,
+    registry,
+    runtime.explicitModelProfile,
+    runtime.profileName,
+  );
   return {
-    kind: "profile",
-    orchestrator,
+    ...selection,
     compactionContextWindow: resolveCompactionContextWindow(
       config,
       registry,
-      undefined,
-      orchestrator,
+      runtime.explicitModelProfile,
+      selection.orchestrator,
     ),
   };
 }
@@ -376,6 +473,7 @@ function createLegacyRuntimeRunScope(
   runtime: Runtime,
   options: RunScopeOptions,
 ): RuntimeRunScope {
+  const baseline = legacyBaselineIdentity(runtime);
   const execution: RunExecutionContext = {
     provider: runtime.provider,
     model: runtime.profile.model,
@@ -392,12 +490,7 @@ function createLegacyRuntimeRunScope(
   return {
     execution,
     ...(runtime.compaction ? { compaction: runtime.compaction } : {}),
-    baseline: {
-      profileName: runtime.profileName,
-      model: runtime.profile.model,
-      connectionName: connectionNameForRuntime(runtime),
-      provider: runtime.provider,
-    },
+    baseline: { ...baseline, provider: runtime.provider },
   };
 }
 
@@ -406,7 +499,15 @@ function createGatewayRuntimeRunScope(
   gateway: ModelGateway,
   options: RunScopeOptions,
 ): RuntimeRunScope {
-  const gatewayRun = gateway.createRun();
+  // Every top-level Run owns a fresh gateway scope, budget ledger, and trace
+  // sink; the validated config budget (including env aliases) applies to role,
+  // explicit profile, compaction, subagent, and graph-node streaming calls.
+  const gatewayRun = gateway.createRun({
+    ...(runtime.config.budget !== undefined
+      ? { budget: runtime.config.budget }
+      : {}),
+    ...(options.onTrace !== undefined ? { onTrace: options.onTrace } : {}),
+  });
   const selection = resolveRuntimeGatewaySelection(runtime, gateway);
   const registry = gateway.factory.registry;
   const orchestratorProvider =
@@ -461,9 +562,7 @@ function createGatewayRuntimeRunScope(
     execution,
     compaction,
     baseline: {
-      profileName: selection.orchestrator.profileName,
-      model: selection.orchestrator.profile.model,
-      connectionName: selection.orchestrator.connectionName,
+      ...gatewayBaselineIdentity(selection),
       provider: orchestratorProvider,
     },
   };
@@ -583,6 +682,7 @@ class CliRunSession implements RunSession {
     const runId = randomUUID();
     const scope = createRuntimeRunScope(this.runtime, {
       ...(view.approver ? { approver: view.approver } : {}),
+      onTrace: this.createTraceSink(view.onEvent),
     });
 
     this.recordBestEffort(() =>
@@ -592,11 +692,7 @@ class CliRunSession implements RunSession {
         model: scope.baseline.model,
         profile: scope.baseline.profileName,
         permissionMode: this.runtime.config.permissions,
-        provider: providerIdentityForRuntime(
-          scope.baseline.provider,
-          scope.baseline.connectionName,
-          scope.baseline.model,
-        ),
+        provider: scope.baseline.identity,
       }),
     );
 
@@ -667,6 +763,16 @@ class CliRunSession implements RunSession {
     await write;
   }
 
+  createTraceSink(
+    onEvent?: (event: AgentEvent) => void,
+  ): (trace: ProviderAttemptTrace) => void {
+    const store = this.runtime.sessionStore;
+    return (trace) => {
+      this.recordBestEffort(() => store?.recordProviderAttemptTrace(trace));
+      onEvent?.({ type: "provider_attempt_trace", trace });
+    };
+  }
+
   /**
    * Appends one graph record and keeps the write in the flush batch. The
    * returned promise is deliberately the un-swallowed append so a failure
@@ -724,11 +830,11 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
     },
   });
 
-  const orchestrator = resolveModelProfile(
+  const orchestrator = resolveRuntimeBaselineSelection(
     config,
     registry,
     options.modelProfile,
-  );
+  ).orchestrator;
 
   const executionRuntime = new ProviderExecutionRuntime();
   const credentialService =
@@ -744,11 +850,7 @@ export async function loadRuntime(options: RuntimeOptions): Promise<Runtime> {
   const provider = await providerFactory.createProvider(
     orchestrator.profileName,
   );
-  const providerIdentity = providerIdentityForRuntime(
-    provider,
-    orchestrator.connectionName,
-    orchestrator.profile.model,
-  );
+  const providerIdentity = providerIdentityForResolvedProfile(orchestrator);
 
   const compactProfile = resolveCompactionProfile(
     config,

@@ -1,14 +1,23 @@
+import { randomUUID } from "node:crypto";
 import {
+  type BudgetConfig,
   type CapabilityDescriptor,
   ConfigError,
   createEmptyCapabilityDescriptor,
   deriveProviderRequestRequirements,
+  emptyUsage,
   estimateProviderRequestInputTokens,
   type LLMProvider,
   missingCapabilities,
+  normalizeProviderAttemptTrace,
+  type ProviderAttemptTrace,
+  type ProviderAttemptTraceAttempt,
+  type ProviderAttemptTraceFilteredEntry,
+  type ProviderAttemptTraceOutcome,
   type ProviderEvent,
   type ProviderRequest,
   preflightProviderRequest,
+  type UsageCost,
 } from "@mini-agent/core";
 import type { ProviderAdapterRegistry } from "../adapters/index.js";
 import type { ResolvedProviderProfile } from "../config/resolve.js";
@@ -23,9 +32,18 @@ import { callerAbortError } from "../execution/errors.js";
 import type { ProviderExecutionRuntime } from "../execution/runtime.js";
 import { ProviderFactory } from "../provider-factory.js";
 import {
+  type GatewayAttemptAccounting,
+  GatewayCallAccounting,
+  type GatewayCandidateOutcome,
+  projectGatewayCandidateBudget,
+  RunBudgetLedger,
+  sumAttemptUsage,
+} from "./budget.js";
+import {
   evaluateGatewayCandidate,
   evaluateGatewayCandidates,
   type GatewayFilteredCandidate,
+  gatewayOutputReserve,
   orderEligibleCandidates,
 } from "./candidates.js";
 import {
@@ -40,11 +58,21 @@ declare const gatewayRunOptionsBrand: unique symbol;
 
 /**
  * Options for one gateway run. The object is additive: later Stage 8 layers
- * attach a trace sink and a budget ledger through the run state without
- * changing the role/profile provider surface.
+ * attach trace state without changing the role/profile provider surface.
  */
 export interface GatewayRunOptions {
+  /**
+   * Receives one normalized trace per logical model call: success, filtered-
+   * only failure, exhausted failure, and local abort. Sink exceptions are
+   * isolated and never affect the call outcome.
+   */
+  readonly onTrace?: (trace: ProviderAttemptTrace) => void;
   readonly [gatewayRunOptionsBrand]?: never;
+  /**
+   * Optional run-scoped provider budget shared by every role and explicit
+   * profile provider in this run. Standalone embed/batch operations bypass it.
+   */
+  readonly budget?: BudgetConfig;
 }
 
 /** Public role-scoped provider returned by a {@link GatewayRun}. */
@@ -85,8 +113,8 @@ interface PinSnapshot {
 }
 
 /**
- * Run-scoped gateway state. Pins are per role and die with the run. Later
- * Stage 8 layers attach run-scoped trace and budget ledger state here.
+ * Run-scoped gateway state. Pins are per role and die with the run; the run
+ * budget ledger lives alongside it on {@link GatewayRun}.
  */
 class GatewayRunState {
   private readonly pins = new Map<string, RolePinState>();
@@ -103,20 +131,34 @@ class GatewayRunState {
 
 /**
  * One logical gateway call plan. `filtered`, `policy`, and `roleName` are
- * retained here so later run-scoped trace and budget layers can record them
- * without re-running candidate selection.
+ * retained here so run-scoped trace layers can record them without re-running
+ * candidate selection.
  */
 interface PreparedGatewayCall {
   readonly sourceRequest: ProviderRequest;
   readonly roleName: string | undefined;
   readonly targetLabel: string;
+  readonly callId: string;
+  readonly startedAt: number;
   readonly candidates: readonly ResolvedProviderProfile[];
   readonly firstRequest: ProviderRequest;
-  readonly filtered: readonly GatewayFilteredCandidate[];
+  /**
+   * Estimated input tokens used for budget projection. Zero only when the
+   * estimator could not analyze the preflighted request.
+   */
+  readonly inputTokens: number;
+  /** Per-call attempt, candidate, and cost accounting for trace assembly. */
+  readonly accounting: GatewayCallAccounting;
   readonly allowFallback: boolean;
   readonly policy: RoleFallbackPolicy;
   readonly pinState: RolePinState | undefined;
   readonly pinSnapshot: PinSnapshot | undefined;
+}
+
+interface GatewayTraceCallIdentity {
+  readonly callId: string;
+  readonly roleName: string | undefined;
+  readonly startedAt: number;
 }
 
 /**
@@ -169,6 +211,8 @@ export class ModelGateway {
 export class GatewayRun {
   readonly gateway: ModelGateway;
   readonly options: GatewayRunOptions;
+  /** Run-scoped provider budget and cost ledger shared by all calls in this run. */
+  readonly budgetLedger: RunBudgetLedger;
   private readonly state = new GatewayRunState();
   private readonly roleProviders = new Map<string, RoleGatewayProvider>();
   private readonly profileProviders = new Map<string, GatewayProfileProvider>();
@@ -176,6 +220,7 @@ export class GatewayRun {
   constructor(gateway: ModelGateway, options: GatewayRunOptions = {}) {
     this.gateway = gateway;
     this.options = options;
+    this.budgetLedger = new RunBudgetLedger(options.budget);
   }
 
   /** Returns the run-scoped role-bound provider (alias of providerForRole). */
@@ -301,21 +346,34 @@ class RoleGatewayProvider
   }
 
   protected prepareCall(request: ProviderRequest): PreparedGatewayCall {
+    const identity = gatewayCallIdentity(this.run, this.roleName);
     preflightProviderRequest(request);
-    throwIfAborted(request.signal);
+    if (request.signal?.aborted) {
+      emitGatewayTrace(this.run, identity, "aborted");
+      throw callerAbortError(request.signal);
+    }
     const requirements = deriveProviderRequestRequirements(request);
+    const estimatedInputTokens = estimateInputTokens(request);
+    const budgetInputTokens = estimatedInputTokens ?? 0;
+    const checkBudget = createBudgetCheck(
+      this.run.budgetLedger,
+      budgetInputTokens,
+    );
     const evaluation = evaluateGatewayCandidates(this.profiles, {
       roleRequiredCapabilities: this.role.require ?? [],
       requestRequiredCapabilities: requirements.requiredCapabilities,
       requestRequiredModalities: requirements.requiredModalities,
-      inputTokens: estimateInputTokens(request),
+      inputTokens: estimatedInputTokens,
       ...(request.maxOutputTokens !== undefined
         ? { requestMaxOutputTokens: request.maxOutputTokens }
         : {}),
       runtime: this.run.gateway.factory.executionRuntime,
+      ...(checkBudget !== undefined ? { checkBudget } : {}),
     });
     if (evaluation.eligible.length === 0) {
-      throw createNoEligibleCandidatesError(
+      throwNoEligibleCandidates(
+        this.run,
+        identity,
         `role "${this.roleName}"`,
         evaluation.filtered,
       );
@@ -339,18 +397,24 @@ class RoleGatewayProvider
       policy === "always" || (policy === "before-pin" && !pinnedEligible);
     const first = ordered[0];
     if (first === undefined) {
-      throw createNoEligibleCandidatesError(
+      throwNoEligibleCandidates(
+        this.run,
+        identity,
         `role "${this.roleName}"`,
         evaluation.filtered,
       );
     }
+    const accounting = new GatewayCallAccounting(evaluation.filtered);
     return {
       sourceRequest: request,
       roleName: this.roleName,
       targetLabel: `role "${this.roleName}"`,
+      callId: identity.callId,
+      startedAt: identity.startedAt,
       candidates: ordered,
       firstRequest: buildGatewayCandidateRequest(request, first),
-      filtered: evaluation.filtered,
+      inputTokens: budgetInputTokens,
+      accounting,
       allowFallback,
       policy,
       pinState: this.pinState,
@@ -373,31 +437,49 @@ class ProfileGatewayProvider
   }
 
   protected prepareCall(request: ProviderRequest): PreparedGatewayCall {
+    const identity = gatewayCallIdentity(this.run, undefined);
     preflightProviderRequest(request);
-    throwIfAborted(request.signal);
+    if (request.signal?.aborted) {
+      emitGatewayTrace(this.run, identity, "aborted");
+      throw callerAbortError(request.signal);
+    }
     const requirements = deriveProviderRequestRequirements(request);
+    const estimatedInputTokens = estimateInputTokens(request);
+    const budgetInputTokens = estimatedInputTokens ?? 0;
+    const checkBudget = createBudgetCheck(
+      this.run.budgetLedger,
+      budgetInputTokens,
+    );
     const evaluation = evaluateGatewayCandidate(this.profile, {
       roleRequiredCapabilities: [],
       requestRequiredCapabilities: requirements.requiredCapabilities,
       requestRequiredModalities: requirements.requiredModalities,
-      inputTokens: estimateInputTokens(request),
+      inputTokens: estimatedInputTokens,
       ...(request.maxOutputTokens !== undefined
         ? { requestMaxOutputTokens: request.maxOutputTokens }
         : {}),
       runtime: this.run.gateway.factory.executionRuntime,
+      ...(checkBudget !== undefined ? { checkBudget } : {}),
     });
     if (!evaluation.eligible) {
-      throw createNoEligibleCandidatesError(`profile "${this.profileName}"`, [
-        evaluation.filtered,
-      ]);
+      throwNoEligibleCandidates(
+        this.run,
+        identity,
+        `profile "${this.profileName}"`,
+        [evaluation.filtered],
+      );
     }
+    const accounting = new GatewayCallAccounting();
     return {
       sourceRequest: request,
       roleName: undefined,
       targetLabel: `profile "${this.profileName}"`,
+      callId: identity.callId,
+      startedAt: identity.startedAt,
       candidates: [this.profile],
       firstRequest: buildGatewayCandidateRequest(request, this.profile),
-      filtered: [],
+      inputTokens: budgetInputTokens,
+      accounting,
       allowFallback: false,
       policy: "off",
       pinState: undefined,
@@ -411,70 +493,341 @@ async function* executeGatewayCall(
   plan: PreparedGatewayCall,
 ): AsyncGenerator<ProviderEvent> {
   const signal = plan.sourceRequest.signal;
-  throwIfAborted(signal);
+  const identity: GatewayTraceCallIdentity = {
+    callId: plan.callId,
+    roleName: plan.roleName,
+    startedAt: plan.startedAt,
+  };
   const failures: GatewayAttemptFailure[] = [];
-
-  for (let index = 0; index < plan.candidates.length; index += 1) {
-    const candidate = plan.candidates[index];
-    if (candidate === undefined) {
-      continue;
-    }
-    throwIfAborted(signal);
-    const request =
-      index === 0
-        ? plan.firstRequest
-        : buildGatewayCandidateRequest(plan.sourceRequest, candidate);
-    const pending: ProviderEvent[] = [];
-    let semanticSeen = false;
-
-    try {
-      const provider = await run.gateway.factory.createProvider(
-        candidate.profileName,
-      );
-      for await (const event of provider.stream(request)) {
-        if (isSemanticProviderEvent(event)) {
-          if (!semanticSeen) {
-            semanticSeen = true;
-            applyPin(plan, candidate);
-          }
-          for (const buffered of pending.splice(0)) {
-            yield buffered;
-          }
-          yield event;
-        } else if (semanticSeen) {
-          yield event;
-        } else {
-          pending.push(event);
-        }
-      }
-      applyPin(plan, candidate);
-      for (const buffered of pending.splice(0)) {
-        yield buffered;
-      }
+  const ledger = run.budgetLedger;
+  const accounting = plan.accounting;
+  const fallbackAttemptIndexes = new Set<number>();
+  let allowFallback = plan.allowFallback;
+  let traceOutcome: ProviderAttemptTraceOutcome | undefined;
+  const emitTraceOnce = (outcome: ProviderAttemptTraceOutcome): void => {
+    if (traceOutcome !== undefined) {
       return;
-    } catch (error) {
+    }
+    traceOutcome = outcome;
+    emitGatewayCallTrace(
+      run,
+      identity,
+      outcome,
+      accounting,
+      fallbackAttemptIndexes,
+    );
+  };
+
+  try {
+    if (signal?.aborted) {
+      emitTraceOnce("aborted");
+      throw callerAbortError(signal);
+    }
+
+    for (let index = 0; index < plan.candidates.length; index += 1) {
+      const candidate = plan.candidates[index];
+      if (candidate === undefined) {
+        continue;
+      }
       if (signal?.aborted) {
+        emitTraceOnce("aborted");
         throw callerAbortError(signal);
       }
-      if (isAbortError(error)) {
-        throw error;
+
+      // Reserve atomically before any credential resolution or provider I/O. A
+      // concurrent call that loses the race treats the candidate as filtered.
+      const projection = projectGatewayCandidateBudget(
+        candidate,
+        plan.inputTokens,
+        gatewayOutputReserve(plan.sourceRequest, candidate),
+      );
+      const reserveResult = ledger.reserve(candidate.profileName, projection);
+      if (!reserveResult.ok) {
+        accounting.recordFiltered({
+          profile: candidate.profileName,
+          reason: "budget",
+        });
+        if (
+          plan.policy === "before-pin" &&
+          plan.pinSnapshot?.profile === candidate.profileName
+        ) {
+          // The pinned candidate is pre-call filtered, so before-pin fallback
+          // applies to the remaining candidates just as it would have at prepare.
+          allowFallback = true;
+        }
+        continue;
       }
-      if (semanticSeen) {
-        throw error;
-      }
-      const classification = classifyGatewayCandidateError(error);
-      failures.push({ candidate, classification });
-      if (
-        !classification.fallbackEligible ||
-        !plan.allowFallback ||
-        index === plan.candidates.length - 1
-      ) {
-        throw createExhaustedCandidatesError(plan.targetLabel, failures);
+      const reservation = reserveResult.reservation;
+
+      const pending: ProviderEvent[] = [];
+      const candidateAttempts: GatewayAttemptAccounting[] = [];
+      let semanticSeen = false;
+      let settled = false;
+      const settle = (outcome: GatewayCandidateOutcome): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        const usage = sumAttemptUsage(candidateAttempts);
+        const costs = candidateAttempts.flatMap((attempt) =>
+          attempt.cost === undefined ? [] : [attempt.cost],
+        );
+        ledger.settle(reservation, {
+          ...(usage !== undefined ? { usage } : {}),
+          ...(costs.length > 0 ? { costs } : {}),
+        });
+        accounting.recordCandidate({
+          profile: candidate.profileName,
+          outcome,
+          attempts: candidateAttempts,
+        });
+      };
+
+      try {
+        const request =
+          index === 0
+            ? plan.firstRequest
+            : buildGatewayCandidateRequest(plan.sourceRequest, candidate);
+        const provider = await run.gateway.factory.createProvider(
+          candidate.profileName,
+        );
+        const events = provider.streamObserved(request, {
+          onAttempt(observation) {
+            candidateAttempts.push(
+              accounting.recordAttempt(candidate, observation),
+            );
+          },
+        });
+        for await (const event of events) {
+          if (isSemanticProviderEvent(event)) {
+            if (!semanticSeen) {
+              semanticSeen = true;
+              applyPin(plan, candidate);
+            }
+            for (const buffered of pending.splice(0)) {
+              yield buffered;
+            }
+            yield event;
+          } else if (semanticSeen) {
+            yield event;
+          } else {
+            pending.push(event);
+          }
+        }
+        // Settle before publishing completion or advancing to another candidate.
+        settle("success");
+        applyPin(plan, candidate);
+        for (const buffered of pending.splice(0)) {
+          yield buffered;
+        }
+        emitTraceOnce("success");
+        return;
+      } catch (error) {
+        const aborted = signal?.aborted === true || isAbortError(error);
+        settle(aborted ? "aborted" : "error");
+        if (signal?.aborted) {
+          emitTraceOnce("aborted");
+          throw callerAbortError(signal);
+        }
+        if (isAbortError(error)) {
+          emitTraceOnce("aborted");
+          throw error;
+        }
+        if (semanticSeen) {
+          emitTraceOnce("error");
+          throw error;
+        }
+        const classification = classifyGatewayCandidateError(error);
+        failures.push({ candidate, classification });
+        if (
+          !classification.fallbackEligible ||
+          !allowFallback ||
+          index === plan.candidates.length - 1
+        ) {
+          const exhausted = createExhaustedCandidatesError(
+            plan.targetLabel,
+            failures,
+          );
+          emitTraceOnce("error");
+          throw exhausted;
+        }
+        const lastAttemptIndex = accounting.attempts.length - 1;
+        if (lastAttemptIndex >= 0) {
+          fallbackAttemptIndexes.add(lastAttemptIndex);
+        }
+      } finally {
+        settle("aborted");
       }
     }
-  }
 
-  throw createExhaustedCandidatesError(plan.targetLabel, failures);
+    const error =
+      failures.length > 0
+        ? createExhaustedCandidatesError(plan.targetLabel, failures)
+        : createNoEligibleCandidatesError(
+            plan.targetLabel,
+            accounting.filtered,
+          );
+    emitTraceOnce("error");
+    throw error;
+  } catch (error) {
+    if (traceOutcome === undefined) {
+      emitTraceOnce("error");
+    }
+    throw error;
+  } finally {
+    // A consumer that stops iterating early still receives one trace.
+    if (traceOutcome === undefined) {
+      emitTraceOnce("aborted");
+    }
+  }
+}
+
+function gatewayCallIdentity(
+  run: GatewayRun,
+  roleName: string | undefined,
+): GatewayTraceCallIdentity {
+  return {
+    callId: `call_${randomUUID()}`,
+    roleName,
+    startedAt: run.gateway.factory.executionRuntime.ports.now(),
+  };
+}
+
+function throwNoEligibleCandidates(
+  run: GatewayRun,
+  identity: GatewayTraceCallIdentity,
+  targetLabel: string,
+  filtered: readonly GatewayFilteredCandidate[],
+): never {
+  const error = createNoEligibleCandidatesError(targetLabel, filtered);
+  emitGatewayTrace(run, identity, "error", {
+    attempts: [],
+    filtered: filtered.map(traceFilteredEntry),
+    costs: [],
+  });
+  throw error;
+}
+
+interface GatewayTraceSnapshot {
+  readonly attempts: readonly ProviderAttemptTraceAttempt[];
+  readonly filtered: readonly ProviderAttemptTraceFilteredEntry[];
+  readonly costs: readonly UsageCost[];
+}
+
+const EMPTY_GATEWAY_TRACE_SNAPSHOT: GatewayTraceSnapshot = {
+  attempts: [],
+  filtered: [],
+  costs: [],
+};
+
+function emitGatewayCallTrace(
+  run: GatewayRun,
+  identity: GatewayTraceCallIdentity,
+  outcome: ProviderAttemptTraceOutcome,
+  accounting: GatewayCallAccounting,
+  fallbackAttemptIndexes: ReadonlySet<number>,
+): void {
+  emitGatewayTrace(run, identity, outcome, {
+    attempts: accounting.attempts.map((record, index) =>
+      traceAttemptFromAccounting(record, fallbackAttemptIndexes.has(index)),
+    ),
+    filtered: accounting.filtered.map(traceFilteredEntry),
+    costs: accounting.costs,
+  });
+}
+
+function emitGatewayTrace(
+  run: GatewayRun,
+  identity: GatewayTraceCallIdentity,
+  outcome: ProviderAttemptTraceOutcome,
+  snapshot: GatewayTraceSnapshot = EMPTY_GATEWAY_TRACE_SNAPSHOT,
+): void {
+  const onTrace = run.options.onTrace;
+  if (onTrace === undefined) {
+    return;
+  }
+  try {
+    const durationMs = Math.max(
+      0,
+      run.gateway.factory.executionRuntime.ports.now() - identity.startedAt,
+    );
+    const input = {
+      callId: identity.callId,
+      ...(identity.roleName !== undefined ? { role: identity.roleName } : {}),
+      operation: "stream" as const,
+      outcome,
+      durationMs,
+      usage: sumAttemptUsage(snapshot.attempts) ?? emptyUsage(),
+      costs: snapshot.costs.map((cost) => ({ ...cost })),
+      attempts: snapshot.attempts.map((attempt) => ({ ...attempt })),
+      filtered: snapshot.filtered.map(traceFilteredEntry),
+      attemptCount: snapshot.attempts.length,
+      ...(snapshot.filtered.length > 0
+        ? { filteredCount: snapshot.filtered.length }
+        : {}),
+    };
+    const trace = normalizeProviderAttemptTrace(input);
+    const result = onTrace(trace) as unknown;
+    if (
+      result !== undefined &&
+      typeof (result as { then?: unknown }).then === "function"
+    ) {
+      void Promise.resolve(result).catch(() => undefined);
+    }
+  } catch {
+    // Trace delivery is diagnostic only and must never affect the call.
+  }
+}
+
+function traceAttemptFromAccounting(
+  record: GatewayAttemptAccounting,
+  fallback: boolean,
+): ProviderAttemptTraceAttempt {
+  const observation = record.observation;
+  const attempt: ProviderAttemptTraceAttempt = {
+    profile: record.profile,
+    connection: record.connection,
+    adapter: record.adapter,
+    model: record.model,
+    attempt: observation.attempt,
+    outcome: observation.outcome,
+    decision: fallback ? "fallback" : observation.decision,
+    latencyMs: observation.latencyMs,
+  };
+  if (observation.category !== undefined) {
+    attempt.category = observation.category;
+  }
+  if (observation.status !== undefined) {
+    attempt.status = observation.status;
+  }
+  if (observation.retryable !== undefined) {
+    attempt.retryable = observation.retryable;
+  }
+  if (observation.waitMs !== undefined) {
+    attempt.waitMs = observation.waitMs;
+  }
+  if (observation.requestId !== undefined) {
+    attempt.requestId = observation.requestId;
+  }
+  if (record.usage !== undefined) {
+    attempt.usage = { ...record.usage };
+  }
+  if (record.cost !== undefined) {
+    attempt.cost = { ...record.cost };
+  }
+  return attempt;
+}
+
+function traceFilteredEntry(
+  entry: GatewayFilteredCandidate,
+): ProviderAttemptTraceFilteredEntry {
+  return {
+    profile: entry.profile,
+    reason: entry.reason,
+    ...(entry.missingCapabilities !== undefined
+      ? { missingCapabilities: [...entry.missingCapabilities] }
+      : {}),
+  };
 }
 
 function applyPin(
@@ -519,6 +872,21 @@ function estimateInputTokens(request: ProviderRequest): number | undefined {
   }
 }
 
+function createBudgetCheck(
+  ledger: RunBudgetLedger,
+  inputTokens: number,
+):
+  | ((candidate: ResolvedProviderProfile, outputReserve: number) => boolean)
+  | undefined {
+  if (!ledger.hasLimits) {
+    return undefined;
+  }
+  return (candidate, outputReserve) =>
+    ledger.canAfford(
+      projectGatewayCandidateBudget(candidate, inputTokens, outputReserve),
+    );
+}
+
 function isSemanticProviderEvent(event: ProviderEvent): boolean {
   switch (event.type) {
     case "text_delta":
@@ -532,12 +900,6 @@ function isSemanticProviderEvent(event: ProviderEvent): boolean {
     default: {
       return false;
     }
-  }
-}
-
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) {
-    throw callerAbortError(signal);
   }
 }
 

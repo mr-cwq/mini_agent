@@ -3,6 +3,10 @@ import {
   createEmptyCapabilityDescriptor,
   type FinishReason,
   type LLMProvider,
+  type ProviderBatchJob,
+  type ProviderBatchRequest,
+  type ProviderEmbeddingRequest,
+  type ProviderEmbeddingResponse,
   ProviderError,
   type ProviderEvent,
   type ProviderRequest,
@@ -58,6 +62,14 @@ export interface GatewayHarnessOptions {
   readonly runtimeOptions?: ProviderExecutionRuntimeOptions;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly credentialResolver?: ProviderCredentialResolver;
+  /** Optional embeddings implementation for exercising non-stream operations. */
+  readonly embed?: (
+    request: ProviderEmbeddingRequest,
+  ) => ProviderEmbeddingResponse | Promise<ProviderEmbeddingResponse>;
+  /** Optional batch submission implementation for non-stream operations. */
+  readonly submitBatch?: (
+    request: ProviderBatchRequest,
+  ) => ProviderBatchJob | Promise<ProviderBatchJob>;
 }
 
 export interface GatewayHarness {
@@ -254,6 +266,8 @@ export function createGatewayHarness(
   if (bearer === undefined) {
     throw new Error("Expected bearer auth strategy.");
   }
+  const embed = options.embed;
+  const submitBatch = options.submitBatch;
   registry.register(
     defineProviderAdapter<Record<string, never>>({
       id: GATEWAY_TEST_ADAPTER_ID,
@@ -281,6 +295,20 @@ export function createGatewayHarness(
           callCounts,
         );
       },
+      ...(embed === undefined
+        ? {}
+        : {
+            async embed(_context, request) {
+              return embed(request);
+            },
+          }),
+      ...(submitBatch === undefined
+        ? {}
+        : {
+            async submitBatch(_context, request) {
+              return submitBatch(request);
+            },
+          }),
     }),
   );
 
