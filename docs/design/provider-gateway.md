@@ -127,6 +127,17 @@ stateless encrypted reasoning replay is adapter/model-bound through existing
 [provider-stage-6.md](./provider-stage-6.md),
 [ADR-0028](../adr/0028-openai-responses-adapter-and-stateless-reasoning-replay.md).
 
+**Stage 7 additive notes.** Stage 7 prefactors #242/#243 added optional bounded
+opaque batch list `cursor`/`nextCursor` to the provider-neutral batch list
+contract (conflicting with `after`) and an optional shared transport
+`errorHint` seam returning sanitized category/`retryAfterMs` metadata without
+body text. The `google-gemini` adapter composes existing content/event/metadata
+and provider-operation contracts; `thoughtSignature` and tool-call-id replay
+stay adapter/model/apiVersion-bound in provider metadata, and batch completions
+carry no opaque metadata replay. Details:
+[provider-stage-7.md](./provider-stage-7.md),
+[ADR-0029](../adr/0029-google-gemini-adapter-and-api-version-profiles.md).
+
 ## 4. Resilience execution
 
 One pipeline for loop, compaction, subagents, graph nodes, embeddings, batch,
@@ -194,14 +205,19 @@ candidate selection.
   structured output, multimodal input/attachments, citations, automatic prompt
   caching, embeddings, provider token counting, bounded model discovery/probe,
   and the OpenAI Batch lifecycle; see
-  [provider-stage-6.md](./provider-stage-6.md)), `google-gemini`
-  (generateContent/streamGenerateContent; future stage). Custom adapters
-  register programmatically; config never loads JavaScript.
+  [provider-stage-6.md](./provider-stage-6.md)), `google-gemini` (Developer
+  API; versioned generateContent/streamGenerateContent, function tools/history,
+  thought signatures, structured output/tool schemas, multimodal inline/file
+  and tool-result attachments, cachedContent references/usage, grounding and
+  legacy citations, embeddings, provider token counting, bounded model
+  discovery/probe, and the batch lifecycle with inline/file results; see
+  [provider-stage-7.md](./provider-stage-7.md)). Custom adapters register
+  programmatically; config never loads JavaScript.
 - Every adapter implements the full normalized contract/capability descriptor;
   unsupported upstream features fail preflight. Token count marks `provider` or
   `estimated`. Metadata is adapter-scoped. Embeddings/batch work where upstream
-  provides them. Anthropic declares embeddings unsupported; Google Gemini
-  remains a future stage.
+  provides them. Anthropic declares embeddings unsupported; all four built-in
+  adapters implement their documented surface.
 
 ## 8. CLI and public API
 

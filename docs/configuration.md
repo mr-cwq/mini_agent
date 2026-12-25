@@ -17,7 +17,7 @@ mini-agent 从三层 JSON 配置读取，并叠加 CLI flags。Secrets 只来自
 
 ## 提供方网关配置（规范形态）
 
-`providers` 定义提供方连接，`models` 定义引用连接的模型配置集，`roles` 定义模型角色候选链。旧 `models.<name>.provider`/`baseURL`/`apiKeyEnv`/`headers` 内联形态仍兼容并带 warning 归一化；`mini-agent provider migrate [--scope project|global] [--write]` 输出规范形态。字段与操作见 [provider-gateway.md](./design/provider-gateway.md)、[provider-stage-4.md](./design/provider-stage-4.md)、[provider-stage-5.md](./design/provider-stage-5.md) 与 [provider-stage-6.md](./design/provider-stage-6.md)。
+`providers` 定义提供方连接，`models` 定义引用连接的模型配置集，`roles` 定义模型角色候选链。旧 `models.<name>.provider`/`baseURL`/`apiKeyEnv`/`headers` 内联形态仍兼容并带 warning 归一化；`mini-agent provider migrate [--scope project|global] [--write]` 输出规范形态。字段与操作见 [provider-gateway.md](./design/provider-gateway.md)、[provider-stage-4.md](./design/provider-stage-4.md)、[provider-stage-5.md](./design/provider-stage-5.md)、[provider-stage-6.md](./design/provider-stage-6.md) 与 [provider-stage-7.md](./design/provider-stage-7.md)。
 
 ```json
 {
@@ -55,6 +55,8 @@ mini-agent 从三层 JSON 配置读取，并叠加 CLI flags。Secrets 只来自
 `anthropic` 连接字段：`apiVersion`（可选，缺省 `2026-10-21`；1–128 个安全 token 字符）；`baseURL` 为 API 根（可带代理路径前缀），路由追加 `/v1/messages`、`/v1/models` 等；`apiKeyEnv` 缺省 `ANTHROPIC_API_KEY`，默认 `x-api-key` 认证（可显式 `bearer`），`anthropic-version` 与 `anthropic-beta` 为协议保留头且不可由连接 `headers` 覆盖。能力矩阵、请求/流式映射、结构化输出、thinking、引用、多模态、显式缓存、token 计数、模型发现与 Message Batches 见 [provider-stage-5.md](./design/provider-stage-5.md)。
 
 `openai-responses` 连接字段：无适配器专属字段（任何额外字段 preflight 拒绝）；`baseURL` 为 API 基础地址（例如 `https://api.openai.com/v1`，可带代理路径前缀），路由追加 `/responses`、`/responses/input_tokens`、`/embeddings`、`/models`、`/files`、`/batches`；`apiKeyEnv` 缺省 `OPENAI_API_KEY`，仅支持 `bearer` 认证；`openai-beta` 为保留头，连接 `headers` 可设置组织/项目等非认证头。能力矩阵、无状态请求/流式映射、加密推理回放、多模态、结构化输出、自动缓存提示、嵌入、token 计数、模型发现与 Batch 见 [provider-stage-6.md](./design/provider-stage-6.md)。
+
+`google-gemini` 连接字段：仅可选 `apiVersion`（缺省 `v1beta`，1–32 个安全 token 字符；仅支持已注册 profile，未知版本配置校验失败）；`baseURL` 为 Gemini 服务根（例如 `https://generativelanguage.googleapis.com`，可带代理路径前缀），所有路由追加 `/{apiVersion}/...`；`apiKeyEnv` 缺省 `GEMINI_API_KEY`，仅支持 `x-goog-api-key` 认证，`x-goog-api-key` 为保留头且连接 `headers` 不可覆盖。`providerOptions["google-gemini"]` 仅接受 `safetySettings`、有界 `vendorFields`、`thinkingConfig` 与 `cachedContent`。能力矩阵、generateContent/streamGenerateContent、函数工具/历史、thoughtSignature 回放、结构化输出/tool schema、多模态/工具结果附件、缓存引用与使用量、引用、嵌入、token 计数、模型发现与 Batch 见 [provider-stage-7.md](./design/provider-stage-7.md)。
 
 ## 完整 Schema（应用与旧内联模型兼容）
 

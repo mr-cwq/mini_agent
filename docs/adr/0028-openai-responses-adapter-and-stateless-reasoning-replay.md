@@ -93,5 +93,7 @@ reasoning text back as model input. The Stage 1 opaque metadata caps
   batch lifecycle compose through shared core/provider contracts and CLI
   surfaces; live probes remain manual, redacted, explicit `--live`, and offline
   in CI.
-- Further adapters (Gemini) remain future stages and must meet the same
-  capability, transport, redaction, and conformance gates.
+- Further adapters (Gemini) remained future stages at Stage 6; Gemini was
+  completed in Stage 7
+  ([ADR-0029](0029-google-gemini-adapter-and-api-version-profiles.md)) and
+  satisfied the same capability, transport, redaction, and conformance gates.
