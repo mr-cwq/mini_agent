@@ -73,6 +73,30 @@ class NamedFakeProvider implements LLMProvider {
   }
 }
 
+class PreparingNamedFakeProvider implements LLMProvider {
+  readonly requests: ProviderRequest[] = [];
+  readonly preparedRequests: ProviderRequest[] = [];
+  private readonly inner: FakeProvider;
+
+  constructor(
+    readonly name: string,
+    turns: ConstructorParameters<typeof FakeProvider>[0],
+    private readonly prepare: (request: ProviderRequest) => ProviderRequest,
+  ) {
+    this.inner = new FakeProvider(turns);
+  }
+
+  prepareRequest(request: ProviderRequest): ProviderRequest {
+    this.preparedRequests.push(request);
+    return this.prepare(request);
+  }
+
+  async *stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
+    this.requests.push(request);
+    yield* this.inner.stream(request);
+  }
+}
+
 function metadataEntry(
   adapter: string,
   model: string,
@@ -971,6 +995,35 @@ describe("Compaction", () => {
     expect(JSON.stringify(messages)).toBe(snapshot);
     const kept = JSON.stringify(result.keptMessages);
     expect(kept).not.toContain("providerMetadata");
+  });
+
+  it("delegates summary request preparation to the provider hook and keeps messages unprojected", async () => {
+    const provider = new PreparingNamedFakeProvider(
+      "gateway",
+      [{ text: summaryJson }],
+      (request) => ({
+        ...request,
+        model: "selected-model",
+        messages: [
+          { role: "user", parts: [{ type: "text", text: "prepared" }] },
+        ],
+      }),
+    );
+    const compaction = makeCompaction(provider, { keepMessages: 6 });
+    const messages = portabilityHistory();
+
+    const result = await compaction.compact({ messages });
+
+    expect(provider.preparedRequests).toHaveLength(1);
+    expect(provider.preparedRequests[0]?.model).toBe("compact-model");
+    expect(provider.requests).toHaveLength(1);
+    expect(provider.requests[0]?.model).toBe("selected-model");
+    expect(provider.requests[0]?.messages).toEqual([
+      { role: "user", parts: [{ type: "text", text: "prepared" }] },
+    ]);
+    // Hook providers own message projection, so compaction does not
+    // pre-strip candidate-bound or foreign state before the hook sees it.
+    expect(result.keptMessages).toEqual(messages.slice(2));
   });
 
   it("omits kept messages that consisted only of foreign reasoning", async () => {

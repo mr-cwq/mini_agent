@@ -112,6 +112,48 @@ describe("loadConfig combined layers", () => {
     });
   });
 
+  it("layers budget configuration and applies budget env aliases", async () => {
+    const globalPath = await writeJson("global-budget.json", {
+      budget: { maxTokens: 1_000, currency: "EUR" },
+      maxSteps: 10,
+    });
+    const projectPath = await writeJson("project-budget.json", {
+      budget: { maxCostMicros: 2_000, currency: "USD" },
+    });
+
+    const { config } = await loadConfig({
+      cwd: root,
+      env: {
+        MINI_AGENT_BUDGET_MAX_TOKENS: "5000",
+        MINI_AGENT_BUDGET_MAX_COST_MICROS: "7000",
+        MINI_AGENT_BUDGET_CURRENCY: "USD",
+      },
+      globalConfigPath: globalPath,
+      projectConfigPath: projectPath,
+    });
+
+    expect(config.budget).toEqual({
+      maxTokens: 5_000,
+      maxCostMicros: 7_000,
+      currency: "USD",
+    });
+  });
+
+  it("rejects invalid budget combinations with paths", async () => {
+    const projectPath = await writeJson("invalid-budget.json", {
+      budget: { maxCostMicros: 100 },
+    });
+
+    await expect(
+      loadConfig({
+        cwd: root,
+        env: {},
+        globalConfigPath: globalMissing(),
+        projectConfigPath: projectPath,
+      }),
+    ).rejects.toThrow(/budget\.currency/);
+  });
+
   it("normalizes legacy global/project files with warnings while preserving overrides", async () => {
     const globalPath = await writeJson("global.json", {
       models: {

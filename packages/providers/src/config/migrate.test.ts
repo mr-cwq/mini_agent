@@ -189,6 +189,73 @@ describe("migrateProviderConfig", () => {
     );
   });
 
+  it("preserves explicit role fallback policies and round-trips them", () => {
+    const raw = {
+      providers: {
+        main: {
+          adapter: "openai-compatible",
+          baseURL: "https://example.com/v1",
+        },
+      },
+      models: {
+        main: { connection: "main", model: "m" },
+        backup: { connection: "main", model: "m2" },
+      },
+      roles: {
+        orchestrator: {
+          candidates: ["main", "backup"],
+          require: ["streaming"],
+          fallback: "always",
+        },
+        compact: { candidates: ["main"], fallback: "off" },
+        subagent: { candidates: ["backup"], fallback: "before-pin" },
+      },
+    };
+
+    const first = migrateProviderConfig(raw);
+    expect(first.warnings).toEqual([]);
+    expect(first.sections.roles).toEqual(raw.roles);
+    const second = migrateProviderConfig(first.sections);
+    expect(second.sections).toEqual(first.sections);
+    expect(second.warnings).toEqual([]);
+  });
+
+  it("keeps legacy string roles normalized without materializing fallback", () => {
+    const result = migrateProviderConfig({
+      models: {
+        main: {
+          baseURL: "https://example.com/v1",
+          model: "m",
+        },
+      },
+      roles: { orchestrator: "main" },
+    });
+
+    expect(result.sections.roles).toEqual({
+      orchestrator: { candidates: ["main"] },
+    });
+  });
+
+  it("rejects roles with more than sixteen candidates", () => {
+    const candidates = Array.from({ length: 17 }, (_, index) => `m${index}`);
+    const models = Object.fromEntries(
+      candidates.map((name) => [name, { connection: "main", model: name }]),
+    );
+    const message = errorMessage(() =>
+      migrateProviderConfig({
+        providers: {
+          main: {
+            adapter: "openai-compatible",
+            baseURL: "https://example.com/v1",
+          },
+        },
+        models,
+        roles: { orchestrator: { candidates } },
+      }),
+    );
+    expect(message).toContain("roles.orchestrator.candidates");
+  });
+
   it("is idempotent and produces no legacy warnings on canonical input", () => {
     const first = migrateProviderConfig({
       models: {

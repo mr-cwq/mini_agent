@@ -107,6 +107,9 @@ function canonicalRole(role: ModelRole): Record<string, unknown> {
   if (role.require !== undefined) {
     entries.set("require", [...role.require]);
   }
+  if (role.fallback !== undefined) {
+    entries.set("fallback", role.fallback);
+  }
   return Object.fromEntries(entries);
 }
 

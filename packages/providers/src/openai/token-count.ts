@@ -1,26 +1,8 @@
 import {
-  addContextTextChars,
-  type ContextTokenCounts,
-  countContextTokenComponents,
+  estimateProviderRequestInputTokens,
   type ProviderTokenCountRequest,
   type ProviderTokenCountResult,
-  type ToolDefinition,
-  tokensFromContextCounts,
 } from "@mini-agent/core";
-
-function countTool(counts: ContextTokenCounts, tool: ToolDefinition): void {
-  addContextTextChars(counts, tool.name.length);
-  addContextTextChars(counts, tool.description.length);
-  try {
-    const serialized = JSON.stringify(tool.parameters);
-    if (serialized !== undefined) {
-      addContextTextChars(counts, serialized.length);
-    }
-  } catch {
-    // Non-serializable tool schemas are rejected by request preflight; the
-    // estimator stays deterministic and content-independent here.
-  }
-}
 
 /**
  * Deterministic, content-free provider input token estimate. Counts system,
@@ -31,11 +13,7 @@ function countTool(counts: ContextTokenCounts, tool: ToolDefinition): void {
 export function estimateProviderInputTokens(
   request: ProviderTokenCountRequest,
 ): number {
-  const counts = countContextTokenComponents(request.system, request.messages);
-  for (const tool of request.tools) {
-    countTool(counts, tool);
-  }
-  return tokensFromContextCounts(counts);
+  return estimateProviderRequestInputTokens(request);
 }
 
 /** Deterministic estimated input token count; never performs network I/O. */

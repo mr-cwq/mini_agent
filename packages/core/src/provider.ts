@@ -46,11 +46,38 @@ export interface ProviderRequest {
   signal?: AbortSignal;
 }
 
+/** Optional hook that prepares a request before it reaches a provider adapter. */
+export type ProviderRequestPreparer = (
+  request: ProviderRequest,
+) => ProviderRequest | Promise<ProviderRequest>;
+
 export interface LLMProvider {
   readonly name: string;
   /** Effective capability descriptor when the provider declares one. */
   readonly capabilities?: CapabilityDescriptor;
+  /**
+   * Optional request-preparation hook. Providers without it keep the core's
+   * default foreign-metadata projection. A wrapper that implements it receives
+   * the request with unprojected conversation messages and returns the final
+   * request, typically rewriting `model` and projecting messages for the
+   * selected adapter and model.
+   */
+  prepareRequest?: ProviderRequestPreparer;
   stream(request: ProviderRequest): AsyncIterable<ProviderEvent>;
+}
+
+/**
+ * Invokes a provider's optional request-preparation hook. Providers without a
+ * hook receive the request unchanged.
+ */
+export async function prepareProviderRequest(
+  provider: LLMProvider,
+  request: ProviderRequest,
+): Promise<ProviderRequest> {
+  if (provider.prepareRequest === undefined) {
+    return request;
+  }
+  return provider.prepareRequest(request);
 }
 
 /** One request preflight failure. */
@@ -329,15 +356,22 @@ function validateRequestCapabilities(
   }
 }
 
-type InputModality = "image" | "document" | "audio";
+export const REQUEST_INPUT_MODALITIES = ["image", "document", "audio"] as const;
 
-function collectRequiredInputModalities(
+export type RequestInputModality = (typeof REQUEST_INPUT_MODALITIES)[number];
+
+/**
+ * Collects media input modalities referenced by message parts and tool-result
+ * attachments, ignoring malformed raw shapes and deduplicating in encounter
+ * order.
+ */
+export function collectRequiredInputModalities(
   messages: unknown,
-): readonly InputModality[] {
+): readonly RequestInputModality[] {
   if (!Array.isArray(messages)) {
     return [];
   }
-  const found = new Set<InputModality>();
+  const found = new Set<RequestInputModality>();
   for (const message of messages) {
     if (!isPlainRecord(message) || !Array.isArray(message.parts)) {
       continue;
@@ -365,7 +399,7 @@ function collectRequiredInputModalities(
   return [...found];
 }
 
-function isMediaPartType(value: string): value is InputModality {
+function isMediaPartType(value: string): value is RequestInputModality {
   return value === "image" || value === "document" || value === "audio";
 }
 

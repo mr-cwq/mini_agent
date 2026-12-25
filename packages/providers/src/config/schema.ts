@@ -196,10 +196,21 @@ export const legacyModelProfileSchema = z.strictObject({
 
 export type LegacyModelProfile = z.infer<typeof legacyModelProfileSchema>;
 
+export const ROLE_FALLBACK_POLICIES = ["off", "before-pin", "always"] as const;
+
+export type RoleFallbackPolicy = (typeof ROLE_FALLBACK_POLICIES)[number];
+
+/** Semantic default for roles that omit `fallback`. */
+export const DEFAULT_ROLE_FALLBACK: RoleFallbackPolicy = "before-pin";
+
+/** Maximum number of candidates accepted in one role chain. */
+export const MAX_ROLE_CANDIDATES = 16;
+
 export const modelRoleSchema = z
   .strictObject({
-    candidates: z.array(providerNameSchema).min(1),
+    candidates: z.array(providerNameSchema).min(1).max(MAX_ROLE_CANDIDATES),
     require: z.array(capabilityRequirementPathSchema).optional(),
+    fallback: z.enum(ROLE_FALLBACK_POLICIES).optional(),
   })
   .superRefine((role, ctx) => {
     const seenCandidates = new Set<string>();
@@ -231,6 +242,13 @@ export const modelRoleSchema = z
   });
 
 export type ModelRole = z.infer<typeof modelRoleSchema>;
+
+/** Returns a role's fallback policy, defaulting to `before-pin`. */
+export function resolveRoleFallbackPolicy(
+  role: Pick<ModelRole, "fallback">,
+): RoleFallbackPolicy {
+  return role.fallback ?? DEFAULT_ROLE_FALLBACK;
+}
 
 export interface ProviderConnectionConfig {
   readonly adapter: string;
