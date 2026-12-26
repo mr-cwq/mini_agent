@@ -1,18 +1,22 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
-import { ProviderError, SessionStore } from "@mini-agent/core";
-import { FakeProvider } from "@mini-agent/providers";
-import { createRenderer } from "../../../apps/cli/src/render.ts";
 import {
-  createRunSession,
-  loadRuntime,
-} from "../../../apps/cli/src/runtime.ts";
+  estimateProviderRequestInputTokens,
+  ProviderError,
+  type ProviderEvent,
+  type ProviderRequest,
+  prepareProviderRequest,
+  SessionStore,
+} from "@mini-agent/core";
+import { FakeProvider } from "@mini-agent/providers";
+import { collectProviderStream } from "@mini-agent/providers/testing";
+import { createRenderer } from "../../../apps/cli/src/render.ts";
 import { readSessionRecords } from "../assertions.ts";
+import { createRunSession, loadRuntime } from "../cli-runtime.ts";
 import {
   createEvalGatewayHarness,
   evalGatewayProvider,
   gatewayUsageThenError,
+  writeEvalGatewayConfig,
 } from "../gateway.ts";
 import type { EvalScenario } from "../scenario.ts";
 
@@ -27,6 +31,8 @@ const SUCCESS_USAGE = {
   totalTokens: 100_000,
 };
 const PROMPT = "use the budgeted gateway";
+const RESERVE_PROMPT = "reserve concurrency probe";
+const RESERVE_USAGE = { inputTokens: 3, outputTokens: 1, totalTokens: 4 };
 
 /**
  * Drives a scripted custom adapter through an explicitly injected registry and
@@ -50,20 +56,77 @@ export const gatewayBudgetTraceScenario: EvalScenario = {
         usage: SUCCESS_USAGE,
       },
     ]);
+    let releaseReserve: (() => void) | undefined;
+    const reserveRelease = new Promise<void>((resolve) => {
+      releaseReserve = resolve;
+    });
+    let markReserveEntered: (() => void) | undefined;
+    const reserveEntered = new Promise<void>((resolve) => {
+      markReserveEntered = resolve;
+    });
+    const primaryFailure = gatewayUsageThenError(
+      FAILED_USAGE,
+      new ProviderError("primary failed after reporting usage", {
+        category: "server",
+        retryable: false,
+        status: 503,
+      }),
+    );
     const harness = createEvalGatewayHarness({
       behaviors: {
-        "primary-model": gatewayUsageThenError(
-          FAILED_USAGE,
-          new ProviderError("primary failed after reporting usage", {
-            category: "server",
-            retryable: false,
-            status: 503,
-          }),
-        ),
+        "primary-model": (request: ProviderRequest) => {
+          if (containsPrompt(request, RESERVE_PROMPT)) {
+            return heldReserveStream(() => {
+              markReserveEntered?.();
+            }, reserveRelease);
+          }
+          return primaryFailure(request);
+        },
         "backup-model": (request) => backupTurns.stream(request),
       },
     });
-    await writeConfig(workspace);
+    await writeEvalGatewayConfig(workspace, {
+      providers: {
+        primary: evalGatewayProvider(),
+        backup: evalGatewayProvider(),
+      },
+      models: {
+        primary: {
+          connection: "primary",
+          model: "primary-model",
+          temperature: 0.1,
+          maxOutputTokens: 10,
+          pricing: {
+            inputPerMillion: 10,
+            outputPerMillion: 20,
+            currency: "USD",
+          },
+        },
+        backup: {
+          connection: "backup",
+          model: "backup-model",
+          temperature: 0.9,
+          maxOutputTokens: 10,
+          pricing: {
+            inputPerMillion: 5,
+            outputPerMillion: 10,
+            currency: "USD",
+          },
+        },
+      },
+      roles: {
+        orchestrator: { candidates: ["primary", "backup"] },
+        compact: { candidates: ["backup"] },
+        subagent: { candidates: ["backup"] },
+      },
+      compaction: { threshold: 0.99, keepMessages: 6 },
+      permissions: "plan",
+      budget: {
+        maxTokens: 1_000_000,
+        maxCostMicros: 10_000_000,
+        currency: "USD",
+      },
+    });
 
     const runtime = await loadRuntime({
       cwd: workspace,
@@ -224,60 +287,68 @@ export const gatewayBudgetTraceScenario: EvalScenario = {
       },
     );
     assert.deepEqual(loaded.warnings, []);
+
+    const gateway = runtime.modelGateway;
+    assert.ok(gateway, "Expected the runtime's public model gateway.");
+    const probeRequest: ProviderRequest = {
+      model: "primary-model",
+      messages: [
+        { role: "user", parts: [{ type: "text", text: RESERVE_PROMPT }] },
+      ],
+      tools: [],
+    };
+    const projection = estimateProviderRequestInputTokens(probeRequest) + 10;
+    const reserveRun = gateway.createRun({
+      budget: { maxTokens: projection + 5 },
+    });
+    const reserveRole = reserveRun.role("orchestrator");
+    const preparedFirst = await prepareProviderRequest(
+      reserveRole,
+      probeRequest,
+    );
+    const preparedSecond = await prepareProviderRequest(
+      reserveRole,
+      probeRequest,
+    );
+    const reserveCallsBefore = harness.calls.length;
+    const firstCall = collectProviderStream(reserveRole, preparedFirst);
+    await reserveEntered;
+    const blocked = await collectProviderStream(reserveRole, preparedSecond);
+    assert.equal(blocked.failed, true);
+    assert.ok(blocked.error instanceof ProviderError);
+    assert.equal(blocked.error.category, "quota");
+    assert.equal(blocked.error.retryable, false);
+    assert.match(blocked.error.message, /"primary" \(budget\)/);
+    assert.match(blocked.error.message, /"backup" \(budget\)/);
+    assert.deepEqual(
+      harness.calls.slice(reserveCallsBefore).map((call) => call.model),
+      ["primary-model"],
+    );
+    releaseReserve?.();
+    const firstResult = await firstCall;
+    assert.equal(firstResult.failed, false);
+    assert.equal(firstResult.text, "reserved");
+    assert.equal(reserveRun.budgetLedger.reservedTokens, 0);
+    assert.equal(reserveRun.budgetLedger.consumedTokens, 4);
+    assert.equal(reserveRun.budgetLedger.settledCandidateCount, 1);
   },
 };
 
-async function writeConfig(workspace: string): Promise<void> {
-  const directory = path.join(workspace, ".mini-agent");
-  await mkdir(directory, { recursive: true });
-  await writeFile(
-    path.join(directory, "config.json"),
-    JSON.stringify(
-      {
-        providers: {
-          primary: evalGatewayProvider(),
-          backup: evalGatewayProvider(),
-        },
-        models: {
-          primary: {
-            connection: "primary",
-            model: "primary-model",
-            temperature: 0.1,
-            maxOutputTokens: 10,
-            pricing: {
-              inputPerMillion: 10,
-              outputPerMillion: 20,
-              currency: "USD",
-            },
-          },
-          backup: {
-            connection: "backup",
-            model: "backup-model",
-            temperature: 0.9,
-            maxOutputTokens: 10,
-            pricing: {
-              inputPerMillion: 5,
-              outputPerMillion: 10,
-              currency: "USD",
-            },
-          },
-        },
-        roles: {
-          orchestrator: { candidates: ["primary", "backup"] },
-          compact: { candidates: ["backup"] },
-          subagent: { candidates: ["backup"] },
-        },
-        compaction: { threshold: 0.99, keepMessages: 6 },
-        permissions: "plan",
-        budget: {
-          maxTokens: 1_000_000,
-          maxCostMicros: 10_000_000,
-          currency: "USD",
-        },
-      },
-      null,
-      2,
+function containsPrompt(request: ProviderRequest, marker: string): boolean {
+  return request.messages.some((message) =>
+    message.parts.some(
+      (part) => part.type === "text" && part.text.includes(marker),
     ),
-    "utf8",
   );
+}
+
+async function* heldReserveStream(
+  onEntered: () => void,
+  release: Promise<void>,
+): AsyncGenerator<ProviderEvent> {
+  onEntered();
+  await release;
+  yield { type: "text_delta", text: "reserved" };
+  yield { type: "usage", usage: RESERVE_USAGE };
+  yield { type: "done", finishReason: "stop" };
 }

@@ -22,7 +22,10 @@ import {
   type Runtime,
 } from "../../apps/cli/src/runtime.ts";
 
-export { loadRuntime } from "../../apps/cli/src/runtime.ts";
+export {
+  createRunSession,
+  loadRuntime,
+} from "../../apps/cli/src/runtime.ts";
 
 export interface EvalRuntimeOptions {
   workspace: string;

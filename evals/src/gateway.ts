@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import {
   type CapabilityDescriptor,
   createEmptyCapabilityDescriptor,
@@ -19,35 +21,23 @@ import { FakeProviderKeychainBackend } from "@mini-agent/providers/testing";
 export const EVAL_GATEWAY_ADAPTER_ID = "eval.gateway";
 export const EVAL_GATEWAY_KEY_ENV = "EVAL_GATEWAY_KEY";
 
-export interface EvalGatewayCallInfo {
-  readonly connectionName: string;
-  readonly model: string;
-  /** 1-based call number for this connection and model. */
-  readonly call: number;
-}
-
 export type EvalGatewayBehavior = (
   request: ProviderRequest,
-  info: EvalGatewayCallInfo,
 ) => AsyncIterable<ProviderEvent>;
 
 export interface EvalGatewayCall {
-  readonly connectionName: string;
   readonly model: string;
   readonly request: ProviderRequest;
-  readonly call: number;
 }
 
 export interface EvalGatewayHarness {
   readonly registry: ProviderAdapterRegistry;
   readonly calls: readonly EvalGatewayCall[];
   readonly credentialService: ProviderCredentialService;
-  requestsFor(model: string): ProviderRequest[];
 }
 
 export interface EvalGatewayHarnessOptions {
   readonly behaviors?: Readonly<Record<string, EvalGatewayBehavior>>;
-  readonly defaultBehavior?: EvalGatewayBehavior;
 }
 
 function evalGatewayCapabilities(): CapabilityDescriptor {
@@ -80,70 +70,59 @@ async function* failingStream(error: unknown): AsyncGenerator<ProviderEvent> {
   throw error;
 }
 
+interface ScriptedEvalProviderOptions {
+  readonly connectionName: string;
+  readonly capabilities: CapabilityDescriptor;
+  readonly behaviors: Readonly<Record<string, EvalGatewayBehavior>>;
+  readonly calls: EvalGatewayCall[];
+}
+
 class ScriptedEvalProvider implements LLMProvider {
   readonly name = EVAL_GATEWAY_ADAPTER_ID;
   readonly capabilities: CapabilityDescriptor;
-  private readonly connectionName: string;
-  private readonly behaviors: Readonly<Record<string, EvalGatewayBehavior>>;
-  private readonly defaultBehavior: EvalGatewayBehavior | undefined;
-  private readonly calls: EvalGatewayCall[];
-  private readonly callCounts: Map<string, number>;
+  private readonly options: ScriptedEvalProviderOptions;
 
-  constructor(
-    connectionName: string,
-    capabilities: CapabilityDescriptor,
-    behaviors: Readonly<Record<string, EvalGatewayBehavior>>,
-    defaultBehavior: EvalGatewayBehavior | undefined,
-    calls: EvalGatewayCall[],
-    callCounts: Map<string, number>,
-  ) {
-    this.connectionName = connectionName;
-    this.capabilities = capabilities;
-    this.behaviors = behaviors;
-    this.defaultBehavior = defaultBehavior;
-    this.calls = calls;
-    this.callCounts = callCounts;
+  constructor(options: ScriptedEvalProviderOptions) {
+    this.options = options;
+    this.capabilities = options.capabilities;
   }
 
   stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
-    const key = `${this.connectionName}\u0000${request.model}`;
-    const call = (this.callCounts.get(key) ?? 0) + 1;
-    this.callCounts.set(key, call);
-    this.calls.push({
-      connectionName: this.connectionName,
-      model: request.model,
-      request,
-      call,
-    });
-    const behavior =
-      this.behaviors[`${this.connectionName}/${request.model}`] ??
-      this.behaviors[request.model] ??
-      this.defaultBehavior;
+    const { connectionName, behaviors, calls } = this.options;
+    calls.push({ model: request.model, request });
+    const behavior = behaviors[request.model];
     if (behavior === undefined) {
       return failingStream(
         new Error(
-          `Missing eval gateway behavior for model "${request.model}" on connection "${this.connectionName}".`,
+          `Missing eval gateway behavior for model "${request.model}" on connection "${connectionName}".`,
         ),
       );
     }
-    return behavior(request, {
-      connectionName: this.connectionName,
-      model: request.model,
-      call,
-    });
+    return behavior(request);
   }
 }
 
 /** Provider connection entry for the scripted eval adapter. */
-export function evalGatewayProvider(
-  extra: Record<string, unknown> = {},
-): Record<string, unknown> {
+export function evalGatewayProvider(): Record<string, unknown> {
   return {
     adapter: EVAL_GATEWAY_ADAPTER_ID,
     baseURL: "https://gateway.eval.test/v1",
     apiKeyEnv: EVAL_GATEWAY_KEY_ENV,
-    ...extra,
   };
+}
+
+/** Writes a project config used by a gateway eval fixture workspace. */
+export async function writeEvalGatewayConfig(
+  workspace: string,
+  config: Record<string, unknown>,
+): Promise<void> {
+  const directory = path.join(workspace, ".mini-agent");
+  await mkdir(directory, { recursive: true });
+  await writeFile(
+    path.join(directory, "config.json"),
+    JSON.stringify(config, null, 2),
+    "utf8",
+  );
 }
 
 /**
@@ -156,7 +135,6 @@ export function createEvalGatewayHarness(
 ): EvalGatewayHarness {
   const registry = createDefaultProviderRegistry();
   const calls: EvalGatewayCall[] = [];
-  const callCounts = new Map<string, number>();
   const defaultCapabilities = evalGatewayCapabilities();
   const behaviors = options.behaviors ?? {};
   const bearer = resolveProviderAuthStrategy("bearer");
@@ -181,14 +159,12 @@ export function createEvalGatewayHarness(
         return { ok: true, value: bearer };
       },
       createProvider(input) {
-        return new ScriptedEvalProvider(
-          input.connectionName,
-          input.capabilities ?? defaultCapabilities,
+        return new ScriptedEvalProvider({
+          connectionName: input.connectionName,
+          capabilities: input.capabilities ?? defaultCapabilities,
           behaviors,
-          options.defaultBehavior,
           calls,
-          callCounts,
-        );
+        });
       },
     }),
   );
@@ -196,25 +172,13 @@ export function createEvalGatewayHarness(
     env: { [EVAL_GATEWAY_KEY_ENV]: "eval-gateway-secret" },
     keychainBackend: new FakeProviderKeychainBackend(),
   });
-  return {
-    registry,
-    calls,
-    credentialService,
-    requestsFor: (model) =>
-      calls.filter((call) => call.model === model).map((call) => call.request),
-  };
+  return { registry, calls, credentialService };
 }
 
-/** Streams one text delta, optional usage, then a stop finish. */
-export function gatewayText(
-  text: string,
-  options: { readonly usage?: Usage } = {},
-): EvalGatewayBehavior {
+/** Streams one text delta, then a stop finish. */
+export function gatewayText(text: string): EvalGatewayBehavior {
   return async function* () {
     yield { type: "text_delta", text };
-    if (options.usage !== undefined) {
-      yield { type: "usage", usage: options.usage };
-    }
     yield { type: "done", finishReason: "stop" };
   };
 }

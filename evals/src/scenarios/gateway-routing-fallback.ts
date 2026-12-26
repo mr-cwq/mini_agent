@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
 import {
   type AgentEvent,
   type Message,
@@ -9,17 +7,15 @@ import {
 } from "@mini-agent/core";
 import { FakeProvider } from "@mini-agent/providers";
 import { collectProviderStream } from "@mini-agent/providers/testing";
-import {
-  createRunSession,
-  loadRuntime,
-} from "../../../apps/cli/src/runtime.ts";
 import { readSessionRecords } from "../assertions.ts";
+import { createRunSession, loadRuntime } from "../cli-runtime.ts";
 import {
   createEvalGatewayHarness,
   evalGatewayProvider,
   gatewayError,
   gatewayText,
   gatewayTextThenError,
+  writeEvalGatewayConfig,
 } from "../gateway.ts";
 import type { EvalScenario } from "../scenario.ts";
 
@@ -27,7 +23,8 @@ const SECRET_PROMPT = "SECRET_ROUTING_PROMPT_MARKER";
 
 function directRequest() {
   return {
-    model: "baseline-model",
+    // Baseline model placeholder; role providers rewrite it per candidate.
+    model: "primary-model",
     messages: [
       {
         role: "user" as const,
@@ -99,7 +96,80 @@ export const gatewayRoutingFallbackScenario: EvalScenario = {
         "postB-model": gatewayText("should not run"),
       },
     });
-    await writeConfig(workspace);
+    await writeEvalGatewayConfig(workspace, {
+      providers: {
+        primary: evalGatewayProvider(),
+        backup: evalGatewayProvider(),
+        health: evalGatewayProvider(),
+      },
+      models: {
+        capability: {
+          connection: "primary",
+          model: "capability-model",
+          capabilityOverrides: { tools: false },
+        },
+        modality: {
+          connection: "primary",
+          model: "modality-model",
+          capabilityOverrides: { inputModalities: { image: false } },
+        },
+        context: {
+          connection: "primary",
+          model: "context-model",
+          contextWindow: 50,
+        },
+        budget: {
+          connection: "primary",
+          model: "budget-model",
+          contextWindow: 1_000_000,
+          maxOutputTokens: 500_000,
+        },
+        health: {
+          connection: "health",
+          model: "health-model",
+          maxOutputTokens: 5,
+        },
+        primary: {
+          connection: "primary",
+          model: "primary-model",
+          temperature: 0.1,
+          maxOutputTokens: 5,
+        },
+        backup: {
+          connection: "backup",
+          model: "backup-model",
+          temperature: 0.9,
+          maxOutputTokens: 5,
+        },
+        failA: { connection: "primary", model: "failA-model" },
+        failB: { connection: "backup", model: "failB-model" },
+        postA: { connection: "primary", model: "postA-model" },
+        postB: { connection: "backup", model: "postB-model" },
+      },
+      roles: {
+        orchestrator: {
+          candidates: [
+            "capability",
+            "modality",
+            "context",
+            "budget",
+            "health",
+            "primary",
+            "backup",
+          ],
+          require: ["tools"],
+        },
+        "post-output": { candidates: ["postA", "postB"] },
+        "all-fail": { candidates: ["failA", "failB"] },
+        "none-eligible": {
+          candidates: ["capability"],
+          require: ["citations"],
+        },
+      },
+      compaction: { threshold: 0.99, keepMessages: 6 },
+      permissions: "plan",
+      budget: { maxTokens: 100_000 },
+    });
 
     const runtime = await loadRuntime({
       cwd: workspace,
@@ -112,6 +182,8 @@ export const gatewayRoutingFallbackScenario: EvalScenario = {
       executionRuntime,
       "Expected a shared provider execution runtime.",
     );
+    // Seed an open breaker through the public execution runtime API so the
+    // health filter is deterministic without an unrelated failing run.
     const breakerPolicy = executionRuntime.policy.circuitBreaker;
     for (
       let attempt = 0;
@@ -335,90 +407,3 @@ export const gatewayRoutingFallbackScenario: EvalScenario = {
     ]);
   },
 };
-
-async function writeConfig(workspace: string): Promise<void> {
-  const directory = path.join(workspace, ".mini-agent");
-  await mkdir(directory, { recursive: true });
-  await writeFile(
-    path.join(directory, "config.json"),
-    JSON.stringify(
-      {
-        providers: {
-          primary: evalGatewayProvider(),
-          backup: evalGatewayProvider(),
-          health: evalGatewayProvider(),
-        },
-        models: {
-          capability: {
-            connection: "primary",
-            model: "capability-model",
-            capabilityOverrides: { tools: false },
-          },
-          modality: {
-            connection: "primary",
-            model: "modality-model",
-            capabilityOverrides: { inputModalities: { image: false } },
-          },
-          context: {
-            connection: "primary",
-            model: "context-model",
-            contextWindow: 50,
-          },
-          budget: {
-            connection: "primary",
-            model: "budget-model",
-            contextWindow: 1_000_000,
-            maxOutputTokens: 500_000,
-          },
-          health: {
-            connection: "health",
-            model: "health-model",
-            maxOutputTokens: 5,
-          },
-          primary: {
-            connection: "primary",
-            model: "primary-model",
-            temperature: 0.1,
-            maxOutputTokens: 5,
-          },
-          backup: {
-            connection: "backup",
-            model: "backup-model",
-            temperature: 0.9,
-            maxOutputTokens: 5,
-          },
-          failA: { connection: "primary", model: "failA-model" },
-          failB: { connection: "backup", model: "failB-model" },
-          postA: { connection: "primary", model: "postA-model" },
-          postB: { connection: "backup", model: "postB-model" },
-        },
-        roles: {
-          orchestrator: {
-            candidates: [
-              "capability",
-              "modality",
-              "context",
-              "budget",
-              "health",
-              "primary",
-              "backup",
-            ],
-            require: ["tools"],
-          },
-          "post-output": { candidates: ["postA", "postB"] },
-          "all-fail": { candidates: ["failA", "failB"] },
-          "none-eligible": {
-            candidates: ["capability"],
-            require: ["citations"],
-          },
-        },
-        compaction: { threshold: 0.99, keepMessages: 6 },
-        permissions: "plan",
-        budget: { maxTokens: 100_000 },
-      },
-      null,
-      2,
-    ),
-    "utf8",
-  );
-}
