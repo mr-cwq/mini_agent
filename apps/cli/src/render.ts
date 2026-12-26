@@ -5,8 +5,8 @@ import {
   errorMessage,
   normalizeProviderAttemptTrace,
 } from "@mini-agent/core";
-import { renderGraphEventStderrText } from "./graph-event-text.js";
-import { formatProviderAttemptTraceTextLine } from "./provider-attempt-trace-text.js";
+import { renderGraphEventStderrText } from "./graph-event-text.ts";
+import { formatProviderAttemptTraceTextLine } from "./provider-attempt-trace-text.ts";
 
 export const OUTPUT_FORMATS = ["text", "json", "stream-json"] as const;
 
