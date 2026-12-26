@@ -12,6 +12,8 @@ import { delegationLimitsScenario } from "./delegation-limits.ts";
 import { delegationObservabilityScenario } from "./delegation-observability.ts";
 import { delegationResumeScenario } from "./delegation-resume.ts";
 import { editAndShellVerificationScenario } from "./edit-and-shell-verification.ts";
+import { gatewayBudgetTraceScenario } from "./gateway-budget-trace.ts";
+import { gatewayRoutingFallbackScenario } from "./gateway-routing-fallback.ts";
 import { liveEditScenario } from "./live-edit.ts";
 import { liveExplainScenario } from "./live-explain.ts";
 import { liveGraphScenario } from "./live-graph.ts";
@@ -46,6 +48,8 @@ export function createRegistry(): ScenarioRegistry {
     .register(delegationResumeScenario)
     .register(sessionToleranceScenario)
     .register(configPrecedenceScenario)
+    .register(gatewayRoutingFallbackScenario)
+    .register(gatewayBudgetTraceScenario)
     .register(liveExplainScenario)
     .register(liveEditScenario)
     .register(liveTestScenario)
