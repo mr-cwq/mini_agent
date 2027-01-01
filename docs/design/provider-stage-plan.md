@@ -28,6 +28,10 @@ a gate issue; sub-issues may parallelize after blockers close.
 | 9     | #157  | Hardening: PT1–PT15 audit/tests, secret-redaction scan, parser/body/metadata/trace bounds, load/concurrency/memory checks, keychain failure + Windows/Linux behavior, deterministic faults across adapters, full conformance matrix, expanded offline eval                                                                                                                     | Security/perf/fault/cross-platform/conformance/offline-eval gates green                                                                             |
 | 10    | #158  | Docs + live + release: architecture/config/CLI/README/CONTRIBUTING, provider guide/migration, ADR/glossary, `docs/releases/0.3.0.md`, manual env-gated live eval per adapter (honest pass/fail/skip), changesets/version `0.3.0`, tag/release workflow, asset verification, close #147                                                                                         | CI full matrix + packed smoke; live evidence; GitHub Release assets/checksum verified; all issues closed                                            |
 
+Stage 8 implementation/evidence: [provider-stage-8.md](./provider-stage-8.md) and
+[ADR-0030](../adr/0030-model-gateway-routing-budget-attempt-traces-and-safe-batch-download.md)
+(#263–#275, gate #156).
+
 ## Invariants
 
 - Stage 1 contracts are normative; later contract changes update Stage 1 tests

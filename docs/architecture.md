@@ -8,7 +8,7 @@
 apps/cli                 mini-agent：参数解析、TUI、运行时组装、Run 记录
 packages/core            代理循环、执行上下文、工具契约、权限、
                          会话、压缩、检查点、委托、子代理
-packages/providers       LLMProvider、OpenAI 兼容适配器、FakeProvider
+packages/providers       提供者适配器、配置/凭据、执行管道、模型网关、FakeProvider
 packages/tools           内置工具与工作区路径监狱
 evals                    私有夹具评估套件；不属于产品构建
 ```
@@ -98,7 +98,7 @@ CLI 分发为单个自包含 tarball：`@mini-agent/*` 在构建时内联，提�
 
 ## 提供者边界
 
-`LLMProvider.stream(request)` 是唯一模型入口，产出规范化事件：文本增量、工具调用增量与结束、用量、完成。OpenAI 兼容适配器拥有 HTTP、流式、重试和线格式转换。`FakeProvider` 为测试和评估脚本化轮次。
+`LLMProvider.stream(request)` 是核心唯一模型入口，产出规范化事件：文本增量、工具调用增量与结束、用量、完成。`packages/providers` 拥有适配器（OpenAI 兼容方言、Anthropic Messages、OpenAI Responses、Google Gemini 与自定义适配器）、配置/凭据解析、共享执行管道和模型网关。模型网关按顶层 Run 创建 `GatewayRun`：角色候选链确定性过滤、pin/回退、预算账本与尝试轨迹；运行时为 one-shot、交互 prompt、独立 `/compact` 与 graph resume 各创建一次作用域。会话/恢复校验确定性的基线身份。自定义适配器使用公共 `defineProviderAdapter` 与显式注册表注入。`FakeProvider` 为测试和评估脚本化轮次。详见 [provider-gateway.md](design/provider-gateway.md) 与 [provider-stage-8.md](design/provider-stage-8.md)。
 
 提示是 `packages/core/prompts/` 下的版本化 Markdown，通过 `loadPrompt` 加载，从不作为散落字符串字面量。
 
@@ -111,7 +111,7 @@ CLI 分发为单个自包含 tarball：`@mini-agent/*` 在构建时内联，提�
 - 断言语义化：事件顺序、工具调用序列、文件内容、权限结果、会话记录、委托信封。
 - 黄金期望仅覆盖稳定结构；时间戳、id、工作区路径比较前剥离。
 - 多数离线场景驱动 `runAgent` 或 CLI Run 接口；配置和会话格式场景直接检验 `loadConfig` 和 Session 读取器。已安装二进制通过安装打包产物并针对本地模拟提供者运行来检验。
-- 离线委托场景覆盖图依赖顺序与记录、并发与预算、工作树隔离与归档、审批门控应用、通过重建恢复、可观测性和限制。实时 `live-graph` 手动针对真实提供者运行固定四节点图；`pnpm test:crash` 检验已构建 CLI 崩溃/重启。见 [ADR-0014](adr/0014-m5-distribution-eval-and-release.md)。
+- 离线委托场景覆盖图依赖顺序与记录、并发与预算、工作树隔离与归档、审批门控应用、通过重建恢复、可观测性和限制。离线网关场景覆盖候选过滤/回退/轨迹与预算/会话/stream-json。实时 `live-graph` 手动针对真实提供者运行固定四节点图；`pnpm test:crash` 检验已构建 CLI 崩溃/重启。见 [ADR-0014](adr/0014-m5-distribution-eval-and-release.md)。
 
 离线套件确定性且从不重试。实时场景仅 `--live` 运行，手动，不是 CI 门禁。
 
@@ -127,10 +127,10 @@ CLI 分发为单个自包含 tarball：`@mini-agent/*` 在构建时内联，提�
 
 ### 添加提供者
 
-1. 实现 `LLMProvider.stream`，将线格式规范化为提供者事件。
-2. HTTP、重试、认证保留在适配器内。
-3. 适配器加入 `packages/providers`，从 `ModelProfile` 选择。
-4. 用本地模拟服务器测试；绝不在 CI 调用真实提供者。
+1. 使用 `defineProviderAdapter` 声明适配器，将线格式规范化为提供者事件。
+2. HTTP、重试、认证保留在适配器/共享执行管道内；网关负责路由、回退、预算与轨迹。
+3. 适配器加入 `packages/providers` 注册表，从 `ModelProfile` 选择；自定义适配器可经显式注册表注入，无需全局可变状态。
+4. 用本地模拟服务器测试；绝不在 CI 调用真实提供者。契约见 [provider-gateway.md](design/provider-gateway.md)。
 
 ### 添加子代理类型
 
@@ -160,32 +160,45 @@ CLI 分发为单个自包含 tarball：`@mini-agent/*` 在构建时内联，提�
 - `apps/cli/src/graph-show-text.ts` — 共享 graph show/resume/result 文本渲染
 - `apps/cli/src/graph-resume-core.ts` — 共享 CLI/TUI 恢复核心
 - `apps/cli/src/graph-panel.tsx` — 图事件 reducer、TUI 面板、中断横幅
+- `packages/providers/src/gateway/model-gateway.ts` — `ModelGateway`、`GatewayRun`、候选过滤/回退/pin/轨迹
+- `packages/providers/src/gateway/budget.ts` — 运行预算账本与成本核算
+- `packages/providers/src/gateway/candidates.ts`、`errors.ts`、`request.ts` — 候选过滤、聚合错误、候选请求塑形
+- `packages/core/src/attempt-trace.ts` — 尝试轨迹契约、边界与序列化
+- `apps/cli/src/provider-embed.ts`、`provider-batch.ts`、`provider-cli-files.ts` — 嵌入/批处理 CLI 与安全下载
 - `apps/cli/src/runtime.ts` — 运行时组装与 Run 记录
 - `apps/cli/src/interactive-session.ts` — TUI 命令、`/graph` 命令、会话状态
 
 ## ADR 索引
 
-| ADR                                                        | 决定                                 |
-| ---------------------------------------------------------- | ------------------------------------ |
-| [0001](adr/0001-from-scratch-agent-loop.md)                | 从零构建代理循环                     |
-| [0002](adr/0002-openai-chat-completions-wire-format.md)    | OpenAI Chat Completions 为 v1 线格式 |
-| [0003](adr/0003-monorepo-layout.md)                        | 四包 monorepo                        |
-| [0004](adr/0004-subagent-execution-model.md)               | 编排器加类型化子代理                 |
-| [0005](adr/0005-permissions-and-checkpoints.md)            | 权限模式与检查点                     |
-| [0006](adr/0006-run-level-file-snapshots.md)               | 一个运行级文件快照                   |
-| [0007](adr/0007-approval-rules.md)                         | 审批作用域与匹配规则                 |
-| [0008](adr/0008-secret-containment.md)                     | 过滤环境与输出脱敏                   |
-| [0009](adr/0009-approval-and-todo-events.md)               | 审批与待办事件                       |
-| [0010](adr/0010-checkpoints-and-run-locks.md)              | 检查点与运行锁                       |
-| [0011](adr/0011-subagent-task-contract.md)                 | task 工具与结果契约                  |
-| [0012](adr/0012-session-continuity-compaction-resume.md)   | 会话连续性、压缩、恢复               |
-| [0013](adr/0013-m4-architecture-deepening.md)              | 预备工具与 M4 模块边界               |
-| [0014](adr/0014-m5-distribution-eval-and-release.md)       | 分发、评估门禁、0.1 发布             |
-| [0015](adr/0015-delegation-engine.md)                      | v0.2.0 委托引擎                      |
-| [0016](adr/0016-delegation-protocol-bounds.md)             | 有界委托拒绝、v1 字段名              |
-| [0017](adr/0017-concurrent-admission-and-graph-budgets.md) | 并发准入与图预算                     |
-| [0018](adr/0018-durable-graph-records-and-resume.md)       | 持久图记录、重建、恢复               |
-| [0019](adr/0019-worktree-isolation-boundary.md)            | 工作树隔离执行边界                   |
-| [0020](adr/0020-apply-and-rollback-boundary.md)            | 有序应用、冲突与回滚边界             |
-| [0021](adr/0021-graph-observability-boundary.md)           | 图可观测性与报告/索引边界            |
-| [0022](adr/0022-graph-retention-and-hardening-boundary.md) | 图保留、GC 与加固边界                |
+| ADR                                                                                     | 决定                                         |
+| --------------------------------------------------------------------------------------- | -------------------------------------------- |
+| [0001](adr/0001-from-scratch-agent-loop.md)                                             | 从零构建代理循环                             |
+| [0002](adr/0002-openai-chat-completions-wire-format.md)                                 | OpenAI Chat Completions 为 v1 线格式         |
+| [0003](adr/0003-monorepo-layout.md)                                                     | 四包 monorepo                                |
+| [0004](adr/0004-subagent-execution-model.md)                                            | 编排器加类型化子代理                         |
+| [0005](adr/0005-permissions-and-checkpoints.md)                                         | 权限模式与检查点                             |
+| [0006](adr/0006-run-level-file-snapshots.md)                                            | 一个运行级文件快照                           |
+| [0007](adr/0007-approval-rules.md)                                                      | 审批作用域与匹配规则                         |
+| [0008](adr/0008-secret-containment.md)                                                  | 过滤环境与输出脱敏                           |
+| [0009](adr/0009-approval-and-todo-events.md)                                            | 审批与待办事件                               |
+| [0010](adr/0010-checkpoints-and-run-locks.md)                                           | 检查点与运行锁                               |
+| [0011](adr/0011-subagent-task-contract.md)                                              | task 工具与结果契约                          |
+| [0012](adr/0012-session-continuity-compaction-resume.md)                                | 会话连续性、压缩、恢复                       |
+| [0013](adr/0013-m4-architecture-deepening.md)                                           | 预备工具与 M4 模块边界                       |
+| [0014](adr/0014-m5-distribution-eval-and-release.md)                                    | 分发、评估门禁、0.1 发布                     |
+| [0015](adr/0015-delegation-engine.md)                                                   | v0.2.0 委托引擎                              |
+| [0016](adr/0016-delegation-protocol-bounds.md)                                          | 有界委托拒绝、v1 字段名                      |
+| [0017](adr/0017-concurrent-admission-and-graph-budgets.md)                              | 并发准入与图预算                             |
+| [0018](adr/0018-durable-graph-records-and-resume.md)                                    | 持久图记录、重建、恢复                       |
+| [0019](adr/0019-worktree-isolation-boundary.md)                                         | 工作树隔离执行边界                           |
+| [0020](adr/0020-apply-and-rollback-boundary.md)                                         | 有序应用、冲突与回滚边界                     |
+| [0021](adr/0021-graph-observability-boundary.md)                                        | 图可观测性与报告/索引边界                    |
+| [0022](adr/0022-graph-retention-and-hardening-boundary.md)                              | 图保留、GC 与加固边界                        |
+| [0023](adr/0023-provider-gateway-boundary.md)                                           | 提供者网关边界                               |
+| [0024](adr/0024-provider-contract-and-persistence.md)                                   | 提供者契约与增量持久化                       |
+| [0025](adr/0025-provider-execution-pipeline.md)                                         | 共享执行管道与重试归属                       |
+| [0026](adr/0026-openai-compatible-dialects-and-provider-operations.md)                  | OpenAI 兼容方言与提供者操作                  |
+| [0027](adr/0027-anthropic-messages-adapter-and-provider-contract-extensions.md)         | Anthropic Messages 适配器与契约扩展          |
+| [0028](adr/0028-openai-responses-adapter-and-stateless-reasoning-replay.md)             | OpenAI Responses 适配器与无状态推理回放      |
+| [0029](adr/0029-google-gemini-adapter-and-api-version-profiles.md)                      | Google Gemini 适配器与 API 版本配置          |
+| [0030](adr/0030-model-gateway-routing-budget-attempt-traces-and-safe-batch-download.md) | 模型网关路由、预算、尝试轨迹与安全批处理下载 |
