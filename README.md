@@ -4,11 +4,13 @@ A production-minded, from-scratch multi-agent coding agent.
 
 > **Status: v0.3.0 in development (Provider Gateway).** The latest release is
 > 0.2.0 (Delegation Engine). Provider-neutral contracts, transport/resilience,
-> configuration/credentials, and the OpenAI-compatible, Anthropic Messages,
-> OpenAI Responses, and Google Gemini adapters are implemented; gateway
-> routing/fallback, hardening, and the 0.3.0 release remain in progress. See
+> configuration/credentials, the OpenAI-compatible, Anthropic Messages,
+> OpenAI Responses, and Google Gemini adapters, model gateway routing/fallback,
+> run budgets, attempt traces, custom adapter API, and embed/batch CLI are
+> implemented; hardening and the 0.3.0 release remain in progress. See
 > [docs/releases/0.2.0.md](docs/releases/0.2.0.md) for the last release and
-> [docs/design/provider-gateway.md](docs/design/provider-gateway.md) for the
+> [docs/design/provider-gateway.md](docs/design/provider-gateway.md) /
+> [docs/design/provider-stage-8.md](docs/design/provider-stage-8.md) for the
 > provider platform contract.
 
 ## Why
@@ -81,7 +83,11 @@ stdout are a TTY. See [docs/cli.md](docs/cli.md) for every command and flag.
 
 The provider gateway owns connections, credentials, shared transport/resilience
 (timeouts, retries before semantic output, rate permits, circuit breaker),
-capability negotiation, model discovery, and provider operations.
+capability negotiation, model discovery, provider operations, and the
+run-scoped model gateway: role candidate chains with deterministic
+capability/modality/context/budget/health filtering, pre-output fallback and
+pinning, run budgets/cost accounting, bounded attempt traces, deterministic
+session identity, and an explicit-registry custom adapter API.
 
 | Adapter             | Protocol                                                                                                                                                                        | State       |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
@@ -103,7 +109,19 @@ mini-agent provider check profile:main
 mini-agent provider models --live      # explicit live probe; skipped without credentials
 mini-agent provider auth set deepseek  # hidden TTY/stdin credential entry (OS keychain)
 mini-agent provider migrate --scope project --write
+mini-agent provider embed --model main --input "hello"
+mini-agent provider batch submit --model main --input ./batch-items.json
+mini-agent provider batch status batch_123 --model main
+mini-agent provider batch list --model main --limit 20
+mini-agent provider batch cancel batch_123 --model main
+mini-agent provider batch download batch_123 --model main --destination ./out
 ```
+
+Role fallback (`off`/`before-pin`/`always`) and run budgets (`budget` plus
+`MINI_AGENT_BUDGET_*` aliases) are configured in `.mini-agent/config.json`; see
+[docs/configuration.md](docs/configuration.md) and
+[docs/design/provider-stage-8.md](docs/design/provider-stage-8.md) for limits,
+attempt-trace output, and safe batch download rules.
 
 ## What it does
 
@@ -134,6 +152,10 @@ mini-agent provider migrate --scope project --write
   removal, and rollback evidence fail-closed checks; includes failure-injection,
   crash/restart, performance, security, and cross-platform conformance evidence
   plus a live `live-graph` eval scenario.
+- Routes models through a run-scoped gateway with ordered candidate chains,
+  deterministic capability/modality/context/budget/health filtering, pre-output
+  fallback and pinning, sanitized aggregate errors, run token/cost budgets, and
+  bounded attempt traces surfaced in sessions and stream-json.
 - Ships an Ink TUI with streaming output, a todo panel, approval dialogs, slash
   commands, the graph panel, and a status bar.
 
@@ -181,6 +203,14 @@ the behavior is verified there.
   `cachedContent` references, automatic caching only (explicit cache
   breakpoints unsupported), inline/file media only (URL/artifact media and
   `n > 1` unsupported), and `parallelToolCalls:false` rejected.
+- Model gateway budgets apply only to run-scoped gateway streaming calls
+  (`provider embed`/`provider batch` are unbudgeted). Attempt traces are bounded
+  sanitized audit facts (no prompts/bodies/headers); text/TUI show anomalies
+  only while stream-json emits full traces. Batch downloads require an explicit
+  destination (new with real ancestors or empty real directory), write fixed
+  `manifest.json`/`results.jsonl` exclusively without following symlinks, never
+  overwrite, and treat downloaded result content as untrusted provider output;
+  no new live eval scenarios are added (Stage 8 CI stays offline).
 - Delegation apply has no automatic conflict resolution, and rollback is an
   explicit terminal-graph audit action; Graph GC is explicit dry-run/apply
   (`graph gc`), never automatic, preserves preserved worktrees unless
@@ -216,6 +246,7 @@ Troubleshooting:
 - [docs/configuration.md](docs/configuration.md) — configuration and environment
 - [docs/architecture.md](docs/architecture.md) — modules, run lifecycle, extension points
 - [docs/design/provider-gateway.md](docs/design/provider-gateway.md) — provider gateway contract and stages
+- [docs/design/provider-stage-8.md](docs/design/provider-stage-8.md) — model gateway routing/fallback, budgets, traces, custom adapters, and embed/batch CLI
 - [docs/design/provider-conformance.md](docs/design/provider-conformance.md) — adapter capability matrix and test layers
 - [docs/design-baseline.md](docs/design-baseline.md) — agreed design decisions
 - [docs/adr/](docs/adr/) — architecture decision records

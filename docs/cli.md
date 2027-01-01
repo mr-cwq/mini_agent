@@ -14,8 +14,14 @@
 - `mini-agent provider models [connection] [--live] [--output-format text|json]`
 - `mini-agent provider migrate [--scope project|global] [--write] [--output-format text|json]`
 - `mini-agent provider auth set|delete|status <connection> [--output-format text|json]`
+- `mini-agent provider embed --model <profile> [--input <text> ... | --input-file <path|->] [--dimensions <n>] [--user <text>] [--output-format text|json]`
+- `mini-agent provider batch submit --model <profile> --input <path|-> [--output-format text|json]`
+- `mini-agent provider batch status <batchId> --model <profile> [--output-format text|json]`
+- `mini-agent provider batch list --model <profile> [--limit <1..100>] [--cursor <token> | --after <id>] [--output-format text|json]`
+- `mini-agent provider batch cancel <batchId> --model <profile> [--output-format text|json]`
+- `mini-agent provider batch download <batchId> --model <profile> --destination <dir> [--result-kind file|batch --result-id <id>] [--output-format text|json]`
 
-`--live` 显式运行实况手动探测；离线命令不联网。`openai-compatible`、`anthropic`、`openai-responses` 与 `google-gemini` 连接共用同一组命令与退出码；`provider list` 离线展示能力，实况 `provider check --live` / `provider models --live` 仅执行配置/凭据检查与模型 listing 探测（不发送聊天/工具/批处理请求），凭据缺失时跳过且零网络请求。详见 [provider-stage-4.md](./design/provider-stage-4.md)、[provider-stage-5.md](./design/provider-stage-5.md)、[provider-stage-6.md](./design/provider-stage-6.md)、[provider-stage-7.md](./design/provider-stage-7.md) 与 [provider-conformance.md](./design/provider-conformance.md)。
+`--live` 显式运行实况手动探测；离线命令不联网。`openai-compatible`、`anthropic`、`openai-responses` 与 `google-gemini` 连接共用同一组命令与退出码；`provider list` 离线展示能力，实况 `provider check --live` / `provider models --live` 仅执行配置/凭据检查与模型 listing 探测（不发送聊天/工具/批处理请求），凭据缺失时跳过且零网络请求。`provider embed` 与 `provider batch *` 必须显式给出 `--model <profile>`（不解析 role、不回退）：embed 支持可重复 `--input` 或单个 `--input-file <path|->`（≤4 MiB 读取，二选一）；batch submit 接受严格 JSON `{ "items": [...] }`（≤16 MiB，不默认轮询），list 的 `--cursor` 与 `--after` 互斥；batch download 默认按 job 的 `outputFileId`（否则 batch 引用）解析结果引用，`--result-kind`/`--result-id` 必须成对覆盖，凭据/本地/校验/不支持失败退出 2，provider/网络失败退出 3。手动示例与安全下载细节见 [provider-stage-8.md](./design/provider-stage-8.md)。详见 [provider-stage-4.md](./design/provider-stage-4.md)、[provider-stage-5.md](./design/provider-stage-5.md)、[provider-stage-6.md](./design/provider-stage-6.md)、[provider-stage-7.md](./design/provider-stage-7.md)、[provider-stage-8.md](./design/provider-stage-8.md) 与 [provider-conformance.md](./design/provider-conformance.md)。
 
 无 `-p/--print` 时启动交互 TUI；要求 stdin 和 stdout 均为 TTY，否则退出码 2 并提示使用 `-p`。使用 `-p` 时无头运行、流式输出，Run 到达终态后退出。
 
@@ -25,7 +31,7 @@
 | -------------------------- | ---------------------- | ------------------------------------------------ |
 | `-p, --print <prompt>`     | 无                     | 非交互运行一个 prompt                            |
 | `--permission-mode <mode>` | config，否则 `plan`    | `plan`/`ask`/`auto`                              |
-| `--model <profile>`        | orchestrator role      | 为 orchestrator 选择模型 profile                 |
+| `--model <profile>`        | orchestrator role      | 显式选择 orchestrator profile（无候选回退/pin）  |
 | `--output-format <format>` | `text`                 | `text`/`json`/`stream-json`                      |
 | `--session-dir <dir>`      | `.mini-agent/sessions` | 会话转录目录                                     |
 | `--no-session`             | 启用会话               | 本进程禁用会话持久化                             |
@@ -62,6 +68,7 @@
 - Stage 5 限制：每个 Run 一个 graph；无自动冲突解决；`task` 或非 git `serial-unisolated` implementer 无 apply/逐节点 rollback。apply/rollback 证据、私有 tree refs、保留 worktree、归档转录由显式 `graph gc` 保留策略管理。
 - Stage 6 增加依赖摘要、Graph report 与 Transcript index、统一 graph 生命周期事件和 `graph_result`、stream-json/text 可观测性、TUI graph 面板、`/graph` 命令；无新配置键。
 - Stage 7 增加显式 `graph gc` 保留、rollback 证据 fail-closed 检查、故障注入/崩溃重启套件、PERF 规模检查、`graph-security.*` 加固、跨平台验证、live `live-graph` 场景；无新配置键。
+- Stage 8 模型网关集成：one-shot、每次交互 prompt、独立 `/compact` 与每次 graph resume 各创建独立网关运行作用域；orchestrator/compaction/subagent/graph node 共享其角色候选、pin、预算账本与轨迹 sink。角色候选按能力/模态/上下文/预算/健康过滤并按配置顺序尝试，`fallback` 为 `off|before-pin|always`（默认 `before-pin`）；`--model`/`/model` 为显式 profile，不回退、无 pin。失败尝试已上报用量计入运行 `budget`，运行/Session usage 仍只计成功响应；详见 [provider-stage-8.md](./design/provider-stage-8.md)。
 
 ## Graph 历史与 resume
 
@@ -91,7 +98,7 @@
 
 - `text`：assistant 文本到 stdout；工具、审批、todo、checkpoint、graph 生命周期（`[graph]`、`[node]`、`[apply]`）、完成摘要到 stderr；`graph_result` 打印最终 Graph report summary。最终 stderr 行报告 terminal reason、token usage、session id。示例：`mini-agent -p "Summarize src/loop.ts" --permission-mode plan`
 - `json`：Run 后 stdout 为一个 JSON 对象：`{ "text": "...", "reason": "completed", "usage": { "inputTokens": 1200, "outputTokens": 300, "totalTokens": 1500 }, "sessionId": "…", "sessionPath": ".mini-agent/sessions/…jsonl" }`。错误为 `{ "error": "message" }`。
-- `stream-json`：stdout 为 NDJSON，每个 agent event 一个对象，最后一条 `{ "type": "result", ... }`。事件类型含 `text_delta`、`tool_call_start`、`tool_call_end`、`tool_result`、`usage`、`todo_updated`、`checkpoint_created`、`approval_requested`、`approval_resolved`、`subagent_event`、`compaction`、`graph_started`、`graph_rejected`、`graph_resumed`、`graph_cancel_requested`、`node_ready`、`node_started`、`node_finished`、`apply_started`、`apply_prepared`、`apply_finished`、`apply_recovered`、`graph_finished`、`graph_result`、`error`、`done`。Graph 生命周期事件共享已提交记录的 `planId`、`graphAttempt`、`graphSeq`、`at`；`graph_result` 是无 `graphSeq` 的 payload 事件，携带 `result` 和 `report`。外层 `result` 不变。`graph resume --output-format stream-json` 输出相同 graph 事件流加 `graph_result`（无外层 Run `result` 行）。
+- `stream-json`：stdout 为 NDJSON，每个 agent event 一个对象，最后一条 `{ "type": "result", ... }`。事件类型含 `text_delta`、`tool_call_start`、`tool_call_end`、`tool_result`、`usage`、`todo_updated`、`checkpoint_created`、`approval_requested`、`approval_resolved`、`subagent_event`、`compaction`、`graph_started`、`graph_rejected`、`graph_resumed`、`graph_cancel_requested`、`node_ready`、`node_started`、`node_finished`、`apply_started`、`apply_prepared`、`apply_finished`、`apply_recovered`、`graph_finished`、`graph_result`、`provider_attempt_trace`、`error`、`done`。Graph 生命周期事件共享已提交记录的 `planId`、`graphAttempt`、`graphSeq`、`at`；`graph_result` 是无 `graphSeq` 的 payload 事件，携带 `result` 和 `report`。外层 `result` 不变。`graph resume --output-format stream-json` 输出相同 graph 事件流加 `graph_result`（无外层 Run `result` 行）。`provider_attempt_trace` 携带规范化有界 trace（`callId`、可选 `role`、outcome、duration、usage、costs、attempts、filtered 等）；stream-json 每个逻辑模型调用输出完整 trace；text 仅在多次尝试、失败或存在过滤候选时向 stderr 打印紧凑诊断行，TUI 仅在回退/失败/过滤时显示系统行，json 输出保持仅答案。Session 追加 `provider_attempt_trace` 记录供审计，读取器忽略它，不参与恢复消息/usage；不包含 prompt、响应体、headers 或 secret。
 
 ## 退出码
 
@@ -102,13 +109,29 @@
 | `2`   | 达到 `max_steps`，或请求交互模式但无 TTY |
 | `130` | 用户取消，或 restore 批准被拒绝          |
 
-Provider CLI 独立退出码（`provider list/check/models/auth/migrate`）：`0` 成功；`2` 本地配置/能力/凭据失败；`3` 显式 `--live` 实况手动探测失败（本地失败优先）；`1` 内部错误。离线命令不发起网络请求；`provider check --live` 在凭据缺失时将实况手动探测项标为 `skip` 且不联网。
+Provider CLI 独立退出码（`provider list/check/models/auth/migrate/embed/batch`）：`0` 成功；`2` 本地配置/校验/能力/凭据失败（含 embed/batch 参数、输入上限、unsupported）；`3` provider/网络运行时失败或显式 `--live` 实况手动探测失败（本地失败优先）；`1` 内部错误。离线命令不发起网络请求；`provider check --live` 在凭据缺失时将实况手动探测项标为 `skip` 且不联网。
+
+手动示例（需配置好的 provider/profile 与 shell 环境凭据；不要将密钥写入命令、配置或日志；输出按需脱敏）：
+
+```bash
+mini-agent provider embed --model main --input "first" --input "second" --dimensions 256
+mini-agent provider embed --model main --input-file ./prompt.txt --output-format json
+mini-agent provider batch submit --model main --input ./batch-items.json --output-format json
+mini-agent provider batch status batch_123 --model main
+mini-agent provider batch list --model main --limit 20
+mini-agent provider batch cancel batch_123 --model main
+mini-agent provider batch download batch_123 --model main --destination ./out
+mini-agent provider batch download batch_123 --model main --destination ./out \
+  --result-kind file --result-id file_error_123
+```
+
+`batch-items.json` 为 `{ "items": [{ "customId": "item-1", "request": { "messages": [...], "tools": [] } }] }`。下载固定生成 `manifest.json` 与 `results.jsonl`（≤16 MiB、独占 no-follow 创建、0600、不覆盖、失败清理；结果正文是不可信 provider 输出，不做事后脱敏）。
 
 ## Sessions 与 resume
 
 - Session 默认是 `.mini-agent/sessions/` 下 JSONL；一个文件含一个 `session_start`，每个 Run 一对 `run_start`/`run_end`。
 - 示例：`mini-agent -p "Continue the refactor" --resume 1a2b3c4d --permission-mode ask`；`mini-agent -p "Continue" --resume .mini-agent/sessions/2026-12-16T10-00-00.000Z-1a2b3c4d.jsonl`
-- Resume 校验记录的 workspace root、model、profile；不匹配可读错误，除非 `--force`。`--force` 仍加载上下文并记录警告。
+- Resume 校验记录的 workspace root、model、profile 与提供方身份（连接、适配器、模型、能力指纹）；角色链下记录的提供方身份是配置期确定性基线解析结果（仅 `role.require` 与候选顺序，或显式 profile；忽略请求过滤、上下文、预算与熔断健康），实际尝试/回退/pin 候选只在尝试轨迹中。健康/预算瞬时变化不触发 mismatch；候选顺序（影响基线）、profile 定义、能力覆盖、适配器身份或能力变化触发 mismatch。不匹配给出可读错误，除非 `--force`；`--force` 仍加载上下文并记录警告；旧无 provider 身份会话保持原 model/profile 校验。Graph resume 使用同一期望身份校验路径，并为每次 attempt 创建新的顶层 Run 作用域。
 - `--no-session` 不读写 session；`--session-dir` 同时改变查找和写入位置。Session resume 不自动恢复 delegation graph；必须显式 `graph resume`。交互 `/resume` 列出最近 session 并加载到当前 session context。
 
 ## 交互 TUI
@@ -116,8 +139,8 @@ Provider CLI 独立退出码（`provider list/check/models/auth/migrate`）：`0
 - 输入 prompt 回车提交；`Ctrl+C` 取消活跃 Run；在 `/graph resume` 中取消 graph 并拒绝打开的审批对话框；其他审批对话框拒绝请求。`Ctrl+D` 退出。`Ctrl+G` 切换 graph 面板；审批对话框打开时忽略。
 - 空闲时可用 `/help`、`/model`、`/permissions`、`/resume`、`/compact`、`/graph`。未知 slash 命令显示帮助而非作为 prompt 运行。
 - 状态栏显示 active profile、permission mode、token usage、可选 cost、session id。审批对话框显示已准备文件预览或命令，默认 deny：`a` once、`s` session、`p` workspace、`d`/`Esc` deny。
-- `/help` 帮助；`/model` 列 profiles，`/model <name>` 切换 orchestrator profile；`/permissions` 显示模式，`/permissions <mode>` 切换；`/resume` 列最近 session，`/resume <id|path>` 加载；`/compact` 立即压缩当前 session context；`/graph` 显示 graph 帮助，支持 `list`、`show <planId>`、`resume <planId> [--cancel]`。
-- 命令仅空闲运行；`/model`、`/permissions` 影响后续 Run，roles 固定；`/compact` 在 session 记录 `compaction` 事件。
+- `/help` 帮助；`/model` 列 profiles，`/model <name>` 切换 orchestrator profile（网关运行时为显式 profile、不回退、无 pin）；`/permissions` 显示模式，`/permissions <mode>` 切换；`/resume` 列最近 session，`/resume <id|path>` 加载并校验提供方基线身份；`/compact` 立即压缩当前 session context（独立顶层 Run 作用域）；`/graph` 显示 graph 帮助，支持 `list`、`show <planId>`、`resume <planId> [--cancel]`（每次 resume 独立顶层 Run 作用域）。
+- 命令仅空闲运行；`/model`、`/permissions` 影响后续 Run，roles 固定；`/compact` 在 session 记录 `compaction` 事件，并在网关运行时使用该 Run 的压缩角色候选、预算与轨迹能力。
 - Graph 面板位于输入上方、转录和 todos 下方；header 显示短 plan id、attempt、status、基于事件时间戳的 live elapsed、tokens/budget、counts。计划顺序行显示依赖标记、节点类型、状态、apply badge、耗时、tokens、reason/error code、截断转录指针。在 `graph_result` 冻结并显示 Graph report summary。TUI 启动及 runs/resumes 后，活跃 session 中 interrupted graph 若可 resume 显示 `/graph resume <planId>` banner；不可 resume 标记但无提示；扫描失败仅警告为系统行。
 - `/graph list` 和 `/graph show <planId>` 只读活跃持久 session，不修改状态。`/graph resume <planId> [--cancel]` 在活跃 session 运行，持有 workspace Run lock，复用 CLI resume 校验、seed、apply、取消、错误码语义，审批走审批对话框，阻塞并发输入/命令，`Ctrl+C` 中止并取消 graph。TUI resume 无 `--session` 选择器、转录查看器或 TUI rollback。
 

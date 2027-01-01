@@ -10,6 +10,8 @@
 packages/core/src/
   types.ts            content parts, media sources, citations, metadata, usage
   provider.ts         ProviderRequest options, capabilities, LLMProvider
+  provider-analysis.ts required capabilities/modalities + input token estimate
+  attempt-trace.ts    bounded ProviderAttemptTrace schema/normalization/serialization
   events.ts           ProviderEvent + AgentEvent extensions
   errors.ts           ProviderError taxonomy + sanitized detail/URL helpers
   usage.ts            usage arithmetic, usage details, micro-unit cost
@@ -105,10 +107,11 @@ apps/cli/src/
   only legacy model/profile. New sessions validate provider identity too;
   mismatch fails unless `--force`. Session listing exposes provider identity
   when present without changing old fields.
-- Unknown record types: known delegation/graph records stay silently ignored
-  for compatibility; other unknown record types warn once per type. Unknown
-  part types skip that part with a warning; malformed known parts/metadata skip
-  the whole message with a warning (existing fail-closed behavior).
+- Unknown record types: known delegation/graph records and
+  `provider_attempt_trace` stay silently ignored for compatibility; other
+  unknown record types warn once per type. Unknown part types skip that part
+  with a warning; malformed known parts/metadata skip the whole message with a
+  warning (existing fail-closed behavior).
 - Transcripts persist the same additive `Message` parts via the shared schemas,
   externalize media identically, and gain a shared transcript reader used by
   tests/consumers; transcript records remain additive and old transcripts load
@@ -254,3 +257,18 @@ apps/cli/src/
   resolution, and `ProviderFactory` reuses the shared execution/polling pipeline
   for Gemini operations. Details:
   [provider-stage-7.md](./provider-stage-7.md).
+- Stage 8 additive contracts (`#263`–`#275`): `LLMProvider` gains optional
+  `prepareRequest` (`prepareProviderRequest` invokes it for gateway request
+  shaping while core stays vendor-neutral). `attempt-trace.ts` owns the bounded,
+  sanitized `ProviderAttemptTrace` schema, normalization, limits, and
+  serialization; `provider-analysis.ts` provides provider-neutral required
+  capability/modality checks and input-token estimation. `AgentEvent` adds
+  `{ type: "provider_attempt_trace", trace }`; sessions add the additive
+  `provider_attempt_trace` audit record (best-effort runtime sink; format
+  version 2 unchanged; readers ignore it for resume/messages/usage). Top-level
+  config
+  gains optional `budget` (`maxTokens`/`maxCostMicros`/`currency`) with
+  `MINI_AGENT_BUDGET_*` env aliases. Stage 8 composes existing provider
+  operation/result-ref contracts for `provider embed`/`batch`. Details:
+  [provider-stage-8.md](./provider-stage-8.md) and
+  [ADR-0030](../adr/0030-model-gateway-routing-budget-attempt-traces-and-safe-batch-download.md).

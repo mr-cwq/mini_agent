@@ -26,11 +26,14 @@
 ```text
 providers.<name>: { adapter, baseURL, apiKeyEnv?, headers?, auth?, timeouts?, retry?, limits?, circuitBreaker?, ...adapterFields }
 models.<name>:    { connection, model, contextWindow, generation?, pricing?, capabilityOverrides? }
-roles.<role>:     { candidates: string[], require? }
+roles.<role>:     { candidates: string[1..16], require?, fallback?: "off"|"before-pin"|"always" }
+budget?:          { maxTokens?, maxCostMicros?, currency? }
 ```
 
 - Connection = named endpoint + adapter + credential ref + execution policy;
-  profile = model bound to one connection; role = ordered candidates. Terms:
+  profile = model bound to one connection; role = ordered candidates (max 16,
+  fallback default `before-pin`). Top-level `budget` configures the run budget
+  ledger; at least one limit is required and cost requires currency. Terms:
   `GLOSSARY.md` 三、模型.
 - Adapter ids: `openai-compatible`, `anthropic`, `openai-responses`,
   `google-gemini`, or programmatically registered. Common fields validate
@@ -138,6 +141,19 @@ carry no opaque metadata replay. Details:
 [provider-stage-7.md](./provider-stage-7.md),
 [ADR-0029](../adr/0029-google-gemini-adapter-and-api-version-profiles.md).
 
+**Stage 8 additive notes.** Stage 8 adds an optional core request-preparation
+hook (`prepareRequest`) used by the gateway to rewrite model/messages per
+candidate while non-hook providers keep existing projection; `roles.<role>`
+gains `fallback` with a 16-candidate cap; top-level app `budget` and env aliases
+(`MINI_AGENT_BUDGET_MAX_TOKENS|MAX_COST_MICROS|CURRENCY`) configure run-scoped
+gateway streaming budgets; attempt-trace contracts, `AgentEvent.provider_attempt_trace`,
+and the additive session record `provider_attempt_trace` are bounded/ignored by
+resume readers (session format remains version 2); custom adapters use
+`defineProviderAdapter` with explicit registry injection; and `provider embed` /
+full `provider batch` commands are added. Details:
+[provider-stage-8.md](./provider-stage-8.md),
+[ADR-0030](../adr/0030-model-gateway-routing-budget-attempt-traces-and-safe-batch-download.md).
+
 ## 4. Resilience execution
 
 One pipeline for loop, compaction, subagents, graph nodes, embeddings, batch,
@@ -160,23 +176,64 @@ candidate selection.
 
 ## 5. Gateway routing and fallback
 
-- Role resolves to ordered candidate profiles; `--model`/`/model` selects one
-  profile without role fallback.
-- Filter by required capabilities, modalities, context-window fit,
-  cost/remaining budget, breaker state; config order breaks ties (no random).
-- First eligible candidate runs. Pre-output retryable failure or
-  `context_length`/capability rejection may try next eligible candidate.
-  Exhaustion returns one sanitized aggregate error + attempt trace.
-- Successful semantic output pins the candidate for the Run; later pre-output
-  failure may switch if configured; post-output failure is terminal.
-- New sessions persist resolved profile/provider/model and a capability
-  fingerprint (deterministic digest of adapter, model, and effective capability
-  descriptor). Resume validates them and fails on mismatch unless `--force`.
-  Each new Run resolves again when not resuming.
-- Attempt trace: candidate, connection, adapter, model, outcome category/status,
-  retry/fallback decision, wait, bounded request id, latency, usage/cost.
-  Bounded, additive session facts, surfaced in diagnostics/stream output; no
-  prompts, bodies, or headers.
+- One `GatewayRun` per top-level Run owns per-role pins, one budget ledger, and
+  a trace sink shared by orchestrator, compaction, subagents, and graph nodes.
+  `--model`/`/model` selects one explicit profile provider with no fallback/pin;
+  configured compact/subagent roles keep existing precedence. Compaction in
+  role-backed runs uses the smallest static eligible orchestrator candidate
+  `contextWindow`; explicit selection uses the profile's window.
+- Candidates filter in fixed order: required capabilities, required input
+  modalities, deterministic context fit (estimated input incl. tools + output
+  reserve `request.maxOutputTokens ?? profile.maxOutputTokens ?? 0`), token/cost
+  budget, then breaker health (`open` skipped, `half-open` allowed). Config
+  order is the only ordering (no random or price sorting).
+- Role fallback: `off`, `before-pin` (default), `always`. Fallback-eligible
+  final categories: `rate_limit`, `network`, `timeout`, `server`, `overloaded`,
+  `context_length`, `unsupported_capability`, and gateway-only `quota` (never
+  retried on the same candidate). Credential/authentication/invalid-request/
+  content-filter/protocol/cancelled errors are terminal; local Abort always
+  propagates unchanged. Retry/switch only before the first semantic event (text,
+  reasoning, citations, tool call); post-output failure is terminal. Candidate
+  requests rewrite `model`, project opaque metadata, and apply candidate
+  profile defaults only when omitted; `RunExecutionContext.model` stays the
+  baseline identity.
+- Pins are per role within a Run: pinned eligible candidate first; filtered pin
+  skipped and replaced on success even under `before-pin`; attempted pre-output
+  pin failure fails under `before-pin` and switches/re-pins under `always`;
+  a candidate pins at its first semantic output or successful completion;
+  concurrent updates use pin-version compare-and-swap.
+- Zero eligible candidates return one non-retryable sanitized `ProviderError`
+  with category priority `unsupported_capability > context_length > quota >
+  overloaded` and bounded per-candidate filtered reasons. Exhausted attempts
+  return one sanitized non-retryable aggregate error using the last attempted
+  candidate's category/status/retryAfterMs/requestId/identity. Request-shape
+  preflight remains `ProviderRequestError` before routing.
+- New sessions/runs persist the deterministic configuration-time baseline
+  identity (role `require` + candidate order, or explicit profile), ignoring
+  request filters/context/budget/health; fallback/pinned candidates appear only
+  in traces. Resume recomputes the baseline and validates connection, adapter,
+  model, and capability fingerprint with existing mismatch/`--force` and legacy
+  rules; graph resume uses the same path. Health/budget transients do not
+  mismatch; candidate order/baseline profile/capability/adapter changes do.
+- Run budget: one `RunBudgetLedger` per `GatewayRun`, configured by top-level
+  `budget` and env aliases; applies only to gateway streaming calls (not
+  embed/batch). Atomic projection reservation before network; cost budgets
+  require candidate pricing + matching currency; token budgets work without
+  pricing. Each candidate attempt settles to reported transport-attempt usage
+  (including failed-attempt usage); no reported usage releases and charges zero;
+  overshoot allows the current success then later calls fail closed with
+  pre-network `quota`. Run/session usage remains successful-response-only;
+  traces carry attempt usage/cost and bounded per-currency cost groups.
+- Attempt trace (bounded ≤32 attempts keeping first/last 16, 32 filtered, 16
+  cost groups, 16 KiB serialized, requestId ≤128, strings ≤256) carries call,
+  role, outcome, duration, aggregate usage, costs, transport attempts
+  (candidate/connection/adapter/model/attempt/outcome/category/status/retryable/
+  decision/waitMs/requestId/latency/usage/cost) and filtered entries. One trace
+  per success/filtered-only/exhausted/aborted logical call; preflight failures
+  emit none. Runtime persists additive `provider_attempt_trace` session records
+  best-effort and emits `provider_attempt_trace` events; stream-json emits full
+  traces, text prints anomalies only, TUI shows fallback/failure lines, json
+  stays answer-only; no prompts, bodies, headers, or secrets.
 
 ## 6. Credentials, security, diagnostics
 
@@ -225,13 +282,37 @@ Every capability has typed `@mini-agent/providers` API + CLI: `provider list
 [--output-format text|json]`, `provider check [profile|connection] [--live]
 [--capability ...]`, `provider models [connection] [--live]`, `provider migrate
 [--scope project|global] [--write]`, `provider auth set|delete|status
-<connection>`, `provider embed --model <profile> ...`, `provider batch
-submit|status|list|cancel|download ...`.
+<connection>`, `provider embed --model <profile> [--input <text> ... |
+--input-file <path|->] [--dimensions <n>] [--user <text>]`, and `provider batch
+submit --model <profile> --input <path|->`, `status <batchId> --model <profile>`,
+`list --model <profile> [--limit 1..100] [--cursor <token> | --after <id>]`,
+`cancel <batchId> --model <profile>`, `download <batchId> --model <profile>
+--destination <dir> [--result-kind file|batch --result-id <id>]`.
 
-Batch download: explicit destination, safe generated names, no symlink follow,
-bounded bytes, no overwrite. Outputs redacted; stable exit codes (success,
-validation/credential, live/network). Offline commands no network; `--live`
-manual/redacted.
+- Embed/batch require an explicit profile (no role fallback). Embed accepts
+  repeatable `--input` or one `--input-file` with bounded 4 MiB reads; batch
+  submit accepts strict `{items:[...]}` JSON up to 16 MiB and does not poll.
+  JSON envelope `{schemaVersion, ok, data}`; text summaries redacted; exit 0
+  success, 2 local/validation/credential/unsupported, 3 provider/network
+  failures (local precedence). Offline commands no network; `--live` manual/
+  redacted.
+- `provider batch download` resolves default file output when present else batch
+  ref; paired override selects explicit result refs; provider URLs are never
+  fetched. Destination must be missing with real ancestors or an existing empty
+  real directory; symlink components, non-directories, and non-empty
+  destinations fail closed. Fixed files `manifest.json` + `results.jsonl` are
+  created exclusively without following symlinks (`O_NOFOLLOW`/`wx`), mode 0600
+  where supported, never overwritten, results bounded to 16 MiB, with
+  invocation-scoped cleanup on failure. Manifest has schemaVersion, profile,
+  adapter, result ref, `resultCounts`, bytes, and `files: { manifest, results }`;
+  result content is untrusted
+  provider output and is not post-redacted.
+- Custom adapter public API: `defineProviderAdapter` plus explicit
+  `ProviderAdapterRegistry` injection through `ProviderFactory`, diagnostics,
+  provider CLI context, and `RuntimeOptions.registry`; built-in defaults apply
+  when omitted. No global mutable registration or config-loaded JavaScript.
+- Stage 8 manual embed/batch probes, bounds, and examples:
+  [provider-stage-8.md](./provider-stage-8.md).
 
 ## 9. Stage handoff
 

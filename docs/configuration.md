@@ -17,7 +17,7 @@ mini-agent 从三层 JSON 配置读取，并叠加 CLI flags。Secrets 只来自
 
 ## 提供方网关配置（规范形态）
 
-`providers` 定义提供方连接，`models` 定义引用连接的模型配置集，`roles` 定义模型角色候选链。旧 `models.<name>.provider`/`baseURL`/`apiKeyEnv`/`headers` 内联形态仍兼容并带 warning 归一化；`mini-agent provider migrate [--scope project|global] [--write]` 输出规范形态。字段与操作见 [provider-gateway.md](./design/provider-gateway.md)、[provider-stage-4.md](./design/provider-stage-4.md)、[provider-stage-5.md](./design/provider-stage-5.md)、[provider-stage-6.md](./design/provider-stage-6.md) 与 [provider-stage-7.md](./design/provider-stage-7.md)。
+`providers` 定义提供方连接，`models` 定义引用连接的模型配置集，`roles` 定义模型角色候选链。旧 `models.<name>.provider`/`baseURL`/`apiKeyEnv`/`headers` 内联形态仍兼容并带 warning 归一化；`mini-agent provider migrate [--scope project|global] [--write]` 输出规范形态。字段与操作见 [provider-gateway.md](./design/provider-gateway.md)、[provider-stage-4.md](./design/provider-stage-4.md)、[provider-stage-5.md](./design/provider-stage-5.md)、[provider-stage-6.md](./design/provider-stage-6.md)、[provider-stage-7.md](./design/provider-stage-7.md) 与 [provider-stage-8.md](./design/provider-stage-8.md)。
 
 ```json
 {
@@ -57,6 +57,8 @@ mini-agent 从三层 JSON 配置读取，并叠加 CLI flags。Secrets 只来自
 `openai-responses` 连接字段：无适配器专属字段（任何额外字段 preflight 拒绝）；`baseURL` 为 API 基础地址（例如 `https://api.openai.com/v1`，可带代理路径前缀），路由追加 `/responses`、`/responses/input_tokens`、`/embeddings`、`/models`、`/files`、`/batches`；`apiKeyEnv` 缺省 `OPENAI_API_KEY`，仅支持 `bearer` 认证；`openai-beta` 为保留头，连接 `headers` 可设置组织/项目等非认证头。能力矩阵、无状态请求/流式映射、加密推理回放、多模态、结构化输出、自动缓存提示、嵌入、token 计数、模型发现与 Batch 见 [provider-stage-6.md](./design/provider-stage-6.md)。
 
 `google-gemini` 连接字段：仅可选 `apiVersion`（缺省 `v1beta`，1–32 个安全 token 字符；仅支持已注册 profile，未知版本配置校验失败）；`baseURL` 为 Gemini 服务根（例如 `https://generativelanguage.googleapis.com`，可带代理路径前缀），所有路由追加 `/{apiVersion}/...`；`apiKeyEnv` 缺省 `GEMINI_API_KEY`，仅支持 `x-goog-api-key` 认证，`x-goog-api-key` 为保留头且连接 `headers` 不可覆盖。`providerOptions["google-gemini"]` 仅接受 `safetySettings`、有界 `vendorFields`、`thinkingConfig` 与 `cachedContent`。能力矩阵、generateContent/streamGenerateContent、函数工具/历史、thoughtSignature 回放、结构化输出/tool schema、多模态/工具结果附件、缓存引用与使用量、引用、嵌入、token 计数、模型发现与 Batch 见 [provider-stage-7.md](./design/provider-stage-7.md)。
+
+Stage 8 模型网关配置：`roles.<role>` 的规范形态为 `{ candidates: string[1..16], require?: string[], fallback?: "off"|"before-pin"|"always" }`，`fallback` 缺省 `before-pin`；候选按配置顺序过滤/尝试，`--model` 与 `/model <profile>` 选择显式 profile 不回退且无 pin。角色驱动运行的压缩窗口取满足 `orchestrator.require` 的静态候选最小有效 `contextWindow`，显式 profile 使用自身窗口。顶层应用配置可选 `budget`：`{ maxTokens?: 正整数, maxCostMicros?: 非负整数, currency?: 非空字符串 }`，至少设置一个上限，成本预算必须同时设置 `currency`；预算只作用于单顶层运行网关流式调用（orchestrator/compaction/subagent/graph node），不影响独立 `provider embed`/`provider batch` 操作。缺少定价或币种不匹配的候选在成本预算下按 `budget` 过滤；失败尝试已上报用量计入账本，运行/Session usage 仍只统计成功响应。详见 [provider-stage-8.md](./design/provider-stage-8.md)。
 
 ## 完整 Schema（应用与旧内联模型兼容）
 
@@ -122,7 +124,7 @@ API key 本身永不从 JSON 读取；`apiKeyEnv` 指定环境变量，缺失时
 
 ### `roles`
 
-三个 role 映射到 profile 名：
+三个 role 映射到 profile 候选链；规范形态支持 `candidates`（1–16，按配置顺序）、可选 `require` 能力路径与 `fallback`（`off`/`before-pin`/`always`，默认 `before-pin`）。旧字符串 role 仍归一化为单候选并带 warning。显式 `--model`/`/model` 不参与 role fallback。
 
 | Role           | 用途            | Fallback                                 |
 | -------------- | --------------- | ---------------------------------------- |
@@ -130,7 +132,7 @@ API key 本身永不从 JSON 读取；`apiKeyEnv` 指定环境变量，缺失时
 | `subagent`     | 委派 subagent   | orchestrator profile                     |
 | `compact`      | compaction 摘要 | `subagent` role，再 orchestrator profile |
 
-Reviewer 是 subagent **type**，不是 model role。
+Reviewer 是 subagent **type**，不是 model role。`fallback` 控制候选链回退策略；`before-pin` 为缺省。
 
 ### 其他 key
 
@@ -147,6 +149,9 @@ Reviewer 是 subagent **type**，不是 model role。
 | `delegation.graphTimeoutMs`     | `1800000`  | 单 graph admission window（ms）。                     |
 | `delegation.applyMaxPatchBytes` | `10485760` | 每次 apply 的 gzip 压缩 `change.patch` 最大字节数。   |
 | `delegation.applyMaxPatchFiles` | `5000`     | 每次 apply patch 最大变更文件数。                     |
+| `budget.maxTokens`              | 无         | 单顶层运行网关流式调用 Token 上限（正整数）。         |
+| `budget.maxCostMicros`          | 无         | 单顶层运行网关流式调用成本上限（非负整数微单位）。    |
+| `budget.currency`               | 无         | 成本预算币种（设置 `maxCostMicros` 时必填）。         |
 
 ## 环境变量
 
@@ -161,6 +166,9 @@ Reviewer 是 subagent **type**，不是 model role。
 | `MINI_AGENT_DELEGATION_GRAPH_TIMEOUT_MS`      | 覆盖 `delegation.graphTimeoutMs`。        |
 | `MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_BYTES` | 覆盖 `delegation.applyMaxPatchBytes`。    |
 | `MINI_AGENT_DELEGATION_APPLY_MAX_PATCH_FILES` | 覆盖 `delegation.applyMaxPatchFiles`。    |
+| `MINI_AGENT_BUDGET_MAX_TOKENS`                | 覆盖 `budget.maxTokens`。                 |
+| `MINI_AGENT_BUDGET_MAX_COST_MICROS`           | 覆盖 `budget.maxCostMicros`。             |
+| `MINI_AGENT_BUDGET_CURRENCY`                  | 覆盖 `budget.currency`。                  |
 | `MINI_AGENT_BASE_URL`                         | 设置 `models.main.baseURL`。              |
 | `MINI_AGENT_MODEL`                            | 设置 `models.main.model`。                |
 | `MINI_AGENT_API_KEY_ENV`                      | 设置 `models.main.apiKeyEnv`。            |

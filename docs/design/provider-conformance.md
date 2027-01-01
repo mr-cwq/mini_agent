@@ -11,7 +11,9 @@
   implementation details and live-manual probes:
   [provider-stage-6.md](./provider-stage-6.md). Stage 7 Google Gemini
   implementation details and live-manual probes:
-  [provider-stage-7.md](./provider-stage-7.md).
+  [provider-stage-7.md](./provider-stage-7.md). Stage 8 model gateway, budgets,
+  attempt traces, custom adapter API, embed/batch CLI, and offline gateway evals:
+  [provider-stage-8.md](./provider-stage-8.md).
 
 ## Test layers
 
@@ -20,11 +22,11 @@
 | Contract harness            | Adapter-independent suite for 4 built-ins + custom test adapter: request mapping, SSE/JSON framing (fragmentation, CRLF, UTF-8, comments, terminal), text/tools/structured/ reasoning/multimodal/caching/citations/usage/errors/retryability/cancellation/malformed/oversize/hung | Offline CI                     |
 | Config/registry/credentials | Canonical schema, adapter schemas, legacy normalize/migrate, env precedence, keychain + fake, reserved headers, URL rules, unknown-key rejection                                                                                                                                  | Offline CI, Windows+Linux      |
 | Resilience/fault            | Headers/idle/total timeouts, pre-output retry only, `Retry-After` clamp, jitter, concurrency/rate abort, breaker transitions, cancellation, deterministic test faults                                                                                                             | Offline CI                     |
-| Gateway/routing             | Capability/modality/context/cost/budget/health filters, ordered pre-output fallback, no post-output switch, stickiness, metadata strip, attempt trace + usage/cost, resume validation                                                                                             | Offline CI                     |
-| CLI/diagnostics             | `provider list/check/models/auth/embed/batch` text/JSON, exit codes, offline no-network, `--live` explicit, redaction, batch download safety                                                                                                                                      | Offline CI + mock; live manual |
+| Gateway/routing             | Capability/modality/context/cost/budget/health filters, ordered pre-output fallback, no post-output switch, stickiness, metadata strip, attempt trace + usage/cost, budget ledger/reservation, deterministic baseline identity/resume validation, explicit profile no-fallback    | Offline CI                     |
+| CLI/diagnostics             | `provider list/check/models/auth/embed/batch` text/JSON, exit codes, offline no-network, `--live` explicit, redaction, embed/batch strict bounds, batch download safety (`O_NOFOLLOW`/exclusive/0600/16 MiB/cleanup)                                                              | Offline CI + mock; live manual |
 | Security                    | PT1–PT15, secret scan, injection, redirect/SSRF/header/URL, parser bounds, metadata corruption, batch paths                                                                                                                                                                       | Offline CI                     |
 | Performance/memory          | Large streams, many chunks/tool calls, concurrent calls, batch manifest/download bounds, bounded memory/queues, no timeout cascade                                                                                                                                                | Offline CI                     |
-| Evals                       | Offline structured/multimodal/fallback/routing/attempt-trace/custom-adapter/session compatibility; live per adapter                                                                                                                                                               | Offline CI; live manual gated  |
+| Evals                       | Offline structured/multimodal/fallback/routing/attempt-trace/custom-adapter/session compatibility, `gateway-routing-fallback`, `gateway-budget-trace`; live per adapter                                                                                                           | Offline CI; live manual gated  |
 | Packed artifact             | Built CLI includes provider module; offline `provider list/check`; mock-server headless run; no workspace-package resolution at install                                                                                                                                           | CI packed smoke                |
 
 ## Adapter capability matrix
@@ -74,6 +76,10 @@ suites plus adapter-specific protocol edge cases.
   model-listing scope, redaction, credential-missing skip, and offline CI
   guarantees are in
   [provider-stage-7.md](./provider-stage-7.md#8-live-manual-probes).
+- Stage 8 adds manual `provider embed` and `provider batch` examples/probes and
+  bounded download semantics in
+  [provider-stage-8.md](./provider-stage-8.md); no new live scenarios are added,
+  and CI remains fully offline and credential-free.
 - Use minimal bounded prompts/requests, redacted output, honest pass/fail and
   usage; no auto-retry of failed evaluations; no secrets in repo/release notes.
 - Each stage gate records evidence in the gate issue and updates the relevant
