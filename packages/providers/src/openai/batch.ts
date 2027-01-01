@@ -521,6 +521,7 @@ export async function submitOpenAIBatch(
       dialect: config.dialect,
       variant: config.variant,
       adapterName: OPENAI_COMPATIBLE_ADAPTER_ID,
+      connection: context.connectionName,
     },
     model: context.model,
     batchItemUrl: client.routes.batchItemUrl,
@@ -1026,6 +1027,7 @@ function parseCompletionToolCalls(
       metadata,
     );
   }
+  const seenIds = new Set<string>();
   return rawToolCalls.map((rawCall) => {
     if (!isJsonRecord(rawCall)) {
       throw failProtocol(
@@ -1044,6 +1046,15 @@ function parseCompletionToolCalls(
         "Batch result completion contained a malformed tool call.",
         metadata,
       );
+    }
+    if (rawCall.id !== "") {
+      if (seenIds.has(rawCall.id)) {
+        throw failProtocol(
+          "Batch result completion contained duplicate tool call ids.",
+          metadata,
+        );
+      }
+      seenIds.add(rawCall.id);
     }
     return {
       type: "tool_call",

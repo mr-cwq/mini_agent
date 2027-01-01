@@ -342,7 +342,11 @@ describe("Anthropic explicit prompt caching mapping", () => {
   });
 
   it("skips thinking and redacted blocks and targets the last cacheable block", () => {
-    const target = { adapter: "anthropic", model: "claude-test" };
+    const target = {
+      adapter: "anthropic",
+      model: "claude-test",
+      connection: "anthropic",
+    };
     const thinkingMetadata = createAnthropicThinkingMetadata(target, "sig-1");
     const redactedMetadata = createAnthropicRedactedThinkingMetadata(
       target,
@@ -425,7 +429,11 @@ describe("Anthropic explicit prompt caching mapping", () => {
   });
 
   it("rejects messages with only thinking, redacted thinking, or no mapped content", () => {
-    const target = { adapter: "anthropic", model: "claude-test" };
+    const target = {
+      adapter: "anthropic",
+      model: "claude-test",
+      connection: "anthropic",
+    };
     const thinkingMetadata = createAnthropicThinkingMetadata(target, "sig-1");
     const redactedMetadata = createAnthropicRedactedThinkingMetadata(
       target,
@@ -970,7 +978,11 @@ describe("Anthropic explicit prompt caching mapping", () => {
         throw new Error("should not fetch");
       },
     });
-    const target = { adapter: "anthropic", model: "claude-test" };
+    const target = {
+      adapter: "anthropic",
+      model: "claude-test",
+      connection: "anthropic",
+    };
     const thinkingMetadata = createAnthropicThinkingMetadata(target, "sig-1");
     const messages = Array.from({ length: 5 }, (_, index) => ({
       role: "user" as const,

@@ -45,6 +45,7 @@ import {
 export interface GoogleGeminiPreflightContext {
   readonly capabilities?: CapabilityDescriptor;
   readonly adapterName?: string;
+  readonly connection?: string;
   readonly apiVersion?: string;
   readonly baseURL?: string;
 }
@@ -201,6 +202,7 @@ export function buildGoogleGeminiRequestBody(
       target: {
         adapter: adapterName,
         model: request.model,
+        connection: context.connection ?? adapterName,
         apiVersion: context.apiVersion ?? GOOGLE_GEMINI_DEFAULT_API_VERSION,
       },
       ...(context.baseURL !== undefined ? { baseURL: context.baseURL } : {}),

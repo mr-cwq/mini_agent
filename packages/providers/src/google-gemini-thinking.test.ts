@@ -153,6 +153,7 @@ function expectPreflightIssue(
 const target: GoogleGeminiMessageMetadataTarget = {
   adapter: "google-gemini",
   model: "gemini-test",
+  connection: "google-gemini",
   apiVersion: "v1beta",
 };
 
@@ -534,6 +535,7 @@ describe("google-gemini thought signatures and summaries", () => {
         {
           adapter: "google-gemini",
           model: "gemini-test",
+          connection: "primary",
           data: {
             kind: GOOGLE_GEMINI_THOUGHT_SIGNATURE_KIND,
             dialect: GOOGLE_GEMINI_THOUGHT_DIALECT_ID,
@@ -546,6 +548,7 @@ describe("google-gemini thought signatures and summaries", () => {
         {
           adapter: "google-gemini",
           model: "gemini-test",
+          connection: "primary",
           data: {
             kind: GOOGLE_GEMINI_THOUGHT_SIGNATURE_KIND,
             dialect: GOOGLE_GEMINI_THOUGHT_DIALECT_ID,
@@ -558,6 +561,7 @@ describe("google-gemini thought signatures and summaries", () => {
         {
           adapter: "google-gemini",
           model: "gemini-test",
+          connection: "primary",
           data: {
             kind: GOOGLE_GEMINI_THOUGHT_SIGNATURE_KIND,
             dialect: GOOGLE_GEMINI_THOUGHT_DIALECT_ID,
@@ -582,6 +586,7 @@ describe("google-gemini thought signatures and summaries", () => {
       {
         adapter: "google-gemini",
         model: "gemini-test",
+        connection: "google-gemini",
         data: {
           kind: "tool_call_id",
           dialect: "google-gemini-tool-call-id",

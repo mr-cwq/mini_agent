@@ -69,6 +69,8 @@ export async function* parseProviderSseStream(
   let firstLine = true;
   let blockDirty = false;
   let eventBytes = 0;
+  let frameCount = 0;
+  let streamBytes = 0;
   let dataLines: string[] = [];
   let pendingEvent: string | undefined;
   let pendingId: string | undefined;
@@ -89,6 +91,16 @@ export async function* parseProviderSseStream(
     pendingRetryMs = undefined;
     blockDirty = false;
     eventBytes = 0;
+  };
+
+  const countFrame = (): void => {
+    frameCount += 1;
+    if (frameCount > limits.maxEvents) {
+      throw createProtocolError(
+        `Provider SSE stream exceeded the maximum of ${limits.maxEvents} frames.`,
+        options,
+      );
+    }
   };
 
   const processLine = (
@@ -119,10 +131,14 @@ export async function* parseProviderSseStream(
           ...(pendingRetryMs !== undefined ? { retryMs: pendingRetryMs } : {}),
         };
       }
+      if (blockDirty) {
+        countFrame();
+      }
       resetPending();
       return event;
     }
     if (line.startsWith(":")) {
+      countFrame();
       return undefined;
     }
 
@@ -187,6 +203,13 @@ export async function* parseProviderSseStream(
       options.onActivity?.();
       if (chunk.byteLength === 0) {
         continue;
+      }
+      streamBytes += chunk.byteLength;
+      if (streamBytes > limits.maxStreamBytes) {
+        throw createProtocolError(
+          `Provider SSE response stream exceeded the maximum of ${limits.maxStreamBytes} bytes.`,
+          options,
+        );
       }
 
       let index = 0;

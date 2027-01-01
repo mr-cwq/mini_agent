@@ -480,16 +480,19 @@ describe("ModelGateway request preparation", () => {
     const entryA = {
       adapter: GATEWAY_TEST_ADAPTER_ID,
       model: "model-a",
+      connection: "primary",
       data: { from: "a" },
     };
     const entryB = {
       adapter: GATEWAY_TEST_ADAPTER_ID,
       model: "model-b",
+      connection: "secondary",
       data: { from: "b" },
     };
     const foreign = {
       adapter: "other.adapter",
       model: "model-a",
+      connection: "primary",
       data: { from: "foreign" },
     };
     const messages: Message[] = [

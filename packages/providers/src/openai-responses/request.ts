@@ -39,10 +39,12 @@ const OPENAI_RESPONSES_TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
 export interface OpenAIResponsesPreflightContext {
   readonly capabilities: CapabilityDescriptor;
   readonly adapterName?: string;
+  readonly connection?: string;
 }
 
 export interface OpenAIResponsesRequestBodyContext {
   readonly adapterName?: string;
+  readonly connection?: string;
 }
 
 export interface BuildOpenAIResponsesRequestBodyOptions {
@@ -308,6 +310,7 @@ export function buildOpenAIResponsesRequestBody(
     input: mapOpenAIResponsesMessages(request.messages, {
       adapterName,
       model: request.model,
+      connection: context.connection ?? adapterName,
     }),
     ...(buildOptions.includeStreamFields !== false ? { stream: true } : {}),
     store: false,

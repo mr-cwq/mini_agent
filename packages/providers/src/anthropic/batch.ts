@@ -107,6 +107,7 @@ export interface AnthropicBatchRequestBody {
 export interface AnthropicBatchBuildContext {
   readonly capabilities?: CapabilityDescriptor;
   readonly adapterName?: string;
+  readonly connection?: string;
   readonly apiVersion?: string;
   readonly model: string;
 }
@@ -172,6 +173,8 @@ export function buildAnthropicBatchRequestBody(
   const preflightContext: AnthropicPreflightContext = {
     capabilities,
     adapterName: context.adapterName ?? ANTHROPIC_ADAPTER_ID,
+    connection:
+      context.connection ?? context.adapterName ?? ANTHROPIC_ADAPTER_ID,
     ...(context.apiVersion !== undefined
       ? { apiVersion: context.apiVersion }
       : {}),
@@ -628,6 +631,7 @@ export async function submitAnthropicBatch(
   const body = buildAnthropicBatchRequestBody(request, {
     capabilities: ANTHROPIC_CAPABILITIES,
     adapterName: ANTHROPIC_ADAPTER_ID,
+    connection: context.connectionName,
     apiVersion: config.apiVersion,
     model: context.model,
   });

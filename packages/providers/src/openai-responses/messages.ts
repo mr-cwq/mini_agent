@@ -499,6 +499,7 @@ function messageMetadataWithinBounds(message: Message): boolean {
 export interface MapOpenAIResponsesMessagesOptions {
   readonly adapterName?: OpenAIResponsesReasoningMetadataTarget["adapter"];
   readonly model?: OpenAIResponsesReasoningMetadataTarget["model"];
+  readonly connection?: OpenAIResponsesReasoningMetadataTarget["connection"];
 }
 
 /**
@@ -517,9 +518,10 @@ export function mapOpenAIResponsesMessages(
 ): OpenAIResponsesInputItem[] {
   const items: OpenAIResponsesInputItem[] = [];
   const adapterName = options.adapterName ?? OPENAI_RESPONSES_ADAPTER_ID;
+  const connection = options.connection ?? adapterName;
   const target: OpenAIResponsesReasoningMetadataTarget | undefined =
-    options.model !== undefined && options.model !== ""
-      ? { adapter: adapterName, model: options.model }
+    options.model !== undefined && options.model !== "" && connection !== ""
+      ? { adapter: adapterName, model: options.model, connection }
       : undefined;
   const seenReasoningIds = new Set<string>();
   for (const message of messages) {

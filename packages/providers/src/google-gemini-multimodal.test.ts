@@ -239,6 +239,7 @@ describe("google-gemini multimodal inputs", () => {
         target: {
           adapter: "google-gemini",
           model: "gemini-test",
+          connection: "google-gemini",
           apiVersion: "v1beta",
         },
       }),

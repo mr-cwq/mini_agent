@@ -266,6 +266,7 @@ function expectedReasoningMetadata(
     {
       adapter,
       model,
+      connection: adapter,
       data: {
         kind: "reasoning",
         dialect: OPENAI_RESPONSES_REASONING_DIALECT_ID,
@@ -336,6 +337,7 @@ function metadataFor(
   overrides: {
     readonly adapter?: string;
     readonly model?: string;
+    readonly connection?: string;
     readonly kind?: unknown;
     readonly dialect?: unknown;
     readonly itemId?: unknown;
@@ -346,6 +348,8 @@ function metadataFor(
     {
       adapter: overrides.adapter ?? "openai-responses",
       model: overrides.model ?? "gpt-test",
+      connection:
+        overrides.connection ?? overrides.adapter ?? "openai-responses",
       data: {
         kind: overrides.kind ?? "reasoning",
         dialect: overrides.dialect ?? OPENAI_RESPONSES_REASONING_DIALECT_ID,
@@ -366,7 +370,11 @@ describe("OpenAI Responses reasoning capabilities and metadata helpers", () => {
   });
 
   it("creates and selects only exact adapter/model-bound reasoning metadata", () => {
-    const target = { adapter: "openai-responses", model: "gpt-test" };
+    const target = {
+      adapter: "openai-responses",
+      model: "gpt-test",
+      connection: "openai-responses",
+    };
     const metadata = createOpenAIResponsesReasoningMetadata(target, {
       itemId: "rs_1",
       encryptedContent: "enc_1",
@@ -410,12 +418,14 @@ describe("OpenAI Responses reasoning capabilities and metadata helpers", () => {
       selectOpenAIResponsesReasoningMetadata(metadata, {
         adapter: "",
         model: "gpt-test",
+        connection: "openai-responses",
       }),
     ).toEqual([]);
     expect(
       selectOpenAIResponsesReasoningMetadata(metadata, {
         adapter: "openai-responses",
         model: "",
+        connection: "openai-responses",
       }),
     ).toEqual([]);
   });

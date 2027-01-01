@@ -1146,6 +1146,7 @@ describe("OpenAI Responses batch JSONL builder", () => {
                 {
                   adapter: OPENAI_RESPONSES_ADAPTER_ID,
                   model: "gpt-batch-model",
+                  connection: OPENAI_RESPONSES_ADAPTER_ID,
                 },
                 { itemId: "rs_1", encryptedContent: "enc_1" },
               ),

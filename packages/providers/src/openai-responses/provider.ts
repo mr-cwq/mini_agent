@@ -70,7 +70,8 @@ export class OpenAIResponsesProvider implements AttemptAwareLLMProvider {
   private readonly headers: Record<string, string>;
   private readonly knownSecrets: readonly string[];
   private readonly transport: ProviderHttpTransport;
-  private readonly connection: string | undefined;
+  readonly connection: string | undefined;
+  private readonly metadataConnection: string;
   private readonly preflightContext: OpenAIResponsesPreflightContext;
 
   constructor(options: OpenAIResponsesProviderOptions) {
@@ -85,10 +86,12 @@ export class OpenAIResponsesProvider implements AttemptAwareLLMProvider {
     assertOpenAIResponsesAuthStrategy(auth.id);
     this.name = options.name ?? OPENAI_RESPONSES_ADAPTER_ID;
     this.connection = options.connection;
+    this.metadataConnection = options.connection ?? this.name;
     this.capabilities = options.capabilities ?? OPENAI_RESPONSES_CAPABILITIES;
     this.preflightContext = {
       capabilities: this.capabilities,
       adapterName: this.name,
+      connection: this.metadataConnection,
     };
     this.routes = createOpenAIResponsesRoutes(options.baseURL);
     const authHeaders = auth.createHeaders(options.apiKey);
@@ -135,6 +138,7 @@ export class OpenAIResponsesProvider implements AttemptAwareLLMProvider {
         body: JSON.stringify(
           buildOpenAIResponsesRequestBody(request, {
             adapterName: this.name,
+            connection: this.metadataConnection,
           }),
         ),
         model: request.model,
@@ -165,6 +169,7 @@ export class OpenAIResponsesProvider implements AttemptAwareLLMProvider {
       errorMetadata,
       enableCitations: this.capabilities.citations,
       adapterName: this.name,
+      connection: this.metadataConnection,
       model: request.model,
     });
   }

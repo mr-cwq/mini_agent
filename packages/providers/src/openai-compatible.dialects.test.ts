@@ -550,6 +550,7 @@ describe("DeepSeek dialect", () => {
           {
             adapter: "openai-compatible",
             model: "deepseek-reasoner",
+            connection: "openai-compatible",
             data: { dialect: "deepseek" },
           },
         ],
@@ -595,6 +596,7 @@ describe("DeepSeek dialect", () => {
       {
         adapter: "openai-compatible",
         model: "deepseek-chat",
+        connection: "openai-compatible",
         data: { dialect: "deepseek" },
       },
     ];
@@ -610,6 +612,7 @@ describe("DeepSeek dialect", () => {
               {
                 adapter: "openai-compatible",
                 model: "deepseek-chat",
+                connection: "openai-compatible",
                 data: { dialect: "openrouter" },
               },
             ],
@@ -621,6 +624,7 @@ describe("DeepSeek dialect", () => {
               {
                 adapter: "other-adapter",
                 model: "deepseek-chat",
+                connection: "openai-compatible",
                 data: { dialect: "deepseek" },
               },
             ],
@@ -1184,6 +1188,7 @@ describe("OpenRouter dialect", () => {
           {
             adapter: "openai-compatible",
             model: "openrouter/model",
+            connection: "openai-compatible",
             data: {
               dialect: "openrouter",
               reasoning_details: [
@@ -1248,6 +1253,7 @@ describe("OpenRouter dialect", () => {
               {
                 adapter: "openai-compatible",
                 model: "openrouter/model",
+                connection: "openai-compatible",
                 data: { dialect: "openrouter", reasoning_details: details },
               },
             ],
@@ -1265,6 +1271,7 @@ describe("OpenRouter dialect", () => {
               {
                 adapter: "openai-compatible",
                 model: "other-model",
+                connection: "openai-compatible",
                 data: {
                   dialect: "openrouter",
                   reasoning_details: [{ type: "reasoning.text", text: "x" }],
@@ -1413,6 +1420,7 @@ describe("OpenRouter dialect", () => {
               {
                 adapter: "openai-compatible",
                 model: "openrouter/model",
+                connection: "openai-compatible",
                 data: { dialect: "openrouter", reasoning_details: first },
               },
             ],
@@ -1424,6 +1432,7 @@ describe("OpenRouter dialect", () => {
               {
                 adapter: "openai-compatible",
                 model: "openrouter/model",
+                connection: "openai-compatible",
                 data: { dialect: "openrouter", reasoning_details: second },
               },
             ],

@@ -289,6 +289,8 @@ export class Compaction {
             {
               adapter: this.options.provider.name,
               model: this.options.model,
+              connection:
+                this.options.provider.connection ?? this.options.provider.name,
             },
             { requireBoundReasoning: true },
           )

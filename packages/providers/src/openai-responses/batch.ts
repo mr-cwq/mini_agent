@@ -92,6 +92,7 @@ type ResponsesBatchStatus = (typeof RESPONSES_BATCH_STATUSES)[number];
 export interface OpenAIResponsesBatchBuildContext {
   readonly capabilities?: CapabilityDescriptor;
   readonly adapterName?: string;
+  readonly connection?: string;
   readonly model: string;
 }
 
@@ -123,6 +124,8 @@ export function buildOpenAIResponsesBatchJsonl(
   const preflightContext: OpenAIResponsesPreflightContext = {
     capabilities,
     adapterName: context.adapterName ?? OPENAI_RESPONSES_ADAPTER_ID,
+    connection:
+      context.connection ?? context.adapterName ?? OPENAI_RESPONSES_ADAPTER_ID,
   };
   const issues: ProviderValidationIssue[] = [];
   const lines: string[] = [];
@@ -146,6 +149,9 @@ export function buildOpenAIResponsesBatchJsonl(
       {
         ...(preflightContext.adapterName !== undefined
           ? { adapterName: preflightContext.adapterName }
+          : {}),
+        ...(preflightContext.connection !== undefined
+          ? { connection: preflightContext.connection }
           : {}),
       },
       { includeStreamFields: false },
@@ -348,6 +354,7 @@ export async function submitOpenAIResponsesBatch(
   const jsonl = buildOpenAIResponsesBatchJsonl(request, {
     capabilities,
     adapterName: OPENAI_RESPONSES_ADAPTER_ID,
+    connection: context.connectionName,
     model: context.model,
   });
 

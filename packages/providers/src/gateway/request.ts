@@ -6,10 +6,10 @@ import {
 import type { ResolvedProviderProfile } from "../config/resolve.js";
 
 /**
- * Projects conversation messages for one candidate adapter and model:
- * foreign opaque metadata is stripped and reasoning blocks bound only to
- * another adapter/model are dropped. Malformed message shapes are passed
- * through so adapter preflight can report path-named issues.
+ * Projects conversation messages for one candidate adapter, model, and
+ * connection: foreign opaque metadata is stripped and reasoning blocks bound
+ * only to another adapter/model/connection are dropped. Malformed message
+ * shapes are passed through so adapter preflight can report path-named issues.
  */
 export function projectGatewayMessages(
   messages: readonly Message[],
@@ -19,6 +19,7 @@ export function projectGatewayMessages(
     return projectMessagesForProvider(messages, {
       adapter: candidate.adapter.id,
       model: candidate.profile.model,
+      connection: candidate.connectionName,
     });
   } catch {
     return [...messages];

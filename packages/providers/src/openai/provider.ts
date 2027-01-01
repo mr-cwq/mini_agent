@@ -79,7 +79,8 @@ export class OpenAICompatibleProvider implements AttemptAwareLLMProvider {
   private readonly headers: Record<string, string>;
   private readonly knownSecrets: readonly string[];
   private readonly transport: ProviderHttpTransport;
-  private readonly connection: string | undefined;
+  readonly connection: string | undefined;
+  private readonly metadataConnection: string;
   private readonly preflightContext: OpenAICompatiblePreflightContext;
   private readonly dialect: OpenAICompatibleDialectDefinition;
 
@@ -110,12 +111,14 @@ export class OpenAICompatibleProvider implements AttemptAwareLLMProvider {
     }
     this.name = options.name ?? "openai-compatible";
     this.connection = options.connection;
+    this.metadataConnection = options.connection ?? this.name;
     this.capabilities = config.dialect.createCapabilities(config.variant);
     this.preflightContext = {
       capabilities: this.capabilities,
       dialect: config.dialect,
       variant: config.variant,
       adapterName: this.name,
+      connection: this.metadataConnection,
     };
     this.dialect = config.dialect;
     this.routes = createOpenAICompatibleRoutes(config, options.baseURL);
@@ -189,6 +192,7 @@ export class OpenAICompatibleProvider implements AttemptAwareLLMProvider {
       response,
       context,
       errorMetadata,
+      connection: this.metadataConnection,
       dialect: this.dialect,
       adapterName: this.name,
       model: request.model,

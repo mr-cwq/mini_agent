@@ -41,6 +41,7 @@ const TOKEN_COUNT_REQUEST_KEYS = new Set([
 export interface OpenAIResponsesTokenCountContext {
   readonly capabilities?: CapabilityDescriptor;
   readonly adapterName?: string;
+  readonly connection?: string;
 }
 
 function collectOpenAIResponsesTokenCountIssues(
@@ -137,6 +138,7 @@ export function buildOpenAIResponsesTokenCountRequestBody(
     input: mapOpenAIResponsesMessages(request.messages, {
       adapterName,
       model: request.model,
+      connection: context.connection ?? adapterName,
     }),
   };
   if (request.system !== undefined && request.system !== "") {
@@ -186,6 +188,7 @@ export async function countOpenAIResponsesTokens(
   const preflightContext: OpenAIResponsesTokenCountContext = {
     capabilities: context.capabilities ?? OPENAI_RESPONSES_CAPABILITIES,
     adapterName: OPENAI_RESPONSES_ADAPTER_ID,
+    connection: context.connectionName,
   };
   preflightOpenAIResponsesTokenCountRequest(request, preflightContext);
   const client = createOpenAIResponsesHttpClient(context, {

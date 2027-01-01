@@ -4,6 +4,7 @@ import {
   MAX_CITATIONS_PER_MESSAGE,
   MAX_MESSAGE_PROVIDER_METADATA_BYTES,
   MAX_PROVIDER_METADATA_ENTRY_BYTES,
+  MAX_PROVIDER_OUTPUT_TEXT_BYTES,
   MAX_REASONING_MESSAGE_BYTES,
   type ProviderError,
   type ProviderEvent,
@@ -109,6 +110,8 @@ export interface OpenAIResponsesStreamOptions {
   readonly errorMetadata: ProviderTransportErrorMetadata;
   /** Adapter id bound into opaque reasoning metadata. */
   readonly adapterName?: string;
+  /** Connection bound into opaque reasoning metadata. */
+  readonly connection?: string;
   /** Request model bound into opaque reasoning metadata. */
   readonly model?: string;
   /** Whether output annotation citations are mapped for this response. */
@@ -164,9 +167,12 @@ export async function* streamOpenAIResponses(
   const reasoningTarget: OpenAIResponsesReasoningMetadataTarget = {
     adapter: adapterName,
     model,
+    connection: options.connection ?? adapterName,
   };
   const metadataBudget: ReasoningMetadataBudget = { bytes: 0 };
   const items = new Map<number, OutputItemState>();
+  const usedCallIds = new Set<string>();
+  const outputTextBudget = { bytes: 0 };
   const sequence: SequenceState = { last: undefined };
   const citations: CitationCollector = {
     enable: options.enableCitations !== false,
@@ -197,7 +203,7 @@ export async function* streamOpenAIResponses(
         break;
       }
       case "response.output_item.added": {
-        processOutputItemAdded(record, items, events, fail);
+        processOutputItemAdded(record, items, usedCallIds, events, fail);
         break;
       }
       case "response.content_part.added": {
@@ -269,6 +275,7 @@ export async function* streamOpenAIResponses(
             type,
             record,
             items,
+            usedCallIds,
             citations,
             reasoningTarget,
             metadataBudget,
@@ -290,6 +297,17 @@ export async function* streamOpenAIResponses(
       }
     }
 
+    for (const event of events) {
+      if (event.type === "text_delta") {
+        const bytes = utf8ByteLength(event.text);
+        if (outputTextBudget.bytes + bytes > MAX_PROVIDER_OUTPUT_TEXT_BYTES) {
+          throw fail(
+            `Provider stream exceeded the maximum accumulated output text of ${MAX_PROVIDER_OUTPUT_TEXT_BYTES} bytes.`,
+          );
+        }
+        outputTextBudget.bytes += bytes;
+      }
+    }
     for (const event of events) {
       yield event;
     }
@@ -904,6 +922,7 @@ function completeReasoningItem(
 function processOutputItemAdded(
   record: JsonRecord,
   items: Map<number, OutputItemState>,
+  usedCallIds: Set<string>,
   events: ProviderEvent[],
   fail: ResponsesFail,
 ): void {
@@ -963,6 +982,10 @@ function processOutputItemAdded(
       { argumentsOptional: true },
       fail,
     );
+    if (usedCallIds.has(parsed.callId)) {
+      throw fail("Provider stream contained duplicate function_call call_ids.");
+    }
+    usedCallIds.add(parsed.callId);
     const argumentBytes = utf8ByteLength(parsed.arguments);
     if (argumentBytes > MAX_OPENAI_RESPONSES_TOOL_CALL_ARGUMENT_BYTES) {
       throw fail(
@@ -1406,6 +1429,7 @@ function processTerminalResponse(
   eventType: "response.completed" | "response.incomplete",
   record: JsonRecord,
   items: Map<number, OutputItemState>,
+  usedCallIds: Set<string>,
   citations: CitationCollector,
   reasoningTarget: OpenAIResponsesReasoningMetadataTarget,
   metadataBudget: ReasoningMetadataBudget,
@@ -1516,6 +1540,12 @@ function processTerminalResponse(
         throw fail("Provider stream changed an output item type.");
       }
       if (item === undefined) {
+        if (usedCallIds.has(parsed.callId)) {
+          throw fail(
+            "Provider stream contained duplicate function_call call_ids.",
+          );
+        }
+        usedCallIds.add(parsed.callId);
         validateFunctionCallArgumentsJson(parsed.arguments, fail);
         const argumentBytes = utf8ByteLength(parsed.arguments);
         if (argumentBytes > MAX_OPENAI_RESPONSES_TOOL_CALL_ARGUMENT_BYTES) {

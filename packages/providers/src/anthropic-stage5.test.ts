@@ -341,6 +341,7 @@ describe("Anthropic structured output mapping and preflight", () => {
             {
               adapter: "anthropic",
               model: "claude-test",
+              connection: "anthropic",
               data: {
                 kind: "thinking",
                 signature: "sig-1",
@@ -1080,6 +1081,7 @@ describe("Anthropic thinking streaming", () => {
           {
             adapter: "anthropic",
             model: "claude-test",
+            connection: "anthropic",
             data: {
               kind: "thinking",
               signature: "sig-part1sig-part2",
@@ -1127,6 +1129,7 @@ describe("Anthropic thinking streaming", () => {
             {
               adapter: "anthropic",
               model: "claude-test",
+              connection: "anthropic",
               data: {
                 kind: "thinking",
                 dialect: "anthropic-thinking",
@@ -1176,6 +1179,7 @@ describe("Anthropic thinking streaming", () => {
           {
             adapter: "anthropic",
             model: "claude-test",
+            connection: "anthropic",
             data: {
               kind: "redacted_thinking",
               data: "encrypted-blob",
@@ -1223,6 +1227,7 @@ describe("Anthropic thinking streaming", () => {
             {
               adapter: "custom-anthropic",
               model: "claude-custom-model",
+              connection: "custom-anthropic",
               data: {
                 kind: "thinking",
                 signature: "sig-x",
@@ -1389,7 +1394,11 @@ describe("Anthropic thinking streaming", () => {
 });
 
 describe("Anthropic reasoning history replay", () => {
-  const target = { adapter: "anthropic", model: "claude-test" };
+  const target = {
+    adapter: "anthropic",
+    model: "claude-test",
+    connection: "anthropic",
+  };
   const thinkingMetadata = createAnthropicThinkingMetadata(target, "sig-1");
   const redactedMetadata = createAnthropicRedactedThinkingMetadata(
     target,
@@ -1478,7 +1487,11 @@ describe("Anthropic reasoning history replay", () => {
           type: "reasoning" as const,
           text: "foreign part metadata wins",
           providerMetadata: createAnthropicThinkingMetadata(
-            { adapter: "other-adapter", model: "claude-test" },
+            {
+              adapter: "other-adapter",
+              model: "claude-test",
+              connection: "anthropic",
+            },
             "foreign-sig",
           ),
         },
@@ -1510,14 +1523,22 @@ describe("Anthropic reasoning history replay", () => {
       {
         name: "foreign adapter",
         metadata: createAnthropicThinkingMetadata(
-          { adapter: "other-adapter", model: "claude-test" },
+          {
+            adapter: "other-adapter",
+            model: "claude-test",
+            connection: "anthropic",
+          },
           "sig",
         ),
       },
       {
         name: "foreign model",
         metadata: createAnthropicThinkingMetadata(
-          { adapter: "anthropic", model: "claude-other" },
+          {
+            adapter: "anthropic",
+            model: "claude-other",
+            connection: "anthropic",
+          },
           "sig",
         ),
       },
@@ -1527,6 +1548,7 @@ describe("Anthropic reasoning history replay", () => {
           {
             adapter: "anthropic",
             model: "claude-test",
+            connection: "anthropic",
             data: { kind: "thinking", signature: "sig", dialect: "other" },
           },
         ],
@@ -1537,6 +1559,7 @@ describe("Anthropic reasoning history replay", () => {
           {
             adapter: "anthropic",
             model: "claude-test",
+            connection: "anthropic",
             data: { kind: "thinking", dialect: "anthropic-thinking" },
           },
         ],
@@ -1547,6 +1570,7 @@ describe("Anthropic reasoning history replay", () => {
           {
             adapter: "anthropic",
             model: "claude-test",
+            connection: "anthropic",
             data: {
               kind: "thinking",
               signature: "s".repeat(MAX_ANTHROPIC_THINKING_SIGNATURE_BYTES + 1),
@@ -1561,6 +1585,7 @@ describe("Anthropic reasoning history replay", () => {
           {
             adapter: "anthropic",
             model: "claude-test",
+            connection: "anthropic",
             data: {
               kind: "other",
               signature: "sig",
@@ -1630,6 +1655,7 @@ describe("Anthropic reasoning history replay", () => {
                   {
                     adapter: "anthropic",
                     model: "claude-test",
+                    connection: "anthropic",
                     data: {
                       kind: "redacted_thinking",
                       data,

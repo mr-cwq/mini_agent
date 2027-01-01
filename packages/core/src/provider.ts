@@ -53,6 +53,11 @@ export type ProviderRequestPreparer = (
 
 export interface LLMProvider {
   readonly name: string;
+  /**
+   * Optional connection scope used when core projects opaque metadata for a
+   * provider without a request-preparation hook; defaults to `name`.
+   */
+  readonly connection?: string;
   /** Effective capability descriptor when the provider declares one. */
   readonly capabilities?: CapabilityDescriptor;
   /**

@@ -183,11 +183,15 @@ function providerTokenCountContext(
 const IMAGE_URL = "https://images.example/cat.png";
 
 const matchingReasoningMetadata = createOpenAIResponsesReasoningMetadata(
-  { adapter: OPENAI_RESPONSES_ADAPTER_ID, model: "gpt-test" },
+  {
+    adapter: OPENAI_RESPONSES_ADAPTER_ID,
+    model: "gpt-test",
+    connection: "primary",
+  },
   { itemId: "rs_match", encryptedContent: "enc_match" },
 );
 const foreignReasoningMetadata = createOpenAIResponsesReasoningMetadata(
-  { adapter: "other-adapter", model: "gpt-test" },
+  { adapter: "other-adapter", model: "gpt-test", connection: "primary" },
   { itemId: "rs_foreign", encryptedContent: "enc_foreign" },
 );
 
@@ -1210,13 +1214,18 @@ describe("OpenAI Responses provider token counting", () => {
   });
 
   it("builds count bodies from the shared Responses input and tools mapper", () => {
-    const body = buildOpenAIResponsesTokenCountRequestBody(baseTokenRequest);
+    const body = buildOpenAIResponsesTokenCountRequestBody(baseTokenRequest, {
+      connection: "primary",
+    });
     expect(body).toEqual(expectedTokenCountBody);
     expect(body).not.toHaveProperty("stream");
     expect(body).not.toHaveProperty("store");
     expect(body).not.toHaveProperty("include");
 
-    const fullBody = buildOpenAIResponsesRequestBody({ ...baseTokenRequest });
+    const fullBody = buildOpenAIResponsesRequestBody(
+      { ...baseTokenRequest },
+      { connection: "primary" },
+    );
     expect(fullBody).toMatchObject({ stream: true, store: false });
     const fullBodyWithoutStreamFields: Record<string, unknown> = {
       ...fullBody,
@@ -1226,11 +1235,14 @@ describe("OpenAI Responses provider token counting", () => {
     delete fullBodyWithoutStreamFields.include;
     expect(fullBodyWithoutStreamFields).toEqual(expectedTokenCountBody);
 
-    const withoutOptionalFields = buildOpenAIResponsesTokenCountRequestBody({
-      ...baseTokenRequest,
-      system: "",
-      tools: [],
-    });
+    const withoutOptionalFields = buildOpenAIResponsesTokenCountRequestBody(
+      {
+        ...baseTokenRequest,
+        system: "",
+        tools: [],
+      },
+      { connection: "primary" },
+    );
     expect(withoutOptionalFields).toEqual({
       model: "gpt-test",
       input: expectedTokenCountInput,
@@ -1240,6 +1252,7 @@ describe("OpenAI Responses provider token counting", () => {
   it("binds reasoning replay to the selected adapter name and request model", () => {
     const body = buildOpenAIResponsesTokenCountRequestBody(baseTokenRequest, {
       adapterName: "other-adapter",
+      connection: "primary",
     });
     expect(body.input).toEqual([
       expectedTokenCountInput[0],
@@ -1254,10 +1267,13 @@ describe("OpenAI Responses provider token counting", () => {
       expectedTokenCountInput[4],
     ]);
 
-    const wrongModel = buildOpenAIResponsesTokenCountRequestBody({
-      ...baseTokenRequest,
-      model: "gpt-other",
-    });
+    const wrongModel = buildOpenAIResponsesTokenCountRequestBody(
+      {
+        ...baseTokenRequest,
+        model: "gpt-other",
+      },
+      { connection: "primary" },
+    );
     expect(wrongModel.input).toEqual([
       expectedTokenCountInput[0],
       expectedTokenCountInput[2],

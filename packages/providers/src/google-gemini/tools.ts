@@ -51,6 +51,7 @@ export type GoogleGeminiToolCallIdOrigin = "provider" | "synthetic";
 export interface GoogleGeminiToolCallIdMetadataTarget {
   readonly adapter: string;
   readonly model: string;
+  readonly connection: string;
   readonly apiVersion: string;
 }
 
@@ -125,6 +126,7 @@ export function createGoogleGeminiToolCallIdMetadataEntry(
   return {
     adapter: target.adapter,
     model: target.model,
+    connection: target.connection,
     data: {
       kind: "tool_call_id",
       dialect: GOOGLE_GEMINI_TOOL_CALL_ID_DIALECT_ID,
@@ -153,6 +155,8 @@ export function selectGoogleGeminiToolCallIdOrigin(
     target.adapter === "" ||
     typeof target.model !== "string" ||
     target.model === "" ||
+    typeof target.connection !== "string" ||
+    target.connection === "" ||
     typeof target.apiVersion !== "string" ||
     target.apiVersion === ""
   ) {
@@ -163,7 +167,11 @@ export function selectGoogleGeminiToolCallIdOrigin(
     if (!isJsonRecord(entry)) {
       continue;
     }
-    if (entry.adapter !== target.adapter || entry.model !== target.model) {
+    if (
+      entry.adapter !== target.adapter ||
+      entry.model !== target.model ||
+      entry.connection !== target.connection
+    ) {
       continue;
     }
     if (

@@ -1,4 +1,5 @@
 import {
+  ConfigError,
   isProviderErrorCategory,
   type ProviderErrorCategory,
   providerErrorCategoryFromStatus,
@@ -33,8 +34,8 @@ import {
   readProviderTextStream,
 } from "./text.js";
 
-/** Redirect modes accepted by the transport; defaults to `"manual"`. */
-export type ProviderRedirectMode = "error" | "follow" | "manual";
+/** Shared transport redirects are always manual (3xx fails closed). */
+export type ProviderRedirectMode = "manual";
 
 /** Bounded error-response context passed to an error-hint parser. */
 export interface ProviderHttpErrorHintInput {
@@ -59,7 +60,7 @@ export type ProviderHttpErrorHintParser = (
 export interface ProviderHttpTransportOptions {
   /** Fetch implementation; defaults to global `fetch`. */
   fetchImpl?: typeof fetch;
-  /** Passed to fetch; defaults to `"manual"` so redirects fail closed. */
+  /** Manual-only; any non-`"manual"` runtime value is rejected. */
   redirect?: ProviderRedirectMode;
   /** Per-transport limit overrides merged onto production defaults. */
   limits?: Partial<ProviderTransportLimits>;
@@ -132,7 +133,12 @@ export class ProviderHttpTransport {
   constructor(options: ProviderHttpTransportOptions = {}) {
     this.fetchImpl =
       options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
-    this.redirect = options.redirect ?? "manual";
+    if (options.redirect !== undefined && options.redirect !== "manual") {
+      throw new ConfigError(
+        'Provider transport redirect mode is fixed to "manual".',
+      );
+    }
+    this.redirect = "manual";
     this.limits = resolveProviderTransportLimits(options.limits);
     this.knownSecrets = options.knownSecrets ?? [];
     this.provider = options.provider;

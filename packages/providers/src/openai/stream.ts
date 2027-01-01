@@ -2,6 +2,7 @@ import {
   boundRawFinishReason,
   type FinishReason,
   MAX_CITATIONS_PER_MESSAGE,
+  MAX_PROVIDER_OUTPUT_TEXT_BYTES,
   normalizeFinishReason,
   type ProviderError,
   type ProviderEvent,
@@ -50,6 +51,8 @@ export interface OpenAICompatibleChatStreamOptions {
   readonly dialect?: OpenAICompatibleDialectDefinition;
   /** Adapter id bound into opaque reasoning metadata. */
   readonly adapterName?: string;
+  /** Connection bound into opaque reasoning metadata. */
+  readonly connection?: string;
   /** Request model bound into opaque reasoning metadata. */
   readonly model?: string;
   /** Whether URL citation annotations are mapped for this dialect/provider. */
@@ -74,12 +77,15 @@ export async function* streamOpenAICompatibleChat(
     target: {
       adapter: adapterName,
       model,
+      connection: options.connection ?? adapterName,
       dialectId: options.dialect.id,
     },
     fail,
   });
 
   const pending = new Map<number, PendingToolCall>();
+  const usedToolCallIds = new Set<string>();
+  const outputTextBudget = { bytes: 0 };
   let rawFinishReason: string | undefined;
   let normalizedFinishReason: FinishReason | undefined;
   let bufferedUsage: Usage | undefined;
@@ -126,6 +132,8 @@ export async function* streamOpenAICompatibleChat(
     processChunk({
       chunk,
       pending,
+      usedToolCallIds,
+      outputTextBudget,
       fail,
       events: chunkEvents,
       citationBudget,
@@ -223,6 +231,8 @@ function parseChunk(
 interface ProcessChunkInput {
   readonly chunk: JsonRecord;
   readonly pending: Map<number, PendingToolCall>;
+  readonly usedToolCallIds: Set<string>;
+  readonly outputTextBudget: { bytes: number };
   readonly fail: (message: string) => ProviderError;
   readonly events: ProviderEvent[];
   readonly citationBudget: { remaining: number };
@@ -299,6 +309,16 @@ function processChoice(rawChoice: unknown, input: ProcessChunkInput): void {
         throw fail("Provider stream contained an invalid content delta.");
       }
       if (rawContent !== "") {
+        const contentBytes = UTF8_ENCODER.encode(rawContent).byteLength;
+        if (
+          input.outputTextBudget.bytes + contentBytes >
+          MAX_PROVIDER_OUTPUT_TEXT_BYTES
+        ) {
+          throw fail(
+            `Provider stream exceeded the maximum accumulated output text of ${MAX_PROVIDER_OUTPUT_TEXT_BYTES} bytes.`,
+          );
+        }
+        input.outputTextBudget.bytes += contentBytes;
         nonReasoningEvents.push({ type: "text_delta", text: rawContent });
       }
     }
@@ -310,7 +330,12 @@ function processChoice(rawChoice: unknown, input: ProcessChunkInput): void {
       }
       for (const rawToolCall of rawToolCalls) {
         nonReasoningEvents.push(
-          processToolCallDelta(rawToolCall, pending, fail),
+          processToolCallDelta(
+            rawToolCall,
+            pending,
+            input.usedToolCallIds,
+            fail,
+          ),
         );
       }
     }
@@ -366,6 +391,7 @@ function appendCitations(
 function processToolCallDelta(
   rawToolCall: unknown,
   pending: Map<number, PendingToolCall>,
+  usedToolCallIds: Set<string>,
   fail: (message: string) => ProviderError,
 ): ProviderEvent {
   const toolCall = expectRecord(rawToolCall, fail, "tool_call");
@@ -405,6 +431,12 @@ function processToolCallDelta(
   if (id !== undefined && id !== "") {
     if (entry.id !== undefined && entry.id !== id) {
       throw fail("Provider stream changed a tool call id for one index.");
+    }
+    if (entry.id === undefined) {
+      if (usedToolCallIds.has(id)) {
+        throw fail("Provider stream contained a duplicate tool call id.");
+      }
+      usedToolCallIds.add(id);
     }
     entry.id = id;
   }

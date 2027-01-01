@@ -62,6 +62,7 @@ export interface GoogleGeminiStreamOptions {
   readonly context: ProviderAttemptContext;
   readonly errorMetadata: ProviderTransportErrorMetadata;
   readonly adapterName?: string;
+  readonly connection?: string;
   readonly model?: string;
   readonly apiVersion?: string;
 }
@@ -521,6 +522,8 @@ export async function* streamGoogleGeminiContent(
       target: {
         adapter: options.adapterName ?? GOOGLE_GEMINI_ADAPTER_ID,
         model: options.model ?? errorMetadata.model ?? "unknown-model",
+        connection:
+          options.connection ?? options.adapterName ?? GOOGLE_GEMINI_ADAPTER_ID,
         apiVersion: options.apiVersion ?? GOOGLE_GEMINI_DEFAULT_API_VERSION,
       },
     },

@@ -28,6 +28,9 @@ export const MAX_PROVIDER_IDENTITY_MODEL_LENGTH = 1024;
 /** Reasoning text/summary cap per message (1 MiB). */
 export const MAX_REASONING_MESSAGE_BYTES = 1024 * 1024;
 
+/** Accumulated assistant output text cap per provider response (4 MiB). */
+export const MAX_PROVIDER_OUTPUT_TEXT_BYTES = 4 * 1024 * 1024;
+
 /** Bounded JSON nesting accepted in opaque provider option values. */
 export const MAX_PROVIDER_OPTIONS_JSON_DEPTH = 256;
 

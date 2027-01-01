@@ -131,6 +131,7 @@ export interface GoogleGeminiBatchRequestBody {
 export interface GoogleGeminiBatchBuildContext {
   readonly capabilities?: CapabilityDescriptor;
   readonly adapterName?: string;
+  readonly connection?: string;
   readonly apiVersion?: string;
   readonly baseURL?: string;
   readonly model: string;
@@ -172,6 +173,7 @@ export function buildGoogleGeminiBatchRequestBody(
   const preflightContext: GoogleGeminiPreflightContext = {
     capabilities,
     adapterName,
+    connection: context.connection ?? adapterName,
     ...(context.apiVersion !== undefined
       ? { apiVersion: context.apiVersion }
       : {}),
@@ -1575,6 +1577,7 @@ export async function submitGoogleGeminiBatch(
   const body = buildGoogleGeminiBatchRequestBody(request, {
     capabilities,
     adapterName: GOOGLE_GEMINI_ADAPTER_ID,
+    connection: context.connectionName,
     apiVersion: client.apiVersion,
     baseURL: client.baseURL,
     model: context.model,
