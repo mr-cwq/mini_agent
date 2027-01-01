@@ -406,18 +406,37 @@ describe("content schemas", () => {
     const valid = {
       adapter: "openai-compatible",
       model: "gpt-test",
+      connection: "primary",
       data: {
         id: "item_1",
         nested: [null, true, 1.5, { label: "x" }],
       },
     };
     expect(providerMetadataEntrySchema.parse(valid)).toEqual(valid);
+    const legacy = {
+      adapter: "openai-compatible",
+      model: "gpt-test",
+      data: { legacy: true },
+    };
+    expect(providerMetadataEntrySchema.parse(legacy)).toEqual(legacy);
 
     const cyclic: Record<string, unknown> = { step: 1 };
     cyclic.self = cyclic;
     const invalidEntries: unknown[] = [
       { adapter: "", model: "m", data: {} },
       { adapter: "a", model: "", data: {} },
+      { adapter: "a", model: "m", connection: "", data: {} },
+      { adapter: "a", model: "m", connection: "   ", data: {} },
+      { adapter: "a", model: "m", connection: "bad\nconn", data: {} },
+      { adapter: "a", model: "m", connection: "bad\u0085conn", data: {} },
+      { adapter: "a", model: "m", connection: "bad\u2028conn", data: {} },
+      { adapter: "a", model: "m", connection: "bad\u2029conn", data: {} },
+      {
+        adapter: "a",
+        model: "m",
+        connection: "x".repeat(MAX_PROVIDER_IDENTITY_CONNECTION_LENGTH + 1),
+        data: {},
+      },
       { adapter: "a", model: "m", data: undefined },
       { adapter: "a", model: "m", data: Number.NaN },
       { adapter: "a", model: "m", data: new Date() },
@@ -598,47 +617,124 @@ describe("content schemas", () => {
     ).toBe(false);
   });
 
-  it("binds metadata to adapter and model, ignoring connection", () => {
+  it("binds metadata to exact adapter, model, and connection; legacy entries never replay", () => {
     const metadata: ProviderMetadata = [
-      { adapter: "a", model: "m1", data: { owner: "a-m1" } },
-      { adapter: "a", model: "m2", data: { owner: "a-m2" } },
-      { adapter: "b", model: "m1", data: { owner: "b-m1" } },
+      {
+        adapter: "a",
+        model: "m1",
+        connection: "primary",
+        data: { owner: "a-m1-primary" },
+      },
+      {
+        adapter: "a",
+        model: "m1",
+        connection: "backup",
+        data: { owner: "a-m1-backup" },
+      },
+      {
+        adapter: "a",
+        model: "m2",
+        connection: "primary",
+        data: { owner: "a-m2" },
+      },
+      {
+        adapter: "b",
+        model: "m1",
+        connection: "primary",
+        data: { owner: "b-m1" },
+      },
+      { adapter: "a", model: "m1", data: { owner: "legacy" } },
     ];
 
-    expect(
-      selectProviderMetadata(metadata, { adapter: "a", model: "m1" }),
-    ).toEqual([{ adapter: "a", model: "m1", data: { owner: "a-m1" } }]);
     expect(
       selectProviderMetadata(metadata, {
         adapter: "a",
         model: "m1",
         connection: "primary",
       }),
-    ).toEqual([{ adapter: "a", model: "m1", data: { owner: "a-m1" } }]);
+    ).toEqual([
+      {
+        adapter: "a",
+        model: "m1",
+        connection: "primary",
+        data: { owner: "a-m1-primary" },
+      },
+    ]);
     expect(
-      selectProviderMetadata(metadata, { adapter: "a", model: "missing" }),
+      selectProviderMetadata(metadata, {
+        adapter: "a",
+        model: "m1",
+        connection: "backup",
+      }),
+    ).toEqual([
+      {
+        adapter: "a",
+        model: "m1",
+        connection: "backup",
+        data: { owner: "a-m1-backup" },
+      },
+    ]);
+    expect(
+      selectProviderMetadata(metadata, {
+        adapter: "a",
+        model: "missing",
+        connection: "primary",
+      }),
     ).toBeUndefined();
     expect(
-      selectProviderMetadata(metadata, { adapter: "c", model: "m1" }),
+      selectProviderMetadata(metadata, {
+        adapter: "c",
+        model: "m1",
+        connection: "primary",
+      }),
     ).toBeUndefined();
     expect(
-      selectProviderMetadata(undefined, { adapter: "a", model: "m1" }),
+      selectProviderMetadata(
+        [{ adapter: "a", model: "m1", data: { owner: "legacy" } }],
+        { adapter: "a", model: "m1", connection: "primary" },
+      ),
     ).toBeUndefined();
-    expect(selectProviderMetadata([], { adapter: "a", model: "m1" })).toBe(
-      undefined,
-    );
+    expect(
+      selectProviderMetadata(undefined, {
+        adapter: "a",
+        model: "m1",
+        connection: "primary",
+      }),
+    ).toBeUndefined();
+    expect(
+      selectProviderMetadata([], {
+        adapter: "a",
+        model: "m1",
+        connection: "primary",
+      }),
+    ).toBe(undefined);
   });
 
   it("strips foreign metadata from messages and parts without touching content", () => {
-    const matching = { adapter: "a", model: "m", data: { keep: true } };
-    const foreign = { adapter: "b", model: "m", data: { drop: true } };
+    const matching = {
+      adapter: "a",
+      model: "m",
+      connection: "primary",
+      data: { keep: true },
+    };
+    const foreign = {
+      adapter: "b",
+      model: "m",
+      connection: "primary",
+      data: { drop: true },
+    };
+    const legacy = {
+      adapter: "a",
+      model: "m",
+      data: { legacy: true },
+    };
     const message: Message = {
       role: "assistant",
       parts: [
         {
           type: "reasoning",
           text: "thinking",
-          providerMetadata: [matching, foreign],
+          providerMetadata: [matching, foreign, legacy],
         },
         {
           type: "text",
@@ -671,12 +767,13 @@ describe("content schemas", () => {
           ],
         },
       ],
-      providerMetadata: [foreign, matching],
+      providerMetadata: [foreign, matching, legacy],
     };
 
     const stripped = stripForeignProviderMetadata(message, {
       adapter: "a",
       model: "m",
+      connection: "primary",
     });
 
     expect(stripped).toEqual({
@@ -716,6 +813,11 @@ describe("content schemas", () => {
       providerMetadata: [matching],
     });
     expect(message.parts[1]?.providerMetadata).toEqual([foreign]);
+    expect(message.parts[0]?.providerMetadata).toEqual([
+      matching,
+      foreign,
+      legacy,
+    ]);
   });
 
   it("skips prototype-like unknown part types without throwing", () => {
@@ -999,6 +1101,40 @@ describe("citation schemas", () => {
       role: "assistant",
       parts: [{ type: "text", text: "legacy" }],
     });
+  });
+});
+
+describe("message tool-call id validation", () => {
+  it("rejects duplicate non-empty tool-call ids in one message but allows empty ids", () => {
+    const duplicate = messageSchema.safeParse({
+      role: "assistant",
+      parts: [
+        { type: "tool_call", id: "call_dup", name: "a", arguments: "{}" },
+        { type: "tool_call", id: "call_dup", name: "b", arguments: "{}" },
+      ],
+    });
+    expect(duplicate.success).toBe(false);
+    if (!duplicate.success) {
+      expect(duplicate.error.issues[0]?.path).toEqual(["parts", 1, "id"]);
+    }
+
+    const unique = messageSchema.safeParse({
+      role: "assistant",
+      parts: [
+        { type: "tool_call", id: "call_1", name: "a", arguments: "{}" },
+        { type: "tool_call", id: "call_2", name: "b", arguments: "{}" },
+      ],
+    });
+    expect(unique.success).toBe(true);
+
+    const emptyIds = messageSchema.safeParse({
+      role: "assistant",
+      parts: [
+        { type: "tool_call", id: "", name: "a", arguments: "{}" },
+        { type: "tool_call", id: "", name: "b", arguments: "{}" },
+      ],
+    });
+    expect(emptyIds.success).toBe(true);
   });
 });
 

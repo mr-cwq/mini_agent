@@ -69,6 +69,7 @@ export class GoogleGeminiProvider implements AttemptAwareLLMProvider {
     typeof createGoogleGeminiHttpClient
   >["transport"];
   private readonly connectionName: string;
+  readonly connection: string;
   private readonly preflightContext: GoogleGeminiPreflightContext;
 
   constructor(options: GoogleGeminiProviderOptions) {
@@ -110,6 +111,7 @@ export class GoogleGeminiProvider implements AttemptAwareLLMProvider {
     this.preflightContext = {
       capabilities: this.capabilities,
       adapterName: this.name,
+      connection: options.connection ?? this.name,
       apiVersion: config.apiVersion,
       baseURL: client.baseURL,
     };
@@ -118,6 +120,7 @@ export class GoogleGeminiProvider implements AttemptAwareLLMProvider {
     this.knownSecrets = client.knownSecrets;
     this.transport = client.transport;
     this.connectionName = options.connection ?? this.name;
+    this.connection = this.connectionName;
   }
 
   stream(request: ProviderRequest): AsyncIterable<ProviderEvent> {
@@ -174,6 +177,7 @@ export class GoogleGeminiProvider implements AttemptAwareLLMProvider {
       context,
       errorMetadata,
       adapterName: this.name,
+      connection: this.connectionName,
       model: request.model,
       ...(this.preflightContext.apiVersion !== undefined
         ? { apiVersion: this.preflightContext.apiVersion }

@@ -133,6 +133,7 @@ export function buildGoogleGeminiTokenCountRequestBody(
       target: {
         adapter: adapterName,
         model: request.model,
+        connection: context.connection ?? adapterName,
         apiVersion,
       },
       ...(context.baseURL !== undefined ? { baseURL: context.baseURL } : {}),
@@ -188,6 +189,7 @@ export async function countGoogleGeminiTokens(
   const preflightContext: GoogleGeminiPreflightContext = {
     capabilities,
     adapterName: GOOGLE_GEMINI_ADAPTER_ID,
+    connection: context.connectionName,
     baseURL: context.baseURL,
   };
   preflightGoogleGeminiTokenCountRequest(request, preflightContext);

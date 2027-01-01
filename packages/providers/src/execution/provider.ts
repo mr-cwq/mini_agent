@@ -1,3 +1,4 @@
+import type { ProviderMetadata } from "@mini-agent/core";
 import {
   type CapabilityDescriptor,
   ConfigError,
@@ -68,7 +69,11 @@ export class ResilientProvider implements LLMProvider {
         ? runtime.resolvePolicy(options.policy)
         : runtime.policy;
 
-    const connection = (options.connection ?? inner.name).trim();
+    const connection = (
+      options.connection ??
+      inner.connection ??
+      inner.name
+    ).trim();
     if (connection === "") {
       throw new ConfigError(
         "ResilientProvider requires a non-empty connection name.",
@@ -120,10 +125,40 @@ export class ResilientProvider implements LLMProvider {
       ...request,
       signal: context.signal,
     };
-    return isAttemptAwareProvider(this.inner)
+    const stream = isAttemptAwareProvider(this.inner)
       ? this.inner.streamAttempt(attemptRequest, context)
       : this.inner.stream(attemptRequest);
+    return this.stampMetadataConnection(stream);
   }
+
+  private async *stampMetadataConnection(
+    stream: AsyncIterable<ProviderEvent>,
+  ): AsyncGenerator<ProviderEvent> {
+    for await (const event of stream) {
+      yield stampEventMetadataConnection(event, this.connection);
+    }
+  }
+}
+
+function stampEventMetadataConnection(
+  event: ProviderEvent,
+  connection: string,
+): ProviderEvent {
+  if (
+    (event.type !== "reasoning_end" && event.type !== "done") ||
+    event.providerMetadata === undefined
+  ) {
+    return event;
+  }
+  let changed = false;
+  const metadata: ProviderMetadata = event.providerMetadata.map((entry) => {
+    if (entry.connection !== undefined) {
+      return entry;
+    }
+    changed = true;
+    return { ...entry, connection };
+  });
+  return changed ? { ...event, providerMetadata: metadata } : event;
 }
 
 /** Creates a resilient provider wrapper around an existing LLMProvider. */

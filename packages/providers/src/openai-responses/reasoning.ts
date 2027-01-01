@@ -116,6 +116,7 @@ export const OPENAI_RESPONSES_REASONING_DIALECT_ID =
 export interface OpenAIResponsesReasoningMetadataTarget {
   readonly adapter: string;
   readonly model: string;
+  readonly connection: string;
 }
 
 export interface OpenAIResponsesReasoningMetadataContent {
@@ -124,7 +125,7 @@ export interface OpenAIResponsesReasoningMetadataContent {
 }
 
 /**
- * Creates provider metadata bound to one exact adapter/model pair for a
+ * Creates provider metadata bound to one exact adapter/model/connection for a
  * Responses reasoning item. The dialect and kind intentionally live inside the
  * opaque data payload so foreign dialects are never replayed.
  */
@@ -136,6 +137,7 @@ export function createOpenAIResponsesReasoningMetadata(
     {
       adapter: target.adapter,
       model: target.model,
+      connection: target.connection,
       data: {
         kind: "reasoning",
         dialect: OPENAI_RESPONSES_REASONING_DIALECT_ID,
@@ -147,10 +149,11 @@ export function createOpenAIResponsesReasoningMetadata(
 }
 
 /**
- * Selects replayable reasoning item payloads for the exact adapter/model
- * target. Entries that are malformed, foreign, dialect/kind mismatched, missing
- * non-empty item id or encrypted content, or over the metadata entry bound are
- * dropped instead of throwing during history mapping.
+ * Selects replayable reasoning item payloads for the exact
+ * adapter/model/connection target. Entries that are malformed, foreign,
+ * legacy, dialect/kind mismatched, missing non-empty item id or encrypted
+ * content, or over the metadata entry bound are dropped instead of throwing
+ * during history mapping.
  */
 export function selectOpenAIResponsesReasoningMetadata(
   metadata: ProviderMetadata | undefined,
@@ -161,7 +164,9 @@ export function selectOpenAIResponsesReasoningMetadata(
     typeof target.adapter !== "string" ||
     target.adapter === "" ||
     typeof target.model !== "string" ||
-    target.model === ""
+    target.model === "" ||
+    typeof target.connection !== "string" ||
+    target.connection === ""
   ) {
     return [];
   }
@@ -170,7 +175,11 @@ export function selectOpenAIResponsesReasoningMetadata(
     if (!isJsonRecord(entry)) {
       continue;
     }
-    if (entry.adapter !== target.adapter || entry.model !== target.model) {
+    if (
+      entry.adapter !== target.adapter ||
+      entry.model !== target.model ||
+      entry.connection !== target.connection
+    ) {
       continue;
     }
     if (

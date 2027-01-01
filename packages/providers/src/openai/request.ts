@@ -42,6 +42,8 @@ export interface OpenAICompatiblePreflightContext {
   readonly variant: OpenAICompatibleVariant;
   /** Adapter id used to bind opaque reasoning metadata; defaults to the built-in id. */
   readonly adapterName?: string;
+  /** Connection used to bind opaque reasoning metadata; defaults to adapter id. */
+  readonly connection?: string;
 }
 
 /**
@@ -125,6 +127,7 @@ export function buildOpenAICompatibleRequestBody(
     reasoningTarget: {
       adapter: adapterName,
       model: request.model,
+      connection: context.connection ?? adapterName,
       dialectId: context.dialect.id,
     },
   });

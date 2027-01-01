@@ -4,11 +4,12 @@ import { isJsonRecord, type JsonRecord } from "./usage.js";
 export interface DialectMetadataTarget {
   readonly adapter: string;
   readonly model: string;
+  readonly connection: string;
   readonly dialectId: string;
 }
 
 /**
- * Creates provider metadata bound to one adapter, model, and dialect. The
+ * Creates provider metadata bound to one adapter, model, and connection. The
  * dialect id lives inside the opaque data payload so switching dialects never
  * reuses another dialect's reasoning state.
  */
@@ -20,14 +21,16 @@ export function createDialectReasoningMetadata(
     {
       adapter: target.adapter,
       model: target.model,
+      connection: target.connection,
       data: { ...data, dialect: target.dialectId },
     },
   ];
 }
 
 /**
- * Returns matching metadata data records for the exact adapter/model/dialect
- * target. Foreign or malformed entries are ignored.
+ * Returns matching metadata data records for the exact
+ * adapter/model/connection/dialect target. Foreign, legacy, or malformed
+ * entries are ignored.
  */
 export function selectDialectMetadata(
   metadata: ProviderMetadata | undefined,
@@ -42,6 +45,7 @@ export function selectDialectMetadata(
       !isJsonRecord(entry) ||
       entry.adapter !== target.adapter ||
       entry.model !== target.model ||
+      entry.connection !== target.connection ||
       !isJsonRecord(entry.data) ||
       entry.data.dialect !== target.dialectId
     ) {

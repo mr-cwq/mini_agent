@@ -3,6 +3,7 @@ import {
   type FinishReason,
   MAX_CITATIONS_PER_MESSAGE,
   MAX_PROVIDER_METADATA_ENTRY_BYTES,
+  MAX_PROVIDER_OUTPUT_TEXT_BYTES,
   MAX_REASONING_MESSAGE_BYTES,
   type ProviderError,
   type ProviderEvent,
@@ -72,6 +73,7 @@ export interface AnthropicStreamOptions {
   readonly context: ProviderAttemptContext;
   readonly errorMetadata: ProviderTransportErrorMetadata;
   readonly adapterName?: string;
+  readonly connection?: string;
   readonly model?: string;
 }
 
@@ -520,6 +522,8 @@ export async function* streamAnthropicMessages(
   const metadataTarget: AnthropicThinkingMetadataTarget = {
     adapter: options.adapterName ?? ANTHROPIC_ADAPTER_ID,
     model: options.model ?? errorMetadata.model ?? "unknown-model",
+    connection:
+      options.connection ?? options.adapterName ?? ANTHROPIC_ADAPTER_ID,
   };
 
   let sawEvent = false;
@@ -527,6 +531,22 @@ export async function* streamAnthropicMessages(
   let phase: StreamPhase = "pre_start";
   let nextBlockIndex = 0;
   const openBlocks = new Map<number, OpenBlockState>();
+  const usedToolCallIds = new Set<string>();
+  const outputTextBudget = { bytes: 0 };
+  const enforceOutputTextBudget = (events: readonly ProviderEvent[]): void => {
+    for (const event of events) {
+      if (event.type !== "text_delta") {
+        continue;
+      }
+      const bytes = utf8ByteLength(event.text);
+      if (outputTextBudget.bytes + bytes > MAX_PROVIDER_OUTPUT_TEXT_BYTES) {
+        throw fail(
+          `Anthropic stream exceeded the maximum accumulated output text of ${MAX_PROVIDER_OUTPUT_TEXT_BYTES} bytes.`,
+        );
+      }
+      outputTextBudget.bytes += bytes;
+    }
+  };
   let normalizedFinishReason: FinishReason | undefined;
   let rawFinishReason: string | undefined;
   let usageSnapshot: AnthropicUsageSnapshot | undefined;
@@ -621,8 +641,15 @@ export async function* streamAnthropicMessages(
           metadataTarget,
           citationCollector,
         );
+        if (started.state.kind === "tool_use") {
+          if (usedToolCallIds.has(started.state.id)) {
+            throw fail("Anthropic stream contained a duplicate tool_use id.");
+          }
+          usedToolCallIds.add(started.state.id);
+        }
         openBlocks.set(index, started.state);
         nextBlockIndex += 1;
+        enforceOutputTextBudget(started.events);
         for (const event of started.events) {
           yield event;
         }
@@ -649,12 +676,14 @@ export async function* streamAnthropicMessages(
             "Anthropic stream contained an unsupported content block delta.",
           );
         }
-        for (const event of handler.delta(
+        const deltaEvents = handler.delta(
           state,
           delta,
           fail,
           citationCollector,
-        )) {
+        );
+        enforceOutputTextBudget(deltaEvents);
+        for (const event of deltaEvents) {
           yield event;
         }
         break;

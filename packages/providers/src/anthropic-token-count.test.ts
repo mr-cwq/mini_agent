@@ -346,11 +346,15 @@ describe("Anthropic provider token counting", () => {
 
   it("replays matching Anthropic thinking history when counting tokens", () => {
     const matching = createAnthropicThinkingMetadata(
-      { adapter: "anthropic", model: "claude-test" },
+      { adapter: "anthropic", model: "claude-test", connection: "anthropic" },
       "sig_123",
     );
     const foreign = createAnthropicThinkingMetadata(
-      { adapter: "other-adapter", model: "claude-test" },
+      {
+        adapter: "other-adapter",
+        model: "claude-test",
+        connection: "anthropic",
+      },
       "sig_foreign",
     );
     const messages = [

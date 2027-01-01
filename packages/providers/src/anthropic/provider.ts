@@ -75,7 +75,8 @@ export class AnthropicProvider implements AttemptAwareLLMProvider {
   private readonly headers: Record<string, string>;
   private readonly knownSecrets: readonly string[];
   private readonly transport: ProviderHttpTransport;
-  private readonly connection: string | undefined;
+  readonly connection: string | undefined;
+  private readonly metadataConnection: string;
   private readonly preflightContext: AnthropicPreflightContext;
 
   constructor(options: AnthropicProviderOptions) {
@@ -99,10 +100,12 @@ export class AnthropicProvider implements AttemptAwareLLMProvider {
     }
     this.name = options.name ?? ANTHROPIC_ADAPTER_ID;
     this.connection = options.connection;
+    this.metadataConnection = options.connection ?? this.name;
     this.capabilities = options.capabilities ?? ANTHROPIC_CAPABILITIES;
     this.preflightContext = {
       capabilities: this.capabilities,
       adapterName: this.name,
+      connection: this.metadataConnection,
       apiVersion: config.apiVersion,
     };
     this.routes = createAnthropicRoutes(options.baseURL);
@@ -178,6 +181,7 @@ export class AnthropicProvider implements AttemptAwareLLMProvider {
       context,
       errorMetadata,
       adapterName: this.name,
+      connection: this.metadataConnection,
       model: request.model,
     });
   }

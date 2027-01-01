@@ -9,6 +9,10 @@ export interface ProviderTransportLimits {
   readonly maxLineBytes: number;
   /** Maximum raw bytes accumulated across one SSE event block. */
   readonly maxEventBytes: number;
+  /** Maximum SSE frames including comment/heartbeat frames. */
+  readonly maxEvents: number;
+  /** Maximum raw bytes consumed across one SSE response stream. */
+  readonly maxStreamBytes: number;
   /** Maximum bytes retained for a successful JSON response body. */
   readonly maxJsonBodyBytes: number;
   /**
@@ -18,16 +22,21 @@ export interface ProviderTransportLimits {
   readonly maxErrorBodyBytes: number;
 }
 
-/** Production transport bounds: 1 MiB line, 4 MiB event, 16 MiB JSON, 64 KiB error body. */
+/** Production transport bounds: 1 MiB line, 4 MiB event, 100k frames, 64 MiB stream, 16 MiB JSON, 64 KiB error body. */
 export const DEFAULT_PROVIDER_TRANSPORT_LIMITS: ProviderTransportLimits =
   Object.freeze({
     maxLineBytes: 1_048_576,
     maxEventBytes: 4_194_304,
+    maxEvents: 100_000,
+    maxStreamBytes: 67_108_864,
     maxJsonBodyBytes: 16_777_216,
     maxErrorBodyBytes: 65_536,
   });
 
-/** Merges overrides onto production defaults, rejecting malformed bounds. */
+/**
+ * Merges overrides onto production defaults. Overrides may only tighten the
+ * fixed production maxima; malformed or broader values fail closed.
+ */
 export function resolveProviderTransportLimits(
   overrides?: Partial<ProviderTransportLimits>,
 ): ProviderTransportLimits {
@@ -44,6 +53,16 @@ export function resolveProviderTransportLimits(
       "maxEventBytes",
       overrides.maxEventBytes,
       DEFAULT_PROVIDER_TRANSPORT_LIMITS.maxEventBytes,
+    ),
+    maxEvents: resolveLimit(
+      "maxEvents",
+      overrides.maxEvents,
+      DEFAULT_PROVIDER_TRANSPORT_LIMITS.maxEvents,
+    ),
+    maxStreamBytes: resolveLimit(
+      "maxStreamBytes",
+      overrides.maxStreamBytes,
+      DEFAULT_PROVIDER_TRANSPORT_LIMITS.maxStreamBytes,
     ),
     maxJsonBodyBytes: resolveLimit(
       "maxJsonBodyBytes",
@@ -73,6 +92,11 @@ function resolveLimit(
   ) {
     throw new ConfigError(
       `Provider transport limit "${name}" must be a positive safe integer.`,
+    );
+  }
+  if (override > fallback) {
+    throw new ConfigError(
+      `Provider transport limit "${name}" must not exceed the production maximum of ${fallback}.`,
     );
   }
   return override;

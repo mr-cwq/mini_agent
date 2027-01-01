@@ -158,6 +158,7 @@ function expectPreflightIssue(
 const metadataTarget: GoogleGeminiMessageMetadataTarget = {
   adapter: "google-gemini",
   model: "gemini-test",
+  connection: "google-gemini",
   apiVersion: "v1beta",
 };
 
@@ -447,14 +448,17 @@ describe("google-gemini streaming function calls", () => {
         type: "done",
         finishReason: "tool_calls",
         rawFinishReason: "STOP",
-        providerMetadata: provenanceMetadata([
-          {
-            callIndex: 0,
-            callId: "provider_call",
-            origin: "provider",
-          },
-          { callIndex: 1, callId: syntheticId, origin: "synthetic" },
-        ]),
+        providerMetadata: provenanceMetadata(
+          [
+            {
+              callIndex: 0,
+              callId: "provider_call",
+              origin: "provider",
+            },
+            { callIndex: 1, callId: syntheticId, origin: "synthetic" },
+          ],
+          { ...metadataTarget, connection: "primary" },
+        ),
       },
     ]);
   });
@@ -1120,6 +1124,7 @@ describe("google-gemini tool history validation and mapping", () => {
         {
           adapter: "google-gemini",
           model: "gemini-test",
+          connection: "google-gemini",
           data: { kind: "tool_call_id" },
         },
       ],

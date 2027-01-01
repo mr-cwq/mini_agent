@@ -146,6 +146,7 @@ export function buildAnthropicTokenCountRequestBody(
       messages: request.messages,
       adapterName,
       model: request.model,
+      connection: context.connection ?? adapterName,
       citationsEnabled: capabilities.citations,
     }),
   };

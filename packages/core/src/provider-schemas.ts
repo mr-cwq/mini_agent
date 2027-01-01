@@ -426,7 +426,12 @@ const BASE64_PATTERN =
 function hasControlCharacters(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
-    if (code <= 0x1f || code === 0x7f) {
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
       return true;
     }
   }
@@ -611,14 +616,23 @@ function metadataIdentifierSchema(max: number, label: string) {
     );
 }
 
+function metadataConnectionSchema() {
+  return metadataIdentifierSchema(
+    MAX_PROVIDER_IDENTITY_CONNECTION_LENGTH,
+    "connection",
+  ).refine((value) => value.trim() !== "", "connection must not be blank");
+}
+
 const providerMetadataDataSchema = z.custom<JsonValue>(
   (value) => findInvalidJsonValue(value) === undefined,
   { message: "provider metadata data must be valid JSON" },
 );
 
 /**
- * Opaque adapter state bound to one adapter and model pair. Entries are
- * validated JSON, never interpreted, and fail closed beyond the per-entry cap.
+ * Opaque adapter state bound to one exact adapter/model/connection triple.
+ * Legacy entries without `connection` remain readable but are never replayed;
+ * entries are validated JSON, never interpreted, and fail closed beyond the
+ * per-entry cap.
  */
 export const providerMetadataEntrySchema = z
   .strictObject({
@@ -630,6 +644,7 @@ export const providerMetadataEntrySchema = z
       MAX_PROVIDER_METADATA_MODEL_LENGTH,
       "model",
     ),
+    connection: metadataConnectionSchema().optional(),
     data: providerMetadataDataSchema,
   })
   .superRefine((entry, ctx) => {
@@ -946,6 +961,21 @@ export const messageSchema = z
         path: ["parts"],
       });
     }
+    const toolCallIds = new Set<string>();
+    for (const [index, part] of value.parts.entries()) {
+      if (part.type !== "tool_call" || part.id === "") {
+        continue;
+      }
+      if (toolCallIds.has(part.id)) {
+        ctx.addIssue({
+          code: "custom",
+          message: `duplicate tool call id "${part.id}"`,
+          path: ["parts", index, "id"],
+        });
+        break;
+      }
+      toolCallIds.add(part.id);
+    }
   });
 
 export type Message = z.infer<typeof messageSchema>;
@@ -1099,22 +1129,18 @@ export function parsePersistedMessage(value: unknown): ParsedPersistedMessage {
 /** Alias for callers that read message records out of sessions/transcripts. */
 export const parseMessageValue = parsePersistedMessage;
 
-/** Adapter/model pair that opaque metadata is bound to; connection is ignored. */
+/** Adapter/model/connection target that opaque metadata is bound to. */
 export interface ProviderMetadataTarget {
   adapter: string;
   model: string;
-  /**
-   * Accepted for caller convenience and deliberately ignored: metadata is
-   * adapter/model scoped, never connection scoped.
-   */
-  connection?: string;
+  connection: string;
 }
 
 /**
- * Selects the metadata entries that may be sent to the target adapter and
- * model. Foreign adapter or model entries are dropped; matching keeps order.
- * Returns the original array when nothing is stripped and `undefined` when no
- * entries remain.
+ * Selects the metadata entries that may be sent to the exact target
+ * adapter/model/connection. Entries missing a connection (legacy) and foreign
+ * entries are dropped; matching keeps order. Returns the original array when
+ * nothing is stripped and `undefined` when no entries remain.
  */
 export function selectProviderMetadata(
   metadata: readonly ProviderMetadataEntry[] | undefined,
@@ -1124,7 +1150,10 @@ export function selectProviderMetadata(
     return undefined;
   }
   const matching = metadata.filter(
-    (entry) => entry.adapter === target.adapter && entry.model === target.model,
+    (entry) =>
+      entry.adapter === target.adapter &&
+      entry.model === target.model &&
+      entry.connection === target.connection,
   );
   if (matching.length === metadata.length) {
     return metadata as ProviderMetadata;
@@ -1132,7 +1161,7 @@ export function selectProviderMetadata(
   return matching.length > 0 ? matching : undefined;
 }
 
-/** Alias for selecting metadata bound to one adapter/model target. */
+/** Alias for selecting metadata bound to one adapter/model/connection target. */
 export function bindProviderMetadata(
   metadata: readonly ProviderMetadataEntry[] | undefined,
   target: ProviderMetadataTarget,
@@ -1173,8 +1202,8 @@ function stripPartProviderMetadata(
 
 /**
  * Returns a copy of the message with every provider metadata entry not bound
- * to the target adapter and model removed from the message and its parts.
- * Text, reasoning, and tool content remain untouched.
+ * to the target adapter, model, and connection removed from the message and
+ * its parts. Text, reasoning, and tool content remain untouched.
  */
 export function stripForeignProviderMetadata(
   message: Message,
@@ -1259,7 +1288,9 @@ export function projectMessagesForProvider(
           : (message.providerMetadata ?? []);
       return entries.some(
         (entry) =>
-          entry.adapter === target.adapter && entry.model === target.model,
+          entry.adapter === target.adapter &&
+          entry.model === target.model &&
+          entry.connection === target.connection,
       );
     });
     if (parts.length === 0 && message.parts.length > 0) {

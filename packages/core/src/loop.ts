@@ -329,6 +329,7 @@ async function streamOnce(
         ? projectMessagesForProvider(messages, {
             adapter: provider.name,
             model: options.execution.model,
+            connection: provider.connection ?? provider.name,
           })
         : [...messages],
     tools: toolDefinitions,

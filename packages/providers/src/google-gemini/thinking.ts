@@ -264,6 +264,7 @@ export function mapGoogleGeminiThinkingConfig(
 export interface GoogleGeminiThoughtSignatureMetadataTarget {
   readonly adapter: string;
   readonly model: string;
+  readonly connection: string;
   readonly apiVersion: string;
 }
 
@@ -303,6 +304,7 @@ export function createGoogleGeminiThoughtSignatureMetadataEntry(
   return {
     adapter: target.adapter,
     model: target.model,
+    connection: target.connection,
     data: {
       kind: GOOGLE_GEMINI_THOUGHT_SIGNATURE_KIND,
       dialect: GOOGLE_GEMINI_THOUGHT_DIALECT_ID,
@@ -328,6 +330,8 @@ function validThoughtSignatureTarget(
     target.adapter !== "" &&
     typeof target.model === "string" &&
     target.model !== "" &&
+    typeof target.connection === "string" &&
+    target.connection !== "" &&
     typeof target.apiVersion === "string" &&
     target.apiVersion !== ""
   );
@@ -358,7 +362,11 @@ export function selectGoogleGeminiThoughtSignatures(
     if (!isJsonRecord(entry)) {
       continue;
     }
-    if (entry.adapter !== target.adapter || entry.model !== target.model) {
+    if (
+      entry.adapter !== target.adapter ||
+      entry.model !== target.model ||
+      entry.connection !== target.connection
+    ) {
       continue;
     }
     if (

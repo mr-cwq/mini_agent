@@ -41,6 +41,7 @@ export interface AnthropicRedactedThinkingBlock {
 export interface AnthropicThinkingMetadataTarget {
   readonly adapter: string;
   readonly model: string;
+  readonly connection: string;
 }
 
 interface ParsedThinkingOption {
@@ -364,7 +365,7 @@ export function toAnthropicThinking(
   };
 }
 
-/** Creates metadata bound to one adapter/model pair for a thinking block. */
+/** Creates metadata bound to one adapter/model/connection for a thinking block. */
 export function createAnthropicThinkingMetadata(
   target: AnthropicThinkingMetadataTarget,
   signature?: string,
@@ -373,6 +374,7 @@ export function createAnthropicThinkingMetadata(
     {
       adapter: target.adapter,
       model: target.model,
+      connection: target.connection,
       data: {
         kind: "thinking",
         ...(signature !== undefined && signature.trim() !== ""
@@ -384,7 +386,7 @@ export function createAnthropicThinkingMetadata(
   ];
 }
 
-/** Creates metadata bound to one adapter/model pair for a redacted block. */
+/** Creates metadata bound to one adapter/model/connection for a redacted block. */
 export function createAnthropicRedactedThinkingMetadata(
   target: AnthropicThinkingMetadataTarget,
   data: string,
@@ -393,6 +395,7 @@ export function createAnthropicRedactedThinkingMetadata(
     {
       adapter: target.adapter,
       model: target.model,
+      connection: target.connection,
       data: {
         kind: "redacted_thinking",
         data,
@@ -403,8 +406,8 @@ export function createAnthropicRedactedThinkingMetadata(
 }
 
 /**
- * Returns matching data records for the exact adapter/model pair and
- * anthropic thinking dialect. Foreign, foreign-model, or malformed entries are
+ * Returns matching data records for the exact adapter/model/connection and
+ * anthropic thinking dialect. Foreign, legacy, or malformed entries are
  * ignored.
  */
 export function selectAnthropicThinkingMetadata(
@@ -414,7 +417,8 @@ export function selectAnthropicThinkingMetadata(
   if (
     !Array.isArray(metadata) ||
     target.adapter === "" ||
-    target.model === ""
+    target.model === "" ||
+    target.connection === ""
   ) {
     return [];
   }
@@ -423,7 +427,11 @@ export function selectAnthropicThinkingMetadata(
     if (!isJsonRecord(entry)) {
       continue;
     }
-    if (entry.adapter !== target.adapter || entry.model !== target.model) {
+    if (
+      entry.adapter !== target.adapter ||
+      entry.model !== target.model ||
+      entry.connection !== target.connection
+    ) {
       continue;
     }
     const data = entry.data;

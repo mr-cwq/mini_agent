@@ -102,7 +102,7 @@ function metadataEntry(
   model: string,
   marker: string,
 ): ProviderMetadataEntry {
-  return { adapter, model, data: { marker } };
+  return { adapter, model, connection: adapter, data: { marker } };
 }
 
 function inlineSource(

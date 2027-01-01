@@ -914,6 +914,7 @@ describe("google-gemini provider token counting", () => {
   const signedTarget = {
     adapter: "google-gemini",
     model: "gemini-test",
+    connection: "google-gemini",
     apiVersion: "v1beta",
   };
   const baseTokenRequest: ProviderTokenCountRequest = {

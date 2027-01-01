@@ -827,6 +827,54 @@ describe("standard batch operations", () => {
     expect(() => parseOpenAIBatchResults(hugeLine, metadata)).toThrow(
       ProviderError,
     );
+
+    const duplicateToolCalls = JSON.stringify({
+      id: "r-dup",
+      custom_id: "dup-tools",
+      response: {
+        status_code: 200,
+        body: {
+          id: "chatcmpl-dup",
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "call_dup",
+                    type: "function",
+                    function: { name: "a", arguments: "{}" },
+                  },
+                  {
+                    id: "call_dup",
+                    type: "function",
+                    function: { name: "b", arguments: "{}" },
+                  },
+                ],
+              },
+              finish_reason: "tool_calls",
+            },
+          ],
+        },
+      },
+      error: null,
+    });
+    let duplicateError: unknown;
+    try {
+      parseOpenAIBatchResults(duplicateToolCalls, metadata);
+    } catch (error) {
+      duplicateError = error;
+    }
+    expect(duplicateError).toBeInstanceOf(ProviderError);
+    expect(duplicateError).toMatchObject({
+      category: "protocol",
+      retryable: false,
+    });
+    expect((duplicateError as ProviderError).message).toMatch(
+      /duplicate tool call ids/i,
+    );
   });
 
   it("builds batch JSONL in memory with profile models and rejects invalid item requests", () => {

@@ -63,12 +63,14 @@ export interface AnthropicMessagesRequest {
   readonly messages: readonly Message[];
   /**
    * Adapter id bound into reasoning metadata replay. Reasoning parts are only
-   * replayed when both adapterName and model are supplied and match the
-   * persisted metadata binding.
+   * replayed when adapterName, model, and connection are supplied and match
+   * the persisted metadata binding.
    */
   readonly adapterName?: string;
   /** Request model bound into reasoning metadata replay. */
   readonly model?: string;
+  /** Connection bound into reasoning metadata replay; defaults to adapterName. */
+  readonly connection?: string;
   /** Whether mapped document blocks enable native citations (default true). */
   readonly citationsEnabled?: boolean;
 }
@@ -593,8 +595,13 @@ export function mapAnthropicMessagesWithLocations(
     request.adapterName !== undefined &&
     request.adapterName !== "" &&
     request.model !== undefined &&
-    request.model !== ""
-      ? { adapter: request.adapterName, model: request.model }
+    request.model !== "" &&
+    (request.connection ?? request.adapterName) !== ""
+      ? {
+          adapter: request.adapterName,
+          model: request.model,
+          connection: request.connection ?? request.adapterName,
+        }
       : undefined;
   const output: AnthropicMessage[] = [];
   const sourceLocations: (AnthropicMappedMessageLocation | undefined)[] =

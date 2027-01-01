@@ -11,6 +11,7 @@ import {
   defineProviderAdapter,
   discoverProviderModels,
   FakeProvider,
+  type FakeTurn,
   listProviderDiagnostics,
   normalizeProviderConfig,
   type ProviderAdapterRegistry,
@@ -44,6 +45,7 @@ function createAcmeAdapter(
   options: {
     readonly id?: string;
     readonly defaultCapabilities?: CapabilityDescriptor;
+    readonly turns?: readonly FakeTurn[];
   } = {},
 ) {
   const capabilities = options.defaultCapabilities ?? acmeCapabilities();
@@ -98,16 +100,18 @@ function createAcmeAdapter(
       createdInputs.push(input);
       const provider = new FakeProvider(
         [
-          {
-            text: "hello from acme",
-            usage: {
-              inputTokens: 3,
-              outputTokens: 2,
-              totalTokens: 5,
-              source: "provider",
+          ...(options.turns ?? [
+            {
+              text: "hello from acme",
+              usage: {
+                inputTokens: 3,
+                outputTokens: 2,
+                totalTokens: 5,
+                source: "provider",
+              },
+              finishReason: "stop",
             },
-            finishReason: "stop",
-          },
+          ]),
         ],
         {
           name: "acme.custom",
@@ -405,5 +409,55 @@ describe("public custom adapter API", () => {
       });
       expect(registry.require(builtIn).id).toBe(builtIn);
     }
+  });
+
+  it("stamps connection metadata emitted by a custom adapter at the execution boundary", async () => {
+    const registry = createDefaultProviderRegistry();
+    const adapter = createAcmeAdapter({
+      turns: [
+        {
+          reasoning: {
+            deltas: ["think"],
+            providerMetadata: [
+              {
+                adapter: "acme.custom",
+                model: "acme-1",
+                data: { opaque: true },
+              },
+            ],
+          },
+          text: "ok",
+          finishReason: "stop",
+        },
+      ],
+    });
+    registry.register(adapter.definition);
+    const factory = new ProviderFactory({
+      config: acmeConfig(registry),
+      registry,
+      credentialResolver: acmeCredentials(),
+    });
+    const provider = await factory.createProvider("main");
+    const events = [];
+    for await (const event of provider.stream({
+      model: "acme-1",
+      messages: [{ role: "user", parts: [{ type: "text", text: "hi" }] }],
+      tools: [],
+    })) {
+      events.push(event);
+    }
+    const reasoningEnd = events.find((event) => event.type === "reasoning_end");
+    expect(
+      reasoningEnd?.type === "reasoning_end"
+        ? reasoningEnd.providerMetadata
+        : undefined,
+    ).toEqual([
+      {
+        adapter: "acme.custom",
+        model: "acme-1",
+        connection: "primary",
+        data: { opaque: true },
+      },
+    ]);
   });
 });

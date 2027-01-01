@@ -261,6 +261,91 @@ describe("parseProviderSseStream", () => {
     expect(fixture.state.cancelCalls).toBeGreaterThanOrEqual(1);
   });
 
+  it("bounds SSE frames including comment/heartbeat lines", async () => {
+    const allowed = await collectEvents(
+      bytesStream([": keepalive\n: keepalive\n\n"]).stream,
+      {
+        limits: {
+          maxLineBytes: 64,
+          maxEventBytes: 1_024,
+          maxEvents: 3,
+          maxStreamBytes: 1_024,
+        },
+      },
+    );
+    expect(allowed).toEqual([]);
+
+    const fixture = bytesStream(
+      [": SECRET_COMMENT_ONE\n", ": SECRET_COMMENT_TWO\n: SECRET_THIRD\n"],
+      { holdOpen: true },
+    );
+    const { error } = await captureFailure(fixture.stream, {
+      limits: {
+        maxLineBytes: 64,
+        maxEventBytes: 1_024,
+        maxEvents: 2,
+        maxStreamBytes: 1_024,
+      },
+    });
+    expect(error).toBeInstanceOf(ProviderError);
+    expect(error).toMatchObject({ category: "protocol", retryable: false });
+    expect((error as ProviderError).message).toMatch(/frame/i);
+    expect((error as ProviderError).message).not.toContain("SECRET");
+    expect(inspect(error)).not.toContain("SECRET");
+    expect(fixture.state.cancelCalls).toBeGreaterThanOrEqual(1);
+
+    const eventFixture = bytesStream(["data: a\n\ndata: b\n\ndata: c\n\n"], {
+      holdOpen: true,
+    });
+    const eventFailure = await captureFailure(eventFixture.stream, {
+      limits: {
+        maxLineBytes: 64,
+        maxEventBytes: 1_024,
+        maxEvents: 2,
+        maxStreamBytes: 1_024,
+      },
+    });
+    expect(eventFailure.events).toEqual([{ data: "a" }, { data: "b" }]);
+    expect(eventFailure.error).toMatchObject({
+      category: "protocol",
+      retryable: false,
+    });
+    expect((eventFailure.error as ProviderError).message).toMatch(/frame/i);
+  });
+
+  it("enforces maxStreamBytes at the exact boundary and cancels over-limit streams", async () => {
+    const input = "data: 1234567890\n\n";
+    const exactBytes = encodeText(input).byteLength;
+    const allowed = await collectEvents(bytesStream([input]).stream, {
+      limits: {
+        maxLineBytes: 64,
+        maxEventBytes: 1_024,
+        maxEvents: 10,
+        maxStreamBytes: exactBytes,
+      },
+    });
+    expect(allowed).toEqual([{ data: "1234567890" }]);
+
+    const secret = "STREAM_SECRET_MARKER";
+    const fixture = bytesStream([`data: ${secret}\n\n`, "data: overflow\n\n"], {
+      holdOpen: true,
+    });
+    const { error } = await captureFailure(fixture.stream, {
+      limits: {
+        maxLineBytes: 64,
+        maxEventBytes: 1_024,
+        maxEvents: 10,
+        maxStreamBytes: exactBytes,
+      },
+    });
+    expect(error).toBeInstanceOf(ProviderError);
+    expect(error).toMatchObject({ category: "protocol", retryable: false });
+    expect((error as ProviderError).message).toMatch(/stream/i);
+    expect((error as ProviderError).message).not.toContain(secret);
+    expect(inspect(error)).not.toContain(secret);
+    expect(fixture.state.cancelCalls).toBeGreaterThanOrEqual(1);
+  });
+
   it("fails closed on invalid UTF-8 without echoing raw bytes", async () => {
     const secret = "SECRET_BYTES_MARKER";
     const validPrefix = encodeText(`data: ${secret} `);

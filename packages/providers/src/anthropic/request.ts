@@ -46,6 +46,8 @@ export interface AnthropicPreflightContext {
   readonly capabilities?: CapabilityDescriptor;
   /** Adapter id used for diagnostics and options binding. */
   readonly adapterName?: string;
+  /** Connection used for metadata binding; defaults to adapter id. */
+  readonly connection?: string;
   /** Resolved anthropic-version header value; gates version-specific fields. */
   readonly apiVersion?: string;
 }
@@ -400,6 +402,7 @@ export function buildAnthropicRequestBody(
     messages: request.messages,
     adapterName,
     model: request.model,
+    connection: context.connection ?? adapterName,
     citationsEnabled: capabilities.citations,
   });
   const cacheApplied = applyAnthropicCacheBreakpoints(request, {

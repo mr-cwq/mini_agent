@@ -135,7 +135,18 @@ describe("validateProviderHeaders", () => {
         validateProviderHeaders({ "x-test": value as unknown as string }).ok,
       ).toBe(false);
     }
-    for (const control of ["\r", "\n", "\t", "\u0000", "\u001f", "\u007f"]) {
+    for (const control of [
+      "\r",
+      "\n",
+      "\t",
+      "\u0000",
+      "\u001f",
+      "\u007f",
+      "\u0085",
+      "\u009f",
+      "\u2028",
+      "\u2029",
+    ]) {
       const issues = issuesOf(
         validateProviderHeaders({ "x-test": `before${control}after` }),
       );
@@ -262,7 +273,17 @@ describe("validateProviderCredential", () => {
       );
       expect(issues[0]?.path).toBe("cred");
     }
-    for (const control of ["\r", "\n", "\t", "\u0000", "\u007f"]) {
+    for (const control of [
+      "\r",
+      "\n",
+      "\t",
+      "\u0000",
+      "\u007f",
+      "\u0085",
+      "\u009f",
+      "\u2028",
+      "\u2029",
+    ]) {
       expect(
         validateProviderCredential(`abc${control}def`, { path: "cred" }).ok,
       ).toBe(false);
@@ -332,6 +353,9 @@ describe("validateProviderBaseURL", () => {
       " https://api.example.com/v1",
       "https://api.example.com/v1 ",
       "https://api.example.com/v1\n",
+      "https://api.example.com/v1\u0085",
+      "https://api.example.com/v1\u2028",
+      "https://api.example.com/v1\u2029",
       "https://api.example.com\\v1",
       "https://api.example.com:0/v1",
       "https://api.example.com:/v1",

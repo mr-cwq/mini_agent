@@ -544,16 +544,19 @@ describe("gateway-backed CLI runtime", () => {
     const entryPrimary = {
       adapter: RUNTIME_TEST_ADAPTER_ID,
       model: "primary-model",
+      connection: "primary",
       data: { from: "primary" },
     };
     const entryBackup = {
       adapter: RUNTIME_TEST_ADAPTER_ID,
       model: "backup-model",
+      connection: "backup",
       data: { from: "backup" },
     };
     const foreign = {
       adapter: "other.adapter",
       model: "primary-model",
+      connection: "primary",
       data: { from: "foreign" },
     };
     const original: Message[] = [

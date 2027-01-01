@@ -511,11 +511,13 @@ describe("runAgent", () => {
     const candidateMetadata = {
       adapter: "candidate-adapter",
       model: "candidate-model",
+      connection: "candidate-connection",
       data: { marker: "candidate" },
     };
     const foreignMetadata = {
       adapter: "other-adapter",
       model: "other-model",
+      connection: "other-connection",
       data: { marker: "foreign" },
     };
     const preparedInputs: ProviderRequest[] = [];
@@ -530,6 +532,7 @@ describe("runAgent", () => {
           messages: projectMessagesForProvider(request.messages, {
             adapter: "candidate-adapter",
             model: "candidate-model",
+            connection: "candidate-connection",
           }),
         };
       },
